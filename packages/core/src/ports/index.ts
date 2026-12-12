@@ -1,0 +1,54 @@
+import type {
+  ChatMessage,
+  DirectoryEntry,
+  Graph,
+  Project,
+  ProjectGitStatus,
+  Run,
+  TaskSummary,
+  WorkspaceGitFileChange,
+  WsServerEvent,
+} from '@orkeva/shared';
+
+export interface ProjectRepository {
+  list(): Project[];
+  getById(id: string): Project | null;
+  getByRepoPath(repoPath: string): Project | null;
+  save(project: Project): void;
+  delete(id: string): boolean;
+}
+
+export interface TaskRepository {
+  list(projectId?: string | null): TaskSummary[];
+  getById(id: string): TaskSummary | null;
+  save(task: TaskSummary): void;
+  delete(id: string): boolean;
+  listMessages(taskId: string): ChatMessage[];
+  appendMessage(message: ChatMessage): void;
+}
+
+export interface GraphRepository {
+  getByTaskId(taskId: string): Graph | null;
+  saveGraph(graph: Graph): void;
+  listRuns(graphId: string): Record<string, Run>;
+  saveRun(graphId: string, run: Run): void;
+  deleteByTaskId(taskId: string): void;
+}
+
+export interface WorkspaceFsPort {
+  existsDirectory(dirPath: string): Promise<boolean>;
+  listDirectory(dirPath: string, relativeSubpath?: string): Promise<DirectoryEntry[]>;
+  searchFiles(rootPath: string, query: string, limit?: number): Promise<string[]>;
+  detectInstructionDocs(rootPath: string): Promise<string[]>;
+  readFileSnippet(rootPath: string, relativePath: string, maxLines?: number): Promise<string | null>;
+}
+
+export interface GitPort {
+  getStatus(repoPath: string): Promise<ProjectGitStatus>;
+  listChangedFiles(repoPath: string): Promise<WorkspaceGitFileChange[]>;
+  getUnifiedDiff(repoPath: string): Promise<string>;
+}
+
+export interface EventBusPort {
+  emit(event: WsServerEvent): void;
+}

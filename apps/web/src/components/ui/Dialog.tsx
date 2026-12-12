@@ -1,0 +1,96 @@
+import { useEffect, useId, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
+
+/**
+ * Tracks nested open dialogs so pressing Escape ONLY closes the topmost dialog
+ * instead of slamming parent dialogs (like SettingsView) shut simultaneously.
+ */
+const dialogStack: string[] = [];
+
+export function hasOpenDialogs(): boolean {
+  return dialogStack.length > 0;
+}
+
+interface DialogProps {
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+  description?: string;
+  maxWidthClass?: string;
+  children: ReactNode;
+  hideHeader?: boolean;
+}
+
+export function Dialog({
+  open,
+  onClose,
+  title,
+  description,
+  maxWidthClass = 'max-w-[540px]',
+  children,
+  hideHeader = false,
+}: DialogProps) {
+  const id = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    dialogStack.push(id);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && dialogStack[dialogStack.length - 1] === id) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      const idx = dialogStack.lastIndexOf(id);
+      if (idx >= 0) dialogStack.splice(idx, 1);
+    };
+  }, [id, open, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/48 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={`orkeva-dialog-in w-full ${maxWidthClass} overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-dialog)]`}
+      >
+        {!hideHeader && (
+          <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5">
+            <div className="min-w-0">
+              {title && (
+                <h2 className="truncate text-[14.5px] font-semibold text-[var(--text-primary)]">
+                  {title}
+                </h2>
+              )}
+              {description && (
+                <p className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
+                  {description}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="shrink-0 cursor-pointer rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}

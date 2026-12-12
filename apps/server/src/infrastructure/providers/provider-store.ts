@@ -1,0 +1,654 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  ProviderConfigSchema,
+  type AuthHeaderStrategy,
+  type InputModality,
+  type NetworkSettings,
+  type OutputModality,
+  type ProviderConfig,
+  type ProviderModelEntry,
+  type ProviderProbeResult,
+  type WireProtocol,
+} from '@orkeva/shared';
+import { z } from 'zod';
+import type { ModelsCatalogService } from '../catalog/models-dev.js';
+import { outboundFetch } from '../net/outbound-fetch.js';
+import { buildModelsListUrl, inferMakerLabel, normalizeEndpoints } from './url-normalizer.js';
+
+const ProvidersFileSchema = z.object({
+  providers: z.array(ProviderConfigSchema).default([]),
+});
+
+function maskSecret(key: string): string {
+  if (!key) return '';
+  if (key.length <= 8) return '••••••••';
+  return `${key.slice(0, 4)}••••${key.slice(-4)}`;
+}
+
+function parsePerMillionPrice(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    // OpenRouter returns price-per-token (e.g. 0.000003) -> convert to per-1M if tiny
+    return raw > 0 && raw < 0.001 ? Number((raw * 1_000_000).toFixed(4)) : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) {
+      return n > 0 && n < 0.001 ? Number((n * 1_000_000).toFixed(4)) : n;
+    }
+  }
+  return undefined;
+}
+
+export class LocalProviderStore {
+  private readonly filePath: string;
+  private providers: ProviderConfig[];
+
+  constructor(
+    private readonly dataDir: string,
+    private readonly getNetworkSettings: () => NetworkSettings,
+    private readonly catalog: ModelsCatalogService,
+  ) {
+    this.filePath = path.join(dataDir, 'providers.json');
+    this.providers = this.load();
+  }
+
+  public listPublic(): ProviderConfig[] {
+    return this.providers.map((p) => this.toPublic(p));
+  }
+
+  public getRaw(id: string): ProviderConfig | null {
+    return this.providers.find((p) => p.id === id) ?? null;
+  }
+
+  public upsert(input: ProviderConfig): ProviderConfig {
+    const existing = this.providers.find((p) => p.id === input.id);
+    const mergedKeys = input.keys.map((k) => {
+      const prevKey = existing?.keys.find((x) => x.id === k.id);
+      const isMasked = k.apiKey.includes('••••');
+      return {
+        ...k,
+        apiKey: isMasked && prevKey ? prevKey.apiKey : k.apiKey.trim(),
+      };
+    });
+
+    const normalized = ProviderConfigSchema.parse({
+      ...input,
+      name: input.name.trim(),
+      endpoints: normalizeEndpoints(input.endpoints),
+      keys: mergedKeys,
+      proxyUrl: input.proxyUrl.trim(),
+    });
+
+    const idx = this.providers.findIndex((p) => p.id === normalized.id);
+    if (idx >= 0) this.providers[idx] = normalized;
+    else this.providers.push(normalized);
+
+    this.save();
+    return this.toPublic(normalized);
+  }
+
+  public patch(id: string, patch: Partial<ProviderConfig>): ProviderConfig | null {
+    const current = this.providers.find((p) => p.id === id);
+    if (!current) return null;
+    return this.upsert({
+      ...current,
+      ...patch,
+      id: current.id,
+      endpoints: patch.endpoints ? { ...current.endpoints, ...patch.endpoints } : current.endpoints,
+      keys: patch.keys ?? current.keys,
+      models: patch.models ?? current.models,
+    });
+  }
+
+  public delete(id: string): boolean {
+    const before = this.providers.length;
+    this.providers = this.providers.filter((p) => p.id !== id);
+    if (this.providers.length === before) return false;
+    this.save();
+    return true;
+  }
+
+  /**
+   * Re-enriches all configured providers' models from the synced models.dev catalog,
+   * preserving any user-edited metadata or manually overridden pricing.
+   */
+  public reEnrichAllFromCatalog(): ProviderConfig[] {
+    let changed = false;
+    this.providers = this.providers.map((provider) => {
+      const updatedModels = provider.models.map((m) => {
+        const enriched = this.enrichWithCatalog(m, provider.presetId);
+        changed = true;
+        return enriched;
+      });
+      return { ...provider, models: updatedModels };
+    });
+    if (changed) this.save();
+    return this.listPublic();
+  }
+
+  public enrichWithCatalog(model: ProviderModelEntry, presetId?: string): ProviderModelEntry {
+    const fact = this.catalog.lookup(model.id, presetId);
+    if (!fact) return model;
+
+    const keepUserMeta = model.userEdited;
+    const keepUserPricing = Boolean(model.pricing?.overridden);
+
+    return {
+      ...model,
+      displayName: model.displayName || fact.displayName,
+      family: model.family || fact.family,
+      releaseDate: model.releaseDate || fact.releaseDate,
+      modalities: keepUserMeta
+        ? model.modalities
+        : {
+            input:
+              model.modalities.input.length > 1
+                ? model.modalities.input
+                : fact.modalities.input,
+            output:
+              model.modalities.output.length > 1
+                ? model.modalities.output
+                : fact.modalities.output,
+          },
+      capabilities: keepUserMeta
+        ? model.capabilities
+        : {
+            ...fact.capabilities,
+            reasoning: model.capabilities.reasoning || fact.capabilities.reasoning,
+            promptCache: model.capabilities.promptCache || fact.capabilities.promptCache,
+          },
+      reasoningConfig: keepUserMeta
+        ? model.reasoningConfig
+        : {
+            supportedEfforts:
+              model.reasoningConfig.supportedEfforts.length > 0
+                ? model.reasoningConfig.supportedEfforts
+                : fact.reasoningConfig.supportedEfforts,
+            defaultEffort:
+              model.reasoningConfig.defaultEffort || fact.reasoningConfig.defaultEffort,
+            budgetTokens: model.reasoningConfig.budgetTokens,
+          },
+      limit: keepUserMeta
+        ? model.limit
+        : {
+            context: model.limit.context ?? fact.limit.context,
+            input: model.limit.input ?? fact.limit.input ?? model.limit.context ?? fact.limit.context,
+            output: model.limit.output ?? fact.limit.output,
+          },
+      pricing: keepUserPricing
+        ? model.pricing
+        : model.pricing && model.pricing.source === 'upstream'
+          ? {
+              ...fact.pricing,
+              ...model.pricing,
+              cacheRead: model.pricing.cacheRead ?? fact.pricing?.cacheRead,
+              cacheWrite: model.pricing.cacheWrite ?? fact.pricing?.cacheWrite,
+              overridden: false,
+            }
+          : fact.pricing ?? model.pricing,
+      metadataSource: keepUserMeta ? 'manual' : model.metadataSource === 'upstream' ? 'upstream' : 'catalog',
+    };
+  }
+
+  public async fetchModels(
+    providerId: string,
+    override?: Partial<ProviderConfig>,
+  ): Promise<{ result: ProviderProbeResult; provider?: ProviderConfig }> {
+    const merged = this.mergeForProbe(providerId, override);
+    const protocol = this.resolveProbeProtocol(merged);
+    const baseUrl = merged.endpoints[protocol];
+
+    if (!baseUrl) {
+      return {
+        result: { ok: false, protocol, endpointTested: '', latencyMs: 0, message: 'Missing endpoint URL' },
+      };
+    }
+
+    const activeKey = merged.keys.find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
+    const listUrl = buildModelsListUrl(protocol, baseUrl, activeKey);
+    const startedAt = Date.now();
+
+    try {
+      const headers = this.buildAuthHeaders(
+        protocol,
+        activeKey,
+        merged.authHeader,
+        merged.customHeaders,
+      );
+      const { response, effectiveProxy } = await outboundFetch(
+        listUrl,
+        { method: 'GET', headers },
+        {
+          globalNetwork: this.getNetworkSettings(),
+          providerOverride: { proxyMode: merged.proxyMode, proxyUrl: merged.proxyUrl },
+          timeoutMs: Math.min(15000, merged.timeoutMs || 15000),
+        },
+      );
+      const latencyMs = Date.now() - startedAt;
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        const msg = `HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 140)}` : ''}`;
+        if (this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
+        return {
+          result: { ok: false, protocol, endpointTested: listUrl, effectiveProxy, latencyMs, message: msg },
+        };
+      }
+
+      const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+      const upstreamModels = this.parseModelsPayload(protocol, json);
+
+      const existingById = new Map(merged.models.map((m) => [m.id, m]));
+
+      const deduped: ProviderModelEntry[] = [];
+      const seen = new Set<string>();
+      for (const rawItem of upstreamModels) {
+        if (seen.has(rawItem.id)) continue;
+        seen.add(rawItem.id);
+        const prev = existingById.get(rawItem.id);
+        const baseMerged: ProviderModelEntry = prev
+          ? {
+              ...rawItem,
+              ...prev,
+              picked: prev.picked,
+              source: 'fetched',
+            }
+          : {
+              ...rawItem,
+              picked: false,
+              source: 'fetched',
+            };
+        deduped.push(this.enrichWithCatalog(baseMerged, merged.presetId));
+      }
+
+      // Only update fetch timestamp / clear error on stored provider;
+      // do NOT auto-pollute provider.models with hundreds of unselected upstream models.
+      let updatedPublic: ProviderConfig | undefined;
+      if (this.getRaw(providerId)) {
+        // Refresh metadata for models the user already added
+        const dedupedById = new Map(deduped.map((m) => [m.id, m]));
+        const refreshedExisting = merged.models.map((m) => dedupedById.get(m.id) ?? m);
+        updatedPublic =
+          this.patch(providerId, {
+            models: refreshedExisting,
+            lastFetchedAt: Date.now(),
+            lastError: undefined,
+          }) ?? undefined;
+      }
+
+      return {
+        result: {
+          ok: true,
+          protocol,
+          endpointTested: listUrl,
+          effectiveProxy,
+          latencyMs,
+          message: `${deduped.length}`,
+          fetchedModels: deduped,
+        },
+        provider: updatedPublic,
+      };
+    } catch (err) {
+      const latencyMs = Date.now() - startedAt;
+      const msg = err instanceof Error ? err.message : 'Connection failed';
+      if (this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
+      return {
+        result: { ok: false, protocol, endpointTested: listUrl, latencyMs, message: msg },
+      };
+    }
+  }
+
+  public async testModel(
+    providerId: string,
+    modelId: string,
+    override?: Partial<ProviderConfig>,
+  ): Promise<ProviderProbeResult> {
+    const merged = this.mergeForProbe(providerId, override);
+    const modelCfg = merged.models.find((m) => m.id === modelId);
+    const protocol = modelCfg?.protocolOverride || this.resolveProbeProtocol(merged);
+    const baseUrl = merged.endpoints[protocol] || merged.endpoints[this.resolveProbeProtocol(merged)];
+    if (!baseUrl) {
+      return { ok: false, protocol, endpointTested: '', latencyMs: 0, message: 'Missing endpoint URL' };
+    }
+
+    const activeKey = merged.keys.find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...this.buildAuthHeaders(protocol, activeKey, merged.authHeader, merged.customHeaders),
+    };
+
+    let url = `${baseUrl}/chat/completions`;
+    let body: Record<string, unknown> = {
+      model: modelId,
+      messages: [{ role: 'user', content: 'ping' }],
+      max_tokens: 1,
+      stream: false,
+    };
+
+    if (protocol === 'responses') {
+      url = `${baseUrl}/responses`;
+      body = { model: modelId, input: 'ping', max_output_tokens: 16 };
+    } else if (protocol === 'anthropic') {
+      url = baseUrl.endsWith('/v1') ? `${baseUrl}/messages` : `${baseUrl}/v1/messages`;
+      body = { model: modelId, max_tokens: 4, messages: [{ role: 'user', content: 'ping' }] };
+    } else if (protocol === 'gemini') {
+      const base = baseUrl.includes('/v1') ? baseUrl : `${baseUrl}/v1beta`;
+      url = `${base}/models/${encodeURIComponent(modelId)}:generateContent${
+        activeKey ? `?key=${encodeURIComponent(activeKey)}` : ''
+      }`;
+      body = { contents: [{ parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 4 } };
+    }
+
+    const startedAt = Date.now();
+    try {
+      const { response, effectiveProxy } = await outboundFetch(
+        url,
+        { method: 'POST', headers, body: JSON.stringify(body) },
+        {
+          globalNetwork: this.getNetworkSettings(),
+          providerOverride: { proxyMode: merged.proxyMode, proxyUrl: merged.proxyUrl },
+          timeoutMs: 15000,
+        },
+      );
+      const latencyMs = Date.now() - startedAt;
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        return {
+          ok: false,
+          protocol,
+          endpointTested: url,
+          effectiveProxy,
+          latencyMs,
+          message: `HTTP ${response.status}${text ? `: ${text.slice(0, 140)}` : ''}`,
+        };
+      }
+      return { ok: true, protocol, endpointTested: url, effectiveProxy, latencyMs, message: 'OK' };
+    } catch (err) {
+      return {
+        ok: false,
+        protocol,
+        endpointTested: url,
+        latencyMs: Date.now() - startedAt,
+        message: err instanceof Error ? err.message : 'Request failed',
+      };
+    }
+  }
+
+  private mergeForProbe(providerId: string, override?: Partial<ProviderConfig>): ProviderConfig {
+    const stored = this.getRaw(providerId);
+    if (!stored) {
+      return ProviderConfigSchema.parse({
+        id: providerId,
+        name: override?.name || 'Untitled',
+        ...override,
+        endpoints: normalizeEndpoints(
+          override?.endpoints ?? { chat: '', responses: '', anthropic: '', gemini: '' },
+        ),
+      });
+    }
+    return {
+      ...stored,
+      ...override,
+      endpoints: override?.endpoints
+        ? normalizeEndpoints({ ...stored.endpoints, ...override.endpoints })
+        : stored.endpoints,
+      keys: override?.keys
+        ? override.keys.map((k) => {
+            const prev = stored.keys.find((x) => x.id === k.id);
+            return {
+              ...k,
+              apiKey: k.apiKey.includes('••••') && prev ? prev.apiKey : k.apiKey.trim(),
+            };
+          })
+        : stored.keys,
+    };
+  }
+
+  private resolveProbeProtocol(provider: ProviderConfig): WireProtocol {
+    if (provider.endpoints[provider.primaryProtocol]) return provider.primaryProtocol;
+    const order: WireProtocol[] = ['chat', 'responses', 'anthropic', 'gemini'];
+    for (const p of order) if (provider.endpoints[p]) return p;
+    return provider.primaryProtocol;
+  }
+
+  private buildAuthHeaders(
+    protocol: WireProtocol,
+    apiKey: string,
+    strategy: AuthHeaderStrategy,
+    customHeaders: Record<string, string>,
+  ): Record<string, string> {
+    const headers: Record<string, string> = { ...customHeaders };
+    if (protocol === 'anthropic') {
+      headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01';
+      if (apiKey) {
+        if (strategy === 'bearer') headers['Authorization'] = `Bearer ${apiKey}`;
+        else headers['x-api-key'] = apiKey;
+      }
+      return headers;
+    }
+    if (protocol === 'gemini') {
+      if (apiKey) headers['x-goog-api-key'] = apiKey;
+      return headers;
+    }
+    if (apiKey) {
+      if (strategy === 'x-api-key') headers['x-api-key'] = apiKey;
+      else headers['Authorization'] = `Bearer ${apiKey}`;
+    }
+    return headers;
+  }
+
+  private parseModelsPayload(
+    protocol: WireProtocol,
+    json: Record<string, unknown> | null,
+  ): ProviderModelEntry[] {
+    if (!json) return [];
+
+    const dataArr = Array.isArray(json.data) ? (json.data as Array<Record<string, unknown>>) : null;
+    if (dataArr) {
+      return dataArr
+        .map((item): ProviderModelEntry | null => {
+          const id = typeof item.id === 'string' ? item.id.trim() : '';
+          if (!id) return null;
+
+          const arch = (item.architecture ?? {}) as Record<string, unknown>;
+          const rawIn = Array.isArray(item.input_modalities)
+            ? item.input_modalities
+            : Array.isArray(arch.input_modalities)
+              ? arch.input_modalities
+              : [];
+          const rawOut = Array.isArray(item.output_modalities)
+            ? item.output_modalities
+            : Array.isArray(arch.output_modalities)
+              ? arch.output_modalities
+              : [];
+
+          const validIn: InputModality[] = ['text', 'image', 'audio', 'video', 'pdf'];
+          const validOut: OutputModality[] = ['text', 'image', 'audio', 'video'];
+          const inputMods = (rawIn as string[])
+            .map((x) => (x === 'file' ? 'pdf' : x))
+            .filter((x): x is InputModality => validIn.includes(x as InputModality));
+          const outputMods = (rawOut as string[]).filter((x): x is OutputModality =>
+            validOut.includes(x as OutputModality),
+          );
+
+          const features = Array.isArray(item.supported_features)
+            ? (item.supported_features as string[])
+            : Array.isArray(item.supported_parameters)
+              ? (item.supported_parameters as string[])
+              : [];
+
+          const reasoningParams = (item.reasoning_parameters ?? {}) as Record<string, unknown>;
+          const efforts = Array.isArray(reasoningParams.efforts)
+            ? (reasoningParams.efforts as string[]).filter((x) => typeof x === 'string')
+            : [];
+
+          const topProvider = (item.top_provider ?? {}) as Record<string, unknown>;
+          const context =
+            typeof item.context_length === 'number'
+              ? item.context_length
+              : typeof item.context_window === 'number'
+                ? item.context_window
+                : typeof topProvider.context_length === 'number'
+                  ? topProvider.context_length
+                  : undefined;
+          const output =
+            typeof item.max_output_tokens === 'number'
+              ? item.max_output_tokens
+              : typeof item.max_output_length === 'number'
+                ? item.max_output_length
+                : typeof topProvider.max_completion_tokens === 'number'
+                  ? topProvider.max_completion_tokens
+                  : undefined;
+
+          const rawPricing = (item.pricing ?? {}) as Record<string, unknown>;
+          const pIn = parsePerMillionPrice(rawPricing.prompt ?? rawPricing.input);
+          const pOut = parsePerMillionPrice(rawPricing.completion ?? rawPricing.output);
+          const pCacheRead = parsePerMillionPrice(rawPricing.input_cache_read ?? rawPricing.cache_read);
+          const pCacheWrite = parsePerMillionPrice(rawPricing.input_cache_write ?? rawPricing.cache_write);
+          const hasPricing = pIn !== undefined || pOut !== undefined;
+
+          return {
+            id,
+            displayName:
+              typeof item.display_name === 'string'
+                ? item.display_name
+                : typeof item.name === 'string'
+                  ? item.name
+                  : undefined,
+            maker: inferMakerLabel(id),
+            modalities: {
+              input: inputMods.length > 0 ? Array.from(new Set(inputMods)) : ['text'],
+              output: outputMods.length > 0 ? Array.from(new Set(outputMods)) : ['text'],
+            },
+            capabilities: {
+              reasoning: features.includes('reasoning') || efforts.length > 0,
+              toolCall: features.length > 0 ? features.includes('tools') || features.includes('tool_choice') : true,
+              structuredOutput: features.includes('structured_outputs') || features.includes('response_format'),
+              attachment: inputMods.includes('pdf') || inputMods.includes('image'),
+              promptCache: pCacheRead !== undefined || pCacheWrite !== undefined,
+              webSearch: features.includes('web_search'),
+              temperature: true,
+            },
+            reasoningConfig: {
+              supportedEfforts: efforts,
+              defaultEffort: efforts[0] ?? '',
+            },
+            limit: { context, input: context, output },
+            pricing: hasPricing
+              ? {
+                  input: pIn,
+                  output: pOut,
+                  cacheRead: pCacheRead,
+                  cacheWrite: pCacheWrite,
+                  currency: 'USD',
+                  source: 'upstream',
+                  overridden: false,
+                }
+              : undefined,
+            metadataSource: 'upstream',
+            userEdited: false,
+            picked: false,
+            source: 'fetched',
+          };
+        })
+        .filter((x): x is ProviderModelEntry => x !== null);
+    }
+
+    const modelsArr = Array.isArray(json.models)
+      ? (json.models as Array<Record<string, unknown>>)
+      : null;
+    if (modelsArr) {
+      return modelsArr
+        .map((item): ProviderModelEntry | null => {
+          const rawName =
+            typeof item.name === 'string' ? item.name : typeof item.id === 'string' ? item.id : '';
+          const id = protocol === 'gemini' ? rawName.replace(/^models\//, '') : rawName;
+          if (!id) return null;
+          if (protocol === 'gemini' && Array.isArray(item.supportedGenerationMethods)) {
+            if (!item.supportedGenerationMethods.includes('generateContent')) return null;
+          }
+          const context = typeof item.inputTokenLimit === 'number' ? item.inputTokenLimit : undefined;
+          const output = typeof item.outputTokenLimit === 'number' ? item.outputTokenLimit : undefined;
+          return {
+            id,
+            displayName: typeof item.displayName === 'string' ? item.displayName : undefined,
+            maker: inferMakerLabel(id),
+            modalities: { input: ['text'], output: ['text'] },
+            capabilities: {
+              reasoning: false,
+              toolCall: true,
+              structuredOutput: protocol === 'gemini',
+              attachment: protocol === 'gemini',
+              promptCache: false,
+              webSearch: false,
+              temperature: true,
+            },
+            reasoningConfig: { supportedEfforts: [], defaultEffort: '' },
+            limit: { context, input: context, output },
+            metadataSource: 'upstream',
+            userEdited: false,
+            picked: false,
+            source: 'fetched',
+          };
+        })
+        .filter((x): x is ProviderModelEntry => x !== null);
+    }
+
+    return [];
+  }
+
+  private toPublic(p: ProviderConfig): ProviderConfig {
+    return {
+      ...p,
+      keys: p.keys.map((k) => ({
+        ...k,
+        hasApiKey: k.apiKey.length > 0,
+        apiKey: maskSecret(k.apiKey),
+      })),
+    };
+  }
+
+  private load(): ProviderConfig[] {
+    try {
+      if (fs.existsSync(this.filePath)) {
+        const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as {
+          providers?: Array<Record<string, unknown>>;
+        };
+        const list = (raw.providers ?? []).map((p) => {
+          const models = Array.isArray(p.models)
+            ? p.models.map((m: Record<string, unknown>) => ({
+                ...m,
+                modalities: m.modalities ?? { input: ['text'], output: ['text'] },
+                capabilities: m.capabilities ?? {},
+                reasoningConfig: m.reasoningConfig ?? {},
+                limit: m.limit ?? {
+                  context: m.contextWindow,
+                  input: m.maxInputTokens,
+                  output: m.maxOutputTokens,
+                },
+              }))
+            : [];
+          return { ...p, models };
+        });
+        const parsed = ProvidersFileSchema.safeParse({ providers: list });
+        if (parsed.success) return parsed.data.providers;
+      }
+    } catch {
+      // ignore
+    }
+    this.saveRaw([]);
+    return [];
+  }
+
+  private save() {
+    this.saveRaw(this.providers);
+  }
+
+  private saveRaw(list: ProviderConfig[]) {
+    fs.writeFileSync(this.filePath, JSON.stringify({ providers: list }, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  }
+}

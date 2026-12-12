@@ -1,0 +1,179 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg-app: #101114;
+  --bg-sidebar: #14161a;
+  --bg-canvas: #0d0e11;
+  --bg-panel: #16181d;
+  --bg-surface: #1b1e25;
+  --bg-elevated: #21252e;
+  --bg-input: #121419;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.09);
+
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  --text-primary: #eceef2;
+  --text-secondary: #9ca3b0;
+  --text-muted: #687080;
+
+  --accent: #6e7ff3;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(110, 127, 243, 0.14);
+
+  --btn-primary-bg: #eceef2;
+  --btn-primary-fg: #101114;
+  --btn-primary-hover: #ffffff;
+
+  --canvas-dot: #23262f;
+  --minimap-bg: rgba(20, 22, 26, 0.92);
+  --minimap-mask: rgba(13, 14, 17, 0.72);
+  --seg-track: #0b0d11;
+  --seg-thumb: #242834;
+  --seg-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --switch-off-bg: #2a2f3c;
+  --shadow-popover: 0 14px 40px -10px rgba(0, 0, 0, 0.72);
+  --shadow-dropdown: 0 16px 44px -8px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --shadow-dialog: 0 24px 72px -16px rgba(0, 0, 0, 0.85);
+  --shadow-node-running:
+    0 0 0 1px rgba(110, 127, 243, 0.55),
+    0 0 18px -2px rgba(110, 127, 243, 0.28),
+    0 10px 26px -10px rgba(0, 0, 0, 0.65);
+  --shadow-node-running-peak:
+    0 0 0 1.5px rgba(165, 180, 252, 0.85),
+    0 0 28px 2px rgba(110, 127, 243, 0.4),
+    0 14px 30px -8px rgba(0, 0, 0, 0.72);
+  --diff-add-bg: rgba(16, 185, 129, 0.11);
+  --diff-add-fg: #a7f3d0;
+  --diff-del-bg: rgba(244, 63, 94, 0.11);
+  --diff-del-fg: #fecdd3;
+  --diff-hunk-bg: rgba(110, 127, 243, 0.1);
+  --diff-hunk-fg: #a5b4fc;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-app: #fafaf9;
+  --bg-sidebar: #f3f3f1;
+  --bg-canvas: #f5f5f3;
+  --bg-panel: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f2f4;
+  --bg-input: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.05);
+  --bg-active: rgba(15, 23, 42, 0.085);
+
+  --border-subtle: rgba(15, 23, 42, 0.1);
+  --border-default: rgba(15, 23, 42, 0.16);
+  --border-strong: rgba(15, 23, 42, 0.28);
+
+  --text-primary: #181a1f;
+  --text-secondary: #4b5260;
+  --text-muted: #767f90;
+
+  --accent: #4f5fe6;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(79, 95, 230, 0.1);
+
+  --btn-primary-bg: #181a1f;
+  --btn-primary-fg: #ffffff;
+  --btn-primary-hover: #2c303a;
+
+  --canvas-dot: #d6d9e0;
+  --minimap-bg: rgba(255, 255, 255, 0.94);
+  --minimap-mask: rgba(243, 244, 246, 0.72);
+  --seg-track: #e9ecf0;
+  --seg-thumb: #ffffff;
+  --seg-thumb-shadow: 0 1px 3px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --switch-off-bg: #cfd4de;
+  --shadow-popover: 0 12px 32px -6px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-dropdown: 0 14px 36px -6px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.1);
+  --shadow-dialog: 0 24px 64px -12px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-node-running:
+    0 0 0 1px rgba(79, 95, 230, 0.5),
+    0 0 16px -2px rgba(79, 95, 230, 0.18),
+    0 6px 18px -6px rgba(15, 23, 42, 0.09);
+  --shadow-node-running-peak:
+    0 0 0 1.5px rgba(79, 95, 230, 0.78),
+    0 0 24px 1px rgba(79, 95, 230, 0.26),
+    0 10px 22px -6px rgba(15, 23, 42, 0.12);
+  --diff-add-bg: rgba(16, 185, 129, 0.11);
+  --diff-add-fg: #065f46;
+  --diff-del-bg: rgba(244, 63, 94, 0.09);
+  --diff-del-fg: #9f1239;
+  --diff-hunk-bg: rgba(79, 95, 230, 0.08);
+  --diff-hunk-fg: #3730a3;
+}
+
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --row-py: 0.75rem;
+  font-family: var(--font-sans);
+  font-size: 14px;
+}
+
+[data-density='compact'] {
+  --row-py: 0.45rem;
+}
+
+[data-font-scale='sm'] body {
+  zoom: 0.94;
+}
+
+[data-font-scale='lg'] body {
+  zoom: 1.07;
+}
+
+[data-reduce-motion='true'] *,
+[data-reduce-motion='true'] *::before,
+[data-reduce-motion='true'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  margin: 0;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+code, pre, .font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Remove clunky browser default number input spinners while keeping arrow-key stepping */
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}

@@ -1,0 +1,104 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export function resolveDataDir(): string {
+  const custom = process.env.ORKEVA_DATA_DIR;
+  const dir = custom ? path.resolve(custom) : path.join(os.homedir(), '.orkeva');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDir: string } {
+  const dataDir = resolveDataDir();
+  const dbPath = path.join(dataDir, 'orkeva.db');
+  const db = new DatabaseSync(dbPath);
+
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      repo_path TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      instructions TEXT NOT NULL DEFAULT '',
+      pinned_files_json TEXT NOT NULL DEFAULT '[]',
+      default_model TEXT NOT NULL DEFAULT '',
+      detected_docs_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS tasks (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NULL,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      pinned INTEGER NOT NULL DEFAULT 0,
+      archived INTEGER NOT NULL DEFAULT 0,
+      model TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      action_cards_json TEXT NOT NULL DEFAULT '[]',
+      model TEXT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS graphs (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      repo_path TEXT NOT NULL,
+      root_goal TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS nodes (
+      id TEXT NOT NULL,
+      graph_id TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      data_json TEXT NOT NULL,
+      PRIMARY KEY (graph_id, id),
+      FOREIGN KEY (graph_id) REFERENCES graphs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS edges (
+      id TEXT NOT NULL,
+      graph_id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      PRIMARY KEY (graph_id, id),
+      FOREIGN KEY (graph_id) REFERENCES graphs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS runs (
+      id TEXT PRIMARY KEY,
+      graph_id TEXT NOT NULL,
+      node_id TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      FOREIGN KEY (graph_id) REFERENCES graphs(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_messages_task ON chat_messages(task_id, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_runs_graph ON runs(graph_id, started_at ASC);
+  `);
+
+  return { db, dbPath, dataDir };
+}

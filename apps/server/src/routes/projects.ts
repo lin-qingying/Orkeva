@@ -1,0 +1,88 @@
+import { Hono } from 'hono';
+import { CreateProjectRequestSchema, UpdateProjectRequestSchema } from '@orkeva/shared';
+import type { ProjectService } from '../services/project-service.js';
+import type { LocalWorkspaceFs } from '../infrastructure/fs/workspace-fs.js';
+import type { LocalGitClient } from '../infrastructure/git/git-client.js';
+
+export function createProjectRoutes(
+  projectService: ProjectService,
+  fsPort: LocalWorkspaceFs,
+  gitClient: LocalGitClient,
+) {
+  const router = new Hono();
+
+  router.get('/', async (c) => {
+    const projects = await projectService.listProjects();
+    return c.json({ projects });
+  });
+
+  router.get('/:id', async (c) => {
+    const project = await projectService.getProject(c.req.param('id'));
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    return c.json({ project });
+  });
+
+  router.post('/', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = CreateProjectRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid project payload', issues: parsed.error.issues }, 400);
+    }
+    try {
+      const project = await projectService.createProject(parsed.data);
+      return c.json({ project }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to create project' }, 400);
+    }
+  });
+
+  router.patch('/:id', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = UpdateProjectRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid project update', issues: parsed.error.issues }, 400);
+    }
+    const project = await projectService.updateProject(c.req.param('id'), parsed.data);
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    return c.json({ project });
+  });
+
+  router.delete('/:id', (c) => {
+    const deleted = projectService.deleteProject(c.req.param('id'));
+    if (!deleted) return c.json({ error: 'Project not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Search files inside a project for `@file` mentions in Rich Composer
+  router.get('/:id/files', async (c) => {
+    const project = await projectService.getProject(c.req.param('id'));
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    const query = c.req.query('q') ?? '';
+    const files = await fsPort.searchFiles(project.repoPath, query, 24);
+    return c.json({ files });
+  });
+
+  // Read file content snippet for read-only workspace file preview
+  router.get('/:id/file-content', async (c) => {
+    const project = await projectService.getProject(c.req.param('id'));
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    const relPath = c.req.query('path') ?? '';
+    if (!relPath) return c.json({ error: 'Missing path parameter' }, 400);
+    const content = await fsPort.readFileSnippet(project.repoPath, relPath, 300);
+    if (content === null) return c.json({ error: 'File not found' }, 404);
+    return c.json({ path: relPath, content });
+  });
+
+  // Real Git changed files & unified diff for a project
+  router.get('/:id/git-changes', async (c) => {
+    const project = await projectService.getProject(c.req.param('id'));
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    const [changes, diff] = await Promise.all([
+      gitClient.listChangedFiles(project.repoPath),
+      gitClient.getUnifiedDiff(project.repoPath),
+    ]);
+    return c.json({ changes, diff });
+  });
+
+  return router;
+}

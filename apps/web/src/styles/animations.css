@@ -1,0 +1,122 @@
+/* Hardware-accelerated canvas & desktop micro-animations */
+
+@keyframes orkeva-node-grow {
+  0% {
+    opacity: 0;
+    transform: scale(0.93) translateX(-8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateX(0);
+  }
+}
+.orkeva-node-grow {
+  animation: orkeva-node-grow 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes orkeva-breathe {
+  0%, 100% {
+    box-shadow: var(--shadow-node-running);
+  }
+  50% {
+    box-shadow: var(--shadow-node-running-peak);
+  }
+}
+.orkeva-breathe {
+  animation: orkeva-breathe 2.1s ease-in-out infinite;
+}
+
+@keyframes orkeva-shake {
+  0%, 100% { transform: translateX(0); }
+  18% { transform: translateX(-5px); }
+  36% { transform: translateX(5px); }
+  54% { transform: translateX(-3px); }
+  72% { transform: translateX(2px); }
+}
+.orkeva-shake {
+  animation: orkeva-shake 400ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes orkeva-bubble-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(5px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.orkeva-bubble-pop {
+  animation: orkeva-bubble-pop 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes orkeva-edge-flow {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+.orkeva-edge-flow {
+  animation: orkeva-edge-flow 0.95s linear infinite;
+}
+
+@keyframes orkeva-stale-ripple {
+  0% { stroke-dashoffset: 48; opacity: 0.95; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+.orkeva-stale-ripple {
+  animation: orkeva-stale-ripple 1.2s ease-out forwards;
+}
+
+@keyframes orkeva-dialog-in {
+  0% { opacity: 0; transform: scale(0.975) translateY(4px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+.orkeva-dialog-in {
+  animation: orkeva-dialog-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes orkeva-panel-in {
+  0% { opacity: 0; transform: translateX(14px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+.orkeva-panel-in {
+  animation: orkeva-panel-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Smooth ELK layout transitions (disabled while actively dragging) */
+.react-flow__node {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.react-flow__node.dragging {
+  transition: none !important;
+}
+
+.react-flow__background {
+  background-color: var(--bg-canvas);
+}
+
+.react-flow__minimap {
+  background-color: var(--minimap-bg) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 10px !important;
+  overflow: hidden;
+  backdrop-filter: blur(12px);
+}
+
+.react-flow__handle {
+  width: 8px !important;
+  height: 8px !important;
+  background: var(--bg-elevated) !important;
+  border: 1.5px solid var(--border-strong) !important;
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.react-flow__handle:hover {
+  transform: scale(1.35);
+  background: var(--accent) !important;
+  border-color: #c7d2fe !important;
+}
+
+.react-flow__attribution {
+  display: none;
+}

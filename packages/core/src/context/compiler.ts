@@ -1,0 +1,231 @@
+import type {
+  CompiledContext,
+  ContextSlice,
+  EdgePayloadMode,
+  Graph,
+  GraphNode,
+  Run,
+} from '@orkeva/shared';
+
+const MODE_PRIORITY: Record<EdgePayloadMode, number> = {
+  error: 5,
+  diff: 4,
+  summary: 3,
+  files: 2,
+  full: 1,
+};
+
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let cjkCount = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x4e00 && code <= 0x9fff) cjkCount++;
+  }
+  const otherCount = text.length - cjkCount;
+  return Math.max(1, Math.ceil(cjkCount * 0.85 + otherCount / 3.6));
+}
+
+export interface ExtractedPayload {
+  content: string;
+  preview: string;
+  tokens: number;
+}
+
+export function extractEdgePayload(
+  sourceNode: GraphNode,
+  mode: EdgePayloadMode,
+  sourceRun?: Run,
+): ExtractedPayload {
+  const artifact = sourceNode.artifact;
+
+  if (!artifact) {
+    const fallback =
+      sourceNode.type === 'goal'
+        ? `目标需求：${sourceNode.prompt}`
+        : `[等待上游产出] ${sourceNode.title}: ${sourceNode.prompt}`;
+    return {
+      content: fallback,
+      preview: fallback.slice(0, 140),
+      tokens: estimateTokens(fallback),
+    };
+  }
+
+  let content = '';
+  switch (mode) {
+    case 'summary': {
+      const lines: string[] = [artifact.summary];
+      if (artifact.decisions.length > 0) {
+        lines.push('', '关键决策：');
+        for (const d of artifact.decisions) lines.push(`- ${d}`);
+      }
+      if (artifact.openQuestions.length > 0) {
+        lines.push('', '待确认项：');
+        for (const q of artifact.openQuestions) lines.push(`- ${q}`);
+      }
+      content = lines.join('\n');
+      break;
+    }
+    case 'diff': {
+      if (artifact.diff && artifact.diff.trim().length > 0) {
+        content = `变更统计：+${artifact.insertions} -${artifact.deletions} · ${artifact.filesChanged} files\n\n${artifact.diff}`;
+      } else {
+        content = `（该节点未产生代码 Diff）\n摘要：${artifact.summary}`;
+      }
+      break;
+    }
+    case 'files': {
+      if (artifact.files.length > 0) {
+        content = artifact.files
+          .map((f) => {
+            const loc = f.lineRange ? `:${f.lineRange}` : '';
+            const role = f.role ? ` [${f.role}]` : '';
+            const snippet = f.snippet ? `\n${f.snippet}` : '';
+            return `// ${f.path}${loc}${role}${snippet}`;
+          })
+          .join('\n\n');
+      } else {
+        content = `关联文件列表为空。\n摘要：${artifact.summary}`;
+      }
+      break;
+    }
+    case 'error': {
+      if (artifact.testResult) {
+        const tr = artifact.testResult;
+        content = [
+          `命令：${tr.command}`,
+          `退出码：${tr.exitCode} (通过 ${tr.passed} / 失败 ${tr.failed})`,
+          tr.errorSummary ? `核心诊断：${tr.errorSummary}` : '',
+          '',
+          tr.output,
+        ]
+          .filter(Boolean)
+          .join('\n');
+      } else {
+        content = `无错误输出。\n摘要：${artifact.summary}`;
+      }
+      break;
+    }
+    case 'full': {
+      const parts: string[] = [`[摘要]\n${artifact.summary}`];
+      if (artifact.files.length > 0) {
+        parts.push(
+          `[关键文件]\n${artifact.files
+            .map((f) => `- ${f.path}${f.lineRange ? `:${f.lineRange}` : ''}${f.snippet ? `\n${f.snippet}` : ''}`)
+            .join('\n')}`,
+        );
+      }
+      if (artifact.diff) parts.push(`[Git Diff]\n${artifact.diff}`);
+      if (artifact.testResult) parts.push(`[验证输出]\n${artifact.testResult.output}`);
+      if (sourceRun && sourceRun.steps.length > 0) {
+        parts.push(
+          `[完整执行轨迹]\n${sourceRun.steps
+            .map((s) =>
+              s.kind === 'tool'
+                ? `[tool:${s.tool}] ${s.argsSummary} => ${s.preview ?? s.status}`
+                : `[${s.kind}] ${s.content}`,
+            )
+            .join('\n')}`,
+        );
+      }
+      content = parts.join('\n\n');
+      break;
+    }
+  }
+
+  const singleLine = content.replace(/\s+/g, ' ').trim();
+  const preview = singleLine.length > 140 ? `${singleLine.slice(0, 140)}…` : singleLine;
+  return {
+    content,
+    preview,
+    tokens: estimateTokens(content),
+  };
+}
+
+export function compileNodeContext(
+  graph: Graph,
+  nodeId: string,
+  runsById: Record<string, Run> = {},
+): CompiledContext {
+  const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
+  const targetNode = nodeMap.get(nodeId);
+  const budgetTokens = targetNode?.config.budgetTokens ?? 16000;
+
+  const incomingEdges = graph.edges.filter((e) => e.target === nodeId && e.enabled !== false);
+  const rawSlices: ContextSlice[] = [];
+
+  for (const edge of incomingEdges) {
+    const sourceNode = nodeMap.get(edge.source);
+    if (!sourceNode) continue;
+    const sourceRun = sourceNode.latestRunId ? runsById[sourceNode.latestRunId] : undefined;
+    const extracted = extractEdgePayload(sourceNode, edge.payloadMode, sourceRun);
+    rawSlices.push({
+      edgeId: edge.id,
+      sourceNodeId: sourceNode.id,
+      sourceTitle: sourceNode.title,
+      mode: edge.payloadMode,
+      content: extracted.content,
+      tokens: extracted.tokens,
+      truncated: false,
+    });
+  }
+
+  let totalTokens = rawSlices.reduce((acc, s) => acc + s.tokens, 0);
+  if (totalTokens > budgetTokens) {
+    const sortedIndices = rawSlices
+      .map((_, idx) => idx)
+      .sort((a, b) => MODE_PRIORITY[rawSlices[a]!.mode] - MODE_PRIORITY[rawSlices[b]!.mode]);
+
+    for (const idx of sortedIndices) {
+      if (totalTokens <= budgetTokens) break;
+      const slice = rawSlices[idx]!;
+      const excess = totalTokens - budgetTokens;
+      const targetTokens = Math.max(80, slice.tokens - excess);
+      if (targetTokens < slice.tokens) {
+        const keepChars = Math.max(160, Math.floor(targetTokens * 3.2));
+        const clipped = `${slice.content.slice(0, keepChars)}\n... [已按上下文预算裁剪]`;
+        const newTokens = estimateTokens(clipped);
+        totalTokens = totalTokens - slice.tokens + newTokens;
+        rawSlices[idx] = { ...slice, content: clipped, tokens: newTokens, truncated: true };
+      }
+    }
+  }
+
+  return {
+    nodeId,
+    rootGoal: graph.rootGoal,
+    slices: rawSlices,
+    totalTokens,
+    budgetTokens,
+    compiledAt: Date.now(),
+  };
+}
+
+export function formatCompiledContextXml(ctx: CompiledContext): string {
+  if (ctx.slices.length === 0) {
+    return `<upstream_context root_goal="${escapeXmlAttr(ctx.rootGoal)}" />\n`;
+  }
+  const inner = ctx.slices
+    .map(
+      (s) =>
+        `  <from node="${escapeXmlAttr(s.sourceNodeId)}" title="${escapeXmlAttr(s.sourceTitle)}" mode="${s.mode}" tokens="${s.tokens}"${s.truncated ? ' truncated="true"' : ''}>\n${indent(s.content, 4)}\n  </from>`,
+    )
+    .join('\n');
+  return `<upstream_context root_goal="${escapeXmlAttr(ctx.rootGoal)}">\n${inner}\n</upstream_context>`;
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function indent(text: string, spaces: number): string {
+  const pad = ' '.repeat(spaces);
+  return text
+    .split('\n')
+    .map((line) => `${pad}${line}`)
+    .join('\n');
+}

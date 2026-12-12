@@ -1,0 +1,42 @@
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
+
+interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  size?: 'xs' | 'sm' | 'md';
+  children: ReactNode;
+}
+
+const VARIANT_CLASS: Record<NonNullable<ButtonProps['variant']>, string> = {
+  primary:
+    'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] font-medium',
+  secondary:
+    'border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]',
+  ghost:
+    'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+  danger:
+    'border border-rose-500/35 bg-rose-500/10 text-rose-500 dark:text-rose-300 hover:bg-rose-500/18',
+};
+
+const SIZE_CLASS: Record<NonNullable<ButtonProps['size']>, string> = {
+  xs: 'h-6 px-2 text-[11px] rounded-md gap-1',
+  sm: 'h-7 px-2.5 text-[12px] rounded-lg gap-1.5',
+  md: 'h-8 px-3.5 text-[12.5px] rounded-lg gap-1.5',
+};
+
+export function Button({
+  variant = 'secondary',
+  size = 'sm',
+  className = '',
+  children,
+  ...props
+}: ButtonProps) {
+  return (
+    <button
+      type="button"
+      className={`inline-flex shrink-0 cursor-pointer items-center justify-center transition-all duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
