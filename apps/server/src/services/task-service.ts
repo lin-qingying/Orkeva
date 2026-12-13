@@ -74,6 +74,7 @@ export class TaskService {
   }
 
   public deleteTask(taskId: string): boolean {
+    void this.graphService.cleanupTask(taskId);
     this.graphRepo.deleteByTaskId(taskId);
     return this.taskRepo.delete(taskId);
   }

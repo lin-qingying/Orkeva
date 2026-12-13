@@ -1,6 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TaskRepository } from '@orkeva/core';
-import type { ChatActionCard, ChatAttachment, ChatMessage, GraphStatus, TaskSummary } from '@orkeva/shared';
+import type {
+  ChatActionCard,
+  ChatAttachment,
+  ChatMessage,
+  ChatMessageUsage,
+  ChatToolStep,
+  GraphStatus,
+  TaskSummary,
+} from '@orkeva/shared';
 
 interface TaskRow {
   id: string;
@@ -21,10 +29,20 @@ interface MessageRow {
   task_id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
+  event_kind: 'message' | 'orchestration' | null;
+  meta_json: string | null;
   attachments_json: string;
   action_cards_json: string;
   model: string | null;
   created_at: number;
+}
+
+interface StoredMessageMeta {
+  thinking?: string;
+  thinkingDurationMs?: number;
+  toolSteps?: ChatToolStep[];
+  durationMs?: number;
+  usage?: ChatMessageUsage;
 }
 
 export class SqliteTaskRepository implements TaskRepository {
@@ -98,34 +116,63 @@ export class SqliteTaskRepository implements TaskRepository {
       .prepare('SELECT * FROM chat_messages WHERE task_id = ? ORDER BY created_at ASC')
       .all(taskId) as unknown as MessageRow[];
 
-    return rows.map((r) => ({
-      id: r.id,
-      taskId: r.task_id,
-      role: r.role,
-      content: r.content,
-      attachments: safeJson<ChatAttachment[]>(r.attachments_json, []),
-      actionCards: safeJson<ChatActionCard[]>(r.action_cards_json, []),
-      model: r.model ?? undefined,
-      createdAt: r.created_at,
-    }));
+    return rows.map((r) => {
+      const meta = r.meta_json ? safeJson<StoredMessageMeta>(r.meta_json, {}) : {};
+      return {
+        id: r.id,
+        taskId: r.task_id,
+        role: r.role,
+        content: r.content,
+        thinking: meta.thinking,
+        thinkingDurationMs: meta.thinkingDurationMs,
+        toolSteps: meta.toolSteps ?? [],
+        durationMs: meta.durationMs,
+        usage: meta.usage,
+        eventKind: r.event_kind ?? undefined,
+        attachments: safeJson<ChatAttachment[]>(r.attachments_json, []),
+        actionCards: safeJson<ChatActionCard[]>(r.action_cards_json, []),
+        model: r.model ?? undefined,
+        createdAt: r.created_at,
+      };
+    });
   }
 
   public appendMessage(message: ChatMessage): void {
+    const meta: StoredMessageMeta = {
+      ...(message.thinking ? { thinking: message.thinking } : {}),
+      ...(message.thinkingDurationMs != null ? { thinkingDurationMs: message.thinkingDurationMs } : {}),
+      ...(message.toolSteps?.length ? { toolSteps: message.toolSteps } : {}),
+      ...(message.durationMs != null ? { durationMs: message.durationMs } : {}),
+      ...(message.usage ? { usage: message.usage } : {}),
+    };
     this.db
       .prepare(
-        `INSERT INTO chat_messages (id, task_id, role, content, attachments_json, action_cards_json, model, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_messages (id, task_id, role, content, event_kind, meta_json, attachments_json, action_cards_json, model, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
         message.taskId,
         message.role,
         message.content,
+        message.eventKind ?? 'message',
+        Object.keys(meta).length > 0 ? JSON.stringify(meta) : null,
         JSON.stringify(message.attachments),
         JSON.stringify(message.actionCards),
         message.model ?? null,
         message.createdAt,
       );
+  }
+
+  public deleteMessagesFrom(taskId: string, fromMessageId: string): number {
+    const target = this.db
+      .prepare('SELECT rowid, created_at FROM chat_messages WHERE task_id = ? AND id = ?')
+      .get(taskId, fromMessageId) as unknown as { rowid: number; created_at: number } | undefined;
+    if (!target) return 0;
+    const res = this.db
+      .prepare('DELETE FROM chat_messages WHERE task_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))')
+      .run(taskId, target.created_at, target.created_at, target.rowid);
+    return Number(res.changes);
   }
 
   private mapTaskRow(row: TaskRow): TaskSummary {

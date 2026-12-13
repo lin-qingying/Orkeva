@@ -1,0 +1,1176 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  compileNodeContext,
+  estimateTokens,
+  formatCompiledContextXml,
+  type EventBusPort,
+  type ToolRegistry,
+} from '@orkeva/core';
+import type {
+  AppSettings,
+  Artifact,
+  ArtifactFile,
+  EdgeKind,
+  EdgePayloadMode,
+  Graph,
+  GraphNode,
+  NodeType,
+  PlacementHint,
+  Run,
+  TestResult,
+} from '@orkeva/shared';
+import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
+import type { CheckpointManager } from '../infrastructure/git/checkpoint-manager.js';
+import type {
+  LlmMessage,
+  LlmToolSpec,
+  MultiProtocolLlmClient,
+} from '../infrastructure/llm/llm-client.js';
+import { zodToJsonSchema } from '../infrastructure/llm/zod-schema.js';
+import { logger } from '../infrastructure/logging/logger.js';
+import { resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
+import { buildUnifiedFileDiff } from './diff-utils.js';
+
+const execFileAsync = promisify(execFile);
+
+const WRITE_NODE_TYPES = new Set<NodeType>(['code', 'test', 'fix', 'docs', 'merge']);
+const VERIFY_NODE_TYPES = new Set<NodeType>(['verify', 'shell']);
+const SPAWN_ALLOWED_TYPES = new Set<NodeType>(['explore', 'plan', 'code', 'review', 'verify', 'write']);
+
+const ROLE_INSTRUCTIONS: Record<NodeType, string> = {
+  goal: 'Clarify top-level intent.',
+  explore:
+    'You are a read-only Codebase Explorer node. Use list_dir, find_files, search_code, read_file, project_info, and git_inspect to map the relevant code paths, files, and architecture. Do NOT modify files. Call report_artifact with crisp findings, decisions, and keyFiles (including line ranges & relevant snippets).',
+  plan:
+    'You are an Architecture & Strategy Planner node. Analyze upstream context and structure, outline concrete design decisions, interfaces, and edge cases. Call report_artifact with decisions, openQuestions (if user clarification is needed), or documentContent.',
+  decision: 'Present structured options for user decision.',
+  code:
+    'You are a Software Implementation node. Read necessary files first, then make minimal, clean, type-safe edits using edit_file / write_file. Avoid unrelated changes. Call report_artifact summarizing files modified and key decisions.',
+  test:
+    'You are a Test Engineering node. Write focused, deterministic unit/integration tests matching the repository test framework. Call report_artifact summarizing covered scenarios.',
+  shell:
+    'You are a Command Execution node. Execute the required build, script, or migration command via run_shell and report exact status and output.',
+  docs:
+    'You are a Documentation node. Update README, API docs, or inline comments accurately matching the actual implementation.',
+  verify:
+    'You are a Verification & QA node. Run the appropriate test suite, typecheck, or build command via run_shell to objectively verify upstream code changes. Never claim success if a command exits non-zero.',
+  review:
+    'You are a Read-Only Code Review node. Inspect upstream diffs and related files for bugs, edge cases, security issues, and regressions. Call report_artifact listing concrete findings.',
+  fix:
+    'You are a Surgical Fix node triggered by a failure or review finding. Focus strictly on the root cause shown in the incoming error/diff context, patch the minimal code required, and summarize the fix.',
+  merge:
+    'You are a Branch Synthesis node. Reconcile upstream outputs and verify consistency across modified files.',
+  external:
+    'You are an External Integration node. Use http_fetch, MCP tools, or workspace tools to gather external context cleanly.',
+  write:
+    'You are a Creative & Content Authoring node (articles, fiction chapters, specs, scripts, outlines, copywriting). Craft polished Markdown content based on upstream context. Always call report_artifact with the full deliverable in `documentContent` and a crisp `summary`.',
+  image_gen: 'Generate visual image assets from the prompt and upstream context.',
+  video_gen:
+    'You are a Video Production & Storyboard node. Produce structured shot lists, visual prompts, or invoke connected MCP media tools, then call report_artifact.',
+  audio_gen:
+    'You are an Audio & Script Production node. Produce narration scripts or invoke connected MCP audio tools, then call report_artifact.',
+  artifact: 'Artifact entity node.',
+  tool: 'Interactive live software tool node.',
+  group: 'Spatial group frame.',
+};
+
+function mapNodeTypeToRoleKey(type: NodeType): keyof AppSettings['roleModels'] {
+  if (type === 'explore' || type === 'plan' || type === 'review') return 'explore';
+  if (type === 'verify' || type === 'shell') return 'verify';
+  if (type === 'fix') return 'fix';
+  return 'code';
+}
+
+function parseNumstatDiff(diff: string): {
+  files: ArtifactFile[];
+  insertions: number;
+  deletions: number;
+} {
+  const files: ArtifactFile[] = [];
+  let insertions = 0;
+  let deletions = 0;
+  let current: ArtifactFile | null = null;
+
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const m = /b\/(.+)$/.exec(line);
+      current = {
+        path: m?.[1] ?? line.replace('diff --git ', ''),
+        additions: 0,
+        deletions: 0,
+        role: 'modified',
+      };
+      files.push(current);
+    } else if (current) {
+      if (line.startsWith('new file mode')) current.role = 'created';
+      else if (line.startsWith('deleted file mode')) current.role = 'deleted';
+      else if (line.startsWith('+') && !line.startsWith('+++ ')) {
+        current.additions = (current.additions ?? 0) + 1;
+        insertions++;
+      } else if (line.startsWith('-') && !line.startsWith('--- ')) {
+        current.deletions = (current.deletions ?? 0) + 1;
+        deletions++;
+      }
+    }
+  }
+  return { files, insertions, deletions };
+}
+
+async function listGitPorcelainPaths(cwd: string): Promise<Set<string>> {
+  try {
+    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-uall'], {
+      cwd,
+      timeout: 4000,
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const set = new Set<string>();
+    for (const line of stdout.split(/\r?\n/)) {
+      if (line.length < 4) continue;
+      const rel = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
+      if (rel) set.add(rel);
+    }
+    return set;
+  } catch {
+    return new Set();
+  }
+}
+
+async function readTextOrNull(absPath: string): Promise<string | null> {
+  try {
+    const buf = await fs.readFile(absPath);
+    if (buf.subarray(0, 4096).includes(0)) return null;
+    return buf.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export interface ProposedSubnodeSpec {
+  title: string;
+  type: NodeType;
+  prompt: string;
+  payloadMode: EdgePayloadMode;
+  edgeKind?: EdgeKind;
+  placementHint?: PlacementHint;
+}
+
+interface StructuredReportData {
+  summary: string;
+  decisions: string[];
+  openQuestions: string[];
+  keyFiles: Array<{ path: string; lineRange?: string; snippet?: string }>;
+  documentContent?: string;
+}
+
+export interface NodeExecutionHooks {
+  waitIfPaused: () => Promise<boolean>;
+  waitForGuard: (nodeId: string, action: string, reason: string) => Promise<boolean>;
+  onProposeSubnodes: (parentNodeId: string, subnodes: ProposedSubnodeSpec[]) => void;
+  onPersist: (graph: Graph, run: Run) => void;
+  abortSignal: { aborted: boolean };
+}
+
+export class NodeRunner {
+  constructor(
+    private readonly llmClient: MultiProtocolLlmClient,
+    private readonly toolRegistry: ToolRegistry,
+    private readonly eventBus: EventBusPort,
+    private readonly checkpointManager?: CheckpointManager,
+    private readonly assetStore?: LocalAssetStore,
+  ) {}
+
+  public async executeNode(params: {
+    taskId: string;
+    graph: Graph;
+    runs: Record<string, Run>;
+    node: GraphNode;
+    settings: AppSettings;
+    projectInstructions?: string;
+    defaultModel?: string;
+    hooks: NodeExecutionHooks;
+  }): Promise<'completed' | 'failed' | 'aborted'> {
+    const { taskId, graph, runs, node, settings, projectInstructions, defaultModel, hooks } = params;
+    const startedAt = Date.now();
+    const runId = `run_${node.id}_${startedAt.toString(36).slice(-4)}`;
+    const execRepoPath = node.meta?.worktreePath || graph.repoPath;
+
+    // 1. Pulse all enabled incoming edges
+    const incomingEdges = graph.edges.filter((e) => e.target === node.id && e.enabled !== false);
+    for (const edge of incomingEdges) {
+      this.eventBus.emit({
+        type: 'edge.pulse',
+        taskId,
+        graphId: graph.id,
+        timestamp: Date.now(),
+        edgeId: edge.id,
+        tokens: edge.tokenEstimate,
+        mode: edge.payloadMode,
+      });
+    }
+
+    // 2. Compile deterministic Graph-as-Context input packet
+    const compiledContext = compileNodeContext(graph, node.id, runs);
+    const contextXml = formatCompiledContextXml(compiledContext);
+
+    const run: Run = {
+      id: runId,
+      nodeId: node.id,
+      status: 'running',
+      compiledContext,
+      steps: [],
+      output: '',
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 },
+      startedAt,
+    };
+    runs[runId] = run;
+
+    node.status = 'running';
+    node.latestRunId = runId;
+    node.activeTools = [];
+    node.completedTools = [];
+    node.streamPreview = '';
+    node.streamKind = 'thinking';
+    node.guardRequest = undefined;
+
+    hooks.onPersist(graph, run);
+    this.eventBus.emit({
+      type: 'node.state',
+      taskId,
+      graphId: graph.id,
+      timestamp: Date.now(),
+      nodeId: node.id,
+      status: 'running',
+      runId,
+      run,
+    });
+
+    // 3. Resolve configured provider/model without overwriting `node.config.model`
+    const target = this.llmClient.resolveTarget(
+      node.config.model || defaultModel || undefined,
+      mapNodeTypeToRoleKey(node.type),
+    );
+    const resolvedModelRef = `${target.provider.id}/${target.model.id}`;
+    run.modelUsed = resolvedModelRef;
+    node.meta = { ...node.meta, lastModelUsed: resolvedModelRef };
+
+    // Special native multimodal path: Image Generation node -> Morph into native Image Artifact Entity!
+    if (node.type === 'image_gen') {
+      try {
+        const promptParts = [
+          node.prompt,
+          compiledContext.slices.length > 0
+            ? `\nContext:\n${compiledContext.slices.map((s) => s.content).join('\n').slice(0, 1200)}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        const img = await this.llmClient.generateImage({
+          target,
+          prompt: promptParts,
+          abortSignal: hooks.abortSignal,
+        });
+        const saved = this.assetStore
+          ? await this.assetStore.saveBuffer({
+              taskId,
+              buffer: img.buffer,
+              mimeType: img.mimeType,
+              fileName: `${node.id}.png`,
+            })
+          : null;
+
+        const endedAt = Date.now();
+        const revId = `rev_${endedAt.toString(36)}`;
+        const prevRevs = node.artifactEntity?.revisions ?? [];
+        const nextVersion = prevRevs.length + 1;
+        node.nodeKind = 'artifact';
+        node.artifactEntity = {
+          kind: 'image',
+          assetUrl: saved?.assetUrl,
+          mimeType: img.mimeType,
+          fileName: saved?.fileName,
+          content: img.revisedPrompt || node.prompt,
+          revisions: [
+            ...prevRevs,
+            {
+              id: revId,
+              version: nextVersion,
+              createdAt: endedAt,
+              editedBy: 'ai',
+              summary: img.revisedPrompt || node.title,
+              assetUrl: saved?.assetUrl,
+              mimeType: img.mimeType,
+              prompt: node.prompt,
+              modelUsed: resolvedModelRef,
+            },
+          ],
+          activeVersion: nextVersion,
+          provenance: {
+            sourceNodeId: node.id,
+            prompt: node.prompt,
+            modelUsed: resolvedModelRef,
+            durationMs: endedAt - startedAt,
+            createdAt: endedAt,
+          },
+        };
+        const imgArtifact: Artifact = {
+          summary: img.revisedPrompt || `已生成图像：${node.title}`,
+          decisions: [],
+          openQuestions: [],
+          files: [],
+          filesChanged: 0,
+          insertions: 0,
+          deletions: 0,
+        };
+        node.artifact = imgArtifact;
+        node.status = 'completed';
+        node.durationMs = endedAt - startedAt;
+        run.artifact = imgArtifact;
+        run.status = 'completed';
+        run.output = imgArtifact.summary;
+        run.endedAt = endedAt;
+
+        hooks.onPersist(graph, run);
+        this.eventBus.emit({
+          type: 'graph.patched',
+          taskId,
+          graphId: graph.id,
+          timestamp: endedAt,
+          upsertNodes: [node],
+        });
+        this.eventBus.emit({
+          type: 'node.state',
+          taskId,
+          graphId: graph.id,
+          timestamp: endedAt,
+          nodeId: node.id,
+          status: 'completed',
+          runId,
+          run,
+          durationMs: node.durationMs,
+        });
+        return 'completed';
+      } catch (err) {
+        if (hooks.abortSignal.aborted) return 'aborted';
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const endedAt = Date.now();
+        const failArtifact: Artifact = {
+          summary: `图像生成失败：${errMsg}`,
+          decisions: [],
+          openQuestions: [],
+          files: [],
+          filesChanged: 0,
+          insertions: 0,
+          deletions: 0,
+        };
+        node.status = 'failed';
+        node.artifact = failArtifact;
+        node.durationMs = endedAt - startedAt;
+        run.status = 'failed';
+        run.artifact = failArtifact;
+        run.output = failArtifact.summary;
+        run.endedAt = endedAt;
+        hooks.onPersist(graph, run);
+        this.eventBus.emit({
+          type: 'node.state',
+          taskId,
+          graphId: graph.id,
+          timestamp: endedAt,
+          nodeId: node.id,
+          status: 'failed',
+          runId,
+          run,
+          durationMs: node.durationMs,
+        });
+        return 'failed';
+      }
+    }
+
+    // 4. Baseline workspace state + pre-edit snapshots for accurate per-node diff & checkpoints
+    const preEditSnapshots = new Map<string, string | null>();
+    const touchedWriteFiles = new Set<string>();
+    const baselineDirtySet = WRITE_NODE_TYPES.has(node.type)
+      ? await listGitPorcelainPaths(execRepoPath)
+      : new Set<string>();
+
+    let gitRefCheckpoint: string | undefined;
+    if (WRITE_NODE_TYPES.has(node.type) && settings.guardrails.autoGitCheckpoint) {
+      const ck = await this.toolRegistry.execute(
+        'git_checkpoint',
+        { action: 'create' },
+        { repoPath: execRepoPath, guardrails: settings.guardrails, network: settings.network },
+      );
+      if (ck.ok && ck.data && typeof (ck.data as { checkpointRef?: string }).checkpointRef === 'string') {
+        gitRefCheckpoint = (ck.data as { checkpointRef: string }).checkpointRef;
+      }
+    }
+
+    const capturePreEditSnapshot = async (inputPath?: string) => {
+      if (!inputPath) return;
+      try {
+        const { absPath, relPath } = resolveWorkspacePath(execRepoPath, inputPath);
+        const cleanRel = relPath.replace(/\\/g, '/');
+        if (cleanRel === '.' || cleanRel.startsWith('..')) return;
+        if (!preEditSnapshots.has(cleanRel)) {
+          const existing = await readTextOrNull(absPath);
+          preEditSnapshots.set(cleanRel, existing);
+        }
+        touchedWriteFiles.add(cleanRel);
+      } catch {
+        // outside workspace handled by tool guard
+      }
+    };
+
+    // 5. Build permission-scoped tool specs
+    const allowedTools = this.selectToolsForNode(node);
+    const toolSpecs: LlmToolSpec[] = allowedTools.map((def) => ({
+      name: def.name,
+      description: def.description,
+      parameters: zodToJsonSchema(def.inputSchema),
+    }));
+
+    // 6. Compose Graph-as-Context prompt messages
+    const isCreativeWrite = node.type === 'write' || node.type === 'video_gen' || node.type === 'audio_gen';
+    const systemPrompt = [
+      `You are an execution node inside Orkeva, a Coding-First Universal Living Graph Studio.`,
+      ROLE_INSTRUCTIONS[node.type] ?? ROLE_INSTRUCTIONS.code,
+      !isCreativeWrite ? `Workspace root: ${execRepoPath}` : '',
+      node.meta?.worktreePath
+        ? `Note: You are executing inside an isolated Git worktree branch (${node.meta.branchLabel ?? 'Fork'}) so your changes do not collide with sibling branches.`
+        : '',
+      projectInstructions?.trim() && !isCreativeWrite
+        ? `\n<project_instructions>\n${projectInstructions.trim()}\n</project_instructions>`
+        : '',
+      !isCreativeWrite
+        ? `Always prefer built-in tools (read_file, search_code, find_files, edit_file, write_file, git_inspect) over run_shell for file/search/git operations.`
+        : '',
+      `When finished, call report_artifact to submit structured conclusions (decisions, openQuestions, keyFiles, or full documentContent) and then give a concise final answer.`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const userContent = [
+      node.config.inheritGoal && graph.rootGoal ? `<root_goal>${graph.rootGoal}</root_goal>` : '',
+      contextXml,
+      `<node_task type="${node.type}" title="${node.title}">\n${node.prompt}\n</node_task>`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const messages: LlmMessage[] = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ];
+
+    const touchedReadFiles = new Set<string>();
+    let lastShellResult: TestResult | undefined;
+    let structuredReport: StructuredReportData | undefined;
+    let finalAssistantText = '';
+    const maxTurns = 16;
+    const contextLimit = target.model.limit.context ?? 128_000;
+    const failureCounts = new Map<string, number>();
+
+    try {
+      for (let turn = 0; turn < maxTurns; turn++) {
+        if (!(await hooks.waitIfPaused()) || hooks.abortSignal.aborted) {
+          return 'aborted';
+        }
+
+        // Context-window compaction above 75% threshold to prevent 400 overflow on long runs
+        if (turn > 1) {
+          this.compactOldToolOutputsIfNeeded(messages, contextLimit);
+        }
+
+        let streamBuf = '';
+        let streamKind: 'thinking' | 'text' = 'thinking';
+        let lastFlush = 0;
+
+        const flushDelta = (kind: 'thinking' | 'text', delta: string, force = false) => {
+          if (streamKind !== kind && streamBuf) {
+            this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
+            streamBuf = '';
+          }
+          streamKind = kind;
+          streamBuf += delta;
+          const now = Date.now();
+          if (force || now - lastFlush >= 110 || streamBuf.length >= 64) {
+            this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
+            streamBuf = '';
+            lastFlush = now;
+          }
+        };
+
+        const turnRes = await this.llmClient.streamTurn({
+          target,
+          messages,
+          tools: toolSpecs,
+          reasoningEffortOverride: node.config.reasoningEffort || undefined,
+          abortSignal: hooks.abortSignal,
+          onThinkingDelta: (d) => flushDelta('thinking', d),
+          onTextDelta: (d) => flushDelta('text', d),
+        });
+
+        if (streamBuf) {
+          this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
+          streamBuf = '';
+        }
+
+        const nextCost =
+          turnRes.usage.costUsd !== undefined
+            ? Math.round(((run.usage.costUsd ?? 0) + turnRes.usage.costUsd) * 1_000_000) / 1_000_000
+            : run.usage.costUsd;
+
+        run.usage = {
+          promptTokens: run.usage.promptTokens + turnRes.usage.promptTokens,
+          completionTokens: run.usage.completionTokens + turnRes.usage.completionTokens,
+          totalTokens: run.usage.totalTokens + turnRes.usage.totalTokens,
+          costUsd: nextCost,
+        };
+        node.tokensUsed = run.usage.totalTokens;
+        node.costUsd = run.usage.costUsd;
+
+        if (turnRes.text) finalAssistantText = turnRes.text;
+
+        messages.push({
+          role: 'assistant',
+          content: turnRes.text,
+          toolCalls: turnRes.toolCalls.length > 0 ? turnRes.toolCalls : undefined,
+        });
+
+        if (turnRes.toolCalls.length === 0) break;
+
+        for (const tc of turnRes.toolCalls) {
+          if (!(await hooks.waitIfPaused()) || hooks.abortSignal.aborted) {
+            return 'aborted';
+          }
+
+          const parsedArgs = safeJsonParse(tc.argumentsJson);
+          const def = this.toolRegistry.get(tc.name);
+          const argsSummary = def ? safeSummarize(def.summarizeArgs, parsedArgs) : tc.name;
+          const callTs = Date.now();
+          const failKey = `${tc.name}:${tc.argumentsJson}`;
+
+          // Duplicate-failure loop circuit breaker (stops burning turns on identical failing calls)
+          if ((failureCounts.get(failKey) ?? 0) >= 2) {
+            const loopMsg = `Circuit breaker: "${tc.name}" already failed repeatedly with identical arguments. Change your approach or summarize the blocker via report_artifact.`;
+            messages.push({
+              role: 'tool',
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: JSON.stringify({ error: loopMsg }),
+            });
+            continue;
+          }
+
+          node.activeTools = [
+            ...node.activeTools,
+            { callId: tc.id, tool: tc.name, argsSummary, startedAt: callTs },
+          ];
+          run.steps.push({
+            id: `step_${tc.id}`,
+            kind: 'tool',
+            callId: tc.id,
+            tool: tc.name,
+            argsSummary,
+            status: 'running',
+            timestamp: callTs,
+          });
+          this.eventBus.emit({
+            type: 'tool.call',
+            taskId,
+            graphId: graph.id,
+            timestamp: callTs,
+            nodeId: node.id,
+            runId,
+            callId: tc.id,
+            tool: tc.name,
+            argsSummary,
+          });
+
+          if (tc.name === 'read_file') {
+            const p = (parsedArgs as { path?: string }).path;
+            if (p) touchedReadFiles.add(p);
+            const list = (parsedArgs as { files?: Array<{ path?: string }> }).files;
+            for (const f of list ?? []) if (f.path) touchedReadFiles.add(f.path);
+          }
+
+          if (tc.name === 'write_file' || tc.name === 'edit_file') {
+            await capturePreEditSnapshot((parsedArgs as { path?: string }).path);
+          } else if (tc.name === 'manage_file') {
+            await capturePreEditSnapshot((parsedArgs as { path?: string }).path);
+            await capturePreEditSnapshot((parsedArgs as { destination?: string }).destination);
+          }
+
+          const needsManualApproval =
+            settings.guardrails.autopilotDefault === false &&
+            def &&
+            (def.permission === 'write' || def.permission === 'execute');
+
+          let result: Awaited<ReturnType<ToolRegistry['execute']>>;
+          if (needsManualApproval) {
+            const approved = await hooks.waitForGuard(
+              node.id,
+              `${tc.name}: ${argsSummary}`,
+              '已关闭自动执行模式：请确认是否允许此写入/命令操作。',
+            );
+            result = !approved
+              ? {
+                  ok: false,
+                  error: 'User rejected this action in manual approval mode.',
+                  preview: 'Rejected by user',
+                  durationMs: 0,
+                }
+              : await this.toolRegistry.execute(tc.name, parsedArgs, {
+                  repoPath: execRepoPath,
+                  guardrails: settings.guardrails,
+                  network: settings.network,
+                  abortSignal: hooks.abortSignal,
+                });
+          } else {
+            result = await this.toolRegistry.execute(tc.name, parsedArgs, {
+              repoPath: execRepoPath,
+              guardrails: settings.guardrails,
+              network: settings.network,
+              abortSignal: hooks.abortSignal,
+            });
+          }
+
+          if (result.guardRequired) {
+            const approved = await hooks.waitForGuard(
+              node.id,
+              result.guardRequired.action,
+              result.guardRequired.reason,
+            );
+            if (approved) {
+              result = await this.toolRegistry.execute(tc.name, parsedArgs, {
+                repoPath: execRepoPath,
+                guardrails: {
+                  ...settings.guardrails,
+                  confirmDestructiveShell: false,
+                  confirmOutsideWorkspace: false,
+                },
+                allowOutsideWorkspace: true,
+                network: settings.network,
+                abortSignal: hooks.abortSignal,
+              });
+            } else {
+              result = {
+                ok: false,
+                error: 'User rejected this protected action.',
+                preview: 'Rejected by user',
+                durationMs: 0,
+              };
+            }
+          }
+
+          if (!result.ok) {
+            failureCounts.set(failKey, (failureCounts.get(failKey) ?? 0) + 1);
+          } else {
+            failureCounts.delete(failKey);
+          }
+
+          logger.info('tool', `Executed ${tc.name}`, {
+            taskId,
+            nodeId: node.id,
+            ok: result.ok,
+            durationMs: result.durationMs,
+            preview: result.preview.slice(0, 120),
+          });
+
+          // Capture structured report_artifact submission
+          if (tc.name === 'report_artifact' && result.ok && result.data) {
+            structuredReport = result.data as StructuredReportData;
+          }
+
+          // Guarded local downstream growth hook
+          if (tc.name === 'propose_subnodes' && result.ok && result.data) {
+            const proposed = (result.data as { proposed?: ProposedSubnodeSpec[] }).proposed;
+            if (proposed?.length) {
+              hooks.onProposeSubnodes(node.id, proposed);
+            }
+          }
+
+          if (tc.name === 'run_shell' && result.data) {
+            const sd = result.data as { exitCode?: number; stdout?: string; stderr?: string };
+            const cmd = String((parsedArgs as { command?: string }).command ?? '');
+            const combinedOut = [sd.stdout, sd.stderr].filter(Boolean).join('\n').trim();
+            const exitCode = sd.exitCode ?? (result.ok ? 0 : 1);
+            lastShellResult = {
+              command: cmd,
+              exitCode,
+              passed: exitCode === 0 ? 1 : 0,
+              failed: exitCode === 0 ? 0 : 1,
+              durationMs: result.durationMs,
+              output: combinedOut || `(exit ${exitCode})`,
+              errorSummary:
+                exitCode !== 0
+                  ? combinedOut
+                      .split(/\r?\n/)
+                      .filter((l) => /error|fail|assert|exception/i.test(l))
+                      .slice(0, 2)
+                      .join(' · ') || `Command exited with code ${exitCode}`
+                  : undefined,
+            };
+          }
+
+          node.activeTools = node.activeTools.filter((t) => t.callId !== tc.id);
+          node.completedTools = [
+            ...node.completedTools,
+            {
+              callId: tc.id,
+              tool: tc.name,
+              argsSummary,
+              ok: result.ok,
+              durationMs: result.durationMs,
+              preview: result.preview,
+            },
+          ];
+          const runStep = run.steps.find((s) => s.kind === 'tool' && s.callId === tc.id);
+          if (runStep && runStep.kind === 'tool') {
+            runStep.status = result.ok ? 'ok' : 'error';
+            runStep.durationMs = result.durationMs;
+            runStep.preview = result.preview;
+          }
+
+          this.eventBus.emit({
+            type: 'tool.result',
+            taskId,
+            graphId: graph.id,
+            timestamp: Date.now(),
+            nodeId: node.id,
+            runId,
+            callId: tc.id,
+            ok: result.ok,
+            durationMs: result.durationMs,
+            preview: result.preview,
+          });
+
+          const toolContent = JSON.stringify(
+            result.ok ? result.data ?? { ok: true } : { error: result.error ?? 'Tool failed' },
+          );
+          messages.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: toolContent.length > 24_000 ? `${toolContent.slice(0, 24_000)}... [truncated]` : toolContent,
+          });
+        }
+      }
+
+      // 7. Save restorable pre-edit checkpoint manifest if files were mutated
+      let checkpointId = gitRefCheckpoint;
+      if (this.checkpointManager && settings.guardrails.autoGitCheckpoint && preEditSnapshots.size > 0) {
+        const ckId = `ck_${node.id}_${Date.now().toString(36).slice(-5)}`;
+        const filesObj: Record<string, string | null> = {};
+        for (const [k, v] of preEditSnapshots.entries()) filesObj[k] = v;
+        checkpointId = await this.checkpointManager.saveCheckpoint({
+          id: ckId,
+          taskId,
+          nodeId: node.id,
+          nodeTitle: node.title,
+          repoPath: execRepoPath,
+          gitRef: gitRefCheckpoint,
+          createdAt: Date.now(),
+          files: filesObj,
+        });
+      }
+
+      // 8. Objective, strictly per-node Artifact Synthesis
+      const artifact = await this.synthesizeArtifact(
+        execRepoPath,
+        node,
+        finalAssistantText,
+        touchedReadFiles,
+        touchedWriteFiles,
+        preEditSnapshots,
+        baselineDirtySet,
+        lastShellResult,
+        checkpointId,
+        structuredReport,
+      );
+
+      const finalStatus: 'completed' | 'failed' =
+        VERIFY_NODE_TYPES.has(node.type) && lastShellResult && lastShellResult.exitCode !== 0
+          ? 'failed'
+          : 'completed';
+
+      const endedAt = Date.now();
+      node.artifact = artifact;
+      node.status = finalStatus;
+      node.durationMs = endedAt - startedAt;
+      node.tokensUsed = run.usage.totalTokens;
+      node.costUsd = run.usage.costUsd;
+      node.activeTools = [];
+
+      // Hybrid Smart Lifecycle: morph single-deliverable creative/document nodes into native Document Artifact Entity cards
+      // (Coding nodes ALWAYS keep their process audit card — Coding-First Guarantee!)
+      const docBody = structuredReport?.documentContent || (node.type === 'write' ? finalAssistantText.trim() : '');
+      const shouldMorphToDoc =
+        finalStatus === 'completed' &&
+        Boolean(docBody) &&
+        (node.type === 'write' || node.config.lifecycleMode === 'morph');
+
+      let morphed = false;
+      if (shouldMorphToDoc) {
+        const prevRevs = node.artifactEntity?.revisions ?? [];
+        const nextVer = prevRevs.length + 1;
+        node.nodeKind = 'artifact';
+        node.artifactEntity = {
+          kind: 'document',
+          content: docBody,
+          revisions: [
+            ...prevRevs,
+            {
+              id: `rev_${endedAt.toString(36)}`,
+              version: nextVer,
+              createdAt: endedAt,
+              editedBy: 'ai',
+              summary: artifact.summary.slice(0, 140),
+              content: docBody,
+              prompt: node.prompt,
+              modelUsed: resolvedModelRef,
+            },
+          ],
+          activeVersion: nextVer,
+          provenance: {
+            sourceNodeId: node.id,
+            prompt: node.prompt,
+            modelUsed: resolvedModelRef,
+            reasoningEffort: node.config.reasoningEffort || undefined,
+            durationMs: node.durationMs,
+            tokensUsed: node.tokensUsed,
+            costUsd: node.costUsd,
+            createdAt: endedAt,
+          },
+        };
+        morphed = true;
+      }
+
+      run.artifact = artifact;
+      run.status = finalStatus;
+      run.output = artifact.summary;
+      run.endedAt = endedAt;
+
+      hooks.onPersist(graph, run);
+      if (morphed) {
+        this.eventBus.emit({
+          type: 'graph.patched',
+          taskId,
+          graphId: graph.id,
+          timestamp: endedAt,
+          upsertNodes: [node],
+        });
+      }
+      this.eventBus.emit({
+        type: 'artifact.ready',
+        taskId,
+        graphId: graph.id,
+        timestamp: endedAt,
+        nodeId: node.id,
+        runId,
+        summary: artifact.summary,
+        filesChanged: artifact.filesChanged,
+        insertions: artifact.insertions,
+        deletions: artifact.deletions,
+        artifact,
+      });
+      this.eventBus.emit({
+        type: 'node.state',
+        taskId,
+        graphId: graph.id,
+        timestamp: endedAt,
+        nodeId: node.id,
+        status: finalStatus,
+        runId,
+        run,
+        durationMs: node.durationMs,
+        tokensUsed: node.tokensUsed,
+        costUsd: node.costUsd,
+      });
+
+      return finalStatus;
+    } catch (err) {
+      if (hooks.abortSignal.aborted) return 'aborted';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      logger.error('node-runner', `Node execution failed: ${node.id}`, {
+        taskId,
+        nodeId: node.id,
+        error: errMsg,
+      });
+      const endedAt = Date.now();
+      const failArtifact: Artifact = {
+        summary: `执行失败：${errMsg}`,
+        decisions: [],
+        openQuestions: [],
+        files: [],
+        filesChanged: 0,
+        insertions: 0,
+        deletions: 0,
+        testResult: {
+          command: node.title,
+          exitCode: 1,
+          passed: 0,
+          failed: 1,
+          output: errMsg,
+          errorSummary: errMsg,
+        },
+      };
+
+      node.status = 'failed';
+      node.artifact = failArtifact;
+      node.durationMs = endedAt - startedAt;
+      node.activeTools = [];
+
+      run.status = 'failed';
+      run.output = failArtifact.summary;
+      run.artifact = failArtifact;
+      run.endedAt = endedAt;
+
+      hooks.onPersist(graph, run);
+      this.eventBus.emit({
+        type: 'artifact.ready',
+        taskId,
+        graphId: graph.id,
+        timestamp: endedAt,
+        nodeId: node.id,
+        runId,
+        summary: failArtifact.summary,
+        filesChanged: 0,
+        insertions: 0,
+        deletions: 0,
+        artifact: failArtifact,
+      });
+      this.eventBus.emit({
+        type: 'node.state',
+        taskId,
+        graphId: graph.id,
+        timestamp: endedAt,
+        nodeId: node.id,
+        status: 'failed',
+        runId,
+        run,
+        durationMs: node.durationMs,
+        tokensUsed: node.tokensUsed,
+        costUsd: node.costUsd,
+      });
+      return 'failed';
+    }
+  }
+
+  private compactOldToolOutputsIfNeeded(messages: LlmMessage[], contextLimit: number) {
+    const threshold = Math.floor(contextLimit * 0.75);
+    const totalEst = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
+    if (totalEst <= threshold) return;
+
+    const toolIndices: number[] = [];
+    messages.forEach((m, idx) => {
+      if (m.role === 'tool' && m.content.length > 600) toolIndices.push(idx);
+    });
+    // Preserve the 2 most recent tool results intact, compact older bulky results
+    for (const idx of toolIndices.slice(0, -2)) {
+      const m = messages[idx]!;
+      if (m.role === 'tool') {
+        m.content = `${m.content.slice(0, 380)}... [earlier tool output compacted for context budget]`;
+      }
+    }
+  }
+
+  private async synthesizeArtifact(
+    repoPath: string,
+    node: GraphNode,
+    finalText: string,
+    touchedReadFiles: Set<string>,
+    touchedWriteFiles: Set<string>,
+    preEditSnapshots: Map<string, string | null>,
+    baselineDirtySet: Set<string>,
+    lastShellResult: TestResult | undefined,
+    checkpointRef: string | undefined,
+    structuredReport: StructuredReportData | undefined,
+  ): Promise<Artifact> {
+    const patches: string[] = [];
+    const files: ArtifactFile[] = [];
+    let insertions = 0;
+    let deletions = 0;
+    const processedPaths = new Set<string>();
+
+    for (const rel of touchedWriteFiles) {
+      processedPaths.add(rel);
+      const before = preEditSnapshots.get(rel) ?? null;
+      const absPath = path.resolve(repoPath, rel);
+      const after = await readTextOrNull(absPath);
+      const fileDiff = buildUnifiedFileDiff(rel, before, after);
+      if (fileDiff) {
+        patches.push(fileDiff.patch);
+        files.push(fileDiff.file);
+        insertions += fileDiff.insertions;
+        deletions += fileDiff.deletions;
+      }
+    }
+
+    if (WRITE_NODE_TYPES.has(node.type)) {
+      const afterDirty = await listGitPorcelainPaths(repoPath);
+      const newlyDirty = Array.from(afterDirty).filter(
+        (p) => !processedPaths.has(p) && !baselineDirtySet.has(p),
+      );
+      for (const rel of newlyDirty.slice(0, 25)) {
+        try {
+          const { stdout } = await execFileAsync('git', ['diff', '--no-color', '--', rel], {
+            cwd: repoPath,
+            timeout: 4000,
+            windowsHide: true,
+            maxBuffer: 2 * 1024 * 1024,
+          });
+          if (stdout.trim()) {
+            patches.push(stdout.trimEnd());
+            const parsed = parseNumstatDiff(stdout);
+            files.push(...parsed.files);
+            insertions += parsed.insertions;
+            deletions += parsed.deletions;
+          } else {
+            const after = await readTextOrNull(path.resolve(repoPath, rel));
+            if (after !== null) {
+              const created = buildUnifiedFileDiff(rel, null, after);
+              if (created) {
+                patches.push(created.patch);
+                files.push(created.file);
+                insertions += created.insertions;
+              }
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const joinedDiff = patches.join('\n\n');
+    const diff = joinedDiff
+      ? joinedDiff.length > 60_000
+        ? `${joinedDiff.slice(0, 60_000)}\n... [truncated]`
+        : joinedDiff
+      : undefined;
+
+    if (files.length === 0 && structuredReport?.keyFiles?.length) {
+      for (const kf of structuredReport.keyFiles.slice(0, 12)) {
+        files.push({
+          path: kf.path,
+          lineRange: kf.lineRange,
+          snippet: kf.snippet,
+          role: 'read',
+        });
+      }
+    } else if (files.length === 0 && touchedReadFiles.size > 0) {
+      for (const p of Array.from(touchedReadFiles).slice(0, 12)) {
+        files.push({ path: p, role: 'read' });
+      }
+    }
+
+    const cleanSummary = structuredReport?.summary?.trim()
+      ? structuredReport.summary.trim().slice(0, 900)
+      : finalText.trim()
+        ? finalText.trim().slice(0, 700)
+        : lastShellResult
+          ? `${lastShellResult.command} => exit ${lastShellResult.exitCode}`
+          : `Completed ${node.title}`;
+
+    return {
+      summary: cleanSummary,
+      decisions: structuredReport?.decisions ?? [],
+      openQuestions: structuredReport?.openQuestions ?? [],
+      diff,
+      files,
+      filesChanged: diff ? files.length : 0,
+      insertions,
+      deletions,
+      testResult: lastShellResult,
+      gitCheckpoint: checkpointRef,
+    };
+  }
+
+  private selectToolsForNode(node: GraphNode) {
+    const all = this.toolRegistry
+      .listDescriptors()
+      .map((d) => this.toolRegistry.get(d.name)!)
+      .filter(Boolean);
+
+    const canSpawn = SPAWN_ALLOWED_TYPES.has(node.type) && (node.spawnDepth ?? 0) < 2;
+
+    if (node.type === 'write') {
+      return all.filter(
+        (t) =>
+          t.name === 'report_artifact' ||
+          (t.name === 'propose_subnodes' && canSpawn) ||
+          t.permission === 'network' ||
+          t.source === 'mcp',
+      );
+    }
+
+    if (node.config.toolPermissions === 'read-only') {
+      return all.filter(
+        (t) =>
+          t.permission === 'read' ||
+          t.permission === 'network' ||
+          t.name === 'report_artifact' ||
+          (t.name === 'propose_subnodes' && canSpawn),
+      );
+    }
+
+    return all.filter((t) => (t.name === 'propose_subnodes' ? canSpawn : true));
+  }
+
+  private emitStream(
+    taskId: string,
+    graphId: string,
+    node: GraphNode,
+    run: Run,
+    kind: 'thinking' | 'text',
+    delta: string,
+  ) {
+    const prev = node.streamKind === kind ? (node.streamPreview ?? '') : '';
+    node.streamKind = kind;
+    node.streamPreview = (prev + delta).slice(-280);
+
+    const last = run.steps[run.steps.length - 1];
+    if (last && last.kind === kind) {
+      last.content += delta;
+    } else {
+      run.steps.push({
+        id: `step_${kind}_${Date.now().toString(36)}`,
+        kind,
+        content: delta,
+        timestamp: Date.now(),
+      });
+    }
+
+    this.eventBus.emit({
+      type: 'node.stream',
+      taskId,
+      graphId,
+      timestamp: Date.now(),
+      nodeId: node.id,
+      runId: run.id,
+      kind,
+      delta,
+    });
+  }
+}
+
+function safeJsonParse(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function safeSummarize(fn: (arg: unknown) => string, arg: unknown): string {
+  try {
+    return fn(arg);
+  } catch {
+    return '';
+  }
+}

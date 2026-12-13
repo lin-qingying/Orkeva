@@ -5,7 +5,7 @@ import { createServerApp } from './app.js';
 const PORT = Number(process.env.PORT ?? 3210);
 
 async function main() {
-  const { app, wsHub, db, dbPath } = await createServerApp();
+  const { app, wsHub, db, dbPath, mcpManager, terminalManager } = await createServerApp();
 
   const server = serve({ fetch: app.fetch, port: PORT }, (info) => {
     console.log(`[orkeva:server] listening on http://localhost:${info.port}`);
@@ -27,6 +27,8 @@ async function main() {
   });
 
   const shutdown = () => {
+    terminalManager.shutdownAll();
+    mcpManager.shutdown();
     wss.close();
     server.close();
     db.close();

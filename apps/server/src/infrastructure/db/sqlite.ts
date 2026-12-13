@@ -100,5 +100,28 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
     CREATE INDEX IF NOT EXISTS idx_runs_graph ON runs(graph_id, started_at ASC);
   `);
 
+  // Non-destructive schema migrations for existing databases
+  const graphCols = db
+    .prepare('PRAGMA table_info(graphs)')
+    .all() as unknown as Array<{ name: string }>;
+  const colNames = new Set(graphCols.map((c) => c.name));
+  if (!colNames.has('planning_error')) {
+    db.exec('ALTER TABLE graphs ADD COLUMN planning_error TEXT NULL;');
+  }
+  if (!colNames.has('planning_error_code')) {
+    db.exec('ALTER TABLE graphs ADD COLUMN planning_error_code TEXT NULL;');
+  }
+
+  const msgCols = db
+    .prepare('PRAGMA table_info(chat_messages)')
+    .all() as unknown as Array<{ name: string }>;
+  const msgColSet = new Set(msgCols.map((c) => c.name));
+  if (!msgColSet.has('event_kind')) {
+    db.exec('ALTER TABLE chat_messages ADD COLUMN event_kind TEXT NULL;');
+  }
+  if (!msgColSet.has('meta_json')) {
+    db.exec('ALTER TABLE chat_messages ADD COLUMN meta_json TEXT NULL;');
+  }
+
   return { db, dbPath, dataDir };
 }

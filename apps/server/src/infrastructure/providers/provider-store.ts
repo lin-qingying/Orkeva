@@ -11,14 +11,10 @@ import {
   type ProviderProbeResult,
   type WireProtocol,
 } from '@orkeva/shared';
-import { z } from 'zod';
 import type { ModelsCatalogService } from '../catalog/models-dev.js';
+import { logger } from '../logging/logger.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 import { buildModelsListUrl, inferMakerLabel, normalizeEndpoints } from './url-normalizer.js';
-
-const ProvidersFileSchema = z.object({
-  providers: z.array(ProviderConfigSchema).default([]),
-});
 
 function maskSecret(key: string): string {
   if (!key) return '';
@@ -262,13 +258,13 @@ export class LocalProviderStore {
         deduped.push(this.enrichWithCatalog(baseMerged, merged.presetId));
       }
 
-      // Only update fetch timestamp / clear error on stored provider;
-      // do NOT auto-pollute provider.models with hundreds of unselected upstream models.
+      // Only persist metadata refresh if caller did NOT pass an unsaved draft override!
+      // Otherwise testing an unsaved draft in ProviderEditor would overwrite saved models before clicking Save.
       let updatedPublic: ProviderConfig | undefined;
-      if (this.getRaw(providerId)) {
-        // Refresh metadata for models the user already added
+      const storedRaw = this.getRaw(providerId);
+      if (storedRaw && !override) {
         const dedupedById = new Map(deduped.map((m) => [m.id, m]));
-        const refreshedExisting = merged.models.map((m) => dedupedById.get(m.id) ?? m);
+        const refreshedExisting = storedRaw.models.map((m) => dedupedById.get(m.id) ?? m);
         updatedPublic =
           this.patch(providerId, {
             models: refreshedExisting,
@@ -610,35 +606,67 @@ export class LocalProviderStore {
   }
 
   private load(): ProviderConfig[] {
-    try {
-      if (fs.existsSync(this.filePath)) {
-        const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as {
-          providers?: Array<Record<string, unknown>>;
-        };
-        const list = (raw.providers ?? []).map((p) => {
-          const models = Array.isArray(p.models)
-            ? p.models.map((m: Record<string, unknown>) => ({
-                ...m,
-                modalities: m.modalities ?? { input: ['text'], output: ['text'] },
-                capabilities: m.capabilities ?? {},
-                reasoningConfig: m.reasoningConfig ?? {},
-                limit: m.limit ?? {
-                  context: m.contextWindow,
-                  input: m.maxInputTokens,
-                  output: m.maxOutputTokens,
-                },
-              }))
-            : [];
-          return { ...p, models };
-        });
-        const parsed = ProvidersFileSchema.safeParse({ providers: list });
-        if (parsed.success) return parsed.data.providers;
-      }
-    } catch {
-      // ignore
+    if (!fs.existsSync(this.filePath)) {
+      this.saveRaw([]);
+      return [];
     }
-    this.saveRaw([]);
-    return [];
+
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as {
+        providers?: Array<Record<string, unknown>>;
+      };
+      const rawList = Array.isArray(raw.providers) ? raw.providers : [];
+      const recovered: ProviderConfig[] = [];
+      let hadInvalid = false;
+
+      // Parse per-provider so one malformed entry NEVER wipes other saved providers & API keys!
+      for (const p of rawList) {
+        const models = Array.isArray(p.models)
+          ? p.models.map((m: Record<string, unknown>) => ({
+              ...m,
+              modalities: m.modalities ?? { input: ['text'], output: ['text'] },
+              capabilities: m.capabilities ?? {},
+              reasoningConfig: m.reasoningConfig ?? {},
+              limit: m.limit ?? {
+                context: m.contextWindow,
+                input: m.maxInputTokens,
+                output: m.maxOutputTokens,
+              },
+            }))
+          : [];
+        const single = ProviderConfigSchema.safeParse({ ...p, models });
+        if (single.success) {
+          recovered.push(single.data);
+        } else {
+          hadInvalid = true;
+          logger.warn('providers', 'Skipped invalid provider entry on load', {
+            id: p.id,
+            issues: single.error.issues.slice(0, 3),
+          });
+        }
+      }
+
+      if (hadInvalid && recovered.length === 0 && rawList.length > 0) {
+        this.backupCorruptFile();
+      }
+      return recovered;
+    } catch (err) {
+      // NEVER silently wipe providers.json (which contains user API keys) — preserve backup first!
+      logger.error('providers', 'Failed to parse providers.json; backing up corrupt file', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.backupCorruptFile();
+      return [];
+    }
+  }
+
+  private backupCorruptFile() {
+    try {
+      const backupPath = `${this.filePath}.corrupt.${Date.now()}`;
+      fs.copyFileSync(this.filePath, backupPath);
+    } catch {
+      // ignore backup failure
+    }
   }
 
   private save() {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppSettingsSchema, type AppSettings } from '@orkeva/shared';
+import { logger } from '../logging/logger.js';
 
 function createDefaultSettings(dataDir: string): AppSettings {
   return AppSettingsSchema.parse({ dataDir });
@@ -27,6 +28,7 @@ export class LocalSettingsStore {
       network: { ...this.cached.network, ...(patch.network ?? {}) },
       canvas: { ...this.cached.canvas, ...(patch.canvas ?? {}) },
       roleModels: { ...this.cached.roleModels, ...(patch.roleModels ?? {}) },
+      assistantRouting: { ...this.cached.assistantRouting, ...(patch.assistantRouting ?? {}) },
       guardrails: { ...this.cached.guardrails, ...(patch.guardrails ?? {}) },
       keybindings: patch.keybindings !== undefined ? patch.keybindings : this.cached.keybindings,
       mcpServers: patch.mcpServers !== undefined ? patch.mcpServers : this.cached.mcpServers,
@@ -47,24 +49,33 @@ export class LocalSettingsStore {
 
   private loadFromDisk(): AppSettings {
     const defaults = createDefaultSettings(this.dataDir);
-    try {
-      if (fs.existsSync(this.filePath)) {
-        const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Record<string, unknown>;
-        return AppSettingsSchema.parse({
-          ...defaults,
-          ...raw,
-          appearance: { ...defaults.appearance, ...((raw.appearance as object) ?? {}) },
-          network: { ...defaults.network, ...((raw.network as object) ?? {}) },
-          canvas: { ...defaults.canvas, ...((raw.canvas as object) ?? {}) },
-          roleModels: { ...defaults.roleModels, ...((raw.roleModels as object) ?? {}) },
-          guardrails: { ...defaults.guardrails, ...((raw.guardrails as object) ?? {}) },
-          dataDir: this.dataDir,
-        });
-      }
-    } catch {
-      // fall back cleanly
+    if (!fs.existsSync(this.filePath)) {
+      fs.writeFileSync(this.filePath, JSON.stringify(defaults, null, 2), 'utf8');
+      return defaults;
     }
-    fs.writeFileSync(this.filePath, JSON.stringify(defaults, null, 2), 'utf8');
-    return defaults;
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Record<string, unknown>;
+      return AppSettingsSchema.parse({
+        ...defaults,
+        ...raw,
+        appearance: { ...defaults.appearance, ...((raw.appearance as object) ?? {}) },
+        network: { ...defaults.network, ...((raw.network as object) ?? {}) },
+        canvas: { ...defaults.canvas, ...((raw.canvas as object) ?? {}) },
+        roleModels: { ...defaults.roleModels, ...((raw.roleModels as object) ?? {}) },
+        assistantRouting: { ...defaults.assistantRouting, ...((raw.assistantRouting as object) ?? {}) },
+        guardrails: { ...defaults.guardrails, ...((raw.guardrails as object) ?? {}) },
+        dataDir: this.dataDir,
+      });
+    } catch (err) {
+      logger.error('settings', 'Failed to parse settings.json; backing up corrupt file', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      try {
+        fs.copyFileSync(this.filePath, `${this.filePath}.corrupt.${Date.now()}`);
+      } catch {
+        // ignore
+      }
+      return defaults;
+    }
   }
 }

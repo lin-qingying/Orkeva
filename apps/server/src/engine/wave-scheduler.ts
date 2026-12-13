@@ -1,0 +1,565 @@
+import {
+  extractEdgePayload,
+  type EventBusPort,
+  type GraphRepository,
+  type TaskRepository,
+} from '@orkeva/core';
+import type {
+  AppSettings,
+  EdgeKind,
+  EdgePayloadMode,
+  Graph,
+  GraphEdge,
+  GraphNode,
+  NodeType,
+  Run,
+} from '@orkeva/shared';
+import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
+import { computeLocalPlacement } from './spatial-placement.js';
+
+const READ_ONLY_NODE_TYPES = new Set<NodeType>([
+  'explore',
+  'plan',
+  'review',
+  'decision',
+  'external',
+  'write',
+]);
+const NON_LLM_NODE_TYPES = new Set<NodeType>(['goal', 'decision', 'artifact', 'tool', 'group']);
+const MAX_SPAWN_DEPTH = 2;
+const MAX_GRAPH_NODES = 28;
+
+export interface WaveFrontierEvent {
+  taskId: string;
+  graph: Graph;
+  runs: Record<string, Run>;
+  completedIds: string[];
+  failedIds: string[];
+  openQuestions: Array<{ nodeId: string; title: string; questions: string[] }>;
+  pendingProposals: string[];
+}
+
+interface SchedulerSession {
+  generation: number;
+  paused: boolean;
+  pauseWaiters: Array<() => void>;
+  abortSignal: { aborted: boolean };
+  runningLoop: boolean;
+  guardWaiters: Map<string, (approved: boolean) => void>;
+  userStopped: boolean;
+}
+
+/**
+ * Wave-Based Concurrent DAG Scheduler for Orkeva's Living Graph:
+ * - Dispatches ready read-only & isolated-worktree nodes concurrently (up to 3 active)
+ * - Serializes main-workspace writers cleanly
+ * - Enforces all 4 engine-level guardrails on node-spawned downstream nodes
+ * - Hands wave frontier events (completion, failure, openQuestions, parallel proposals)
+ *   back to the Assistant Graph Manager instead of running hardcoded fix templates!
+ */
+export class WaveScheduler {
+  private readonly sessions = new Map<string, SchedulerSession>();
+  private onWaveFrontier?: (event: WaveFrontierEvent) => void;
+
+  constructor(
+    private readonly nodeRunner: NodeRunner,
+    private readonly graphRepo: GraphRepository,
+    private readonly taskRepo: TaskRepository,
+    private readonly eventBus: EventBusPort,
+    private readonly getSettings: () => AppSettings,
+  ) {}
+
+  public setWaveFrontierHandler(handler: (event: WaveFrontierEvent) => void): void {
+    this.onWaveFrontier = handler;
+  }
+
+  public isUserStopped(taskId: string): boolean {
+    const s = this.sessions.get(taskId);
+    return Boolean(s?.userStopped || s?.paused);
+  }
+
+  public startNewGeneration(taskId: string): { generation: number; abortSignal: { aborted: boolean } } {
+    const prev = this.sessions.get(taskId);
+    if (prev) {
+      prev.abortSignal.aborted = true;
+      for (const w of prev.pauseWaiters.splice(0)) w();
+      for (const resolve of prev.guardWaiters.values()) resolve(false);
+      prev.guardWaiters.clear();
+    }
+
+    const session: SchedulerSession = {
+      generation: (prev?.generation ?? 0) + 1,
+      paused: false,
+      pauseWaiters: [],
+      abortSignal: { aborted: false },
+      runningLoop: false,
+      guardWaiters: new Map(),
+      userStopped: false,
+    };
+    this.sessions.set(taskId, session);
+    return { generation: session.generation, abortSignal: session.abortSignal };
+  }
+
+  public pause(taskId: string, graph: Graph): boolean {
+    const s = this.getOrCreateSession(taskId);
+    s.paused = true;
+    graph.status = 'paused';
+    graph.updatedAt = Date.now();
+    this.persistGraph(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: Date.now(),
+      graphMeta: { status: 'paused' },
+    });
+    return true;
+  }
+
+  public resume(
+    taskId: string,
+    graph: Graph,
+    runs: Record<string, Run>,
+    projectInstructions?: string,
+    defaultModel?: string,
+  ): boolean {
+    const s = this.getOrCreateSession(taskId);
+    s.paused = false;
+    s.userStopped = false;
+    graph.status = 'running';
+    graph.updatedAt = Date.now();
+    this.persistGraph(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: Date.now(),
+      graphMeta: { status: 'running' },
+    });
+    for (const w of s.pauseWaiters.splice(0)) w();
+    if (!s.runningLoop) {
+      void this.runWaveLoop(taskId, graph, runs, projectInstructions, defaultModel);
+    }
+    return true;
+  }
+
+  public stop(taskId: string, graph: Graph): boolean {
+    const prev = this.sessions.get(taskId);
+    if (prev) {
+      prev.abortSignal.aborted = true;
+      prev.paused = false;
+      prev.userStopped = true;
+      prev.generation += 1;
+      for (const w of prev.pauseWaiters.splice(0)) w();
+      for (const resolve of prev.guardWaiters.values()) resolve(false);
+      prev.guardWaiters.clear();
+      prev.runningLoop = false;
+    }
+
+    const now = Date.now();
+    const affectedNodes: GraphNode[] = [];
+    for (const node of graph.nodes) {
+      if (node.status === 'running' || node.status === 'waiting_guard') {
+        node.status = 'stale';
+        node.activeTools = [];
+        node.guardRequest = undefined;
+        affectedNodes.push(node);
+      }
+    }
+
+    graph.status = 'idle';
+    graph.updatedAt = now;
+    this.persistGraph(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: now,
+      graphMeta: { status: 'idle' },
+      upsertNodes: affectedNodes,
+    });
+    return true;
+  }
+
+  public resolveGuard(taskId: string, nodeId: string, approved: boolean): boolean {
+    const s = this.sessions.get(taskId);
+    const resolver = s?.guardWaiters.get(nodeId);
+    if (resolver) {
+      s!.guardWaiters.delete(nodeId);
+      resolver(approved);
+      return true;
+    }
+    return false;
+  }
+
+  public async runWaveLoop(
+    taskId: string,
+    graph: Graph,
+    runs: Record<string, Run>,
+    projectInstructions?: string,
+    defaultModel?: string,
+  ): Promise<void> {
+    const session = this.getOrCreateSession(taskId);
+    if (session.runningLoop) return;
+    session.runningLoop = true;
+    session.userStopped = false;
+    session.abortSignal = { aborted: false };
+    const gen = session.generation;
+
+    graph.status = 'running';
+    graph.updatedAt = Date.now();
+    this.persistGraph(taskId, graph);
+
+    const activePromises = new Set<Promise<void>>();
+    const completedIds: string[] = [];
+    const failedIds: string[] = [];
+    const heldProposalIds = new Set<string>();
+    let mainWriterActive = false;
+
+    const launchNode = (node: GraphNode) => {
+      const isMainWriter = !READ_ONLY_NODE_TYPES.has(node.type) && !node.meta?.worktreePath;
+      if (isMainWriter) mainWriterActive = true;
+
+      this.refreshIncomingEdges(graph, runs, node.id);
+
+      const p = this.nodeRunner
+        .executeNode({
+          taskId,
+          graph,
+          runs,
+          node,
+          settings: this.getSettings(),
+          projectInstructions,
+          defaultModel,
+          hooks: {
+            abortSignal: session.abortSignal,
+            waitIfPaused: async () => {
+              if (session.abortSignal.aborted || session.generation !== gen) return false;
+              while (session.paused && !session.abortSignal.aborted && session.generation === gen) {
+                await new Promise<void>((r) => session.pauseWaiters.push(r));
+              }
+              return !session.abortSignal.aborted && session.generation === gen;
+            },
+            waitForGuard: async (nodeId, action, reason) => {
+              const target = graph.nodes.find((n) => n.id === nodeId);
+              if (target) {
+                target.status = 'waiting_guard';
+                target.guardRequest = { action, reason, requestedAt: Date.now() };
+                this.persistGraph(taskId, graph);
+              }
+              this.eventBus.emit({
+                type: 'guard.ask',
+                taskId,
+                graphId: graph.id,
+                timestamp: Date.now(),
+                nodeId,
+                action,
+                reason,
+              });
+              const approved = await new Promise<boolean>((resolve) => {
+                session.guardWaiters.set(nodeId, resolve);
+              });
+              if (target) {
+                target.guardRequest = undefined;
+                target.status = 'running';
+                this.persistGraph(taskId, graph);
+              }
+              this.eventBus.emit({
+                type: 'node.state',
+                taskId,
+                graphId: graph.id,
+                timestamp: Date.now(),
+                nodeId,
+                status: 'running',
+              });
+              return approved;
+            },
+            onProposeSubnodes: (parentNodeId, proposed) => {
+              // Guardrail 3: if multiple branches are active in parallel OR plan_first mode is active,
+              // hold newly spawned nodes for Assistant Graph Manager review at wave frontier!
+              const holdForReview =
+                activePromises.size > 1 || this.getSettings().canvas.executionMode === 'plan_first';
+              const createdIds = this.growSubnodes(taskId, graph, runs, parentNodeId, proposed);
+              if (holdForReview) {
+                for (const id of createdIds) heldProposalIds.add(id);
+              }
+            },
+            onPersist: (g, run) => {
+              this.graphRepo.saveRun(g.id, run);
+              this.persistGraph(taskId, g);
+            },
+          },
+        })
+        .then((outcome) => {
+          for (const e of graph.edges.filter((x) => x.source === node.id)) {
+            this.rehydrateEdge(graph, runs, e);
+          }
+          if (outcome === 'completed') completedIds.push(node.id);
+          else if (outcome === 'failed') failedIds.push(node.id);
+        })
+        .finally(() => {
+          if (isMainWriter) mainWriterActive = false;
+          activePromises.delete(p);
+        });
+
+      activePromises.add(p);
+    };
+
+    try {
+      while (!session.abortSignal.aborted && session.generation === gen) {
+        while (session.paused && !session.abortSignal.aborted && session.generation === gen) {
+          await new Promise<void>((r) => session.pauseWaiters.push(r));
+        }
+        if (session.abortSignal.aborted || session.generation !== gen) break;
+
+        const readyNodes = this.findReadyNodes(graph).filter((n) => !heldProposalIds.has(n.id));
+        for (const candidate of readyNodes) {
+          if (activePromises.size >= 3) break;
+          const isMainWriter =
+            !READ_ONLY_NODE_TYPES.has(candidate.type) && !candidate.meta?.worktreePath;
+          if (isMainWriter && mainWriterActive) continue;
+          candidate.status = 'running';
+          launchNode(candidate);
+        }
+
+        if (activePromises.size === 0) break;
+        await Promise.race(activePromises);
+      }
+
+      if (!session.abortSignal.aborted && session.generation === gen) {
+        const hasPendingDecision = graph.nodes.some(
+          (n) => (n.nodeKind === 'decision' || n.type === 'decision') && n.status === 'pending',
+        );
+        const hasFailed = failedIds.length > 0 || graph.nodes.some((n) => n.status === 'failed');
+        graph.status = hasPendingDecision ? 'paused' : hasFailed ? 'failed' : 'completed';
+        graph.updatedAt = Date.now();
+        this.persistGraph(taskId, graph);
+        this.eventBus.emit({
+          type: 'graph.patched',
+          taskId,
+          graphId: graph.id,
+          timestamp: Date.now(),
+          graphMeta: { status: graph.status },
+        });
+      }
+    } finally {
+      if (this.sessions.get(taskId)?.generation === gen) {
+        session.runningLoop = false;
+      }
+    }
+
+    // Guardrail 4: Notify Assistant Graph Manager at wave frontier (unless user paused/stopped or waiting on a Decision card)
+    const waitingDecision = graph.nodes.some(
+      (n) => (n.nodeKind === 'decision' || n.type === 'decision') && n.status === 'pending',
+    );
+    if (
+      !session.abortSignal.aborted &&
+      !session.userStopped &&
+      !session.paused &&
+      !waitingDecision &&
+      (completedIds.length > 0 || failedIds.length > 0) &&
+      this.onWaveFrontier
+    ) {
+      const openQuestions = graph.nodes
+        .filter((n) => completedIds.includes(n.id) && (n.artifact?.openQuestions?.length ?? 0) > 0)
+        .map((n) => ({
+          nodeId: n.id,
+          title: n.title,
+          questions: n.artifact!.openQuestions,
+        }));
+
+      this.onWaveFrontier({
+        taskId,
+        graph,
+        runs,
+        completedIds,
+        failedIds,
+        openQuestions,
+        pendingProposals: Array.from(heldProposalIds),
+      });
+    }
+  }
+
+  private findReadyNodes(graph: Graph): GraphNode[] {
+    const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+    return graph.nodes.filter((n) => {
+      if (n.status !== 'pending') return false;
+      if (
+        NON_LLM_NODE_TYPES.has(n.type) ||
+        n.nodeKind === 'artifact' ||
+        n.nodeKind === 'tool' ||
+        n.nodeKind === 'decision' ||
+        n.nodeKind === 'group'
+      ) {
+        return false;
+      }
+      const incoming = graph.edges.filter((e) => e.target === n.id && e.enabled !== false);
+      if (incoming.length === 0) return true;
+      return incoming.every((e) => {
+        const src = nodeMap.get(e.source);
+        if (!src) return true;
+        if (src.nodeKind === 'artifact' || src.nodeKind === 'tool' || src.nodeKind === 'group') {
+          return true;
+        }
+        if (e.payloadMode === 'error' || e.edgeKind === 'feedback') {
+          return src.status === 'failed' || src.status === 'completed';
+        }
+        return src.status === 'completed';
+      });
+    });
+  }
+
+  /**
+   * Engine-enforced local downstream spawning with hard depth & fan-out guardrails.
+   */
+  private growSubnodes(
+    taskId: string,
+    graph: Graph,
+    runs: Record<string, Run>,
+    parentNodeId: string,
+    proposed: ProposedSubnodeSpec[],
+  ): string[] {
+    const parent = graph.nodes.find((n) => n.id === parentNodeId);
+    if (!parent) return [];
+
+    // Guardrail 2: enforce spawnDepth <= 2 and total graph node cap
+    const parentDepth = parent.spawnDepth ?? 0;
+    if (parentDepth >= MAX_SPAWN_DEPTH || graph.nodes.length >= MAX_GRAPH_NODES) {
+      return [];
+    }
+
+    // Guardrail 1: max 3 direct children per node
+    const capped = proposed.slice(0, 3);
+    const newNodes: GraphNode[] = [];
+    const newEdges: GraphEdge[] = [];
+
+    capped.forEach((p, idx) => {
+      const id = `n_sub_${Date.now().toString(36).slice(-4)}_${idx}`;
+      const pos = computeLocalPlacement({
+        existingNodes: [...graph.nodes, ...newNodes],
+        anchorNodes: [parent],
+        hint: p.placementHint ?? 'flow',
+        siblingIndex: idx,
+        siblingTotal: capped.length,
+      });
+
+      const node: GraphNode = {
+        id,
+        type: p.type === 'goal' ? 'code' : p.type,
+        nodeKind: p.type === 'decision' ? 'decision' : p.type === 'artifact' ? 'artifact' : 'process',
+        title: p.title,
+        prompt: p.prompt,
+        status: 'pending',
+        position: pos,
+        userPositioned: true,
+        placementHint: p.placementHint ?? 'flow',
+        spawnDepth: parentDepth + 1,
+        spawnedBy: parentNodeId,
+        config: {
+          model: '',
+          reasoningEffort: '',
+          inheritGoal: true,
+          toolPermissions: READ_ONLY_NODE_TYPES.has(p.type) ? 'read-only' : 'workspace-write',
+          budgetTokens: this.getSettings().canvas.defaultNodeBudgetTokens,
+        },
+        activeTools: [],
+        completedTools: [],
+        tokensUsed: 0,
+      };
+      newNodes.push(node);
+      newEdges.push(
+        this.buildEdge(
+          graph,
+          runs,
+          `e_${parentNodeId}_${id}`,
+          parentNodeId,
+          id,
+          p.payloadMode,
+          p.edgeKind ?? 'context',
+        ),
+      );
+    });
+
+    graph.nodes.push(...newNodes);
+    graph.edges.push(...newEdges);
+    this.persistGraph(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: Date.now(),
+      upsertNodes: newNodes,
+      upsertEdges: newEdges,
+    });
+    return newNodes.map((n) => n.id);
+  }
+
+  private refreshIncomingEdges(graph: Graph, runs: Record<string, Run>, nodeId: string) {
+    const incoming = graph.edges.filter((e) => e.target === nodeId && e.enabled !== false);
+    for (const e of incoming) this.rehydrateEdge(graph, runs, e);
+  }
+
+  private buildEdge(
+    graph: Graph,
+    runs: Record<string, Run>,
+    id: string,
+    source: string,
+    target: string,
+    payloadMode: EdgePayloadMode,
+    edgeKind: EdgeKind = 'context',
+  ): GraphEdge {
+    const edge: GraphEdge = {
+      id,
+      source,
+      target,
+      edgeKind,
+      payloadMode,
+      tokenEstimate: 0,
+      enabled: true,
+    };
+    this.rehydrateEdge(graph, runs, edge);
+    return edge;
+  }
+
+  private rehydrateEdge(graph: Graph, runs: Record<string, Run>, edge: GraphEdge) {
+    const src = graph.nodes.find((n) => n.id === edge.source);
+    if (!src) return;
+    const srcRun = src.latestRunId ? runs[src.latestRunId] : undefined;
+    const payload = extractEdgePayload(src, edge.payloadMode, srcRun);
+    edge.tokenEstimate = payload.tokens;
+    edge.preview = payload.preview;
+  }
+
+  private persistGraph(taskId: string, graph: Graph) {
+    this.graphRepo.saveGraph(graph);
+    const task = this.taskRepo.getById(taskId);
+    if (task) {
+      const updated = {
+        ...task,
+        status: graph.status,
+        nodeCount: graph.nodes.length,
+        hasGraph: graph.nodes.length > 0,
+        updatedAt: Date.now(),
+      };
+      this.taskRepo.save(updated);
+      this.eventBus.emit({ type: 'task.updated', timestamp: Date.now(), task: updated });
+    }
+  }
+
+  private getOrCreateSession(taskId: string): SchedulerSession {
+    let s = this.sessions.get(taskId);
+    if (!s) {
+      s = {
+        generation: 1,
+        paused: false,
+        pauseWaiters: [],
+        abortSignal: { aborted: false },
+        runningLoop: false,
+        guardWaiters: new Map(),
+        userStopped: false,
+      };
+      this.sessions.set(taskId, s);
+    }
+    return s;
+  }
+}

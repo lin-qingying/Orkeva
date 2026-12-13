@@ -3,7 +3,10 @@ import { NetworkSettingsSchema, UpdateSettingsRequestSchema } from '@orkeva/shar
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
 import { probeOutboundNetwork } from '../infrastructure/net/outbound-fetch.js';
 
-export function createSettingsRoutes(settingsStore: LocalSettingsStore) {
+export function createSettingsRoutes(
+  settingsStore: LocalSettingsStore,
+  onMcpServersChanged?: (servers: ReturnType<LocalSettingsStore['getSettings']>['mcpServers']) => void,
+) {
   const router = new Hono();
 
   router.get('/', (c) => {
@@ -17,6 +20,9 @@ export function createSettingsRoutes(settingsStore: LocalSettingsStore) {
       return c.json({ error: 'Invalid settings update', issues: parsed.error.issues }, 400);
     }
     const settings = settingsStore.update(parsed.data);
+    if (parsed.data.mcpServers && onMcpServersChanged) {
+      onMcpServersChanged(settings.mcpServers);
+    }
     return c.json({ settings });
   });
 

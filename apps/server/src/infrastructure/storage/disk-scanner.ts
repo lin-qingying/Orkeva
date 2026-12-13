@@ -59,6 +59,7 @@ export class DiskStorageService {
   constructor(
     private readonly dataDir: string,
     private readonly dbPath: string,
+    private readonly onAfterCleanCheckpoints?: () => void,
   ) {
     this.cacheDir = path.join(dataDir, 'cache');
     this.checkpointsDir = path.join(dataDir, 'checkpoints');
@@ -152,8 +153,10 @@ export class DiskStorageService {
   public cleanCategory(categoryId: StorageCategoryId): { freedBytes: number; overview: DiskStorageOverview } {
     let freedBytes = 0;
     if (categoryId === 'cache') freedBytes = clearDirectoryContents(this.cacheDir);
-    else if (categoryId === 'checkpoints') freedBytes = clearDirectoryContents(this.checkpointsDir);
-    else if (categoryId === 'logs') freedBytes = clearDirectoryContents(this.logsDir);
+    else if (categoryId === 'checkpoints') {
+      freedBytes = clearDirectoryContents(this.checkpointsDir);
+      this.onAfterCleanCheckpoints?.();
+    } else if (categoryId === 'logs') freedBytes = clearDirectoryContents(this.logsDir);
     return { freedBytes, overview: this.scan() };
   }
 

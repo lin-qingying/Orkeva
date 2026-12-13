@@ -6,6 +6,45 @@ export interface OutboundProxyOverride {
   proxyUrl?: string;
 }
 
+// Reuse Keep-Alive dispatchers by (proxyUrl, tlsSkipVerify) so we never leak sockets
+// or close a dispatcher while an SSE stream body is still reading!
+const dispatcherCache = new Map<string, ProxyAgent | Agent>();
+
+function getCachedDispatcher(proxyUrl: string | null, tlsSkipVerify: boolean): ProxyAgent | Agent | undefined {
+  if (proxyUrl) {
+    if (/^socks5h?:\/\//i.test(proxyUrl)) {
+      throw new Error(
+        `当前出站代理地址为 SOCKS5 (${proxyUrl})，请改用 HTTP/HTTPS 代理端口（例如 Clash/v2ray 的混合 HTTP 端口 http://127.0.0.1:7890）。`,
+      );
+    }
+    if (!/^https?:\/\//i.test(proxyUrl)) {
+      throw new Error(`无效的代理协议地址：${proxyUrl}（仅支持 http:// 或 https://）`);
+    }
+    const key = `proxy:${proxyUrl}|tls:${tlsSkipVerify ? 'skip' : 'verify'}`;
+    let existing = dispatcherCache.get(key);
+    if (!existing) {
+      existing = new ProxyAgent({
+        uri: proxyUrl,
+        requestTls: tlsSkipVerify ? { rejectUnauthorized: false } : undefined,
+      });
+      dispatcherCache.set(key, existing);
+    }
+    return existing;
+  }
+
+  if (tlsSkipVerify) {
+    const key = 'direct|tls:skip';
+    let existing = dispatcherCache.get(key);
+    if (!existing) {
+      existing = new Agent({ connect: { rejectUnauthorized: false } });
+      dispatcherCache.set(key, existing);
+    }
+    return existing;
+  }
+
+  return undefined;
+}
+
 function hostMatchesNoProxy(hostname: string, noProxyCsv: string): boolean {
   const host = hostname.toLowerCase();
   const entries = noProxyCsv
@@ -75,8 +114,13 @@ export async function outboundFetch(
     globalNetwork: NetworkSettings;
     providerOverride?: OutboundProxyOverride;
     timeoutMs?: number;
+    abortSignal?: { aborted: boolean };
   },
 ) {
+  if (options.abortSignal?.aborted) {
+    throw new Error('Execution aborted');
+  }
+
   const effectiveProxy = resolveEffectiveProxy(
     targetUrl,
     options.globalNetwork,
@@ -84,23 +128,20 @@ export async function outboundFetch(
   );
   const timeoutMs = options.timeoutMs ?? options.globalNetwork.defaultTimeoutMs ?? 60000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
 
-  let dispatcher: ProxyAgent | Agent | undefined;
+  // Bridge external cooperative abortSignal so clicking Stop immediately cancels in-flight requests!
+  const abortPoll = options.abortSignal
+    ? setInterval(() => {
+        if (options.abortSignal?.aborted) {
+          controller.abort(new Error('Execution aborted'));
+        }
+      }, 120)
+    : null;
+
+  const dispatcher = getCachedDispatcher(effectiveProxy, Boolean(options.globalNetwork.tlsSkipVerify));
+
   try {
-    if (effectiveProxy && /^https?:\/\//i.test(effectiveProxy)) {
-      dispatcher = new ProxyAgent({
-        uri: effectiveProxy,
-        requestTls: options.globalNetwork.tlsSkipVerify
-          ? { rejectUnauthorized: false }
-          : undefined,
-      });
-    } else if (options.globalNetwork.tlsSkipVerify) {
-      dispatcher = new Agent({
-        connect: { rejectUnauthorized: false },
-      });
-    }
-
     const response = await undiciFetch(targetUrl, {
       ...init,
       dispatcher,
@@ -109,9 +150,7 @@ export async function outboundFetch(
     return { response, effectiveProxy };
   } finally {
     clearTimeout(timer);
-    if (dispatcher) {
-      void dispatcher.close().catch(() => {});
-    }
+    if (abortPoll) clearInterval(abortPoll);
   }
 }
 
@@ -130,7 +169,6 @@ export async function probeOutboundNetwork(
       { globalNetwork, timeoutMs: Math.min(10000, globalNetwork.defaultTimeoutMs) },
     );
     const latencyMs = Date.now() - startedAt;
-    // Any HTTP response (including 401/403/404/405) proves TCP+TLS+Proxy reachability
     return {
       ok: true,
       targetUrl: cleanTarget,

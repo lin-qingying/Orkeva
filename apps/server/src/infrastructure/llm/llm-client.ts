@@ -1,0 +1,1206 @@
+import type {
+  AppSettings,
+  AuthHeaderStrategy,
+  NetworkSettings,
+  ProviderConfig,
+  ProviderKeyAccount,
+  ProviderModelEntry,
+  WireProtocol,
+} from '@orkeva/shared';
+import type { LocalProviderStore } from '../providers/provider-store.js';
+import { logger } from '../logging/logger.js';
+import { outboundFetch } from '../net/outbound-fetch.js';
+
+export interface LlmToolSpec {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface LlmToolCall {
+  id: string;
+  name: string;
+  argumentsJson: string;
+}
+
+export type LlmMessage =
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string }
+  | { role: 'assistant'; content: string; toolCalls?: LlmToolCall[] }
+  | { role: 'tool'; toolCallId: string; toolName: string; content: string };
+
+export interface LlmTurnResult {
+  text: string;
+  thinking: string;
+  toolCalls: LlmToolCall[];
+  usage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    costUsd?: number;
+  };
+  modelUsed: string;
+  providerId: string;
+}
+
+export function computeTurnCostUsd(
+  usage: { promptTokens: number; completionTokens: number },
+  target: ResolvedModelTarget,
+): number | undefined {
+  const pricing = target.model.pricing;
+  if (!pricing || (pricing.input == null && pricing.output == null)) return undefined;
+  const inRate = pricing.input ?? 0;
+  const outRate = pricing.output ?? 0;
+  const rateMultiplier = target.provider.priceRate ?? 1;
+  const raw =
+    ((usage.promptTokens * inRate + usage.completionTokens * outRate) / 1_000_000) * rateMultiplier;
+  const usd = pricing.currency === 'CNY' ? raw / 7.2 : raw;
+  return Math.round(usd * 1_000_000) / 1_000_000;
+}
+
+export interface ResolvedModelTarget {
+  provider: ProviderConfig;
+  model: ProviderModelEntry;
+  protocol: WireProtocol;
+  baseUrl: string;
+  keys: ProviderKeyAccount[];
+}
+
+export class NoConfiguredModelError extends Error {
+  constructor(message = '尚未配置可用的模型供应商与模型，请前往「设置 → 供应商与模型」添加并勾选模型。') {
+    super(message);
+    this.name = 'NoConfiguredModelError';
+  }
+}
+
+export function mapReasoningEffortToAnthropicBudget(effort: string, fallbackBudget?: number): number | undefined {
+  const e = effort.trim().toLowerCase();
+  if (!e) return fallbackBudget;
+  if (e === 'minimal' || e === 'low') return 2048;
+  if (e === 'medium') return 8192;
+  if (e === 'high') return 16384;
+  if (e === 'xhigh' || e === 'max') return 24576;
+  return fallbackBudget;
+}
+
+export function isOpenAiReasoningModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  const bare = lower.includes('/') ? lower.slice(lower.lastIndexOf('/') + 1) : lower;
+  return /^o[1-9](?:$|[-._])|^gpt-5(?:$|[-._])/.test(bare);
+}
+
+/**
+ * Merges consecutive `tool` messages into a single Anthropic `user` message with multiple
+ * `tool_result` blocks (and merges adjacent `user` turns) so Anthropic's strict alternating
+ * user/assistant role contract is never violated during multi-tool turns.
+ */
+export function buildAnthropicMessages(
+  messages: LlmMessage[],
+): Array<{ role: 'user' | 'assistant'; content: unknown }> {
+  const wireMsgs: Array<{ role: 'user' | 'assistant'; content: unknown }> = [];
+
+  const pushUserBlock = (block: Record<string, unknown>) => {
+    const prev = wireMsgs[wireMsgs.length - 1];
+    if (prev && prev.role === 'user') {
+      if (Array.isArray(prev.content)) {
+        prev.content.push(block);
+      } else {
+        prev.content = [{ type: 'text', text: String(prev.content) }, block];
+      }
+    } else {
+      wireMsgs.push({ role: 'user', content: [block] });
+    }
+  };
+
+  for (const m of messages) {
+    if (m.role === 'system') continue;
+    if (m.role === 'user') {
+      const prev = wireMsgs[wireMsgs.length - 1];
+      if (prev && prev.role === 'user') {
+        pushUserBlock({ type: 'text', text: m.content });
+      } else {
+        wireMsgs.push({ role: 'user', content: m.content });
+      }
+    } else if (m.role === 'assistant') {
+      const blocks: unknown[] = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const tc of m.toolCalls ?? []) {
+        blocks.push({
+          type: 'tool_use',
+          id: tc.id,
+          name: tc.name,
+          input: safeParseObject(tc.argumentsJson),
+        });
+      }
+      wireMsgs.push({ role: 'assistant', content: blocks.length > 0 ? blocks : m.content || ' ' });
+    } else if (m.role === 'tool') {
+      pushUserBlock({
+        type: 'tool_result',
+        tool_use_id: m.toolCallId,
+        content: m.content,
+      });
+    }
+  }
+  return wireMsgs;
+}
+
+/**
+ * Merges consecutive `tool` messages into a single Gemini `user` content with multiple
+ * `functionResponse` parts.
+ */
+export function buildGeminiContents(
+  messages: LlmMessage[],
+): Array<{ role: 'user' | 'model'; parts: unknown[] }> {
+  const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
+
+  const pushUserPart = (part: unknown) => {
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === 'user') {
+      prev.parts.push(part);
+    } else {
+      contents.push({ role: 'user', parts: [part] });
+    }
+  };
+
+  for (const m of messages) {
+    if (m.role === 'system') continue;
+    if (m.role === 'user') {
+      pushUserPart({ text: m.content });
+    } else if (m.role === 'assistant') {
+      const parts: unknown[] = [];
+      if (m.content) parts.push({ text: m.content });
+      for (const tc of m.toolCalls ?? []) {
+        parts.push({ functionCall: { name: tc.name, args: safeParseObject(tc.argumentsJson) } });
+      }
+      contents.push({ role: 'model', parts: parts.length > 0 ? parts : [{ text: '' }] });
+    } else if (m.role === 'tool') {
+      pushUserPart({
+        functionResponse: {
+          name: m.toolName,
+          response: { content: m.content },
+        },
+      });
+    }
+  }
+  return contents;
+}
+
+/**
+ * Recursively strips JSON Schema keywords unsupported by Gemini's OpenAPI-subset Schema
+ * (`default`, `additionalProperties`, `$schema`, `const`).
+ */
+export function sanitizeSchemaForGemini(schema: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    if (k === 'default' || k === 'additionalProperties' || k === '$schema') continue;
+    if (k === 'const') {
+      out.enum = [v];
+      continue;
+    }
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const nextProps: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        nextProps[pk] =
+          pv && typeof pv === 'object' && !Array.isArray(pv)
+            ? sanitizeSchemaForGemini(pv as Record<string, unknown>)
+            : pv;
+      }
+      out.properties = nextProps;
+    } else if (k === 'items' && v && typeof v === 'object' && !Array.isArray(v)) {
+      out.items = sanitizeSchemaForGemini(v as Record<string, unknown>);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export class MultiProtocolLlmClient {
+  private readonly rrCounters = new Map<string, number>();
+  private readonly activeByProvider = new Map<string, number>();
+  private readonly waitQueuesByProvider = new Map<string, Array<() => void>>();
+
+  constructor(
+    private readonly providerStore: LocalProviderStore,
+    private readonly getSettings: () => AppSettings,
+  ) {}
+
+  private async acquireSlot(providerId: string, maxConcurrency: number): Promise<void> {
+    const cap = Math.max(1, maxConcurrency || 4);
+    const active = this.activeByProvider.get(providerId) ?? 0;
+    if (active < cap) {
+      this.activeByProvider.set(providerId, active + 1);
+      return;
+    }
+    // Race-free handoff: releaseSlot transfers the active slot directly to the queued waiter
+    await new Promise<void>((resolve) => {
+      const q = this.waitQueuesByProvider.get(providerId) ?? [];
+      q.push(resolve);
+      this.waitQueuesByProvider.set(providerId, q);
+    });
+  }
+
+  private releaseSlot(providerId: string): void {
+    const q = this.waitQueuesByProvider.get(providerId);
+    if (q && q.length > 0) {
+      const next = q.shift()!;
+      next();
+      return;
+    }
+    const active = Math.max(0, (this.activeByProvider.get(providerId) ?? 1) - 1);
+    this.activeByProvider.set(providerId, active);
+  }
+
+  /**
+   * Resolves a model ref ("providerId/modelId" or bare "modelId") across enabled providers
+   * using strictly user-configured providers & picked models (zero hardcoded fallbacks).
+   */
+  public resolveTarget(preferredRef?: string, role?: keyof AppSettings['roleModels']): ResolvedModelTarget {
+    const settings = this.getSettings();
+    const candidates = [
+      preferredRef,
+      role ? settings.roleModels[role] : undefined,
+      settings.roleModels.defaultModel,
+    ].filter((x): x is string => Boolean(x && x.trim()));
+
+    const allProviders = this.providerStore
+      .listPublic()
+      .map((p) => this.providerStore.getRaw(p.id))
+      .filter((p): p is ProviderConfig => Boolean(p && p.enabled));
+
+    for (const ref of candidates) {
+      const match = this.findByRef(allProviders, ref);
+      if (match) return match;
+    }
+
+    // Fallback to first enabled provider that has any picked model + endpoint
+    for (const p of allProviders) {
+      const picked = p.models.find((m) => m.picked) ?? p.models[0];
+      if (!picked) continue;
+      const resolved = this.buildTarget(p, picked);
+      if (resolved) return resolved;
+    }
+
+    throw new NoConfiguredModelError();
+  }
+
+  public async streamTurn(params: {
+    target: ResolvedModelTarget;
+    messages: LlmMessage[];
+    tools?: LlmToolSpec[];
+    temperature?: number;
+    maxTokens?: number;
+    reasoningEffortOverride?: string;
+    onThinkingDelta?: (delta: string) => void;
+    onTextDelta?: (delta: string) => void;
+    abortSignal?: { aborted: boolean };
+  }): Promise<LlmTurnResult> {
+    const { target } = params;
+    const orderedKeys = this.orderKeys(target.provider, target.keys);
+    const keyCandidates = orderedKeys.length > 0 ? orderedKeys : [null];
+    const network = this.getSettings().network;
+    const maxRetries = Math.max(0, target.provider.maxRetries ?? network.maxRetries ?? 1);
+
+    await this.acquireSlot(target.provider.id, target.provider.maxConcurrency);
+    try {
+      let lastError: Error | null = null;
+      for (const keyAccount of keyCandidates) {
+        const apiKey = keyAccount?.apiKey ?? '';
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          if (params.abortSignal?.aborted) throw new Error('Execution aborted');
+          const t0 = Date.now();
+          try {
+            const res = await this.executeSingleAttempt(target, apiKey, network, params);
+            const costUsd = computeTurnCostUsd(res.usage, target);
+            if (costUsd !== undefined) {
+              res.usage.costUsd = costUsd;
+            }
+            logger.info('llm', 'Completed LLM turn', {
+              provider: target.provider.id,
+              model: target.model.id,
+              protocol: target.protocol,
+              durationMs: Date.now() - t0,
+              tokens: res.usage.totalTokens,
+              costUsd,
+              toolCalls: res.toolCalls.length,
+            });
+            return res;
+          } catch (err) {
+            lastError = err instanceof Error ? err : new Error(String(err));
+            if (params.abortSignal?.aborted) throw lastError;
+
+            const isAuthFail = /HTTP (401|402|403)\b/i.test(lastError.message);
+            const isTransient = /HTTP (429|5\d\d)\b|timeout|ECONN|ETIMEDOUT|fetch failed|socket/i.test(
+              lastError.message,
+            );
+
+            logger.warn('llm', 'LLM attempt failed', {
+              provider: target.provider.id,
+              model: target.model.id,
+              attempt: attempt + 1,
+              error: lastError.message.slice(0, 200),
+            });
+
+            // Auth/quota error -> immediately failover to next key in pool
+            if (isAuthFail) break;
+            // Non-retryable 4xx (e.g., 400 bad request) -> throw immediately
+            if (!isTransient) throw lastError;
+            // Transient -> exponential backoff before retrying same key
+            if (attempt < maxRetries) {
+              const delayMs = Math.min(4000, 450 * Math.pow(2, attempt)) + Math.floor(Math.random() * 200);
+              await new Promise((r) => setTimeout(r, delayMs));
+            }
+          }
+        }
+      }
+
+      throw lastError ?? new Error('All provider keys failed');
+    } finally {
+      this.releaseSlot(target.provider.id);
+    }
+  }
+
+  public async generateImage(params: {
+    target: ResolvedModelTarget;
+    prompt: string;
+    abortSignal?: { aborted: boolean };
+  }): Promise<{ buffer: Buffer; mimeType: string; revisedPrompt?: string }> {
+    const { target, prompt } = params;
+    const orderedKeys = this.orderKeys(target.provider, target.keys);
+    const apiKey = orderedKeys[0]?.apiKey ?? '';
+    const network = this.getSettings().network;
+
+    if (target.protocol === 'gemini') {
+      const base = target.baseUrl.includes('/v1') ? target.baseUrl : `${target.baseUrl}/v1beta`;
+      const url = `${base}/models/${encodeURIComponent(target.model.id)}:generateContent${
+        apiKey ? `?key=${encodeURIComponent(apiKey)}` : ''
+      }`;
+      const headers = this.buildHeaders('gemini', apiKey, target.provider.authHeader, target.provider.customHeaders);
+      const { response } = await outboundFetch(
+        url,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+          }),
+        },
+        {
+          globalNetwork: network,
+          providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
+          timeoutMs: Math.max(45_000, target.provider.timeoutMs),
+          abortSignal: params.abortSignal,
+        },
+      );
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        throw new Error(`Image generation failed (HTTP ${response.status}): ${errText.slice(0, 200)}`);
+      }
+      const json = (await response.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string }; text?: string }> } }>;
+      };
+      for (const part of json.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          return {
+            buffer: Buffer.from(part.inlineData.data, 'base64'),
+            mimeType: part.inlineData.mimeType || 'image/png',
+          };
+        }
+      }
+      throw new Error('Model did not return image binary data');
+    }
+
+    // OpenAI-compatible `/images/generations`
+    const url = `${target.baseUrl}/images/generations`;
+    const headers = this.buildHeaders('chat', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const { response } = await outboundFetch(
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: target.model.id,
+          prompt,
+          n: 1,
+          response_format: 'b64_json',
+        }),
+      },
+      {
+        globalNetwork: network,
+        providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
+        timeoutMs: Math.max(60_000, target.provider.timeoutMs),
+        abortSignal: params.abortSignal,
+      },
+    );
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`Image generation failed (HTTP ${response.status}): ${errText.slice(0, 200)}`);
+    }
+    const json = (await response.json()) as {
+      data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>;
+    };
+    const item = json.data?.[0];
+    if (item?.b64_json) {
+      return {
+        buffer: Buffer.from(item.b64_json, 'base64'),
+        mimeType: 'image/png',
+        revisedPrompt: item.revised_prompt,
+      };
+    }
+    if (item?.url) {
+      const imgRes = await outboundFetch(
+        item.url,
+        { method: 'GET' },
+        { globalNetwork: network, timeoutMs: 30_000, abortSignal: params.abortSignal },
+      );
+      if (imgRes.response.ok) {
+        const arr = await imgRes.response.arrayBuffer();
+        return {
+          buffer: Buffer.from(arr),
+          mimeType: imgRes.response.headers.get('content-type') || 'image/png',
+          revisedPrompt: item.revised_prompt,
+        };
+      }
+    }
+    throw new Error('Upstream image endpoint returned no image payload');
+  }
+
+  private async executeSingleAttempt(
+    target: ResolvedModelTarget,
+    apiKey: string,
+    network: NetworkSettings,
+    params: {
+      messages: LlmMessage[];
+      tools?: LlmToolSpec[];
+      temperature?: number;
+      maxTokens?: number;
+      reasoningEffortOverride?: string;
+      onThinkingDelta?: (delta: string) => void;
+      onTextDelta?: (delta: string) => void;
+      abortSignal?: { aborted: boolean };
+    },
+  ): Promise<LlmTurnResult> {
+    const extraBody = this.parseExtraBody(target.provider.extraBody);
+    const maxOut = params.maxTokens ?? target.model.limit.output ?? 4096;
+    const allowTemp = target.model.capabilities.temperature !== false;
+    const temp = allowTemp ? (params.temperature ?? target.model.temperatureOverride) : undefined;
+
+    if (target.protocol === 'anthropic') {
+      return this.callAnthropic(target, apiKey, network, params, maxOut, temp, extraBody);
+    }
+    if (target.protocol === 'gemini') {
+      return this.callGemini(target, apiKey, network, params, maxOut, temp);
+    }
+    if (target.protocol === 'responses') {
+      return this.callOpenAiResponses(target, apiKey, network, params, maxOut, extraBody);
+    }
+    return this.callOpenAiChat(target, apiKey, network, params, maxOut, temp, extraBody);
+  }
+
+  // ==========================================================================
+  // Protocol 1: OpenAI Chat Completions (SSE Streaming)
+  // ==========================================================================
+  private async callOpenAiChat(
+    target: ResolvedModelTarget,
+    apiKey: string,
+    network: NetworkSettings,
+    params: {
+      messages: LlmMessage[];
+      tools?: LlmToolSpec[];
+      onThinkingDelta?: (d: string) => void;
+      onTextDelta?: (d: string) => void;
+      abortSignal?: { aborted: boolean };
+    },
+    maxTokens: number,
+    temperature: number | undefined,
+    extraBody: Record<string, unknown>,
+  ): Promise<LlmTurnResult> {
+    const url = `${target.baseUrl}/chat/completions`;
+    const wireMessages = params.messages.map((m) => {
+      if (m.role === 'tool') {
+        return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
+      }
+      if (m.role === 'assistant' && m.toolCalls?.length) {
+        return {
+          role: 'assistant',
+          content: m.content || null,
+          tool_calls: m.toolCalls.map((tc) => ({
+            id: tc.id,
+            type: 'function',
+            function: { name: tc.name, arguments: tc.argumentsJson },
+          })),
+        };
+      }
+      return { role: m.role, content: m.content };
+    });
+
+    const stream = target.provider.streamEnabled !== false;
+    const useCompletionTokensField = isOpenAiReasoningModel(target.model.id);
+    const effectiveTemp = useCompletionTokensField ? undefined : temperature;
+    const effectiveEffort =
+      (params as { reasoningEffortOverride?: string }).reasoningEffortOverride ||
+      target.model.reasoningConfig.defaultEffort;
+    const body: Record<string, unknown> = {
+      model: target.model.id,
+      messages: wireMessages,
+      ...(useCompletionTokensField ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
+      stream,
+      ...(stream ? { stream_options: { include_usage: true } } : {}),
+      ...(effectiveTemp !== undefined ? { temperature: effectiveTemp } : {}),
+      ...(params.tools?.length
+        ? {
+            tools: params.tools.map((t) => ({
+              type: 'function',
+              function: { name: t.name, description: t.description, parameters: t.parameters },
+            })),
+          }
+        : {}),
+      ...(target.model.capabilities.reasoning && effectiveEffort
+        ? { reasoning_effort: effectiveEffort }
+        : {}),
+      ...extraBody,
+    };
+
+    const headers = this.buildHeaders('chat', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const { response } = await outboundFetch(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body) },
+      {
+        globalNetwork: network,
+        providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
+        timeoutMs: target.provider.timeoutMs,
+        abortSignal: params.abortSignal,
+      },
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+    }
+
+    let text = '';
+    let thinking = '';
+    const toolMap = new Map<number, { id: string; name: string; args: string }>();
+    let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+    if (!stream || !response.body) {
+      const json = (await response.json()) as Record<string, unknown>;
+      const choices = (json.choices as Array<Record<string, unknown>>) ?? [];
+      const msg = (choices[0]?.message ?? {}) as Record<string, unknown>;
+      text = String(msg.content ?? '');
+      thinking = String(msg.reasoning_content ?? msg.reasoning ?? '');
+      if (thinking) params.onThinkingDelta?.(thinking);
+      if (text) params.onTextDelta?.(text);
+      const tcs = (msg.tool_calls as Array<{ id?: string; function?: { name?: string; arguments?: string } }>) ?? [];
+      tcs.forEach((tc, idx) => {
+        toolMap.set(idx, {
+          id: tc.id || `tc_${idx}`,
+          name: tc.function?.name || '',
+          args: tc.function?.arguments || '{}',
+        });
+      });
+      const u = (json.usage ?? {}) as Record<string, number>;
+      usage = {
+        promptTokens: u.prompt_tokens ?? 0,
+        completionTokens: u.completion_tokens ?? 0,
+        totalTokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
+      };
+    } else {
+      await this.readSseEvents(response.body, params.abortSignal, (data) => {
+        if (data === '[DONE]') return;
+        const chunk = JSON.parse(data) as Record<string, unknown>;
+        const u = chunk.usage as Record<string, number> | undefined;
+        if (u) {
+          usage = {
+            promptTokens: u.prompt_tokens ?? usage.promptTokens,
+            completionTokens: u.completion_tokens ?? usage.completionTokens,
+            totalTokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
+          };
+        }
+        const choices = chunk.choices as Array<{ delta?: Record<string, unknown> }> | undefined;
+        const delta = choices?.[0]?.delta;
+        if (!delta) return;
+
+        const rDelta = (delta.reasoning_content ?? delta.reasoning) as string | undefined;
+        if (rDelta) {
+          thinking += rDelta;
+          params.onThinkingDelta?.(rDelta);
+        }
+        const cDelta = delta.content as string | undefined;
+        if (cDelta) {
+          text += cDelta;
+          params.onTextDelta?.(cDelta);
+        }
+        const tDeltas = delta.tool_calls as
+          | Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
+          | undefined;
+        if (tDeltas) {
+          for (const td of tDeltas) {
+            const idx = td.index ?? 0;
+            const prev = toolMap.get(idx) ?? { id: td.id || `tc_${idx}_${Date.now()}`, name: '', args: '' };
+            if (td.id) prev.id = td.id;
+            if (td.function?.name) prev.name += td.function.name;
+            if (td.function?.arguments) prev.args += td.function.arguments;
+            toolMap.set(idx, prev);
+          }
+        }
+      });
+    }
+
+    const toolCalls: LlmToolCall[] = Array.from(toolMap.values())
+      .filter((t) => Boolean(t.name))
+      .map((t) => ({ id: t.id, name: t.name, argumentsJson: t.args || '{}' }));
+
+    return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
+  }
+
+  // ==========================================================================
+  // Protocol 2: OpenAI Responses API (SSE Streaming)
+  // ==========================================================================
+  private async callOpenAiResponses(
+    target: ResolvedModelTarget,
+    apiKey: string,
+    network: NetworkSettings,
+    params: {
+      messages: LlmMessage[];
+      tools?: LlmToolSpec[];
+      onThinkingDelta?: (d: string) => void;
+      onTextDelta?: (d: string) => void;
+      abortSignal?: { aborted: boolean };
+    },
+    maxTokens: number,
+    extraBody: Record<string, unknown>,
+  ): Promise<LlmTurnResult> {
+    const url = `${target.baseUrl}/responses`;
+    const systemText = params.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n\n');
+
+    const inputItems: unknown[] = [];
+    for (const m of params.messages) {
+      if (m.role === 'system') continue;
+      if (m.role === 'user') {
+        inputItems.push({ role: 'user', content: m.content });
+      } else if (m.role === 'assistant') {
+        if (m.content) inputItems.push({ role: 'assistant', content: m.content });
+        for (const tc of m.toolCalls ?? []) {
+          inputItems.push({
+            type: 'function_call',
+            call_id: tc.id,
+            name: tc.name,
+            arguments: tc.argumentsJson,
+          });
+        }
+      } else if (m.role === 'tool') {
+        inputItems.push({
+          type: 'function_call_output',
+          call_id: m.toolCallId,
+          output: m.content,
+        });
+      }
+    }
+
+    const body: Record<string, unknown> = {
+      model: target.model.id,
+      ...(systemText ? { instructions: systemText } : {}),
+      input: inputItems,
+      max_output_tokens: maxTokens,
+      stream: true,
+      ...(params.tools?.length
+        ? {
+            tools: params.tools.map((t) => ({
+              type: 'function',
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            })),
+          }
+        : {}),
+      ...(target.model.capabilities.reasoning &&
+      ((params as { reasoningEffortOverride?: string }).reasoningEffortOverride ||
+        target.model.reasoningConfig.defaultEffort)
+        ? {
+            reasoning: {
+              effort:
+                (params as { reasoningEffortOverride?: string }).reasoningEffortOverride ||
+                target.model.reasoningConfig.defaultEffort,
+            },
+          }
+        : {}),
+      ...extraBody,
+    };
+
+    const headers = this.buildHeaders('responses', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const { response } = await outboundFetch(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body) },
+      {
+        globalNetwork: network,
+        providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
+        timeoutMs: target.provider.timeoutMs,
+        abortSignal: params.abortSignal,
+      },
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+    }
+
+    let text = '';
+    let thinking = '';
+    const toolCalls: LlmToolCall[] = [];
+    let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+    if (response.body) {
+      await this.readSseEvents(response.body, params.abortSignal, (data) => {
+        if (data === '[DONE]') return;
+        const ev = JSON.parse(data) as Record<string, unknown>;
+        const evType = ev.type as string | undefined;
+        if (evType === 'response.output_text.delta' && typeof ev.delta === 'string') {
+          text += ev.delta;
+          params.onTextDelta?.(ev.delta);
+        } else if (
+          (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') &&
+          typeof ev.delta === 'string'
+        ) {
+          thinking += ev.delta;
+          params.onThinkingDelta?.(ev.delta);
+        } else if (evType === 'response.output_item.done') {
+          const item = ev.item as Record<string, unknown> | undefined;
+          if (item?.type === 'function_call') {
+            toolCalls.push({
+              id: String(item.call_id ?? item.id ?? `fc_${toolCalls.length}`),
+              name: String(item.name ?? ''),
+              argumentsJson: String(item.arguments ?? '{}'),
+            });
+          }
+        } else if (evType === 'response.completed') {
+          const resp = ev.response as { usage?: Record<string, number> } | undefined;
+          if (resp?.usage) {
+            usage = {
+              promptTokens: resp.usage.input_tokens ?? 0,
+              completionTokens: resp.usage.output_tokens ?? 0,
+              totalTokens:
+                resp.usage.total_tokens ??
+                (resp.usage.input_tokens ?? 0) + (resp.usage.output_tokens ?? 0),
+            };
+          }
+        }
+      });
+    }
+
+    return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
+  }
+
+  // ==========================================================================
+  // Protocol 3: Anthropic Messages API (SSE Streaming)
+  // ==========================================================================
+  private async callAnthropic(
+    target: ResolvedModelTarget,
+    apiKey: string,
+    network: NetworkSettings,
+    params: {
+      messages: LlmMessage[];
+      tools?: LlmToolSpec[];
+      onThinkingDelta?: (d: string) => void;
+      onTextDelta?: (d: string) => void;
+      abortSignal?: { aborted: boolean };
+    },
+    maxTokens: number,
+    temperature: number | undefined,
+    extraBody: Record<string, unknown>,
+  ): Promise<LlmTurnResult> {
+    const url = target.baseUrl.endsWith('/v1')
+      ? `${target.baseUrl}/messages`
+      : `${target.baseUrl}/v1/messages`;
+
+    const systemText = params.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n\n');
+
+    const wireMsgs = buildAnthropicMessages(params.messages);
+
+    const body: Record<string, unknown> = {
+      model: target.model.id,
+      ...(systemText ? { system: systemText } : {}),
+      messages: wireMsgs,
+      max_tokens: maxTokens,
+      stream: true,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(params.tools?.length
+        ? {
+            tools: params.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              input_schema: t.parameters,
+            })),
+          }
+        : {}),
+      ...(() => {
+        const budget = target.model.capabilities.reasoning
+          ? mapReasoningEffortToAnthropicBudget(
+              (params as { reasoningEffortOverride?: string }).reasoningEffortOverride ?? '',
+              target.model.reasoningConfig.budgetTokens,
+            )
+          : undefined;
+        return budget ? { thinking: { type: 'enabled', budget_tokens: budget } } : {};
+      })(),
+      ...extraBody,
+    };
+
+    const headers = this.buildHeaders('anthropic', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const { response } = await outboundFetch(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body) },
+      {
+        globalNetwork: network,
+        providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
+        timeoutMs: target.provider.timeoutMs,
+        abortSignal: params.abortSignal,
+      },
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+    }
+
+    let text = '';
+    let thinking = '';
+    const blockTools = new Map<number, { id: string; name: string; args: string }>();
+    const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+    if (response.body) {
+      await this.readSseEvents(response.body, params.abortSignal, (data) => {
+        const ev = JSON.parse(data) as Record<string, unknown>;
+        const evType = ev.type as string | undefined;
+        if (evType === 'message_start') {
+          const msg = ev.message as { usage?: { input_tokens?: number } } | undefined;
+          if (msg?.usage?.input_tokens) usage.promptTokens = msg.usage.input_tokens;
+        } else if (evType === 'content_block_start') {
+          const idx = Number(ev.index ?? 0);
+          const block = ev.content_block as Record<string, unknown> | undefined;
+          if (block?.type === 'tool_use') {
+            blockTools.set(idx, {
+              id: String(block.id ?? `tu_${idx}`),
+              name: String(block.name ?? ''),
+              args: '',
+            });
+          }
+        } else if (evType === 'content_block_delta') {
+          const idx = Number(ev.index ?? 0);
+          const delta = ev.delta as Record<string, unknown> | undefined;
+          if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+            thinking += delta.thinking;
+            params.onThinkingDelta?.(delta.thinking);
+          } else if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+            text += delta.text;
+            params.onTextDelta?.(delta.text);
+          } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+            const bt = blockTools.get(idx);
+            if (bt) bt.args += delta.partial_json;
+          }
+        } else if (evType === 'message_delta') {
+          const u = ev.usage as { output_tokens?: number } | undefined;
+          if (u?.output_tokens) usage.completionTokens = u.output_tokens;
+        }
+      });
+    }
+
+    usage.totalTokens = usage.promptTokens + usage.completionTokens;
+    const toolCalls: LlmToolCall[] = Array.from(blockTools.values()).map((b) => ({
+      id: b.id,
+      name: b.name,
+      argumentsJson: b.args || '{}',
+    }));
+
+    return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
+  }
+
+  // ==========================================================================
+  // Protocol 4: Google Gemini GenerateContent (SSE Streaming)
+  // ==========================================================================
+  private async callGemini(
+    target: ResolvedModelTarget,
+    apiKey: string,
+    network: NetworkSettings,
+    params: {
+      messages: LlmMessage[];
+      tools?: LlmToolSpec[];
+      onThinkingDelta?: (d: string) => void;
+      onTextDelta?: (d: string) => void;
+      abortSignal?: { aborted: boolean };
+    },
+    maxTokens: number,
+    temperature: number | undefined,
+  ): Promise<LlmTurnResult> {
+    const base = target.baseUrl.includes('/v1') ? target.baseUrl : `${target.baseUrl}/v1beta`;
+    const url = `${base}/models/${encodeURIComponent(target.model.id)}:streamGenerateContent?alt=sse${
+      apiKey ? `&key=${encodeURIComponent(apiKey)}` : ''
+    }`;
+
+    const systemText = params.messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n\n');
+
+    const contents = buildGeminiContents(params.messages);
+
+    const body: Record<string, unknown> = {
+      ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+      contents,
+      generationConfig: {
+        maxOutputTokens: maxTokens,
+        ...(temperature !== undefined ? { temperature } : {}),
+      },
+      ...(params.tools?.length
+        ? {
+            tools: [
+              {
+                functionDeclarations: params.tools.map((t) => ({
+                  name: t.name,
+                  description: t.description,
+                  parameters: sanitizeSchemaForGemini(t.parameters),
+                })),
+              },
+            ],
+          }
+        : {}),
+    };
+
+    const headers = this.buildHeaders('gemini', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const { response } = await outboundFetch(
+      url,
+      { method: 'POST', headers, body: JSON.stringify(body) },
+      {
+        globalNetwork: network,
+        providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
+        timeoutMs: target.provider.timeoutMs,
+        abortSignal: params.abortSignal,
+      },
+    );
+
+    if (!response.ok) {
+      const errText = await response.text().catch(() => '');
+      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+    }
+
+    let text = '';
+    let thinking = '';
+    const toolCalls: LlmToolCall[] = [];
+    const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+
+    if (response.body) {
+      await this.readSseEvents(response.body, params.abortSignal, (data) => {
+        const chunk = JSON.parse(data) as Record<string, unknown>;
+        const um = chunk.usageMetadata as Record<string, number> | undefined;
+        if (um) {
+          usage.promptTokens = um.promptTokenCount ?? usage.promptTokens;
+          usage.completionTokens = um.candidatesTokenCount ?? usage.completionTokens;
+          usage.totalTokens = um.totalTokenCount ?? usage.promptTokens + usage.completionTokens;
+        }
+        const cands = chunk.candidates as Array<{ content?: { parts?: Array<Record<string, unknown>> } }> | undefined;
+        for (const part of cands?.[0]?.content?.parts ?? []) {
+          if (part.thought && typeof part.text === 'string') {
+            thinking += part.text;
+            params.onThinkingDelta?.(part.text);
+          } else if (typeof part.text === 'string') {
+            text += part.text;
+            params.onTextDelta?.(part.text);
+          } else if (part.functionCall && typeof part.functionCall === 'object') {
+            const fc = part.functionCall as { name?: string; args?: unknown };
+            if (fc.name) {
+              toolCalls.push({
+                id: `gem_${toolCalls.length}_${Date.now()}`,
+                name: fc.name,
+                argumentsJson: JSON.stringify(fc.args ?? {}),
+              });
+            }
+          }
+        }
+      });
+    }
+
+    return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
+  }
+
+  // ==========================================================================
+  // Helpers
+  // ==========================================================================
+
+  private async readSseEvents(
+    body: ReadableStream<Uint8Array>,
+    abortSignal: { aborted: boolean } | undefined,
+    onData: (payload: string) => void,
+    idleTimeoutMs = 90_000,
+  ): Promise<void> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const readNextWithGuard = async () => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let abortPoll: ReturnType<typeof setInterval> | null = null;
+      try {
+        return await Promise.race([
+          reader.read(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`SSE stream stalled for ${idleTimeoutMs}ms`)),
+              idleTimeoutMs,
+            );
+            if (abortSignal) {
+              abortPoll = setInterval(() => {
+                if (abortSignal.aborted) reject(new Error('Execution aborted'));
+              }, 120);
+            }
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (abortPoll) clearInterval(abortPoll);
+      }
+    };
+
+    try {
+      while (true) {
+        if (abortSignal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Execution aborted');
+        }
+        const { done, value } = await readNextWithGuard();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let nlIdx = buffer.indexOf('\n');
+        while (nlIdx >= 0) {
+          const line = buffer.slice(0, nlIdx).trim();
+          buffer = buffer.slice(nlIdx + 1);
+          if (line.startsWith('data:')) {
+            const payload = line.slice(5).trim();
+            if (payload) {
+              try {
+                onData(payload);
+              } catch {
+                // ignore malformed SSE chunk
+              }
+            }
+          }
+          nlIdx = buffer.indexOf('\n');
+        }
+      }
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      throw err;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  private findByRef(providers: ProviderConfig[], ref: string): ResolvedModelTarget | null {
+    const slash = ref.indexOf('/');
+    if (slash > 0) {
+      const provId = ref.slice(0, slash);
+      const modelId = ref.slice(slash + 1);
+      const p = providers.find((x) => x.id === provId);
+      const m = p?.models.find((x) => x.id === modelId);
+      if (p && m) return this.buildTarget(p, m);
+    }
+    for (const p of providers) {
+      const m = p.models.find((x) => x.id === ref);
+      if (m) return this.buildTarget(p, m);
+    }
+    return null;
+  }
+
+  private buildTarget(provider: ProviderConfig, model: ProviderModelEntry): ResolvedModelTarget | null {
+    const order: WireProtocol[] = [
+      ...(model.protocolOverride ? [model.protocolOverride] : []),
+      provider.primaryProtocol,
+      'chat',
+      'responses',
+      'anthropic',
+      'gemini',
+    ];
+    for (const proto of order) {
+      const url = provider.endpoints[proto]?.trim();
+      if (url) {
+        return {
+          provider,
+          model,
+          protocol: proto,
+          baseUrl: url.replace(/\/+$/, ''),
+          keys: provider.keys.filter((k) => k.enabled),
+        };
+      }
+    }
+    return null;
+  }
+
+  private orderKeys(provider: ProviderConfig, keys: ProviderKeyAccount[]): ProviderKeyAccount[] {
+    if (keys.length <= 1) return keys;
+    if (provider.keyRoutingStrategy === 'round_robin') {
+      const idx = (this.rrCounters.get(provider.id) ?? 0) % keys.length;
+      this.rrCounters.set(provider.id, idx + 1);
+      return [...keys.slice(idx), ...keys.slice(0, idx)];
+    }
+    if (provider.keyRoutingStrategy === 'weighted') {
+      return [...keys].sort((a, b) => b.weight - a.weight);
+    }
+    return keys;
+  }
+
+  private buildHeaders(
+    protocol: WireProtocol,
+    apiKey: string,
+    strategy: AuthHeaderStrategy,
+    customHeaders: Record<string, string>,
+  ): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...customHeaders,
+    };
+    if (protocol === 'anthropic') {
+      headers['anthropic-version'] = headers['anthropic-version'] || '2023-06-01';
+      if (apiKey) {
+        if (strategy === 'bearer') headers['Authorization'] = `Bearer ${apiKey}`;
+        else headers['x-api-key'] = apiKey;
+      }
+      return headers;
+    }
+    if (protocol === 'gemini') {
+      if (apiKey) headers['x-goog-api-key'] = apiKey;
+      return headers;
+    }
+    if (apiKey) {
+      if (strategy === 'x-api-key') headers['x-api-key'] = apiKey;
+      else headers['Authorization'] = `Bearer ${apiKey}`;
+    }
+    return headers;
+  }
+
+  private parseExtraBody(raw: string): Record<string, unknown> {
+    if (!raw?.trim()) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+}
+
+function safeParseObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}

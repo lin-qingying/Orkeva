@@ -9,6 +9,8 @@ interface GraphRow {
   repo_path: string;
   root_goal: string;
   status: GraphStatus;
+  planning_error: string | null;
+  planning_error_code: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -36,6 +38,8 @@ export class SqliteGraphRepository implements GraphRepository {
       repoPath: row.repo_path,
       rootGoal: row.root_goal,
       status: row.status,
+      planningError: row.planning_error ?? undefined,
+      planningErrorCode: row.planning_error_code ?? undefined,
       nodes: nodeRows.map((r) => JSON.parse(r.data_json) as GraphNode),
       edges: edgeRows.map((r) => JSON.parse(r.data_json) as GraphEdge),
       createdAt: row.created_at,
@@ -48,14 +52,16 @@ export class SqliteGraphRepository implements GraphRepository {
     try {
       this.db
         .prepare(
-          `INSERT INTO graphs (id, task_id, title, repo_path, root_goal, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO graphs (id, task_id, title, repo_path, root_goal, status, planning_error, planning_error_code, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(task_id) DO UPDATE SET
              id = excluded.id,
              title = excluded.title,
              repo_path = excluded.repo_path,
              root_goal = excluded.root_goal,
              status = excluded.status,
+             planning_error = excluded.planning_error,
+             planning_error_code = excluded.planning_error_code,
              updated_at = excluded.updated_at`,
         )
         .run(
@@ -65,6 +71,8 @@ export class SqliteGraphRepository implements GraphRepository {
           graph.repoPath,
           graph.rootGoal,
           graph.status,
+          graph.planningError ?? null,
+          graph.planningErrorCode ?? null,
           graph.createdAt,
           graph.updatedAt,
         );
@@ -116,5 +124,94 @@ export class SqliteGraphRepository implements GraphRepository {
 
   public deleteByTaskId(taskId: string): void {
     this.db.prepare('DELETE FROM graphs WHERE task_id = ?').run(taskId);
+  }
+
+  /**
+   * Startup crash recovery: cleanly transitions any graphs, nodes, or runs left in
+   * `running` / `planning` / `waiting_guard` from a prior terminated process so nothing
+   * remains stuck spinning forever.
+   */
+  public recoverInterruptedGraphs(): number {
+    const now = Date.now();
+    const stuckGraphs = this.db
+      .prepare(`SELECT * FROM graphs WHERE status IN ('running', 'planning')`)
+      .all() as unknown as GraphRow[];
+
+    let recoveredCount = 0;
+
+    this.db.exec('BEGIN');
+    try {
+      // 1. Recover any graphs stuck in running/planning
+      for (const row of stuckGraphs) {
+        const nextStatus: GraphStatus = row.status === 'planning' ? 'failed' : 'paused';
+        const errText =
+          row.status === 'planning'
+            ? row.planning_error || '服务重启导致规划中断，请点击重试。'
+            : row.planning_error;
+        this.db
+          .prepare(
+            `UPDATE graphs SET status = ?, planning_error = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(nextStatus, errText ?? null, now, row.id);
+        this.db
+          .prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`)
+          .run(nextStatus, now, row.task_id);
+        recoveredCount++;
+      }
+
+      // 2. Recover any tasks stuck in running/planning even without a graph row
+      this.db
+        .prepare(
+          `UPDATE tasks SET status = 'paused', updated_at = ? WHERE status IN ('running', 'planning')`,
+        )
+        .run(now);
+
+      // 3. Recover any nodes left in running / waiting_guard
+      const allNodes = this.db
+        .prepare('SELECT id, graph_id, data_json FROM nodes')
+        .all() as unknown as Array<{ id: string; graph_id: string; data_json: string }>;
+      const updateNode = this.db.prepare(
+        'UPDATE nodes SET data_json = ? WHERE graph_id = ? AND id = ?',
+      );
+      for (const nr of allNodes) {
+        try {
+          const parsed = JSON.parse(nr.data_json) as GraphNode;
+          if (parsed.status === 'running' || parsed.status === 'waiting_guard') {
+            parsed.status = 'stale';
+            parsed.activeTools = [];
+            parsed.guardRequest = undefined;
+            updateNode.run(JSON.stringify(parsed), nr.graph_id, nr.id);
+            recoveredCount++;
+          }
+        } catch {
+          // skip corrupt row
+        }
+      }
+
+      // 4. Recover any runs left in running / waiting_guard
+      const allRuns = this.db
+        .prepare('SELECT id, data_json FROM runs')
+        .all() as unknown as Array<{ id: string; data_json: string }>;
+      const updateRun = this.db.prepare('UPDATE runs SET data_json = ? WHERE id = ?');
+      for (const rr of allRuns) {
+        try {
+          const parsed = JSON.parse(rr.data_json) as Run;
+          if (parsed.status === 'running' || parsed.status === 'waiting_guard') {
+            parsed.status = 'stale';
+            parsed.endedAt = now;
+            updateRun.run(JSON.stringify(parsed), rr.id);
+          }
+        } catch {
+          // skip corrupt row
+        }
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return recoveredCount;
   }
 }

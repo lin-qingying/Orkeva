@@ -2,13 +2,26 @@ import { Hono } from 'hono';
 import {
   AppendNodeRequestSchema,
   CreateEdgeRequestSchema,
+  CreateNodeRequestSchema,
   CreateTaskRequestSchema,
+  EditArtifactContentRequestSchema,
   GuardResponseRequestSchema,
+  ResolveDecisionRequestSchema,
   SendChatMessageRequestSchema,
+  SwitchArtifactRevisionRequestSchema,
   UpdateEdgeRequestSchema,
+  UpdateNodePositionsRequestSchema,
   UpdateNodeRequestSchema,
   UpdateTaskRequestSchema,
 } from '@orkeva/shared';
+import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
+import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
+import {
+  executeDatabaseToolNode,
+  executeHttpClientToolNode,
+  probeBrowserToolNode,
+  type TerminalSessionManager,
+} from '../infrastructure/tools/live-tool-runtime.js';
 import type { ChatOrchestratorService } from '../services/chat-orchestrator.js';
 import type { GraphService } from '../services/graph-service.js';
 import type { TaskService } from '../services/task-service.js';
@@ -17,6 +30,12 @@ export function createTaskRoutes(
   taskService: TaskService,
   chatService: ChatOrchestratorService,
   graphService: GraphService,
+  deps?: {
+    terminalManager: TerminalSessionManager;
+    settingsStore: LocalSettingsStore;
+    assetStore: LocalAssetStore;
+    defaultDbPath: string;
+  },
 ) {
   const router = new Hono();
 
@@ -74,6 +93,29 @@ export function createTaskRoutes(
     }
   });
 
+  router.post('/:taskId/messages/abort', (c) => {
+    const ok = chatService.abortChat(c.req.param('taskId'));
+    return c.json({ ok });
+  });
+
+  router.post('/:taskId/messages/:messageId/regenerate', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      model?: string;
+      reasoningEffort?: string;
+      executionMode?: 'autopilot' | 'plan_first';
+    };
+    try {
+      const result = await chatService.regenerateMessage(
+        c.req.param('taskId'),
+        c.req.param('messageId'),
+        body,
+      );
+      return c.json(result);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to regenerate' }, 400);
+    }
+  });
+
   // Graph Playback Controls
   router.post('/:taskId/graph/pause', (c) => {
     const ok = graphService.pause(c.req.param('taskId'));
@@ -84,6 +126,28 @@ export function createTaskRoutes(
   router.post('/:taskId/graph/resume', (c) => {
     const ok = graphService.resume(c.req.param('taskId'));
     if (!ok) return c.json({ error: 'Graph not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.post('/:taskId/graph/stop', (c) => {
+    const ok = graphService.stop(c.req.param('taskId'));
+    if (!ok) return c.json({ error: 'Graph not found' }, 404);
+    return c.json({ ok: true });
+  });
+
+  router.post('/:taskId/graph/run', (c) => {
+    const ok = graphService.runPendingOrStale(c.req.param('taskId'));
+    if (!ok) return c.json({ error: 'No pending or stale nodes to run' }, 400);
+    return c.json({ ok: true });
+  });
+
+  router.patch('/:taskId/graph/positions', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = UpdateNodePositionsRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid positions payload', issues: parsed.error.issues }, 400);
+    }
+    graphService.updateNodePositions(c.req.param('taskId'), parsed.data.positions);
     return c.json({ ok: true });
   });
 
@@ -99,6 +163,8 @@ export function createTaskRoutes(
       parsed.data.source,
       parsed.data.target,
       parsed.data.payloadMode,
+      parsed.data.edgeKind,
+      parsed.data.label,
     );
     if ('error' in res) return c.json({ error: res.error }, 400);
     return c.json({ edge: res.edge }, 201);
@@ -122,6 +188,17 @@ export function createTaskRoutes(
   });
 
   // Node Mutations
+  router.post('/:taskId/nodes', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = CreateNodeRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid node payload', issues: parsed.error.issues }, 400);
+    }
+    const node = graphService.createStandaloneNode(c.req.param('taskId'), parsed.data);
+    if (!node) return c.json({ error: 'Graph not found' }, 404);
+    return c.json({ node }, 201);
+  });
+
   router.patch('/:taskId/nodes/:nodeId', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const parsed = UpdateNodeRequestSchema.safeParse(body);
@@ -131,6 +208,30 @@ export function createTaskRoutes(
     const node = graphService.updateNode(c.req.param('taskId'), c.req.param('nodeId'), parsed.data);
     if (!node) return c.json({ error: 'Node not found' }, 404);
     return c.json({ node });
+  });
+
+  router.delete('/:taskId/nodes/:nodeId', async (c) => {
+    const res = await graphService.deleteNode(c.req.param('taskId'), c.req.param('nodeId'));
+    if (!res.ok) return c.json({ error: res.error ?? 'Failed to delete node' }, 400);
+    return c.json({ ok: true });
+  });
+
+  router.post('/:taskId/nodes/:nodeId/apply-worktree', async (c) => {
+    try {
+      const result = await graphService.applyWorktree(c.req.param('taskId'), c.req.param('nodeId'));
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to apply worktree' }, 400);
+    }
+  });
+
+  router.post('/:taskId/checkpoints/:nodeId/restore', async (c) => {
+    try {
+      const result = await graphService.restoreCheckpoint(c.req.param('taskId'), c.req.param('nodeId'));
+      return c.json({ ok: true, ...result });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to restore checkpoint' }, 400);
+    }
   });
 
   router.post('/:taskId/nodes/:nodeId/rerun', (c) => {
@@ -175,6 +276,126 @@ export function createTaskRoutes(
     );
     if (!ok) return c.json({ error: 'Node not found' }, 404);
     return c.json({ ok: true });
+  });
+
+  // First-Class Artifact Direct Editing & Revision Switching
+  router.patch('/:taskId/nodes/:nodeId/artifact-content', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = EditArtifactContentRequestSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'Invalid artifact content' }, 400);
+    const node = graphService.editArtifactContent(
+      c.req.param('taskId'),
+      c.req.param('nodeId'),
+      parsed.data.content,
+      parsed.data.summary,
+    );
+    if (!node) return c.json({ error: 'Node not found' }, 404);
+    return c.json({ node });
+  });
+
+  router.post('/:taskId/nodes/:nodeId/artifact-revision', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = SwitchArtifactRevisionRequestSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'Invalid version' }, 400);
+    const node = graphService.switchArtifactRevision(
+      c.req.param('taskId'),
+      c.req.param('nodeId'),
+      parsed.data.version,
+    );
+    if (!node) return c.json({ error: 'Node or revision not found' }, 404);
+    return c.json({ node });
+  });
+
+  // Interactive Decision Card Resolution
+  router.post('/:taskId/nodes/:nodeId/decision', async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = ResolveDecisionRequestSchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: 'Invalid decision payload' }, 400);
+    const node = graphService.resolveDecision(
+      c.req.param('taskId'),
+      c.req.param('nodeId'),
+      parsed.data,
+    );
+    if (!node) return c.json({ error: 'Decision node not found' }, 404);
+    return c.json({ node });
+  });
+
+  // Live Software Tool Node Execution (terminal / browser / http_client / database / live_preview)
+  router.post('/:taskId/nodes/:nodeId/tool/run', async (c) => {
+    const taskId = c.req.param('taskId');
+    const nodeId = c.req.param('nodeId');
+    const graph = graphService.getGraph(taskId);
+    const node = graph?.nodes.find((n) => n.id === nodeId);
+    if (!graph || !node?.toolConfig || !deps) {
+      return c.json({ error: 'Tool node not found' }, 404);
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as Partial<typeof node.toolConfig>;
+    if (body && Object.keys(body).length > 0) {
+      node.toolConfig = { ...node.toolConfig, ...body, toolKind: node.toolConfig.toolKind };
+    }
+    const cfg = node.toolConfig;
+
+    if (cfg.toolKind === 'terminal') {
+      const snap = deps.terminalManager.start({
+        taskId,
+        nodeId,
+        repoPath: graph.repoPath,
+        command: cfg.command,
+        cwd: cfg.cwd,
+        onSnapshotUpdate: (s) => {
+          graphService.updateToolSnapshot(taskId, nodeId, s);
+        },
+      });
+      return c.json({ snapshot: snap });
+    }
+
+    if (cfg.toolKind === 'http_client') {
+      const snap = await executeHttpClientToolNode(cfg, deps.settingsStore.getSettings().network);
+      graphService.updateToolSnapshot(taskId, nodeId, snap);
+      return c.json({ snapshot: snap });
+    }
+
+    if (cfg.toolKind === 'database') {
+      const snap = executeDatabaseToolNode(cfg, graph.repoPath, deps.defaultDbPath);
+      graphService.updateToolSnapshot(taskId, nodeId, snap);
+      return c.json({ snapshot: snap });
+    }
+
+    if (cfg.toolKind === 'browser') {
+      const snap = await probeBrowserToolNode(cfg, deps.settingsStore.getSettings().network, deps.assetStore);
+      graphService.updateToolSnapshot(taskId, nodeId, snap);
+      return c.json({ snapshot: snap });
+    }
+
+    // live_preview
+    const snap = {
+      status: 'ok' as const,
+      ports: [],
+      logTail: [],
+      consoleErrors: [],
+      networkErrors: [],
+      updatedAt: Date.now(),
+    };
+    graphService.updateToolSnapshot(taskId, nodeId, snap);
+    return c.json({ snapshot: snap });
+  });
+
+  router.post('/:taskId/nodes/:nodeId/tool/input', async (c) => {
+    const nodeId = c.req.param('nodeId');
+    const body = (await c.req.json().catch(() => ({}))) as { data?: string };
+    if (!deps || typeof body.data !== 'string') return c.json({ error: 'Invalid input' }, 400);
+    const ok = deps.terminalManager.sendInput(nodeId, body.data);
+    return c.json({ ok });
+  });
+
+  router.post('/:taskId/nodes/:nodeId/tool/stop', (c) => {
+    const taskId = c.req.param('taskId');
+    const nodeId = c.req.param('nodeId');
+    if (!deps) return c.json({ error: 'Unavailable' }, 500);
+    const snap = deps.terminalManager.stop(nodeId);
+    if (snap) graphService.updateToolSnapshot(taskId, nodeId, snap);
+    return c.json({ ok: true, snapshot: snap });
   });
 
   return router;

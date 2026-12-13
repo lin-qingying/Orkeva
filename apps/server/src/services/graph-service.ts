@@ -6,43 +6,83 @@ import {
   wouldCreateCycle,
   type EventBusPort,
   type GraphRepository,
+  type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
 import type {
-  Artifact,
+  AppSettings,
+  ArtifactEntity,
+  DecisionState,
+  EdgeKind,
   EdgePayloadMode,
   Graph,
   GraphEdge,
   GraphNode,
+  NodeKind,
   NodeType,
+  PlacementHint,
+  Position,
   Run,
+  ToolNodeConfig,
+  ToolNodeSnapshot,
 } from '@orkeva/shared';
-import {
-  EXPLORE_ARTIFACT,
-  FIX_ARTIFACT,
-  LIMITER_ARTIFACT,
-  TESTS_ARTIFACT,
-  VERIFY_FAIL_ARTIFACT,
-  VERIFY_PASS_ARTIFACT,
-} from './sample-artifacts.js';
+import { computeLocalPlacement } from '../engine/spatial-placement.js';
+import type { WaveScheduler } from '../engine/wave-scheduler.js';
+import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
+import type {
+  CheckpointManager,
+  RestoreCheckpointResult,
+} from '../infrastructure/git/checkpoint-manager.js';
+import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 
-interface TaskRuntime {
-  generation: number;
-  paused: boolean;
-  pauseWaiters: Array<() => void>;
+const READ_ONLY_TYPES = new Set<NodeType>([
+  'goal',
+  'explore',
+  'plan',
+  'review',
+  'decision',
+  'write',
+  'artifact',
+  'tool',
+  'group',
+]);
+const WRITE_TYPES = new Set<NodeType>(['code', 'test', 'fix', 'docs', 'merge']);
+
+function inferNodeKind(type: NodeType, explicit?: NodeKind): NodeKind {
+  if (explicit) return explicit;
+  if (type === 'artifact') return 'artifact';
+  if (type === 'tool') return 'tool';
+  if (type === 'decision') return 'decision';
+  if (type === 'group') return 'group';
+  return 'process';
 }
 
-interface ScriptToolStep {
-  tool: string;
-  argsSummary: string;
-  delayMs: number;
-  durationMs: number;
-  ok?: boolean;
-  preview: string;
+export interface BatchCreateNodeSpec {
+  tempId?: string;
+  type: NodeType;
+  nodeKind?: NodeKind;
+  title: string;
+  prompt?: string;
+  model?: string;
+  reasoningEffort?: string;
+  toolPermissions?: 'read-only' | 'workspace-write' | 'full';
+  lifecycleMode?: 'keep' | 'morph' | 'dissolve';
+  placementHint?: PlacementHint;
+  artifactEntity?: ArtifactEntity;
+  toolConfig?: ToolNodeConfig;
+  decisionState?: DecisionState;
+  groupSize?: { width: number; height: number };
+}
+
+export interface BatchCreateEdgeSpec {
+  source: string;
+  target: string;
+  edgeKind?: EdgeKind;
+  payloadMode?: EdgePayloadMode;
+  label?: string;
 }
 
 export class GraphService {
-  private readonly runtimes = new Map<string, TaskRuntime>();
   private readonly graphCache = new Map<string, Graph>();
   private readonly runsCache = new Map<string, Record<string, Run>>();
 
@@ -50,7 +90,27 @@ export class GraphService {
     private readonly graphRepo: GraphRepository,
     private readonly taskRepo: TaskRepository,
     private readonly eventBus: EventBusPort,
+    private readonly scheduler: WaveScheduler,
+    private readonly getSettings: () => AppSettings,
+    private readonly worktreeManager?: WorktreeManager,
+    private readonly checkpointManager?: CheckpointManager,
+    private readonly projectRepo?: ProjectRepository,
+    private readonly assetStore?: LocalAssetStore,
   ) {}
+
+  private resolveProjectContext(
+    taskId: string,
+    overrideInstructions?: string,
+    overrideModel?: string,
+  ): { instructions?: string; defaultModel?: string; repoPath: string } {
+    const task = this.taskRepo.getById(taskId);
+    const project = task?.projectId ? this.projectRepo?.getById(task.projectId) : null;
+    return {
+      instructions: overrideInstructions ?? (project?.instructions?.trim() || undefined),
+      defaultModel: overrideModel || task?.model || project?.defaultModel || undefined,
+      repoPath: project?.repoPath ?? process.cwd(),
+    };
+  }
 
   public getGraph(taskId: string): Graph | null {
     const cached = this.graphCache.get(taskId);
@@ -73,26 +133,45 @@ export class GraphService {
   public pause(taskId: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
-    const rt = this.getRuntime(taskId);
-    rt.paused = true;
-    graph.status = 'paused';
-    graph.updatedAt = Date.now();
-    this.persistGraphAndTask(taskId, graph);
-    this.eventBus.emit({
-      type: 'graph.patched',
-      taskId,
-      graphId: graph.id,
-      timestamp: Date.now(),
-      graphMeta: { status: 'paused' },
-    });
-    return true;
+    return this.scheduler.pause(taskId, graph);
   }
 
-  public resume(taskId: string): boolean {
+  public resume(taskId: string, projectInstructions?: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
-    const rt = this.getRuntime(taskId);
-    rt.paused = false;
+    const ctx = this.resolveProjectContext(taskId, projectInstructions);
+    return this.scheduler.resume(taskId, graph, this.getRuns(taskId), ctx.instructions, ctx.defaultModel);
+  }
+
+  public runPendingOrStale(taskId: string, projectInstructions?: string): boolean {
+    const graph = this.getGraph(taskId);
+    if (!graph) return false;
+    const runs = this.getRuns(taskId);
+    const promoted: GraphNode[] = [];
+    for (const node of graph.nodes) {
+      if (
+        node.type !== 'goal' &&
+        node.nodeKind !== 'artifact' &&
+        node.nodeKind !== 'tool' &&
+        node.nodeKind !== 'decision' &&
+        node.nodeKind !== 'group' &&
+        node.status === 'stale'
+      ) {
+        node.status = 'pending';
+        promoted.push(node);
+      }
+    }
+    const hasPending = graph.nodes.some(
+      (n) =>
+        n.type !== 'goal' &&
+        n.nodeKind !== 'artifact' &&
+        n.nodeKind !== 'tool' &&
+        n.nodeKind !== 'decision' &&
+        n.nodeKind !== 'group' &&
+        n.status === 'pending',
+    );
+    if (!hasPending) return false;
+
     graph.status = 'running';
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
@@ -100,284 +179,513 @@ export class GraphService {
       type: 'graph.patched',
       taskId,
       graphId: graph.id,
-      timestamp: Date.now(),
+      timestamp: graph.updatedAt,
       graphMeta: { status: 'running' },
+      upsertNodes: promoted,
     });
-    const waiters = rt.pauseWaiters.splice(0, rt.pauseWaiters.length);
-    for (const w of waiters) w();
+
+    const ctx = this.resolveProjectContext(taskId, projectInstructions);
+    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
     return true;
   }
 
-  public async planAndExecute(taskId: string, goal: string, repoPath: string, model = ''): Promise<void> {
-    const rt = this.getRuntime(taskId);
-    const gen = ++rt.generation;
-    rt.paused = false;
-    for (const w of rt.pauseWaiters.splice(0)) w();
+  public stop(taskId: string): boolean {
+    const graph = this.getGraph(taskId);
+    if (!graph) return false;
+    return this.scheduler.stop(taskId, graph);
+  }
 
+  public async cleanupTask(taskId: string): Promise<void> {
+    const graph = this.getGraph(taskId);
+    if (graph) {
+      this.scheduler.stop(taskId, graph);
+    }
+    await this.worktreeManager?.cleanupTaskWorktrees(graph?.repoPath, taskId);
+    await this.checkpointManager?.cleanupTask(taskId);
+    await this.assetStore?.cleanupTask(taskId);
+    this.graphCache.delete(taskId);
+    this.runsCache.delete(taskId);
+  }
+
+  /**
+   * Ensures a graph exists for `taskId`, lazily initializing it with a root `n_goal`
+   * anchor only when the Assistant or user actually begins building a graph.
+   */
+  public ensureGraph(
+    taskId: string,
+    rootGoal: string,
+    repoPath?: string,
+    attachedFiles?: Array<{ path: string; content: string }>,
+  ): { graph: Graph; created: boolean } {
+    const existing = this.getGraph(taskId);
+    if (existing) {
+      if (attachedFiles?.length) {
+        const goal = existing.nodes.find((n) => n.id === 'n_goal');
+        if (goal?.artifact) {
+          const existingPaths = new Set(goal.artifact.files.map((f) => f.path));
+          for (const af of attachedFiles) {
+            if (!existingPaths.has(af.path)) {
+              goal.artifact.files.push({ path: af.path, snippet: af.content.slice(0, 3500), role: 'read' });
+            }
+          }
+        }
+      }
+      return { graph: existing, created: false };
+    }
+
+    const ctx = this.resolveProjectContext(taskId);
+    const settings = this.getSettings();
     const now = Date.now();
     const graphId = `graph_${taskId}`;
-    const graph: Graph = {
-      id: graphId,
-      taskId,
-      title: goal.length > 32 ? `${goal.slice(0, 32)}…` : goal,
-      repoPath,
-      rootGoal: goal,
-      status: 'running',
-      nodes: [],
-      edges: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const runs: Record<string, Run> = {};
-    this.graphCache.set(taskId, graph);
-    this.runsCache.set(taskId, runs);
+    const cleanGoal = rootGoal.trim() || '新任务';
+    const goalSummary =
+      attachedFiles && attachedFiles.length > 0
+        ? `${cleanGoal}\n\n引用文件：${attachedFiles.map((f) => f.path).join(', ')}`
+        : cleanGoal;
 
     const goalNode = this.makeNode({
       id: 'n_goal',
       type: 'goal',
-      title: '顶层目标',
-      prompt: goal,
+      nodeKind: 'process',
+      title: '任务意图',
+      prompt: cleanGoal,
       status: 'completed',
-      position: { x: 40, y: 220 },
-      config: { model, inheritGoal: true, toolPermissions: 'read-only', budgetTokens: 16000 },
+      position: { x: 60, y: 220 },
+      userPositioned: true,
+      config: {
+        model: '',
+        reasoningEffort: '',
+        inheritGoal: true,
+        toolPermissions: 'read-only',
+        budgetTokens: settings.canvas.defaultNodeBudgetTokens,
+      },
       artifact: {
-        summary: `任务目标：${goal}`,
-        decisions: ['按最小改动范围拆分并行开发与自动化验证'],
+        summary: goalSummary,
+        decisions: [],
         openQuestions: [],
-        files: [],
+        files: (attachedFiles ?? []).map((f) => ({
+          path: f.path,
+          snippet: f.content.slice(0, 3500),
+          role: 'read' as const,
+        })),
         filesChanged: 0,
         insertions: 0,
         deletions: 0,
       },
-      tokensUsed: estimateTokens(goal),
+      tokensUsed: estimateTokens(goalSummary),
       durationMs: 0,
     });
 
-    graph.nodes = [goalNode];
+    const graph: Graph = {
+      id: graphId,
+      taskId,
+      title: cleanGoal.length > 32 ? `${cleanGoal.slice(0, 32)}…` : cleanGoal,
+      repoPath: repoPath || ctx.repoPath,
+      rootGoal: cleanGoal,
+      status: 'idle',
+      nodes: [goalNode],
+      edges: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.graphCache.set(taskId, graph);
+    this.runsCache.set(taskId, {});
     this.persistGraphAndTask(taskId, graph);
     this.eventBus.emit({
       type: 'graph.patched',
       taskId,
       graphId,
-      timestamp: Date.now(),
+      timestamp: now,
       reset: true,
-      graphMeta: { title: graph.title, repoPath, rootGoal: goal, status: 'running' },
+      graphMeta: {
+        title: graph.title,
+        repoPath: graph.repoPath,
+        rootGoal: graph.rootGoal,
+        status: 'idle',
+        planningError: null,
+        planningErrorCode: null,
+      },
       upsertNodes: [goalNode],
       upsertEdges: [],
     });
 
-    if (!(await this.sleep(450, taskId, gen))) return;
+    return { graph, created: true };
+  }
 
-    // 1. Explore Node
-    const exploreNode = this.makeNode({
-      id: 'n_explore',
-      type: 'explore',
-      title: '检索相关模块与架构',
-      prompt: `定位与「${goal.slice(0, 24)}」相关的核心模块、接口路由与现有测试结构。`,
-      status: 'pending',
-      position: { x: 380, y: 220 },
-      config: { model, inheritGoal: true, toolPermissions: 'read-only', budgetTokens: 12000 },
-      meta: { keyFileCount: 3 },
+  /**
+   * Atomic batch node + semantic edge creation used by the Assistant Graph Manager's `create_nodes` tool.
+   * Uses collision-free omnidirectional local placement without clobbering existing layouts.
+   */
+  public batchCreateNodes(
+    taskId: string,
+    params: {
+      rootGoal?: string;
+      repoPath?: string;
+      attachedFiles?: Array<{ path: string; content: string }>;
+      nodes: BatchCreateNodeSpec[];
+      edges?: BatchCreateEdgeSpec[];
+    },
+  ): { createdNodes: GraphNode[]; createdEdges: GraphEdge[] } {
+    const { graph } = this.ensureGraph(
+      taskId,
+      params.rootGoal || '工作流任务',
+      params.repoPath,
+      params.attachedFiles,
+    );
+    const runs = this.getRuns(taskId);
+    const settings = this.getSettings();
+
+    const idMap = new Map<string, string>();
+    const createdNodes: GraphNode[] = [];
+    const createdEdges: GraphEdge[] = [];
+    const suffixBase = Date.now().toString(36).slice(-4);
+
+    // Pre-scan requested edges to discover anchor parents for collision-free placement
+    const rawEdges = params.edges ?? [];
+
+    params.nodes.forEach((spec, idx) => {
+      const nodeId = `n_${spec.type}_${suffixBase}_${idx}`;
+      if (spec.tempId) idMap.set(spec.tempId, nodeId);
+
+      const nodeKind = inferNodeKind(spec.type, spec.nodeKind);
+      const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
+
+      // Find anchor nodes pointing into this new node (if any)
+      const incomingSpecs = rawEdges.filter((e) => e.target === spec.tempId || e.target === nodeId);
+      const anchors: GraphNode[] = [];
+      for (const inc of incomingSpecs) {
+        const resolvedSrc = idMap.get(inc.source) ?? inc.source;
+        const found =
+          graph.nodes.find((n) => n.id === resolvedSrc) ??
+          createdNodes.find((n) => n.id === resolvedSrc);
+        if (found) anchors.push(found);
+      }
+      if (anchors.length === 0) {
+        const goal = graph.nodes.find((n) => n.id === 'n_goal');
+        if (goal) anchors.push(goal);
+      }
+
+      const hint: PlacementHint =
+        spec.placementHint ??
+        (anchors.length > 1
+          ? 'converge'
+          : nodeKind === 'artifact' || nodeKind === 'tool'
+            ? 'satellite'
+            : 'flow');
+
+      const position = computeLocalPlacement({
+        existingNodes: [...graph.nodes, ...createdNodes],
+        anchorNodes: anchors,
+        hint,
+        siblingIndex: idx,
+        siblingTotal: params.nodes.length,
+      });
+
+      const node = this.makeNode({
+        id: nodeId,
+        type: spec.type === 'goal' ? 'plan' : spec.type,
+        nodeKind,
+        title: spec.title,
+        prompt: spec.prompt ?? '',
+        status: isStaticEntity ? 'completed' : 'pending',
+        position,
+        userPositioned: true,
+        placementHint: hint,
+        spawnDepth: 0,
+        config: {
+          model: spec.model ?? '',
+          reasoningEffort: spec.reasoningEffort ?? '',
+          inheritGoal: true,
+          toolPermissions:
+            spec.toolPermissions ??
+            (READ_ONLY_TYPES.has(spec.type) ? 'read-only' : 'workspace-write'),
+          budgetTokens: settings.canvas.defaultNodeBudgetTokens,
+          lifecycleMode: spec.lifecycleMode,
+        },
+        artifactEntity: spec.artifactEntity,
+        toolConfig: spec.toolConfig,
+        toolSnapshot: spec.toolConfig
+          ? { status: 'idle', ports: [], logTail: [], consoleErrors: [], networkErrors: [] }
+          : undefined,
+        decisionState: spec.decisionState,
+        groupSize: spec.groupSize,
+      });
+
+      createdNodes.push(node);
     });
-    const eGoalExplore = this.makeEdge(graph, runs, 'e_goal_explore', 'n_goal', 'n_explore', 'summary');
-    this.upsertDelta(taskId, graph, [exploreNode], [eGoalExplore]);
 
-    if (!(await this.sleep(380, taskId, gen))) return;
+    graph.nodes.push(...createdNodes);
 
-    const okExplore = await this.executeNodeScript(taskId, gen, exploreNode.id, {
-      thinkingChunks: [
-        '正在扫描仓库目录，定位核心业务入口、现有中间件链与测试套件结构…',
-        '已完成关键文件定位，提炼精炼结论与关键代码切片供下游并行实现。',
-      ],
-      tools: [
-        { tool: 'list_files', argsSummary: 'src/api/auth/', delayMs: 240, durationMs: 38, preview: 'login.ts, logout.ts, refresh.ts (3 files)' },
-        { tool: 'search_code', argsSummary: 'grep "POST /login" src/', delayMs: 320, durationMs: 56, preview: 'src/api/auth/login.ts:14 authRouter.post("/login", handleLogin)' },
-        { tool: 'read_file', argsSummary: 'src/api/auth/login.ts:1-44', delayMs: 280, durationMs: 24, preview: '44 lines read · Express Router + authService' },
-      ],
-      artifact: EXPLORE_ARTIFACT,
-      completionTokens: 486,
-      finalStatus: 'completed',
+    const allNodeIds = new Set(graph.nodes.map((n) => n.id));
+    rawEdges.forEach((es, idx) => {
+      const src = idMap.get(es.source) ?? es.source;
+      const dst = idMap.get(es.target) ?? es.target;
+      if (!allNodeIds.has(src) || !allNodeIds.has(dst) || src === dst) return;
+      if (wouldCreateCycle(graph.edges, src, dst)) return;
+      if (graph.edges.some((e) => e.source === src && e.target === dst)) return;
+
+      const edge = this.makeEdge(
+        graph,
+        runs,
+        `e_${src}_${dst}_${suffixBase}_${idx}`,
+        src,
+        dst,
+        es.payloadMode ?? 'summary',
+        es.edgeKind ?? 'context',
+        es.label,
+      );
+      graph.edges.push(edge);
+      createdEdges.push(edge);
     });
-    if (!okExplore) return;
-    if (!(await this.sleep(420, taskId, gen))) return;
 
-    // 2. Two Parallel Code Nodes
-    const codeA = this.makeNode({
-      id: 'n_code_limiter',
-      type: 'code',
-      title: '实现滑动窗口限流中间件',
-      prompt: '编写 createRateLimiter 中间件并挂载至登录路由，输出标准限流响应头。',
-      status: 'pending',
-      position: { x: 740, y: 90 },
-      config: { model, inheritGoal: true, toolPermissions: 'workspace-write', budgetTokens: 16000 },
-      meta: { branchLabel: 'Core Impl' },
-    });
-    const codeB = this.makeNode({
-      id: 'n_code_tests',
-      type: 'code',
-      title: '编写限流单元测试套件',
-      prompt: '基于 Vitest + Supertest 覆盖 429 阈值拦截、跨 IP 隔离与滑动窗口恢复。',
-      status: 'pending',
-      position: { x: 740, y: 340 },
-      config: { model, inheritGoal: true, toolPermissions: 'workspace-write', budgetTokens: 16000 },
-      meta: { branchLabel: 'Tests' },
-    });
-    const eExpA = this.makeEdge(graph, runs, 'e_explore_limiter', 'n_explore', 'n_code_limiter', 'files');
-    const eExpB = this.makeEdge(graph, runs, 'e_explore_tests', 'n_explore', 'n_code_tests', 'summary');
-    this.upsertDelta(taskId, graph, [codeA, codeB], [eExpA, eExpB]);
+    // Ensure every created process node without an incoming edge connects cleanly from n_goal if n_goal exists
+    const hasGoal = graph.nodes.some((n) => n.id === 'n_goal');
+    if (hasGoal) {
+      for (const cn of createdNodes) {
+        if (cn.nodeKind === 'group' || cn.id === 'n_goal') continue;
+        const hasIncoming = graph.edges.some((e) => e.target === cn.id);
+        if (!hasIncoming) {
+          const goalHasFiles =
+            (graph.nodes.find((n) => n.id === 'n_goal')?.artifact?.files.length ?? 0) > 0;
+          const edge = this.makeEdge(
+            graph,
+            runs,
+            `e_n_goal_${cn.id}_${suffixBase}`,
+            'n_goal',
+            cn.id,
+            goalHasFiles ? 'files' : 'summary',
+            cn.nodeKind === 'artifact' ? 'produces' : 'context',
+          );
+          graph.edges.push(edge);
+          createdEdges.push(edge);
+        }
+      }
+    }
 
-    if (!(await this.sleep(420, taskId, gen))) return;
-
-    const [okA, okB] = await Promise.all([
-      this.executeNodeScript(taskId, gen, codeA.id, {
-        thinkingChunks: [
-          '按客户端 IP 隔离滑动窗口时间戳队列，设计可配置 windowMs / maxRequests 接口…',
-          '已写入 src/middleware/rateLimit.ts 并挂载至 POST /api/auth/login。',
-        ],
-        tools: [
-          { tool: 'edit_file', argsSummary: 'create src/middleware/rateLimit.ts', delayMs: 360, durationMs: 112, preview: '+58 lines created' },
-          { tool: 'edit_file', argsSummary: 'patch src/api/auth/login.ts', delayMs: 400, durationMs: 76, preview: '+10 -4 lines mounted middleware' },
-        ],
-        artifact: LIMITER_ARTIFACT,
-        completionTokens: 892,
-        finalStatus: 'completed',
-      }),
-      (async () => {
-        if (!(await this.sleep(200, taskId, gen))) return false;
-        return this.executeNodeScript(taskId, gen, codeB.id, {
-          thinkingChunks: [
-            '参考现有 tests/auth/login.test.ts 构造 Supertest 测试夹具…',
-            '使用 vi.useFakeTimers() 精确覆盖 60s 窗口边界与跨 IP 隔离断言。',
-          ],
-          tools: [
-            { tool: 'read_file', argsSummary: 'tests/auth/login.test.ts:1-30', delayMs: 280, durationMs: 21, preview: 'Vitest + Supertest fixture loaded' },
-            { tool: 'edit_file', argsSummary: 'create tests/auth/rateLimit.test.ts', delayMs: 440, durationMs: 124, preview: '+56 lines · 3 test cases' },
-          ],
-          artifact: TESTS_ARTIFACT,
-          completionTokens: 740,
-          finalStatus: 'completed',
-        });
-      })(),
-    ]);
-    if (!okA || !okB) return;
-    if (!(await this.sleep(460, taskId, gen))) return;
-
-    // 3. Verify #1 -> Fails!
-    const verify1 = this.makeNode({
-      id: 'n_verify_1',
-      type: 'verify',
-      title: '运行单测与类型检查',
-      prompt: '执行 Vitest 限流测试套件与 tsc --noEmit。',
-      status: 'pending',
-      position: { x: 1100, y: 220 },
-      config: { model, inheritGoal: false, toolPermissions: 'workspace-write', budgetTokens: 12000 },
-    });
-    const eAV1 = this.makeEdge(graph, runs, 'e_limiter_v1', 'n_code_limiter', 'n_verify_1', 'diff');
-    const eBV1 = this.makeEdge(graph, runs, 'e_tests_v1', 'n_code_tests', 'n_verify_1', 'diff');
-    this.upsertDelta(taskId, graph, [verify1], [eAV1, eBV1]);
-
-    if (!(await this.sleep(400, taskId, gen))) return;
-
-    const okV1 = await this.executeNodeScript(taskId, gen, verify1.id, {
-      thinkingChunks: [
-        '接收到 2 份上游代码 Diff，启动 Vitest 执行认证与限流测试用例…',
-        '检测到 1 项断言失败（第 6 次请求返回 200 而非 429），正在提炼精简报错上下文。',
-      ],
-      tools: [
-        { tool: 'run_shell', argsSummary: 'pnpm test tests/auth/rateLimit.test.ts', delayMs: 460, durationMs: 418, ok: false, preview: 'FAIL: expected 200 to be 429 (1 failed | 5 passed)' },
-      ],
-      artifact: VERIFY_FAIL_ARTIFACT,
-      completionTokens: 312,
-      finalStatus: 'failed',
-    });
-    if (!okV1) return;
-    if (!(await this.sleep(620, taskId, gen))) return;
-
-    // 4. Self-Healing Fix Node via crimson error edge
-    const fixNode = this.makeNode({
-      id: 'n_fix',
-      type: 'fix',
-      title: '修复限流边界与 IP 回退',
-      prompt: '依据单测报错堆栈修复 rateLimit.ts 阈值比较边界（>=）与 req.ip 回退链。',
-      status: 'pending',
-      position: { x: 1450, y: 220 },
-      config: { model, inheritGoal: true, toolPermissions: 'workspace-write', budgetTokens: 14000 },
-      meta: { triggerErrorFrom: 'n_verify_1' },
-    });
-    const eV1Fix = this.makeEdge(graph, runs, 'e_v1_fix', 'n_verify_1', 'n_fix', 'error');
-    const eAFix = this.makeEdge(graph, runs, 'e_limiter_fix', 'n_code_limiter', 'n_fix', 'diff');
-    this.upsertDelta(taskId, graph, [fixNode], [eV1Fix, eAFix]);
-
-    if (!(await this.sleep(440, taskId, gen))) return;
-
-    const okFix = await this.executeNodeScript(taskId, gen, fixNode.id, {
-      thinkingChunks: [
-        '仅聚焦 Verify 报错堆栈与限流器 Diff：定位到 hits.length > maxRequests 边界偏差与缺失 req.ip 回退…',
-        '已修正为 >= 并补齐 X-Forwarded-For → req.ip → socket.remoteAddress 回退链。',
-      ],
-      tools: [
-        { tool: 'read_file', argsSummary: 'src/middleware/rateLimit.ts:10-35', delayMs: 260, durationMs: 19, preview: 'Located off-by-one at line 22' },
-        { tool: 'edit_file', argsSummary: 'patch src/middleware/rateLimit.ts', delayMs: 420, durationMs: 88, preview: '+11 -4 lines fixed' },
-      ],
-      artifact: FIX_ARTIFACT,
-      completionTokens: 540,
-      finalStatus: 'completed',
-    });
-    if (!okFix) return;
-    if (!(await this.sleep(420, taskId, gen))) return;
-
-    // 5. Re-Verify -> Emerald Green
-    const verify2 = this.makeNode({
-      id: 'n_verify_2',
-      type: 'verify',
-      title: '重新运行测试验证',
-      prompt: '对修复后的限流中间件重跑 Vitest 与 TypeScript 完整检查。',
-      status: 'pending',
-      position: { x: 1800, y: 220 },
-      config: { model, inheritGoal: false, toolPermissions: 'workspace-write', budgetTokens: 12000 },
-    });
-    const eFixV2 = this.makeEdge(graph, runs, 'e_fix_v2', 'n_fix', 'n_verify_2', 'diff');
-    const eTestsV2 = this.makeEdge(graph, runs, 'e_tests_v2', 'n_code_tests', 'n_verify_2', 'summary');
-    this.upsertDelta(taskId, graph, [verify2], [eFixV2, eTestsV2]);
-
-    if (!(await this.sleep(400, taskId, gen))) return;
-
-    const okV2 = await this.executeNodeScript(taskId, gen, verify2.id, {
-      thinkingChunks: [
-        '拉取 Fix 节点最新 Diff，重跑全量登录与限流测试套件…',
-        '6/6 单元测试全部通过，tsc --noEmit 零错误，任务闭环完成。',
-      ],
-      tools: [
-        { tool: 'run_shell', argsSummary: 'pnpm test tests/auth/rateLimit.test.ts', delayMs: 420, durationMs: 362, ok: true, preview: 'PASS · 6 passed (6) in 362ms' },
-        { tool: 'run_shell', argsSummary: 'pnpm tsc --noEmit', delayMs: 280, durationMs: 260, ok: true, preview: '0 type errors' },
-      ],
-      artifact: VERIFY_PASS_ARTIFACT,
-      completionTokens: 295,
-      finalStatus: 'completed',
-    });
-    if (!okV2) return;
-
-    graph.status = 'completed';
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
     this.eventBus.emit({
       type: 'graph.patched',
       taskId,
-      graphId,
-      timestamp: Date.now(),
-      graphMeta: { status: 'completed' },
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      upsertNodes: createdNodes,
+      upsertEdges: createdEdges,
     });
+
+    return { createdNodes, createdEdges };
   }
 
   // ==========================================================================
-  // Graph-as-Context Interactive Mutations (Used by BOTH Canvas UI & Chat Assistant)
+  // First-Class Artifact Editing, Revisions, Decisions & Live Tool Snapshots
+  // ==========================================================================
+
+  public editArtifactContent(
+    taskId: string,
+    nodeId: string,
+    content: string,
+    summary?: string,
+  ): GraphNode | null {
+    const graph = this.getGraph(taskId);
+    if (!graph) return null;
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node) return null;
+
+    const now = Date.now();
+    const prev = node.artifactEntity;
+    const prevRevs = prev?.revisions ?? [];
+    const nextVer = prevRevs.length + 1;
+
+    node.nodeKind = 'artifact';
+    node.artifactEntity = {
+      kind: prev?.kind ?? 'document',
+      ...prev,
+      content,
+      revisions: [
+        ...prevRevs,
+        {
+          id: `rev_u_${now.toString(36)}`,
+          version: nextVer,
+          createdAt: now,
+          editedBy: 'user',
+          summary: summary?.trim() || `人工编辑 v${nextVer}`,
+          content,
+          assetUrl: prev?.assetUrl,
+          mimeType: prev?.mimeType,
+        },
+      ],
+      activeVersion: nextVer,
+    };
+    node.artifact = {
+      ...(node.artifact ?? {
+        summary: '',
+        decisions: [],
+        openQuestions: [],
+        files: [],
+        filesChanged: 0,
+        insertions: 0,
+        deletions: 0,
+      }),
+      summary: summary?.trim() || content.slice(0, 320),
+    };
+    node.status = 'completed';
+
+    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, nodeId, false);
+    const runs = this.getRuns(taskId);
+    for (const e of graph.edges.filter((x) => x.source === nodeId)) {
+      this.rehydrateEdge(graph, runs, e);
+    }
+
+    graph.updatedAt = now;
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: now,
+      upsertNodes: [node, ...staleNodes],
+      upsertEdges: graph.edges.filter((x) => x.source === nodeId),
+      staleEdgeIds,
+    });
+    return node;
+  }
+
+  public switchArtifactRevision(taskId: string, nodeId: string, version: number): GraphNode | null {
+    const graph = this.getGraph(taskId);
+    if (!graph) return null;
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node?.artifactEntity) return null;
+    const rev = node.artifactEntity.revisions.find((r) => r.version === version);
+    if (!rev) return null;
+
+    node.artifactEntity = {
+      ...node.artifactEntity,
+      activeVersion: rev.version,
+      content: rev.content ?? node.artifactEntity.content,
+      assetUrl: rev.assetUrl ?? node.artifactEntity.assetUrl,
+    };
+
+    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, nodeId, false);
+    const runs = this.getRuns(taskId);
+    for (const e of graph.edges.filter((x) => x.source === nodeId)) {
+      this.rehydrateEdge(graph, runs, e);
+    }
+
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      upsertNodes: [node, ...staleNodes],
+      upsertEdges: graph.edges.filter((x) => x.source === nodeId),
+      staleEdgeIds,
+    });
+    return node;
+  }
+
+  public resolveDecision(
+    taskId: string,
+    nodeId: string,
+    choice: { selectedOptionId?: string; customAnswer?: string },
+  ): GraphNode | null {
+    const graph = this.getGraph(taskId);
+    if (!graph) return null;
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node?.decisionState) return null;
+
+    const now = Date.now();
+    node.decisionState = {
+      ...node.decisionState,
+      selectedOptionId: choice.selectedOptionId,
+      customAnswer: choice.customAnswer?.trim() || undefined,
+      decidedAt: now,
+    };
+    const picked = node.decisionState.options.find((o) => o.id === choice.selectedOptionId);
+    const summaryText = [
+      picked ? `已选方案：${picked.label}` : '',
+      choice.customAnswer?.trim() ? `补充意见：${choice.customAnswer.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    node.status = 'completed';
+    node.artifact = {
+      summary: summaryText || '已确认决策',
+      decisions: summaryText ? [summaryText] : [],
+      openQuestions: [],
+      files: [],
+      filesChanged: 0,
+      insertions: 0,
+      deletions: 0,
+    };
+
+    const runs = this.getRuns(taskId);
+    const outEdges = graph.edges.filter((e) => e.source === nodeId);
+    for (const e of outEdges) this.rehydrateEdge(graph, runs, e);
+
+    graph.updatedAt = now;
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: now,
+      upsertNodes: [node],
+      upsertEdges: outEdges,
+    });
+
+    // Auto-resume downstream pending nodes if any are now unblocked!
+    const hasPending = graph.nodes.some(
+      (n) => n.status === 'pending' && n.nodeKind !== 'decision' && n.type !== 'decision',
+    );
+    if (hasPending) {
+      const ctx = this.resolveProjectContext(taskId);
+      void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    }
+
+    return node;
+  }
+
+  public updateToolSnapshot(
+    taskId: string,
+    nodeId: string,
+    snapshot: ToolNodeSnapshot,
+  ): GraphNode | null {
+    const graph = this.getGraph(taskId);
+    if (!graph) return null;
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node) return null;
+
+    node.toolSnapshot = snapshot;
+    node.status = snapshot.status === 'error' ? 'failed' : snapshot.status === 'running' ? 'running' : 'completed';
+
+    const runs = this.getRuns(taskId);
+    const outEdges = graph.edges.filter((e) => e.source === nodeId);
+    for (const e of outEdges) this.rehydrateEdge(graph, runs, e);
+
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      upsertNodes: [node],
+      upsertEdges: outEdges,
+    });
+    return node;
+  }
+
+  // ==========================================================================
+  // Interactive Graph-as-Context Mutations
   // ==========================================================================
 
   public updateEdge(
     taskId: string,
     edgeId: string,
-    patch: { payloadMode?: EdgePayloadMode; enabled?: boolean },
+    patch: { edgeKind?: EdgeKind; payloadMode?: EdgePayloadMode; label?: string; enabled?: boolean },
   ): GraphEdge | null {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
@@ -385,7 +693,9 @@ export class GraphService {
     const edge = graph.edges.find((e) => e.id === edgeId);
     if (!edge) return null;
 
+    if (patch.edgeKind) edge.edgeKind = patch.edgeKind;
     if (patch.payloadMode) edge.payloadMode = patch.payloadMode;
+    if (patch.label !== undefined) edge.label = patch.label;
     if (typeof patch.enabled === 'boolean') edge.enabled = patch.enabled;
 
     this.rehydrateEdge(graph, runs, edge);
@@ -456,6 +766,8 @@ export class GraphService {
     source: string,
     target: string,
     payloadMode: EdgePayloadMode = 'summary',
+    edgeKind: EdgeKind = 'context',
+    label?: string,
   ): { edge: GraphEdge } | { error: string } {
     const graph = this.getGraph(taskId);
     if (!graph) return { error: 'Task graph not found' };
@@ -477,6 +789,8 @@ export class GraphService {
       source,
       target,
       payloadMode,
+      edgeKind,
+      label,
     );
     graph.edges.push(edge);
     const updatedRuns = this.recompileTargetRun(graph, runs, target);
@@ -508,21 +822,233 @@ export class GraphService {
     return { edge };
   }
 
+  public createStandaloneNode(
+    taskId: string,
+    input: {
+      title: string;
+      prompt?: string;
+      type: NodeType;
+      nodeKind?: NodeKind;
+      position?: Position;
+      placementHint?: PlacementHint;
+      artifactEntity?: ArtifactEntity;
+      toolConfig?: ToolNodeConfig;
+      decisionState?: DecisionState;
+      groupSize?: { width: number; height: number };
+      autoRun?: boolean;
+    },
+  ): GraphNode | null {
+    const { graph } = this.ensureGraph(taskId, input.title);
+    const nodeKind = inferNodeKind(input.type, input.nodeKind);
+    const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
+
+    const suffix = Date.now().toString(36).slice(-4);
+    const nodeId = `n_free_${suffix}`;
+    const pos =
+      input.position ??
+      computeLocalPlacement({
+        existingNodes: graph.nodes,
+        anchorNodes: [],
+        hint: input.placementHint ?? 'flow',
+      });
+
+    const newNode = this.makeNode({
+      id: nodeId,
+      type: input.type === 'goal' ? 'plan' : input.type,
+      nodeKind,
+      title: input.title,
+      prompt: input.prompt ?? '',
+      status: isStaticEntity ? 'completed' : 'pending',
+      position: pos,
+      userPositioned: true,
+      placementHint: input.placementHint,
+      config: {
+        model: '',
+        reasoningEffort: '',
+        inheritGoal: true,
+        toolPermissions: READ_ONLY_TYPES.has(input.type) ? 'read-only' : 'workspace-write',
+        budgetTokens: this.getSettings().canvas.defaultNodeBudgetTokens,
+      },
+      artifactEntity: input.artifactEntity,
+      toolConfig: input.toolConfig,
+      toolSnapshot: input.toolConfig
+        ? { status: 'idle', ports: [], logTail: [], consoleErrors: [], networkErrors: [] }
+        : undefined,
+      decisionState: input.decisionState,
+      groupSize: input.groupSize,
+    });
+
+    graph.nodes.push(newNode);
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      upsertNodes: [newNode],
+    });
+    if (input.autoRun && !isStaticEntity && nodeKind !== 'decision') {
+      const ctx = this.resolveProjectContext(taskId);
+      void this.scheduler.runWaveLoop(taskId, graph, this.getRuns(taskId), ctx.instructions, ctx.defaultModel);
+    }
+    return newNode;
+  }
+
+  public async deleteNode(
+    taskId: string,
+    nodeId: string,
+    options: { rewireBypass?: boolean } = {},
+  ): Promise<{ ok: boolean; error?: string }> {
+    const graph = this.getGraph(taskId);
+    if (!graph) return { ok: false, error: 'Graph not found' };
+    const idx = graph.nodes.findIndex((n) => n.id === nodeId);
+    if (idx === -1) return { ok: false, error: 'Node not found' };
+    const node = graph.nodes[idx]!;
+    if (node.type === 'goal') {
+      return { ok: false, error: '顶层意图节点不可删除' };
+    }
+
+    const runs = this.getRuns(taskId);
+    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, nodeId, false);
+    const incoming = graph.edges.filter((e) => e.target === nodeId);
+    const outgoing = graph.edges.filter((e) => e.source === nodeId);
+    const removedEdgeIds = [...incoming, ...outgoing].map((e) => e.id);
+
+    graph.nodes.splice(idx, 1);
+    graph.edges = graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+
+    const bypassEdges: GraphEdge[] = [];
+    if (options.rewireBypass && incoming.length > 0 && outgoing.length > 0) {
+      for (const inc of incoming) {
+        for (const out of outgoing) {
+          if (
+            inc.source !== out.target &&
+            !wouldCreateCycle(graph.edges, inc.source, out.target) &&
+            !graph.edges.some((e) => e.source === inc.source && e.target === out.target)
+          ) {
+            const bridge = this.makeEdge(
+              graph,
+              runs,
+              `e_bypass_${inc.source}_${out.target}_${Date.now().toString(36).slice(-3)}`,
+              inc.source,
+              out.target,
+              inc.payloadMode,
+              out.edgeKind ?? 'context',
+            );
+            graph.edges.push(bridge);
+            bypassEdges.push(bridge);
+          }
+        }
+      }
+    }
+
+    if (node.meta?.worktreePath && this.worktreeManager) {
+      await this.worktreeManager.removeWorktree(graph.repoPath, node.meta.worktreePath);
+    }
+
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      removeNodeIds: [nodeId],
+      removeEdgeIds: removedEdgeIds,
+      upsertEdges: bypassEdges.length > 0 ? bypassEdges : undefined,
+      upsertNodes: staleNodes.filter((n) => n.id !== nodeId),
+      staleEdgeIds: staleEdgeIds.filter((id) => !removedEdgeIds.includes(id)),
+    });
+    return { ok: true };
+  }
+
+  public updateNodePositions(
+    taskId: string,
+    positions: Array<{ nodeId: string; x: number; y: number; userPositioned?: boolean }>,
+  ): boolean {
+    const graph = this.getGraph(taskId);
+    if (!graph) return false;
+    let changed = false;
+    for (const item of positions) {
+      const node = graph.nodes.find((n) => n.id === item.nodeId);
+      if (!node) continue;
+      node.position = { x: Math.round(item.x), y: Math.round(item.y) };
+      if (typeof item.userPositioned === 'boolean') {
+        node.userPositioned = item.userPositioned;
+      }
+      changed = true;
+    }
+    if (changed) {
+      graph.updatedAt = Date.now();
+      this.graphRepo.saveGraph(graph);
+    }
+    return changed;
+  }
+
   public updateNode(
     taskId: string,
     nodeId: string,
-    patch: { title?: string; prompt?: string; model?: string },
+    patch: {
+      title?: string;
+      prompt?: string;
+      model?: string;
+      reasoningEffort?: string;
+      modelLockedByUser?: boolean;
+      budgetTokens?: number;
+      toolPermissions?: 'read-only' | 'workspace-write' | 'full';
+      inheritGoal?: boolean;
+      position?: Position;
+      userPositioned?: boolean;
+      collapsed?: boolean;
+      artifactEntity?: ArtifactEntity;
+      toolConfig?: ToolNodeConfig;
+      decisionState?: DecisionState;
+      groupSize?: { width: number; height: number };
+    },
   ): GraphNode | null {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node) return null;
 
-    if (patch.title) node.title = patch.title;
-    if (patch.prompt) node.prompt = patch.prompt;
-    if (patch.model) node.config = { ...node.config, model: patch.model };
+    const semanticChange =
+      patch.title !== undefined ||
+      patch.prompt !== undefined ||
+      patch.model !== undefined ||
+      patch.reasoningEffort !== undefined ||
+      patch.budgetTokens !== undefined ||
+      patch.toolPermissions !== undefined ||
+      patch.inheritGoal !== undefined ||
+      patch.artifactEntity !== undefined;
 
-    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, nodeId, true);
+    if (patch.title) node.title = patch.title;
+    if (patch.prompt !== undefined) node.prompt = patch.prompt;
+    if (patch.position) node.position = patch.position;
+    if (typeof patch.userPositioned === 'boolean') node.userPositioned = patch.userPositioned;
+    if (typeof patch.collapsed === 'boolean') node.collapsed = patch.collapsed;
+    if (patch.artifactEntity) node.artifactEntity = patch.artifactEntity;
+    if (patch.toolConfig) node.toolConfig = patch.toolConfig;
+    if (patch.decisionState) node.decisionState = patch.decisionState;
+    if (patch.groupSize) node.groupSize = patch.groupSize;
+
+    node.config = {
+      ...node.config,
+      model: patch.model !== undefined ? patch.model : node.config.model,
+      reasoningEffort:
+        patch.reasoningEffort !== undefined ? patch.reasoningEffort : node.config.reasoningEffort,
+      modelLockedByUser:
+        patch.modelLockedByUser !== undefined
+          ? patch.modelLockedByUser
+          : node.config.modelLockedByUser,
+      budgetTokens: patch.budgetTokens ?? node.config.budgetTokens,
+      toolPermissions: patch.toolPermissions ?? node.config.toolPermissions,
+      inheritGoal: patch.inheritGoal !== undefined ? patch.inheritGoal : node.config.inheritGoal,
+    };
+
+    const { staleNodes, staleEdgeIds } = semanticChange
+      ? this.markSubgraphStale(graph, nodeId, node.nodeKind !== 'artifact' && node.nodeKind !== 'tool')
+      : { staleNodes: [], staleEdgeIds: [] };
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
 
@@ -538,85 +1064,64 @@ export class GraphService {
     return node;
   }
 
-  public async rerunNode(taskId: string, nodeId: string): Promise<boolean> {
+  public async rerunNode(taskId: string, nodeId: string, projectInstructions?: string): Promise<boolean> {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
     const runs = this.getRuns(taskId);
     const node = graph.nodes.find((n) => n.id === nodeId);
-    if (!node || node.type === 'goal') return false;
-
-    const rt = this.getRuntime(taskId);
-    const gen = rt.generation;
-
-    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, nodeId, false);
-    if (staleNodes.length > 0 || staleEdgeIds.length > 0) {
-      this.eventBus.emit({
-        type: 'graph.patched',
-        taskId,
-        graphId: graph.id,
-        timestamp: Date.now(),
-        upsertNodes: staleNodes,
-        staleEdgeIds,
-      });
+    if (!node || node.type === 'goal' || node.nodeKind === 'tool' || node.nodeKind === 'group') {
+      return false;
     }
 
-    const compiled = compileNodeContext(graph, nodeId, runs);
-    const note =
-      compiled.slices.length > 0
-        ? `按最新 ${compiled.slices.length} 条入边上下文（${compiled.totalTokens} tok）重新执行完成。`
-        : '无上游入边，基于当前节点 Prompt 独立重跑完成。';
+    // If rerunning a morphed creative artifact (e.g. Document / Image), switch back to process briefly while regenerating
+    if (node.nodeKind === 'artifact' && (node.type === 'write' || node.type === 'image_gen')) {
+      node.nodeKind = 'process';
+    }
 
-    const nextArtifact: Artifact = node.artifact
-      ? {
-          ...node.artifact,
-          summary: `${node.artifact.summary.replace(/（已按最新入边重跑）$/, '')}（已按最新入边重跑）`,
-        }
-      : {
-          summary: note,
-          decisions: ['使用最新图拓扑编译的上下文'],
-          openQuestions: [],
-          files: [],
-          filesChanged: 0,
-          insertions: 0,
-          deletions: 0,
-        };
+    const downstream = getDownstreamChain(graph.edges, nodeId);
+    const cascadedNodes: GraphNode[] = [];
+    for (const id of downstream.nodeIds) {
+      const dn = graph.nodes.find((n) => n.id === id);
+      if (
+        dn &&
+        dn.type !== 'goal' &&
+        dn.nodeKind !== 'artifact' &&
+        dn.nodeKind !== 'tool' &&
+        dn.nodeKind !== 'decision' &&
+        dn.nodeKind !== 'group' &&
+        dn.status !== 'running'
+      ) {
+        dn.status = 'pending';
+        cascadedNodes.push(dn);
+      }
+    }
 
-    await this.executeNodeScript(taskId, gen, nodeId, {
-      thinkingChunks: [
-        `重新编译 ${compiled.slices.length} 条上游连线上下文（${compiled.totalTokens} tokens）…`,
-        note,
-      ],
-      tools: [
-        {
-          tool: node.type === 'verify' ? 'run_shell' : 'read_file',
-          argsSummary: node.type === 'verify' ? 'pnpm test' : 'src/middleware/rateLimit.ts',
-          delayMs: 320,
-          durationMs: 168,
-          ok: true,
-          preview: node.type === 'verify' ? 'PASS · 6 passed (6)' : 'Context refreshed cleanly',
-        },
-      ],
-      artifact: nextArtifact,
-      completionTokens: 310,
-      finalStatus: 'completed',
+    node.status = 'pending';
+    graph.status = 'running';
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      graphMeta: { status: 'running' },
+      upsertNodes: [node, ...cascadedNodes],
+      staleEdgeIds: Array.from(downstream.edgeIds),
     });
 
-    const outgoing = graph.edges.filter((e) => e.source === nodeId);
-    for (const e of outgoing) this.rehydrateEdge(graph, runs, e);
-    this.persistGraphAndTask(taskId, graph);
-    if (outgoing.length > 0) {
-      this.eventBus.emit({
-        type: 'graph.patched',
-        taskId,
-        graphId: graph.id,
-        timestamp: Date.now(),
-        upsertEdges: outgoing,
-      });
-    }
+    const ctx = this.resolveProjectContext(taskId, projectInstructions);
+    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
     return true;
   }
 
-  public async forkNode(taskId: string, nodeId: string, customPrompt?: string): Promise<GraphNode | null> {
+  public async forkNode(
+    taskId: string,
+    nodeId: string,
+    customPrompt?: string,
+    projectInstructions?: string,
+  ): Promise<GraphNode | null> {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
     const runs = this.getRuns(taskId);
@@ -625,82 +1130,136 @@ export class GraphService {
 
     const suffix = Date.now().toString(36).slice(-3);
     const forkId = `${source.id}_fork_${suffix}`;
+    const forkType: NodeType = source.type === 'goal' ? 'code' : source.type;
+
+    let worktreePath: string | undefined;
+    if (WRITE_TYPES.has(forkType) && this.worktreeManager) {
+      const wt = await this.worktreeManager.createWorktree(graph.repoPath, taskId, forkId);
+      if (wt) worktreePath = wt.worktreePath;
+    }
+
+    const forkCount = graph.nodes.filter((n) => n.id.startsWith(`${source.id}_fork_`)).length;
+    const branchLabel = `Fork ${String.fromCharCode(66 + (forkCount % 24))}`;
+    const pos = computeLocalPlacement({
+      existingNodes: graph.nodes,
+      anchorNodes: [source],
+      hint: 'parallel',
+      siblingIndex: forkCount,
+    });
+
     const forkNode = this.makeNode({
       id: forkId,
-      type: source.type === 'goal' ? 'code' : source.type,
-      title: `${source.title} · 方案 B`,
-      prompt: customPrompt?.trim() || `分叉并行探索替代方案：${source.prompt}`,
+      type: forkType,
+      nodeKind: 'process',
+      title: `${source.title} · ${branchLabel}`,
+      prompt: customPrompt?.trim() || `探索与「${source.title}」不同的替代实现方案：${source.prompt}`,
       status: 'pending',
-      position: { x: source.position.x + 20, y: source.position.y + 190 },
+      position: pos,
+      userPositioned: true,
+      placementHint: 'parallel',
       config: { ...source.config },
-      meta: { branchLabel: 'Fork · Worktree B' },
+      meta: { branchLabel, worktreePath },
     });
 
     const incoming = graph.edges.filter((e) => e.target === nodeId);
-    const newEdges: GraphEdge[] =
-      incoming.length > 0
-        ? incoming.map((e, i) => this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode))
-        : [this.makeEdge(graph, runs, `e_fork_${suffix}_0`, nodeId, forkId, 'summary')];
+    const newEdges: GraphEdge[] = [
+      // Always draw a crisp `derives` dashed-chevron visual link from source -> fork
+      this.makeEdge(graph, runs, `e_derive_${suffix}`, nodeId, forkId, 'summary', 'derives'),
+      ...incoming.map((e, i) =>
+        this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind),
+      ),
+    ];
 
-    this.upsertDelta(taskId, graph, [forkNode], newEdges);
+    graph.nodes.push(forkNode);
+    graph.edges.push(...newEdges);
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: Date.now(),
+      upsertNodes: [forkNode],
+      upsertEdges: newEdges,
+    });
 
-    const rt = this.getRuntime(taskId);
-    const gen = rt.generation;
-    void (async () => {
-      if (!(await this.sleep(320, taskId, gen))) return;
-      await this.executeNodeScript(taskId, gen, forkId, {
-        thinkingChunks: [
-          '在独立上下文分支（git worktree 隔离）中探索替代方案…',
-          '实现令牌桶（Token Bucket）平滑限流策略并生成可对比 Diff。',
-        ],
-        tools: [
-          { tool: 'edit_file', argsSummary: 'create src/middleware/tokenBucket.ts', delayMs: 380, durationMs: 108, preview: '+49 lines · Token Bucket alternative' },
-        ],
-        artifact: {
-          summary:
-            '方案 B（令牌桶）实现完成：支持短时突发配额并均匀补充令牌，可与主分支滑动窗口方案直接对比 Diff 并一键择优合入。',
-          decisions: ['使用单调时钟按需补桶，无需后台定时轮询'],
-          openQuestions: [],
-          filesChanged: 1,
-          insertions: 49,
-          deletions: 0,
-          gitCheckpoint: `ckpt-fork-${suffix}`,
-          files: [{ path: 'src/middleware/tokenBucket.ts', lineRange: '1-49', additions: 49, deletions: 0, role: 'created' }],
-          diff: `diff --git a/src/middleware/tokenBucket.ts b/src/middleware/tokenBucket.ts
-new file mode 100644
-index 0000000..4e9a210
---- /dev/null
-+++ b/src/middleware/tokenBucket.ts
-@@ -0,0 +1,18 @@
-+export interface TokenBucketOptions {
-+  capacity: number;
-+  refillPerSecond: number;
-+}
-+
-+export function createTokenBucketLimiter(opts: TokenBucketOptions) {
-+  const state = new Map<string, { tokens: number; lastRefill: number }>();
-+  return (ip: string, now = Date.now()) => {
-+    const entry = state.get(ip) ?? { tokens: opts.capacity, lastRefill: now };
-+    const elapsedSec = Math.max(0, (now - entry.lastRefill) / 1000);
-+    const nextTokens = Math.min(opts.capacity, entry.tokens + elapsedSec * opts.refillPerSecond);
-+    if (nextTokens < 1) return { allowed: false, remaining: 0 };
-+    state.set(ip, { tokens: nextTokens - 1, lastRefill: now });
-+    return { allowed: true, remaining: Math.floor(nextTokens - 1) };
-+  };
-+}`,
-        },
-        completionTokens: 510,
-        finalStatus: 'completed',
-      });
-    })();
-
+    const ctx = this.resolveProjectContext(taskId, projectInstructions);
+    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
     return forkNode;
+  }
+
+  public async applyWorktree(
+    taskId: string,
+    nodeId: string,
+  ): Promise<{ appliedFiles: string[]; deletedFiles: string[] }> {
+    const graph = this.getGraph(taskId);
+    if (!graph) throw new Error('Graph not found');
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node || !node.meta?.worktreePath) throw new Error('该节点没有独立的分叉工作树');
+    if (!this.worktreeManager) throw new Error('Worktree manager unavailable');
+
+    const res = await this.worktreeManager.applyWorktreeToMain(
+      graph.repoPath,
+      node.meta.worktreePath,
+      node.artifact?.files,
+    );
+    node.meta = { ...node.meta, worktreeApplied: true };
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      upsertNodes: [node],
+    });
+    return res;
+  }
+
+  public async restoreCheckpoint(taskId: string, nodeId: string): Promise<RestoreCheckpointResult> {
+    const graph = this.getGraph(taskId);
+    if (!graph) throw new Error('Graph not found');
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (!node?.artifact?.gitCheckpoint) throw new Error('该节点没有可回退的快照记录');
+    if (!this.checkpointManager) throw new Error('Checkpoint manager unavailable');
+
+    const res = await this.checkpointManager.restoreCheckpoint(
+      taskId,
+      node.artifact.gitCheckpoint,
+      node.meta?.worktreePath || graph.repoPath,
+      node.artifact.files.map((f) => f.path),
+    );
+
+    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, nodeId, true);
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      upsertNodes: staleNodes,
+      staleEdgeIds,
+    });
+    return res;
   }
 
   public async appendNode(
     taskId: string,
     parentNodeId: string,
-    input: { title: string; prompt: string; type: NodeType; payloadMode: EdgePayloadMode },
+    input: {
+      title: string;
+      prompt?: string;
+      type: NodeType;
+      nodeKind?: NodeKind;
+      edgeKind?: EdgeKind;
+      payloadMode: EdgePayloadMode;
+      placementHint?: PlacementHint;
+      artifactEntity?: ArtifactEntity;
+      toolConfig?: ToolNodeConfig;
+      decisionState?: DecisionState;
+      autoRun?: boolean;
+    },
+    projectInstructions?: string,
   ): Promise<GraphNode | null> {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
@@ -708,61 +1267,77 @@ index 0000000..4e9a210
     const parent = graph.nodes.find((n) => n.id === parentNodeId);
     if (!parent) return null;
 
+    const nodeKind = inferNodeKind(input.type, input.nodeKind);
+    const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
     const suffix = Date.now().toString(36).slice(-4);
     const nodeId = `n_step_${suffix}`;
+    const pos = computeLocalPlacement({
+      existingNodes: graph.nodes,
+      anchorNodes: [parent],
+      hint: input.placementHint ?? (isStaticEntity ? 'satellite' : 'flow'),
+    });
+
     const newNode = this.makeNode({
       id: nodeId,
       type: input.type,
+      nodeKind,
       title: input.title,
-      prompt: input.prompt,
-      status: 'pending',
-      position: { x: parent.position.x + 350, y: parent.position.y + 30 },
+      prompt: input.prompt ?? '',
+      status: isStaticEntity ? 'completed' : 'pending',
+      position: pos,
+      userPositioned: true,
+      placementHint: input.placementHint,
+      config: {
+        model: '',
+        reasoningEffort: '',
+        inheritGoal: true,
+        toolPermissions: READ_ONLY_TYPES.has(input.type) ? 'read-only' : 'workspace-write',
+        budgetTokens: this.getSettings().canvas.defaultNodeBudgetTokens,
+      },
+      artifactEntity: input.artifactEntity,
+      toolConfig: input.toolConfig,
+      toolSnapshot: input.toolConfig
+        ? { status: 'idle', ports: [], logTail: [], consoleErrors: [], networkErrors: [] }
+        : undefined,
+      decisionState: input.decisionState,
     });
-    const newEdge = this.makeEdge(graph, runs, `e_${parentNodeId}_${nodeId}`, parentNodeId, nodeId, input.payloadMode);
-    this.upsertDelta(taskId, graph, [newNode], [newEdge]);
+    const newEdge = this.makeEdge(
+      graph,
+      runs,
+      `e_${parentNodeId}_${nodeId}`,
+      parentNodeId,
+      nodeId,
+      input.payloadMode,
+      input.edgeKind ?? (nodeKind === 'artifact' ? 'produces' : 'context'),
+    );
 
-    const rt = this.getRuntime(taskId);
-    const gen = rt.generation;
-    void (async () => {
-      if (!(await this.sleep(320, taskId, gen))) return;
-      await this.executeNodeScript(taskId, gen, nodeId, {
-        thinkingChunks: [
-          `已沿入边接收「${parent.title}」的 ${input.payloadMode} 上下文，开始执行任务…`,
-          `已完成「${input.title}」并产出结构化摘要。`,
-        ],
-        tools: [
-          {
-            tool: input.type === 'verify' ? 'run_shell' : input.type === 'explore' ? 'search_code' : 'edit_file',
-            argsSummary: input.title.slice(0, 32),
-            delayMs: 360,
-            durationMs: 96,
-            preview: 'Executed node step successfully',
-          },
-        ],
-        artifact: {
-          summary: `已完成节点「${input.title}」：基于上游 ${input.payloadMode} 载荷交付结果。`,
-          decisions: [`响应指令：${input.prompt}`],
-          openQuestions: [],
-          files: [],
-          filesChanged: input.type === 'code' ? 1 : 0,
-          insertions: input.type === 'code' ? 18 : 0,
-          deletions: input.type === 'code' ? 2 : 0,
-        },
-        completionTokens: 280,
-        finalStatus: 'completed',
-      });
-    })();
+    graph.nodes.push(newNode);
+    graph.edges.push(newEdge);
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: Date.now(),
+      upsertNodes: [newNode],
+      upsertEdges: [newEdge],
+    });
 
+    if (input.autoRun !== false && !isStaticEntity && nodeKind !== 'decision') {
+      const ctx = this.resolveProjectContext(taskId, projectInstructions);
+      void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    }
     return newNode;
   }
 
   public resolveGuard(taskId: string, nodeId: string, approved: boolean): boolean {
+    if (this.scheduler.resolveGuard(taskId, nodeId, approved)) return true;
     const graph = this.getGraph(taskId);
     if (!graph) return false;
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node) return false;
     node.guardRequest = undefined;
-    node.status = approved ? 'completed' : 'stale';
+    node.status = approved ? 'pending' : 'stale';
     this.persistGraphAndTask(taskId, graph);
     this.eventBus.emit({
       type: 'graph.patched',
@@ -775,272 +1350,8 @@ index 0000000..4e9a210
   }
 
   // ==========================================================================
-  // Internal Execution Helpers
+  // Helpers
   // ==========================================================================
-
-  private async executeNodeScript(
-    taskId: string,
-    gen: number,
-    nodeId: string,
-    script: {
-      thinkingChunks: string[];
-      tools: ScriptToolStep[];
-      artifact: Artifact;
-      completionTokens: number;
-      finalStatus: 'completed' | 'failed';
-    },
-  ): Promise<boolean> {
-    const graph = this.getGraph(taskId);
-    if (!graph) return false;
-    const runs = this.getRuns(taskId);
-    const node = graph.nodes.find((n) => n.id === nodeId);
-    if (!node) return false;
-
-    const startedAt = Date.now();
-    const runId = `run_${nodeId}_${startedAt.toString(36).slice(-4)}`;
-
-    const incoming = graph.edges.filter((e) => e.target === nodeId && e.enabled !== false);
-    for (const edge of incoming) {
-      this.rehydrateEdge(graph, runs, edge);
-      this.eventBus.emit({
-        type: 'edge.pulse',
-        taskId,
-        graphId: graph.id,
-        timestamp: Date.now(),
-        edgeId: edge.id,
-        tokens: edge.tokenEstimate,
-        mode: edge.payloadMode,
-      });
-    }
-    if (incoming.length > 0) {
-      this.eventBus.emit({
-        type: 'graph.patched',
-        taskId,
-        graphId: graph.id,
-        timestamp: Date.now(),
-        upsertEdges: incoming,
-      });
-    }
-
-    if (!(await this.sleep(320, taskId, gen))) return false;
-
-    const compiledContext = compileNodeContext(graph, nodeId, runs);
-    const run: Run = {
-      id: runId,
-      nodeId,
-      status: 'running',
-      compiledContext,
-      steps: [],
-      output: '',
-      usage: {
-        promptTokens: compiledContext.totalTokens + 240,
-        completionTokens: 0,
-        totalTokens: compiledContext.totalTokens + 240,
-      },
-      startedAt,
-    };
-    runs[runId] = run;
-    this.graphRepo.saveRun(graph.id, run);
-
-    node.status = 'running';
-    node.latestRunId = runId;
-    node.activeTools = [];
-    node.completedTools = [];
-    node.streamPreview = '';
-    node.streamKind = 'thinking';
-    node.guardRequest = undefined;
-    this.persistGraphAndTask(taskId, graph);
-
-    this.eventBus.emit({
-      type: 'node.state',
-      taskId,
-      graphId: graph.id,
-      timestamp: Date.now(),
-      nodeId,
-      status: 'running',
-      runId,
-      run,
-    });
-
-    if (script.thinkingChunks[0]) {
-      if (!(await this.streamText(taskId, graph, gen, node, run, 'thinking', script.thinkingChunks[0]))) {
-        return false;
-      }
-    }
-
-    for (let i = 0; i < script.tools.length; i++) {
-      const step = script.tools[i]!;
-      if (!(await this.sleep(step.delayMs, taskId, gen))) return false;
-
-      const callId = `call_${nodeId}_${i}_${Date.now().toString(36).slice(-3)}`;
-      const toolTs = Date.now();
-      node.activeTools = [...node.activeTools, { callId, tool: step.tool, argsSummary: step.argsSummary, startedAt: toolTs }];
-      run.steps.push({
-        id: `step_${callId}`,
-        kind: 'tool',
-        callId,
-        tool: step.tool,
-        argsSummary: step.argsSummary,
-        status: 'running',
-        timestamp: toolTs,
-      });
-      this.eventBus.emit({
-        type: 'tool.call',
-        taskId,
-        graphId: graph.id,
-        timestamp: toolTs,
-        nodeId,
-        runId,
-        callId,
-        tool: step.tool,
-        argsSummary: step.argsSummary,
-      });
-
-      if (!(await this.sleep(Math.max(320, step.durationMs * 1.8), taskId, gen))) return false;
-
-      const ok = step.ok ?? true;
-      node.activeTools = node.activeTools.filter((t) => t.callId !== callId);
-      node.completedTools = [
-        ...node.completedTools,
-        { callId, tool: step.tool, argsSummary: step.argsSummary, ok, durationMs: step.durationMs, preview: step.preview },
-      ];
-      const runStep = run.steps.find((s) => s.kind === 'tool' && s.callId === callId);
-      if (runStep && runStep.kind === 'tool') {
-        runStep.status = ok ? 'ok' : 'error';
-        runStep.durationMs = step.durationMs;
-        runStep.preview = step.preview;
-      }
-      this.eventBus.emit({
-        type: 'tool.result',
-        taskId,
-        graphId: graph.id,
-        timestamp: Date.now(),
-        nodeId,
-        runId,
-        callId,
-        ok,
-        durationMs: step.durationMs,
-        preview: step.preview,
-      });
-    }
-
-    if (script.thinkingChunks[1]) {
-      if (!(await this.streamText(taskId, graph, gen, node, run, 'text', script.thinkingChunks[1]))) {
-        return false;
-      }
-    }
-
-    if (!(await this.sleep(200, taskId, gen))) return false;
-
-    const endedAt = Date.now();
-    const durationMs = endedAt - startedAt;
-    const totalTokens = run.usage.promptTokens + script.completionTokens;
-
-    node.artifact = script.artifact;
-    node.status = script.finalStatus;
-    node.durationMs = durationMs;
-    node.tokensUsed = totalTokens;
-    node.activeTools = [];
-
-    run.artifact = script.artifact;
-    run.status = script.finalStatus;
-    run.output = script.artifact.summary;
-    run.endedAt = endedAt;
-    run.usage = {
-      promptTokens: run.usage.promptTokens,
-      completionTokens: script.completionTokens,
-      totalTokens,
-    };
-
-    this.graphRepo.saveRun(graph.id, run);
-    this.persistGraphAndTask(taskId, graph);
-
-    this.eventBus.emit({
-      type: 'artifact.ready',
-      taskId,
-      graphId: graph.id,
-      timestamp: endedAt,
-      nodeId,
-      runId,
-      summary: script.artifact.summary,
-      filesChanged: script.artifact.filesChanged,
-      insertions: script.artifact.insertions,
-      deletions: script.artifact.deletions,
-      artifact: script.artifact,
-    });
-    this.eventBus.emit({
-      type: 'node.state',
-      taskId,
-      graphId: graph.id,
-      timestamp: endedAt,
-      nodeId,
-      status: script.finalStatus,
-      runId,
-      run,
-      durationMs,
-      tokensUsed: totalTokens,
-    });
-    return true;
-  }
-
-  private async streamText(
-    taskId: string,
-    graph: Graph,
-    gen: number,
-    node: GraphNode,
-    run: Run,
-    kind: 'thinking' | 'text',
-    fullText: string,
-  ): Promise<boolean> {
-    const step = { id: `step_${kind}_${Date.now().toString(36)}`, kind, content: '', timestamp: Date.now() };
-    run.steps.push(step);
-    node.streamKind = kind;
-    node.streamPreview = '';
-
-    const chunkSize = Math.max(12, Math.ceil(fullText.length / 4));
-    for (let offset = 0; offset < fullText.length; offset += chunkSize) {
-      const delta = fullText.slice(offset, offset + chunkSize);
-      step.content += delta;
-      node.streamPreview = (node.streamPreview ?? '') + delta;
-      this.eventBus.emit({
-        type: 'node.stream',
-        taskId,
-        graphId: graph.id,
-        timestamp: Date.now(),
-        nodeId: node.id,
-        runId: run.id,
-        kind,
-        delta,
-      });
-      if (!(await this.sleep(100, taskId, gen))) return false;
-    }
-    return true;
-  }
-
-  private upsertDelta(taskId: string, graph: Graph, nodes: GraphNode[], edges: GraphEdge[]) {
-    const runs = this.getRuns(taskId);
-    for (const n of nodes) {
-      const idx = graph.nodes.findIndex((x) => x.id === n.id);
-      if (idx >= 0) graph.nodes[idx] = n;
-      else graph.nodes.push(n);
-    }
-    for (const e of edges) {
-      this.rehydrateEdge(graph, runs, e);
-      const idx = graph.edges.findIndex((x) => x.id === e.id);
-      if (idx >= 0) graph.edges[idx] = e;
-      else graph.edges.push(e);
-    }
-    graph.updatedAt = Date.now();
-    this.persistGraphAndTask(taskId, graph);
-    this.eventBus.emit({
-      type: 'graph.patched',
-      taskId,
-      graphId: graph.id,
-      timestamp: Date.now(),
-      upsertNodes: nodes,
-      upsertEdges: edges,
-    });
-  }
 
   private persistGraphAndTask(taskId: string, graph: Graph) {
     this.graphRepo.saveGraph(graph);
@@ -1085,7 +1396,11 @@ index 0000000..4e9a210
       steps: [],
       output: target.artifact?.summary ?? '',
       artifact: target.artifact,
-      usage: { promptTokens: compiledContext.totalTokens, completionTokens: 0, totalTokens: compiledContext.totalTokens },
+      usage: {
+        promptTokens: compiledContext.totalTokens,
+        completionTokens: 0,
+        totalTokens: compiledContext.totalTokens,
+      },
       startedAt: Date.now(),
     };
     runs[previewRunId] = previewRun;
@@ -1100,7 +1415,12 @@ index 0000000..4e9a210
     const staleNodes: GraphNode[] = [];
     for (const id of staleIds) {
       const node = graph.nodes.find((n) => n.id === id);
-      if (node && (node.status === 'completed' || node.status === 'failed')) {
+      if (
+        node &&
+        node.nodeKind !== 'tool' &&
+        node.nodeKind !== 'group' &&
+        (node.status === 'completed' || node.status === 'failed')
+      ) {
         node.status = 'stale';
         staleNodes.push(node);
       }
@@ -1113,7 +1433,13 @@ index 0000000..4e9a210
   ): GraphNode {
     return {
       status: 'pending',
-      config: { model: '', inheritGoal: true, toolPermissions: 'workspace-write', budgetTokens: 16000 },
+      config: {
+        model: '',
+        reasoningEffort: '',
+        inheritGoal: true,
+        toolPermissions: 'workspace-write',
+        budgetTokens: 16000,
+      },
       activeTools: [],
       completedTools: [],
       tokensUsed: 0,
@@ -1128,28 +1454,20 @@ index 0000000..4e9a210
     source: string,
     target: string,
     payloadMode: EdgePayloadMode,
+    edgeKind: EdgeKind = 'context',
+    label?: string,
   ): GraphEdge {
-    const edge: GraphEdge = { id, source, target, payloadMode, tokenEstimate: 0, enabled: true };
+    const edge: GraphEdge = {
+      id,
+      source,
+      target,
+      edgeKind,
+      payloadMode,
+      label,
+      tokenEstimate: 0,
+      enabled: true,
+    };
     this.rehydrateEdge(graph, runs, edge);
     return edge;
-  }
-
-  private getRuntime(taskId: string): TaskRuntime {
-    let rt = this.runtimes.get(taskId);
-    if (!rt) {
-      rt = { generation: 0, paused: false, pauseWaiters: [] };
-      this.runtimes.set(taskId, rt);
-    }
-    return rt;
-  }
-
-  private async sleep(ms: number, taskId: string, gen: number): Promise<boolean> {
-    const rt = this.getRuntime(taskId);
-    if (gen !== rt.generation) return false;
-    await new Promise<void>((r) => setTimeout(r, ms));
-    while (rt.paused && gen === rt.generation) {
-      await new Promise<void>((r) => rt.pauseWaiters.push(r));
-    }
-    return gen === rt.generation;
   }
 }

@@ -3,25 +3,312 @@ import {
   parseOrchestratorIntent,
   type EventBusPort,
   type TaskRepository,
+  type ToolRegistry,
+  type WorkspaceFsPort,
 } from '@orkeva/core';
-import type { ChatActionCard, ChatMessage, SendChatMessageRequest } from '@orkeva/shared';
-import type { GraphService } from './graph-service.js';
+import type {
+  AppSettings,
+  ChatActionCard,
+  ChatAttachment,
+  ChatMessage,
+  ChatMessageUsage,
+  ChatToolStep,
+  EdgeKind,
+  EdgePayloadMode,
+  NodeKind,
+  NodeType,
+  PlacementHint,
+  SendChatMessageRequest,
+  ToolNodeKind,
+} from '@orkeva/shared';
+import {
+  formatCandidatePoolForPrompt,
+  getAssistantCandidatePool,
+  validateAssistantModelChoice,
+  type CandidateModelProfile,
+} from '../engine/model-routing.js';
+import type { WaveFrontierEvent } from '../engine/wave-scheduler.js';
+import {
+  NoConfiguredModelError,
+  type LlmMessage,
+  type LlmToolSpec,
+  type MultiProtocolLlmClient,
+} from '../infrastructure/llm/llm-client.js';
+import { logger } from '../infrastructure/logging/logger.js';
+import type { LocalProviderStore } from '../infrastructure/providers/provider-store.js';
+import type {
+  BatchCreateEdgeSpec,
+  BatchCreateNodeSpec,
+  GraphService,
+} from './graph-service.js';
 import type { ProjectService } from './project-service.js';
 
+const MAX_AUTO_WAVES_PER_USER_TURN = 8;
+const MAX_CONSECUTIVE_FAILURES = 3;
+
+/**
+ * The Assistant's 9 dedicated Graph Manager tools (strictly graph orchestration & lightweight
+ * metadata observation — NEVER directly reading source files, editing code, or running shell commands).
+ */
+const ASSISTANT_GRAPH_MANAGER_TOOLS: LlmToolSpec[] = [
+  {
+    name: 'create_nodes',
+    description:
+      'Atomically create 1 to 6 nodes (coding workers, creative/media workers, artifact entities, interactive decision cards, spatial groups, or live software tool nodes) and typed directed edges between them or existing nodes. Lazily initializes the graph if none exists yet.',
+    parameters: {
+      type: 'object',
+      properties: {
+        rootGoal: { type: 'string', description: 'Concise top-level task goal (used if creating the initial graph)' },
+        nodes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              tempId: { type: 'string', description: 'Temporary local reference ID used in edges[] (e.g. "n1")' },
+              type: {
+                type: 'string',
+                enum: [
+                  'explore', 'plan', 'decision', 'code', 'test', 'shell', 'docs',
+                  'verify', 'review', 'fix', 'merge', 'external',
+                  'write', 'image_gen', 'video_gen', 'audio_gen', 'artifact', 'tool', 'group',
+                ],
+              },
+              title: { type: 'string' },
+              prompt: { type: 'string', description: 'Clear actionable instructions for the node worker' },
+              placementHint: { type: 'string', enum: ['flow', 'satellite', 'parallel', 'converge', 'sidecar'] },
+              model: { type: 'string', description: 'Optional exact model ref from <allowed_node_models> when smart routing is enabled' },
+              reasoningEffort: { type: 'string', description: 'Optional effort level (e.g. low, medium, high) when smart routing is enabled' },
+              lifecycleMode: { type: 'string', enum: ['keep', 'morph', 'dissolve'] },
+              toolKind: { type: 'string', enum: ['terminal', 'browser', 'http_client', 'database', 'live_preview'] },
+              toolCommand: { type: 'string' },
+              toolUrl: { type: 'string' },
+              decisionQuestion: { type: 'string' },
+              decisionOptions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    label: { type: 'string' },
+                    description: { type: 'string' },
+                    recommended: { type: 'boolean' },
+                  },
+                  required: ['id', 'label'],
+                },
+              },
+            },
+            required: ['type', 'title'],
+          },
+        },
+        edges: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              source: { type: 'string', description: 'Existing node ID (e.g. "n_goal") or a tempId from nodes[]' },
+              target: { type: 'string', description: 'Existing node ID or a tempId from nodes[]' },
+              edgeKind: { type: 'string', enum: ['context', 'produces', 'derives', 'feedback'] },
+              payloadMode: { type: 'string', enum: ['summary', 'diff', 'files', 'error', 'full'] },
+              label: { type: 'string' },
+            },
+            required: ['source', 'target'],
+          },
+        },
+      },
+      required: ['nodes'],
+    },
+  },
+  {
+    name: 'update_node',
+    description: 'Update an existing node title, prompt, model override, reasoningEffort, or permissions.',
+    parameters: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        title: { type: 'string' },
+        prompt: { type: 'string' },
+        model: { type: 'string' },
+        reasoningEffort: { type: 'string' },
+        toolPermissions: { type: 'string', enum: ['read-only', 'workspace-write', 'full'] },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'delete_node',
+    description: 'Remove a non-goal node from the graph. Set rewireBypass=true to cleanly bridge upstream edges to downstream when dissolving an obsolete process node.',
+    parameters: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        rewireBypass: { type: 'boolean' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'manage_edge',
+    description: 'Create, update, enable/disable, or delete a directed edge between nodes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'update', 'delete'] },
+        edgeId: { type: 'string' },
+        sourceNodeId: { type: 'string' },
+        targetNodeId: { type: 'string' },
+        edgeKind: { type: 'string', enum: ['context', 'produces', 'derives', 'feedback'] },
+        payloadMode: { type: 'string', enum: ['summary', 'diff', 'files', 'error', 'full'] },
+        enabled: { type: 'boolean' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'fork_node',
+    description: 'Fork an existing node into a parallel alternative branch (git worktree isolated for code nodes).',
+    parameters: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+        prompt: { type: 'string' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'run_graph',
+    description: 'Start executing ready pending/stale nodes in the graph, or rerun a specific node (cascading downstream). In plan_first mode, ONLY call this after user confirms the graph.',
+    parameters: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: 'Optional specific node ID to rerun; omit to run all ready pending/stale nodes' },
+      },
+    },
+  },
+  {
+    name: 'control_graph',
+    description: 'Pause, resume, or hard-stop the execution graph.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['pause', 'resume', 'stop'] },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'inspect_node_artifact',
+    description: 'Fetch detailed diff, key file snippets, document text, tool snapshot, or full error trace for a specific node on demand.',
+    parameters: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string' },
+      },
+      required: ['nodeId'],
+    },
+  },
+  {
+    name: 'inspect_workspace_meta',
+    description: 'Lightweight read-only inspection of the bound repository metadata (package manager, scripts, top-level 2-depth directory layout). Does NOT read source code files.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+];
+
+interface AutoWaveTracker {
+  waves: number;
+  consecutiveFailures: number;
+  waking: boolean;
+}
+
 export class ChatOrchestratorService {
+  private readonly waveTrackers = new Map<string, AutoWaveTracker>();
+  private readonly activeAborts = new Map<string, { aborted: boolean }>();
+
   constructor(
     private readonly taskRepo: TaskRepository,
     private readonly projectService: ProjectService,
     private readonly graphService: GraphService,
+    private readonly llmClient: MultiProtocolLlmClient,
     private readonly eventBus: EventBusPort,
+    private readonly fsPort: WorkspaceFsPort | undefined,
+    private readonly toolRegistry: ToolRegistry,
+    private readonly providerStore: LocalProviderStore,
+    private readonly getSettings: () => AppSettings,
   ) {}
+
+  public abortChat(taskId: string): boolean {
+    const sig = this.activeAborts.get(taskId);
+    if (!sig) return false;
+    sig.aborted = true;
+    return true;
+  }
+
+  public async regenerateMessage(
+    taskId: string,
+    assistantMessageId: string,
+    options: { model?: string; reasoningEffort?: string; executionMode?: 'autopilot' | 'plan_first' } = {},
+  ): Promise<{ messages: ChatMessage[]; assistantMessage: ChatMessage }> {
+    const task = this.taskRepo.getById(taskId);
+    if (!task) throw new Error('Task not found');
+
+    const history = this.taskRepo.listMessages(taskId);
+    const targetIdx = history.findIndex((m) => m.id === assistantMessageId);
+    if (targetIdx < 0) throw new Error('Message not found');
+
+    // Find preceding user message (or target itself if user passed user message ID)
+    let userMsg: ChatMessage | undefined;
+    for (let i = targetIdx; i >= 0; i--) {
+      if (history[i]?.role === 'user') {
+        userMsg = history[i];
+        break;
+      }
+    }
+    if (!userMsg) throw new Error('No user prompt found to regenerate from');
+
+    // Remove the old assistant message and anything after it
+    this.taskRepo.deleteMessagesFrom?.(taskId, assistantMessageId);
+    this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0, waking: false });
+
+    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
+    const repoPath = project?.repoPath ?? process.cwd();
+    const attachedFiles = await this.readAttachedFiles(repoPath, userMsg.attachments);
+    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`;
+
+    const turn = await this.runGraphManagerTurn({
+      taskId,
+      assistantMsgId,
+      preferredModel: options.model || task.model || '',
+      reasoningEffortOverride: options.reasoningEffort,
+      executionModeOverride: options.executionMode,
+      repoPath,
+      projectName: project?.name,
+      projectInstructions: project?.instructions,
+      selectedNodeId: null,
+      attachedFiles,
+      eventKind: 'message',
+    });
+
+    const assistantMessage = this.finalizeAssistantMessage(taskId, assistantMsgId, turn, 'message');
+    return { messages: this.taskRepo.listMessages(taskId), assistantMessage };
+  }
 
   public async sendMessage(
     taskId: string,
     input: SendChatMessageRequest,
-  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }> {
+  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[] }> {
     const task = this.taskRepo.getById(taskId);
     if (!task) throw new Error('Task not found');
+
+    // If editing & resending an earlier user message, truncate history from that message forward
+    if (input.replaceFromMessageId) {
+      this.taskRepo.deleteMessagesFrom?.(taskId, input.replaceFromMessageId);
+    }
+
+    // Reset auto-wave safety budget whenever user sends a fresh message
+    this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0, waking: false });
 
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -29,6 +316,8 @@ export class ChatOrchestratorService {
       taskId,
       role: 'user',
       content: input.content.trim(),
+      toolSteps: [],
+      eventKind: 'message',
       attachments: input.attachments ?? [],
       actionCards: [],
       createdAt: now,
@@ -52,152 +341,21 @@ export class ChatOrchestratorService {
     }
 
     const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
+    const repoPath = project?.repoPath ?? process.cwd();
+    const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments);
     const graph = this.graphService.getGraph(taskId);
-    const runs = this.graphService.getRuns(taskId);
     const intent = parseOrchestratorIntent(userMessage.content, graph, {
       selectedNodeId: input.selectedNodeId,
     });
 
+    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`;
     let replyContent = '';
     const actionCards: ChatActionCard[] = [];
-    const model = input.model || task.model || '';
+    let modelUsed = input.model || task.model || '';
 
-    switch (intent.kind) {
-      case 'plan_new_graph': {
-        replyContent = `已创建执行图并开始运行。`;
-        actionCards.push({
-          id: `card_${Date.now().toString(36)}`,
-          kind: 'graph_planned',
-          title: '已启动执行图',
-          detail: intent.goal.slice(0, 48),
-          targetNodeIds: ['n_goal', 'n_explore'],
-          targetEdgeIds: [],
-        });
-        void this.graphService.planAndExecute(
-          taskId,
-          intent.goal,
-          project?.repoPath ?? process.cwd(),
-          model,
-        );
-        break;
-      }
-
-      case 'set_edge_mode': {
-        const targetNode = graph?.nodes.find((n) => n.id === intent.targetNodeId);
-        const incoming = graph?.edges.filter((e) => e.target === intent.targetNodeId) ?? [];
-        if (incoming.length === 0 || !targetNode) {
-          replyContent = '当前目标节点没有上游连线。';
-        } else {
-          const updatedIds: string[] = [];
-          for (const edge of incoming) {
-            this.graphService.updateEdge(taskId, edge.id, { payloadMode: intent.mode });
-            updatedIds.push(edge.id);
-          }
-          const freshGraph = this.graphService.getGraph(taskId);
-          const compiled = freshGraph
-            ? compileNodeContext(freshGraph, targetNode.id, this.graphService.getRuns(taskId))
-            : null;
-          replyContent = `已将「${targetNode.title}」的 ${updatedIds.length} 条入边切换为 ${intent.mode}${
-            compiled ? `（约 ${compiled.totalTokens} tok）` : ''
-          }，受影响的下游节点已标记为过时。`;
-          actionCards.push({
-            id: `card_${Date.now().toString(36)}`,
-            kind: 'edge_updated',
-            title: `入边模式 → ${intent.mode}`,
-            detail: targetNode.title,
-            targetNodeIds: [targetNode.id],
-            targetEdgeIds: updatedIds,
-            payloadMode: intent.mode,
-          });
-        }
-        break;
-      }
-
-      case 'disconnect_edge': {
-        const targetNode = graph?.nodes.find((n) => n.id === intent.targetNodeId);
-        const incoming = graph?.edges.filter((e) => e.target === intent.targetNodeId) ?? [];
-        const edgeToCut = incoming[incoming.length - 1];
-        if (!edgeToCut || !targetNode) {
-          replyContent = '未找到可断开的上游连线。';
-        } else {
-          const sourceNode = graph?.nodes.find((n) => n.id === edgeToCut.source);
-          this.graphService.deleteEdge(taskId, edgeToCut.id);
-          replyContent = `已断开「${sourceNode?.title ?? edgeToCut.source}」到「${targetNode.title}」的上下文连线。`;
-          actionCards.push({
-            id: `card_${Date.now().toString(36)}`,
-            kind: 'edge_deleted',
-            title: '已断开上下文连线',
-            detail: `${sourceNode?.title ?? edgeToCut.source} → ${targetNode.title}`,
-            targetNodeIds: [targetNode.id],
-            targetEdgeIds: [],
-          });
-        }
-        break;
-      }
-
-      case 'fork_node': {
-        const targetNode = graph?.nodes.find((n) => n.id === intent.nodeId);
-        const forked = await this.graphService.forkNode(taskId, intent.nodeId, intent.label);
-        if (!forked || !targetNode) {
-          replyContent = '未找到可分叉的节点。';
-        } else {
-          replyContent = `已从「${targetNode.title}」分叉出并行节点「${forked.title}」。`;
-          actionCards.push({
-            id: `card_${Date.now().toString(36)}`,
-            kind: 'node_forked',
-            title: forked.title,
-            detail: `分叉自 ${targetNode.title}`,
-            targetNodeIds: [forked.id],
-            targetEdgeIds: [],
-          });
-        }
-        break;
-      }
-
-      case 'rerun_node': {
-        const targetNode = graph?.nodes.find((n) => n.id === intent.nodeId);
-        if (!targetNode) {
-          replyContent = '未找到可重跑的节点。';
-        } else {
-          void this.graphService.rerunNode(taskId, targetNode.id);
-          replyContent = `已按最新入边上下文触发「${targetNode.title}」重新运行。`;
-          actionCards.push({
-            id: `card_${Date.now().toString(36)}`,
-            kind: 'node_rerun',
-            title: `重跑 · ${targetNode.title}`,
-            detail: '重新编译入边上下文',
-            targetNodeIds: [targetNode.id],
-            targetEdgeIds: [],
-          });
-        }
-        break;
-      }
-
-      case 'add_node': {
-        const parent = graph?.nodes.find((n) => n.id === intent.parentNodeId);
-        const created = await this.graphService.appendNode(taskId, intent.parentNodeId, {
-          title: intent.title,
-          prompt: intent.prompt,
-          type: intent.nodeType,
-          payloadMode: parent?.type === 'code' ? 'diff' : 'summary',
-        });
-        if (!created || !parent) {
-          replyContent = '未找到父节点。';
-        } else {
-          replyContent = `已在「${parent.title}」后添加节点「${created.title}」。`;
-          actionCards.push({
-            id: `card_${Date.now().toString(36)}`,
-            kind: 'node_added',
-            title: created.title,
-            detail: `上游：${parent.title}`,
-            targetNodeIds: [created.id],
-            targetEdgeIds: [],
-          });
-        }
-        break;
-      }
-
-      case 'pause_graph': {
+    // Zero-latency deterministic playback slash commands
+    if (intent.kind === 'pause_graph' || intent.kind === 'resume_graph' || intent.kind === 'stop_graph') {
+      if (intent.kind === 'pause_graph') {
         this.graphService.pause(taskId);
         replyContent = '已暂停执行图。';
         actionCards.push({
@@ -208,11 +366,8 @@ export class ChatOrchestratorService {
           targetNodeIds: [],
           targetEdgeIds: [],
         });
-        break;
-      }
-
-      case 'resume_graph': {
-        this.graphService.resume(taskId);
+      } else if (intent.kind === 'resume_graph') {
+        this.graphService.resume(taskId, project?.instructions);
         replyContent = '已恢复执行图运行。';
         actionCards.push({
           id: `card_${Date.now().toString(36)}`,
@@ -222,60 +377,967 @@ export class ChatOrchestratorService {
           targetNodeIds: [],
           targetEdgeIds: [],
         });
-        break;
+      } else {
+        this.graphService.stop(taskId);
+        replyContent = '已停止当前执行图运行。';
+        actionCards.push({
+          id: `card_${Date.now().toString(36)}`,
+          kind: 'graph_paused',
+          title: '已停止',
+          detail: '已中止进行中的节点任务',
+          targetNodeIds: [],
+          targetEdgeIds: [],
+        });
       }
 
-      case 'explain_graph': {
-        if (!graph) {
-          replyContent = '当前任务尚无执行图。';
-        } else {
-          const focus = intent.focusNodeId
-            ? graph.nodes.find((n) => n.id === intent.focusNodeId)
-            : graph.nodes.find((n) => n.status === 'failed') ?? graph.nodes[graph.nodes.length - 1];
-          const compiled = focus ? compileNodeContext(graph, focus.id, runs) : null;
-          replyContent = focus
-            ? `节点「${focus.title}」当前状态为 ${focus.status}。${focus.artifact?.summary ?? focus.prompt}${
-                compiled && compiled.slices.length > 0
-                  ? `\n入边上下文共 ${compiled.slices.length} 条（${compiled.totalTokens} tok）：${compiled.slices
-                      .map((s) => `${s.sourceTitle} [${s.mode}]`)
-                      .join('、')}。`
-                  : ''
-              }`
-            : `当前执行图包含 ${graph.nodes.length} 个节点与 ${graph.edges.length} 条连线。`;
-          if (focus) {
-            actionCards.push({
-              id: `card_${Date.now().toString(36)}`,
-              kind: 'analysis',
-              title: focus.title,
-              detail: compiled ? `${compiled.slices.length} 条入边 · ${compiled.totalTokens} tok` : focus.status,
-              targetNodeIds: [focus.id],
-              targetEdgeIds: [],
-            });
+      const assistantMessage = this.finalizeAssistantMessage(
+        taskId,
+        assistantMsgId,
+        {
+          replyContent,
+          thinking: '',
+          toolSteps: [],
+          actionCards,
+          modelUsed,
+          triggeredRun: false,
+          durationMs: 0,
+        },
+        'message',
+      );
+      return { userMessage, assistantMessage };
+    }
+
+    // Unified Assistant Graph Manager turn
+    const turn = await this.runGraphManagerTurn({
+      taskId,
+      assistantMsgId,
+      preferredModel: modelUsed,
+      reasoningEffortOverride: input.reasoningEffort,
+      executionModeOverride: input.executionMode,
+      modeHint: input.modeHint,
+      repoPath,
+      projectName: project?.name,
+      projectInstructions: project?.instructions,
+      selectedNodeId: input.selectedNodeId,
+      attachedFiles,
+      eventKind: 'message',
+    });
+
+    const assistantMessage = this.finalizeAssistantMessage(taskId, assistantMsgId, turn, 'message');
+    return {
+      userMessage,
+      assistantMessage,
+      messages: input.replaceFromMessageId ? this.taskRepo.listMessages(taskId) : undefined,
+    };
+  }
+
+  /**
+   * Event-driven Wave Frontier Auto-Wakeup:
+   * Whenever a wave completes, fails, reports openQuestions, or holds parallel proposals,
+   * wake the Assistant Graph Manager to decide next steps (with hard safety circuit breakers).
+   */
+  public async handleWaveFrontier(event: WaveFrontierEvent): Promise<void> {
+    const tracker = this.waveTrackers.get(event.taskId) ?? {
+      waves: 0,
+      consecutiveFailures: 0,
+      waking: false,
+    };
+    if (tracker.waking) return;
+
+    tracker.waves += 1;
+    if (event.failedIds.length > 0 && event.completedIds.length === 0) {
+      tracker.consecutiveFailures += 1;
+    } else if (event.completedIds.length > 0 && event.failedIds.length === 0) {
+      tracker.consecutiveFailures = 0;
+    }
+    this.waveTrackers.set(event.taskId, tracker);
+
+    if (tracker.waves > MAX_AUTO_WAVES_PER_USER_TURN) {
+      this.finalizeAssistantMessage(
+        event.taskId,
+        `msg_${Date.now().toString(36)}_a_cap`,
+        {
+          replyContent: `已连续自动推进 ${MAX_AUTO_WAVES_PER_USER_TURN} 个波次，已暂停自动编排以防止失控。请查看当前画布产物并指示下一步。`,
+          thinking: '',
+          toolSteps: [],
+          actionCards: [],
+          modelUsed: '',
+          triggeredRun: false,
+          durationMs: 0,
+        },
+        'orchestration',
+      );
+      return;
+    }
+
+    if (tracker.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      this.finalizeAssistantMessage(
+        event.taskId,
+        `msg_${Date.now().toString(36)}_a_failcap`,
+        {
+          replyContent: `节点已连续失败 ${tracker.consecutiveFailures} 次，自动推进已熔断停止。请检查失败节点日志或指示调整思路。`,
+          thinking: '',
+          toolSteps: [],
+          actionCards: [],
+          modelUsed: '',
+          triggeredRun: false,
+          durationMs: 0,
+        },
+        'message',
+      );
+      return;
+    }
+
+    const task = this.taskRepo.getById(event.taskId);
+    if (!task) return;
+    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
+    const repoPath = project?.repoPath ?? event.graph.repoPath ?? process.cwd();
+
+    const completedSummaries = event.completedIds
+      .map((id) => {
+        const n = event.graph.nodes.find((x) => x.id === id);
+        if (!n) return '';
+        const diffInfo = n.artifact?.filesChanged
+          ? ` (+${n.artifact.insertions} -${n.artifact.deletions}, ${n.artifact.filesChanged}f)`
+          : '';
+        return `- COMPLETED [${n.id}] (${n.type}) ${n.title}${diffInfo}: ${n.artifact?.summary?.slice(0, 260) ?? 'done'}`;
+      })
+      .filter(Boolean);
+
+    const failedSummaries = event.failedIds
+      .map((id) => {
+        const n = event.graph.nodes.find((x) => x.id === id);
+        if (!n) return '';
+        return `- FAILED [${n.id}] (${n.type}) ${n.title}: ${n.artifact?.testResult?.errorSummary ?? n.artifact?.summary?.slice(0, 260) ?? 'failed'}`;
+      })
+      .filter(Boolean);
+
+    const openQBlock = event.openQuestions.length
+      ? [
+          'Open questions raised by nodes (ask the user or spawn a decision node if clarification is required):',
+          ...event.openQuestions.map((oq) => `- [${oq.nodeId}] ${oq.title}: ${oq.questions.join('; ')}`),
+        ].join('\n')
+      : '';
+
+    const proposalBlock = event.pendingProposals.length
+      ? `Held parallel spawned nodes waiting for your review/dedup/run_graph: ${event.pendingProposals.join(', ')}`
+      : '';
+
+    const frontierPrompt = [
+      `<wave_frontier_report wave="${tracker.waves}/${MAX_AUTO_WAVES_PER_USER_TURN}">`,
+      ...completedSummaries,
+      ...failedSummaries,
+      openQBlock,
+      proposalBlock,
+      '</wave_frontier_report>',
+      'Decide the next step based on this evidence: (1) inspect_node_artifact if you need deeper details; (2) grow/adjust nodes & run_graph if more work is needed (or fix real root causes on failure); (3) ask the user / create a decision node if ambiguous; or (4) present a crisp final summary if the user goal is satisfied.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    tracker.waking = true;
+    try {
+      const assistantMsgId = `msg_${Date.now().toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`;
+      const turn = await this.runGraphManagerTurn({
+        taskId: event.taskId,
+        assistantMsgId,
+        preferredModel: task.model || '',
+        repoPath,
+        projectName: project?.name,
+        projectInstructions: project?.instructions,
+        selectedNodeId: null,
+        attachedFiles: [],
+        syntheticPrompt: frontierPrompt,
+        eventKind: 'orchestration',
+      });
+
+      const isFinalOrQuestion = turn.actionCards.length === 0 || !turn.triggeredRun;
+      this.finalizeAssistantMessage(
+        event.taskId,
+        assistantMsgId,
+        turn,
+        isFinalOrQuestion ? 'message' : 'orchestration',
+      );
+    } catch (err) {
+      logger.error('orchestrator', 'Wave frontier auto-wakeup failed', {
+        taskId: event.taskId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      tracker.waking = false;
+    }
+  }
+
+  private async runGraphManagerTurn(params: {
+    taskId: string;
+    assistantMsgId: string;
+    preferredModel: string;
+    reasoningEffortOverride?: string;
+    executionModeOverride?: 'autopilot' | 'plan_first';
+    modeHint?: 'explore' | 'image_gen' | 'write' | 'review';
+    repoPath: string;
+    projectName?: string;
+    projectInstructions?: string;
+    selectedNodeId?: string | null;
+    attachedFiles: Array<{ path: string; content: string }>;
+    syntheticPrompt?: string;
+    eventKind: 'message' | 'orchestration';
+  }): Promise<{
+    replyContent: string;
+    thinking: string;
+    thinkingDurationMs?: number;
+    toolSteps: ChatToolStep[];
+    actionCards: ChatActionCard[];
+    modelUsed: string;
+    triggeredRun: boolean;
+    durationMs: number;
+    usage?: ChatMessageUsage;
+  }> {
+    const startedAt = Date.now();
+    const settings = this.getSettings();
+    const candidates = getAssistantCandidatePool(this.providerStore, settings);
+    const allowAutoModels = Boolean(settings.assistantRouting?.allowAutoModelSelection && candidates.length > 0);
+    const executionMode = params.executionModeOverride ?? settings.canvas.executionMode ?? 'autopilot';
+
+    const abortSignal = { aborted: false };
+    const prevAbort = this.activeAborts.get(params.taskId);
+    if (prevAbort) prevAbort.aborted = true;
+    this.activeAborts.set(params.taskId, abortSignal);
+
+    let replyContent = '';
+    let thinkingContent = '';
+    let thinkingStart: number | null = null;
+    let thinkingEnd: number | null = null;
+    const toolSteps: ChatToolStep[] = [];
+    const actionCards: ChatActionCard[] = [];
+    let modelUsed = params.preferredModel;
+    let triggeredRun = false;
+    const totalUsage: ChatMessageUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
+
+    try {
+      const target = this.llmClient.resolveTarget(modelUsed || undefined, 'assistant');
+      modelUsed = `${target.provider.id}/${target.model.id}`;
+
+      const buildGraphSnapshot = () => {
+        const g = this.graphService.getGraph(params.taskId);
+        const r = this.graphService.getRuns(params.taskId);
+        if (!g || g.nodes.length === 0) return '(No graph created yet for this task)';
+        return [
+          `Graph status: ${g.status} | Root goal: ${g.rootGoal}`,
+          `Nodes (${g.nodes.length}):`,
+          ...g.nodes.map((n) => {
+            const ctx = compileNodeContext(g, n.id, r);
+            const sum = n.artifact?.summary?.slice(0, 180) ?? n.prompt.slice(0, 120);
+            const extras = [
+              n.nodeKind ? `kind=${n.nodeKind}` : '',
+              n.toolConfig ? `tool=${n.toolConfig.toolKind}` : '',
+              n.artifactEntity ? `asset=${n.artifactEntity.kind}@v${n.artifactEntity.activeVersion}` : '',
+              n.meta?.lastModelUsed ? `model=${n.meta.lastModelUsed}` : '',
+            ]
+              .filter(Boolean)
+              .join(', ');
+            return `- [${n.id}] (${n.type}, ${n.status}${extras ? `, ${extras}` : ''}) ${n.title}: ${sum} (in: ${ctx.slices.length} edges, ~${ctx.totalTokens} tok)`;
+          }),
+          `Edges (${g.edges.length}):`,
+          ...g.edges.map(
+            (e) =>
+              `- [${e.id}] ${e.source} --(${e.edgeKind ?? 'context'}:${e.payloadMode})--> ${e.target} (enabled=${e.enabled !== false}, ~${e.tokenEstimate} tok)`,
+          ),
+        ].join('\n');
+      };
+
+      const systemPrompt = [
+        'You are the Graph Manager (总控助手) of Orkeva — a Coding-First Universal Living Graph Studio.',
+        'Your core architecture:',
+        '- You hold an independent conversational context and manage the living execution graph on behalf of the user.',
+        '- You NEVER edit code, read source file bodies, or run shell commands directly. Instead, you orchestrate specialized nodes on the canvas using your Graph Manager tools.',
+        '- Software engineering is our flagship capability, and the same graph naturally supports writing, image/media creation, live tool nodes (terminal, browser, http_client, database, live_preview), and interactive decision cards.',
+        '',
+        'Strict Orchestration Principles:',
+        '1. **Restraint (No Unnecessary Graphs)**: If the user says hello ("你好"), chats casually, or asks a general conceptual question that does NOT require touching the repository or creating deliverables, answer directly in prose with ZERO tool calls and DO NOT create a graph.',
+        '2. **Minimal Right-Sized Graphs**: For a simple read-only codebase question ("where is auth?"), create 1 `explore` node and run it. For a trivial single-point edit or single creative deliverable, create 1 node. NEVER force a 3-node boilerplate pipeline.',
+        '3. **Evidence-First for Complex Tasks**: For complex/unfamiliar coding tasks, first inspect_workspace_meta (if needed) and create 1–2 `explore` nodes to map real code before designing `code` / `test` / `verify` nodes. Once exploration finishes, you will automatically wake up at the wave frontier to grow targeted implementation nodes.',
+        '4. **Real Failure Triage**: When a verify/code node fails, call `inspect_node_artifact` if needed and diagnose the real root cause (spawn `fix`, `shell`, `test`, or ask the user) rather than blindly retrying.',
+        '5. **Ambiguity & Trade-offs**: When requirements are ambiguous or multiple architectural choices exist, either ask directly in chat or create an interactive `decision` node with concrete options.',
+        `6. **Execution Mode**: Current mode is \`${executionMode}\`. ${
+          executionMode === 'plan_first'
+            ? 'In plan_first mode, create_nodes to propose the graph and explain your plan to the user, and wait for user approval before calling run_graph (unless the user explicitly told you to run immediately).'
+            : 'In autopilot mode, after calling create_nodes for actionable steps, immediately call run_graph so execution begins right away.'
+        }`,
+        '7. **Spatial & Edge Semantics**: Use `placementHint` thoughtfully (`flow` for main progression, `satellite` for materialized artifacts/tools, `parallel` for A/B forks, `converge` for multi-source merges, `sidecar` for review/critique). Use `edgeKind`: `context` (inputs), `produces` (materialized assets), `derives` (variants), `feedback` (errors/reviews).',
+        '',
+        params.projectName ? `Bound Project: ${params.projectName} (${params.repoPath})` : `Workspace: ${params.repoPath}`,
+        params.modeHint
+          ? `<user_selected_mode>${
+              params.modeHint === 'image_gen'
+                ? 'User explicitly enabled Image Generation mode via the + menu. Create and run an `image_gen` node on the canvas for their request.'
+                : params.modeHint === 'write'
+                  ? 'User explicitly enabled Canvas Document Writing mode via the + menu. Create and run a `write` node (which morphs into an editable Document Artifact card).'
+                  : params.modeHint === 'explore'
+                    ? 'User explicitly enabled Deep Explore mode via the + menu. Create read-only `explore` node(s) to thoroughly analyze the codebase before taking any write action.'
+                    : 'User explicitly enabled Code Review mode via the + menu. Create a `review` node to inspect changes or targeted code for bugs, security issues, and regressions.'
+            }</user_selected_mode>`
+          : '',
+        params.projectInstructions?.trim()
+          ? `<project_instructions>\n${params.projectInstructions.trim()}\n</project_instructions>`
+          : '',
+        allowAutoModels ? formatCandidatePoolForPrompt(candidates) : '',
+        params.selectedNodeId ? `Currently selected node in UI: ${params.selectedNodeId}` : '',
+        `Current Graph State:\n${buildGraphSnapshot()}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const attachedBlock =
+        params.attachedFiles.length > 0
+          ? `\n\n<attached_files>\n${params.attachedFiles
+              .map((f) => `--- ${f.path} ---\n${f.content}`)
+              .join('\n\n')}\n</attached_files>`
+          : '';
+
+      const history = this.taskRepo.listMessages(params.taskId).slice(-14);
+      const llmMsgs: LlmMessage[] = [
+        { role: 'system', content: systemPrompt },
+        ...history.map((m, i): LlmMessage => ({
+          role: m.role === 'assistant' ? 'assistant' : 'user',
+          content:
+            !params.syntheticPrompt && i === history.length - 1 && m.role === 'user'
+              ? `${m.content}${attachedBlock}`
+              : m.content,
+        })),
+      ];
+
+      if (params.syntheticPrompt) {
+        llmMsgs.push({ role: 'user', content: params.syntheticPrompt });
+      }
+
+      const toolsToOffer =
+        target.model.capabilities.toolCall !== false ? ASSISTANT_GRAPH_MANAGER_TOOLS : undefined;
+
+      for (let step = 0; step < 6; step++) {
+        if (abortSignal.aborted) break;
+
+        let textBuf = '';
+        let thinkBuf = '';
+        let lastTextEmit = 0;
+        let lastThinkEmit = 0;
+
+        const flushDelta = (kind: 'text' | 'thinking', delta: string, force = false) => {
+          const tNow = Date.now();
+          if (kind === 'thinking') {
+            if (delta) {
+              if (thinkingStart === null) thinkingStart = tNow;
+              thinkingEnd = tNow;
+              thinkingContent += delta;
+              thinkBuf += delta;
+            }
+            if (thinkBuf && (force || tNow - lastThinkEmit >= 80 || thinkBuf.length >= 48)) {
+              this.eventBus.emit({
+                type: 'chat.delta',
+                taskId: params.taskId,
+                messageId: params.assistantMsgId,
+                timestamp: tNow,
+                kind: 'thinking',
+                delta: thinkBuf,
+              });
+              thinkBuf = '';
+              lastThinkEmit = tNow;
+            }
+          } else {
+            if (delta) textBuf += delta;
+            if (textBuf && (force || tNow - lastTextEmit >= 65 || textBuf.length >= 36)) {
+              this.eventBus.emit({
+                type: 'chat.delta',
+                taskId: params.taskId,
+                messageId: params.assistantMsgId,
+                timestamp: tNow,
+                kind: 'text',
+                delta: textBuf,
+              });
+              textBuf = '';
+              lastTextEmit = tNow;
+            }
           }
+        };
+
+        const res = await this.llmClient.streamTurn({
+          target,
+          messages: llmMsgs,
+          tools: toolsToOffer,
+          maxTokens: 2048,
+          reasoningEffortOverride: params.reasoningEffortOverride || undefined,
+          abortSignal,
+          onThinkingDelta: (d) => flushDelta('thinking', d),
+          onTextDelta: (d) => flushDelta('text', d),
+        });
+
+        flushDelta('thinking', '', true);
+        flushDelta('text', '', true);
+
+        totalUsage.promptTokens += res.usage.promptTokens;
+        totalUsage.completionTokens += res.usage.completionTokens;
+        totalUsage.totalTokens += res.usage.totalTokens;
+        if (res.usage.costUsd !== undefined) {
+          totalUsage.costUsd =
+            Math.round(((totalUsage.costUsd ?? 0) + res.usage.costUsd) * 1_000_000) / 1_000_000;
         }
-        break;
+
+        if (res.text) replyContent += (replyContent ? '\n' : '') + res.text;
+
+        llmMsgs.push({
+          role: 'assistant',
+          content: res.text,
+          toolCalls: res.toolCalls.length > 0 ? res.toolCalls : undefined,
+        });
+
+        if (res.toolCalls.length === 0 || abortSignal.aborted) break;
+
+        for (const tc of res.toolCalls) {
+          if (abortSignal.aborted) break;
+          const args = safeParseRecord(tc.argumentsJson);
+          const tCallStart = Date.now();
+          const argsSummary = summarizeGraphToolArgs(tc.name, args);
+          const liveStep: ChatToolStep = {
+            callId: tc.id,
+            tool: tc.name,
+            argsSummary,
+            status: 'running',
+            timestamp: tCallStart,
+          };
+          toolSteps.push(liveStep);
+          this.eventBus.emit({
+            type: 'chat.delta',
+            taskId: params.taskId,
+            messageId: params.assistantMsgId,
+            timestamp: tCallStart,
+            delta: '',
+            toolStep: { ...liveStep },
+          });
+
+          const outcome = await this.executeGraphManagerTool({
+            taskId: params.taskId,
+            toolName: tc.name,
+            args,
+            repoPath: params.repoPath,
+            projectInstructions: params.projectInstructions,
+            attachedFiles: params.attachedFiles,
+            candidates,
+            allowAutoModels,
+            actionCards,
+          });
+          if (tc.name === 'run_graph' && outcome.ok) triggeredRun = true;
+
+          liveStep.status = outcome.ok === false ? 'error' : 'ok';
+          liveStep.durationMs = Date.now() - tCallStart;
+          liveStep.preview =
+            typeof outcome.error === 'string'
+              ? outcome.error
+              : summarizeGraphToolOutcome(tc.name, outcome);
+
+          this.eventBus.emit({
+            type: 'chat.delta',
+            taskId: params.taskId,
+            messageId: params.assistantMsgId,
+            timestamp: Date.now(),
+            delta: '',
+            toolStep: { ...liveStep },
+          });
+
+          llmMsgs.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify(outcome),
+          });
+        }
       }
 
-      case 'assist': {
-        replyContent = `已记录你的说明：「${intent.message}」。如需直接修改当前执行图，可以告诉我目标节点或连线的具体调整动作。`;
-        break;
+      replyContent =
+        replyContent.trim() ||
+        (abortSignal.aborted
+          ? '已停止生成。'
+          : actionCards.length > 0
+            ? '已完成画布编排操作。'
+            : '已完成。');
+      this.eventBus.emit({
+        type: 'chat.delta',
+        taskId: params.taskId,
+        messageId: params.assistantMsgId,
+        timestamp: Date.now(),
+        delta: '',
+        done: true,
+      });
+    } catch (err) {
+      if (abortSignal.aborted) {
+        replyContent = replyContent.trim() || '已停止生成。';
+        this.eventBus.emit({
+          type: 'chat.delta',
+          taskId: params.taskId,
+          messageId: params.assistantMsgId,
+          timestamp: Date.now(),
+          delta: '',
+          done: true,
+        });
+      } else {
+        logger.error('chat', 'Assistant Graph Manager turn failed', {
+          taskId: params.taskId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (err instanceof NoConfiguredModelError) {
+          replyContent = err.message;
+        } else {
+          replyContent = `执行请求失败：${err instanceof Error ? err.message : String(err)}`;
+        }
+        this.eventBus.emit({
+          type: 'chat.delta',
+          taskId: params.taskId,
+          messageId: params.assistantMsgId,
+          timestamp: Date.now(),
+          delta: '',
+          done: true,
+        });
+      }
+    } finally {
+      if (this.activeAborts.get(params.taskId) === abortSignal) {
+        this.activeAborts.delete(params.taskId);
       }
     }
 
+    return {
+      replyContent,
+      thinking: thinkingContent.trim(),
+      thinkingDurationMs:
+        thinkingStart !== null && thinkingEnd !== null
+          ? Math.max(100, thinkingEnd - thinkingStart)
+          : undefined,
+      toolSteps,
+      actionCards,
+      modelUsed,
+      triggeredRun,
+      durationMs: Date.now() - startedAt,
+      usage: totalUsage.totalTokens > 0 ? totalUsage : undefined,
+    };
+  }
+
+  private async executeGraphManagerTool(params: {
+    taskId: string;
+    toolName: string;
+    args: Record<string, unknown>;
+    repoPath: string;
+    projectInstructions?: string;
+    attachedFiles: Array<{ path: string; content: string }>;
+    candidates: CandidateModelProfile[];
+    allowAutoModels: boolean;
+    actionCards: ChatActionCard[];
+  }): Promise<Record<string, unknown>> {
+    const { taskId, toolName, args, repoPath, projectInstructions, attachedFiles, candidates, allowAutoModels, actionCards } = params;
+
+    switch (toolName) {
+      case 'create_nodes': {
+        const rawNodes = Array.isArray(args.nodes) ? (args.nodes as Array<Record<string, unknown>>) : [];
+        if (rawNodes.length === 0) return { ok: false, error: 'nodes[] must contain at least 1 node' };
+
+        const specs: BatchCreateNodeSpec[] = rawNodes.slice(0, 6).map((rn) => {
+          const type = String(rn.type ?? 'code') as NodeType;
+          const validated = validateAssistantModelChoice(
+            typeof rn.model === 'string' ? rn.model : undefined,
+            typeof rn.reasoningEffort === 'string' ? rn.reasoningEffort : undefined,
+            candidates,
+            allowAutoModels,
+          );
+
+          const toolKind = typeof rn.toolKind === 'string' ? (rn.toolKind as ToolNodeKind) : undefined;
+          const nodeKind: NodeKind | undefined =
+            type === 'tool' || toolKind
+              ? 'tool'
+              : type === 'decision'
+                ? 'decision'
+                : type === 'artifact'
+                  ? 'artifact'
+                  : type === 'group'
+                    ? 'group'
+                    : 'process';
+
+          const rawDecOpts = Array.isArray(rn.decisionOptions)
+            ? (rn.decisionOptions as Array<Record<string, unknown>>)
+            : undefined;
+
+          return {
+            tempId: typeof rn.tempId === 'string' ? rn.tempId : undefined,
+            type: toolKind ? 'tool' : type,
+            nodeKind,
+            title: String(rn.title ?? '新节点'),
+            prompt: typeof rn.prompt === 'string' ? rn.prompt : '',
+            placementHint: typeof rn.placementHint === 'string' ? (rn.placementHint as PlacementHint) : undefined,
+            model: validated.model,
+            reasoningEffort: validated.reasoningEffort,
+            lifecycleMode:
+              typeof rn.lifecycleMode === 'string'
+                ? (rn.lifecycleMode as 'keep' | 'morph' | 'dissolve')
+                : undefined,
+            toolConfig: toolKind
+              ? {
+                  toolKind,
+                  command: typeof rn.toolCommand === 'string' ? rn.toolCommand : undefined,
+                  url: typeof rn.toolUrl === 'string' ? rn.toolUrl : undefined,
+                }
+              : undefined,
+            decisionState:
+              nodeKind === 'decision'
+                ? {
+                    question:
+                      typeof rn.decisionQuestion === 'string'
+                        ? rn.decisionQuestion
+                        : String(rn.prompt ?? rn.title ?? '请选择执行方案'),
+                    options: (rawDecOpts ?? []).map((o, i) => ({
+                      id: String(o.id ?? `opt_${i + 1}`),
+                      label: String(o.label ?? `方案 ${i + 1}`),
+                      description: typeof o.description === 'string' ? o.description : undefined,
+                      recommended: Boolean(o.recommended),
+                    })),
+                    allowCustom: true,
+                  }
+                : undefined,
+          };
+        });
+
+        const rawEdges = Array.isArray(args.edges) ? (args.edges as Array<Record<string, unknown>>) : [];
+        const edgeSpecs: BatchCreateEdgeSpec[] = rawEdges.map((re) => ({
+          source: String(re.source ?? ''),
+          target: String(re.target ?? ''),
+          edgeKind: typeof re.edgeKind === 'string' ? (re.edgeKind as EdgeKind) : 'context',
+          payloadMode: typeof re.payloadMode === 'string' ? (re.payloadMode as EdgePayloadMode) : 'summary',
+          label: typeof re.label === 'string' ? re.label : undefined,
+        }));
+
+        const { createdNodes, createdEdges } = this.graphService.batchCreateNodes(taskId, {
+          rootGoal: typeof args.rootGoal === 'string' ? args.rootGoal : undefined,
+          repoPath,
+          attachedFiles,
+          nodes: specs,
+          edges: edgeSpecs,
+        });
+
+        actionCards.push({
+          id: `card_${Date.now().toString(36)}_${actionCards.length}`,
+          kind: 'graph_planned',
+          title: `已编排 ${createdNodes.length} 个节点`,
+          detail: createdNodes.map((n) => n.title).join(' · ').slice(0, 64),
+          targetNodeIds: createdNodes.map((n) => n.id),
+          targetEdgeIds: createdEdges.map((e) => e.id),
+        });
+
+        return {
+          ok: true,
+          createdNodes: createdNodes.map((n) => ({
+            id: n.id,
+            title: n.title,
+            type: n.type,
+            model: n.config.model || '(default)',
+            reasoningEffort: n.config.reasoningEffort || '(default)',
+          })),
+          createdEdgeCount: createdEdges.length,
+        };
+      }
+
+      case 'update_node': {
+        const nodeId = String(args.nodeId ?? '');
+        const existing = this.graphService.getGraph(taskId)?.nodes.find((n) => n.id === nodeId);
+        if (!existing) return { ok: false, error: 'Node not found' };
+
+        const validated =
+          typeof args.model === 'string' || typeof args.reasoningEffort === 'string'
+            ? validateAssistantModelChoice(
+                typeof args.model === 'string' ? args.model : undefined,
+                typeof args.reasoningEffort === 'string' ? args.reasoningEffort : undefined,
+                candidates,
+                allowAutoModels,
+              )
+            : null;
+
+        // Respect user-locked model overrides
+        const modelPatch =
+          validated && !existing.config.modelLockedByUser && typeof args.model === 'string'
+            ? validated.model
+            : undefined;
+        const effortPatch =
+          validated && typeof args.reasoningEffort === 'string'
+            ? validated.reasoningEffort
+            : undefined;
+
+        const updated = this.graphService.updateNode(taskId, nodeId, {
+          title: typeof args.title === 'string' ? args.title : undefined,
+          prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+          model: modelPatch,
+          reasoningEffort: effortPatch,
+          toolPermissions:
+            typeof args.toolPermissions === 'string'
+              ? (args.toolPermissions as 'read-only' | 'workspace-write' | 'full')
+              : undefined,
+        });
+        if (!updated) return { ok: false, error: 'Update failed' };
+        return { ok: true, nodeId: updated.id, title: updated.title };
+      }
+
+      case 'delete_node': {
+        const nodeId = String(args.nodeId ?? '');
+        const res = await this.graphService.deleteNode(taskId, nodeId, {
+          rewireBypass: Boolean(args.rewireBypass),
+        });
+        if (!res.ok) return { ok: false, error: res.error };
+        actionCards.push({
+          id: `card_${Date.now().toString(36)}_${actionCards.length}`,
+          kind: 'edge_deleted',
+          title: '已移除节点',
+          detail: nodeId,
+          targetNodeIds: [],
+          targetEdgeIds: [],
+        });
+        return { ok: true, deletedNodeId: nodeId };
+      }
+
+      case 'manage_edge': {
+        const action = String(args.action ?? 'create');
+        const graph = this.graphService.getGraph(taskId);
+        if (!graph) return { ok: false, error: 'Graph not found' };
+
+        if (action === 'create') {
+          const src = String(args.sourceNodeId ?? '');
+          const dst = String(args.targetNodeId ?? '');
+          const mode = (args.payloadMode as EdgePayloadMode | undefined) ?? 'summary';
+          const edgeKind = (args.edgeKind as EdgeKind | undefined) ?? 'context';
+          const res = this.graphService.createEdge(taskId, src, dst, mode, edgeKind);
+          if ('error' in res) return { ok: false, error: res.error };
+          actionCards.push({
+            id: `card_${Date.now().toString(36)}_${actionCards.length}`,
+            kind: 'edge_updated',
+            title: `新建连线 (${edgeKind}:${mode})`,
+            detail: `${src} → ${dst}`,
+            targetNodeIds: [dst],
+            targetEdgeIds: [res.edge.id],
+            payloadMode: mode,
+          });
+          return { ok: true, edgeId: res.edge.id };
+        }
+
+        const edgeId = typeof args.edgeId === 'string' ? args.edgeId : undefined;
+        const src = typeof args.sourceNodeId === 'string' ? args.sourceNodeId : undefined;
+        const dst = typeof args.targetNodeId === 'string' ? args.targetNodeId : undefined;
+        const found = edgeId
+          ? graph.edges.find((e) => e.id === edgeId)
+          : graph.edges.find((e) => (!src || e.source === src) && (!dst || e.target === dst));
+        if (!found) return { ok: false, error: 'Edge not found' };
+
+        if (action === 'delete') {
+          this.graphService.deleteEdge(taskId, found.id);
+          return { ok: true, deletedEdgeId: found.id };
+        }
+
+        const updated = this.graphService.updateEdge(taskId, found.id, {
+          edgeKind: typeof args.edgeKind === 'string' ? (args.edgeKind as EdgeKind) : undefined,
+          payloadMode:
+            typeof args.payloadMode === 'string' ? (args.payloadMode as EdgePayloadMode) : undefined,
+          enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+        });
+        return { ok: Boolean(updated), edgeId: found.id };
+      }
+
+      case 'fork_node': {
+        const nodeId = String(args.nodeId ?? '');
+        const prompt = typeof args.prompt === 'string' ? args.prompt : undefined;
+        const forked = await this.graphService.forkNode(taskId, nodeId, prompt, projectInstructions);
+        if (!forked) return { ok: false, error: 'Node not found' };
+        actionCards.push({
+          id: `card_${Date.now().toString(36)}_${actionCards.length}`,
+          kind: 'node_forked',
+          title: forked.title,
+          detail: `分叉自 ${nodeId}`,
+          targetNodeIds: [forked.id],
+          targetEdgeIds: [],
+        });
+        return { ok: true, nodeId: forked.id, worktreePath: forked.meta?.worktreePath };
+      }
+
+      case 'run_graph': {
+        const nodeId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined;
+        const ok = nodeId
+          ? await this.graphService.rerunNode(taskId, nodeId, projectInstructions)
+          : this.graphService.runPendingOrStale(taskId, projectInstructions);
+        if (!ok) return { ok: false, error: 'No pending/stale nodes ready to run' };
+        actionCards.push({
+          id: `card_${Date.now().toString(36)}_${actionCards.length}`,
+          kind: 'graph_resumed',
+          title: nodeId ? `触发重跑 · ${nodeId}` : '已启动执行波次',
+          detail: '推进就绪节点',
+          targetNodeIds: nodeId ? [nodeId] : [],
+          targetEdgeIds: [],
+        });
+        return { ok: true };
+      }
+
+      case 'control_graph': {
+        const action = String(args.action ?? 'pause');
+        if (action === 'pause') this.graphService.pause(taskId);
+        else if (action === 'resume') this.graphService.resume(taskId, projectInstructions);
+        else if (action === 'stop') this.graphService.stop(taskId);
+        return { ok: true, action };
+      }
+
+      case 'inspect_node_artifact': {
+        const nodeId = String(args.nodeId ?? '');
+        const graph = this.graphService.getGraph(taskId);
+        const node = graph?.nodes.find((n) => n.id === nodeId);
+        if (!node) return { ok: false, error: 'Node not found' };
+        return {
+          ok: true,
+          nodeId: node.id,
+          type: node.type,
+          status: node.status,
+          artifact: node.artifact
+            ? {
+                summary: node.artifact.summary,
+                decisions: node.artifact.decisions,
+                openQuestions: node.artifact.openQuestions,
+                filesChanged: node.artifact.filesChanged,
+                insertions: node.artifact.insertions,
+                deletions: node.artifact.deletions,
+                files: node.artifact.files.slice(0, 12),
+                diff: node.artifact.diff?.slice(0, 8000),
+                testResult: node.artifact.testResult
+                  ? {
+                      command: node.artifact.testResult.command,
+                      exitCode: node.artifact.testResult.exitCode,
+                      errorSummary: node.artifact.testResult.errorSummary,
+                      output: node.artifact.testResult.output.slice(0, 5000),
+                    }
+                  : undefined,
+              }
+            : null,
+          artifactEntity: node.artifactEntity
+            ? {
+                kind: node.artifactEntity.kind,
+                activeVersion: node.artifactEntity.activeVersion,
+                assetUrl: node.artifactEntity.assetUrl,
+                content: node.artifactEntity.content?.slice(0, 5000),
+              }
+            : null,
+          toolSnapshot: node.toolSnapshot ?? null,
+        };
+      }
+
+      case 'inspect_workspace_meta': {
+        const [projInfo, dirList] = await Promise.all([
+          this.toolRegistry.execute('project_info', {}, { repoPath }),
+          this.toolRegistry.execute('list_dir', { path: '.', depth: 2, maxEntries: 70 }, { repoPath }),
+        ]);
+        return {
+          ok: true,
+          project: projInfo.data ?? {},
+          entries: (dirList.data as { entries?: unknown } | undefined)?.entries ?? [],
+        };
+      }
+
+      default:
+        return { ok: false, error: `Unknown graph manager tool: ${toolName}` };
+    }
+  }
+
+  private finalizeAssistantMessage(
+    taskId: string,
+    id: string,
+    turn: {
+      replyContent: string;
+      thinking?: string;
+      thinkingDurationMs?: number;
+      toolSteps?: ChatToolStep[];
+      actionCards: ChatActionCard[];
+      modelUsed: string;
+      triggeredRun?: boolean;
+      durationMs?: number;
+      usage?: ChatMessageUsage;
+    },
+    eventKind: 'message' | 'orchestration',
+  ): ChatMessage {
     const assistantTs = Date.now();
     const assistantMessage: ChatMessage = {
-      id: `msg_${assistantTs.toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`,
+      id,
       taskId,
       role: 'assistant',
-      content: replyContent,
+      content: turn.replyContent,
+      thinking: turn.thinking || undefined,
+      thinkingDurationMs: turn.thinkingDurationMs,
+      toolSteps: turn.toolSteps ?? [],
+      durationMs: turn.durationMs,
+      usage: turn.usage,
+      eventKind,
       attachments: [],
-      actionCards,
-      model: model || undefined,
+      actionCards: turn.actionCards,
+      model: turn.modelUsed || undefined,
       createdAt: assistantTs,
     };
     this.taskRepo.appendMessage(assistantMessage);
     this.eventBus.emit({ type: 'chat.message', taskId, timestamp: assistantTs, message: assistantMessage });
-
-    return { userMessage, assistantMessage };
+    return assistantMessage;
   }
+
+  private async readAttachedFiles(
+    repoPath: string,
+    attachments: ChatAttachment[],
+  ): Promise<Array<{ path: string; content: string }>> {
+    if (attachments.length === 0) return [];
+    const fileAtts = attachments.filter((a) => a.kind === 'file').slice(0, 6);
+    const out: Array<{ path: string; content: string }> = [];
+    for (const att of fileAtts) {
+      if (att.content && att.content.trim().length > 0) {
+        out.push({ path: att.label || att.value, content: att.content.slice(0, 8000) });
+        continue;
+      }
+      if (!this.fsPort) continue;
+      try {
+        const snippet = await this.fsPort.readFileSnippet(repoPath, att.value, 180);
+        if (snippet !== null) {
+          out.push({ path: att.value, content: snippet.slice(0, 8000) });
+        }
+      } catch {
+        // ignore unreadable file
+      }
+    }
+    return out;
+  }
+}
+
+function safeParseRecord(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function summarizeGraphToolArgs(tool: string, args: Record<string, unknown>): string {
+  if (tool === 'create_nodes') {
+    const list = Array.isArray(args.nodes) ? (args.nodes as Array<{ title?: string }>) : [];
+    return `${list.length} 个节点：${list.map((n) => n.title).filter(Boolean).slice(0, 3).join(' · ')}`;
+  }
+  if (tool === 'inspect_workspace_meta') return '扫描工作区包管理与顶层目录';
+  if (tool === 'inspect_node_artifact') return `检视节点 ${String(args.nodeId ?? '')}`;
+  if (tool === 'run_graph') return args.nodeId ? `重跑节点 ${String(args.nodeId)}` : '启动画布待执行波次';
+  if (tool === 'manage_edge') return `${String(args.action ?? 'update')} edge`;
+  if (tool === 'fork_node') return `分叉节点 ${String(args.nodeId ?? '')}`;
+  if (tool === 'delete_node') return `移除节点 ${String(args.nodeId ?? '')}`;
+  if (tool === 'update_node') return `调整节点 ${String(args.nodeId ?? '')}`;
+  if (tool === 'control_graph') return String(args.action ?? 'control');
+  return tool;
+}
+
+function summarizeGraphToolOutcome(tool: string, outcome: Record<string, unknown>): string {
+  if (tool === 'create_nodes' && Array.isArray(outcome.createdNodes)) {
+    return `已创建 ${outcome.createdNodes.length} 个节点`;
+  }
+  if (tool === 'inspect_workspace_meta') {
+    const p = outcome.project as { packageManager?: string; name?: string } | undefined;
+    return p?.packageManager ? `${p.name ?? ''} (${p.packageManager})` : '已读取工作区元信息';
+  }
+  return outcome.ok ? '已完成' : String(outcome.error ?? '失败');
 }
