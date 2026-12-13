@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { hasOpenDialogs } from '../components/ui/Dialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
+import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
 import { FilePreviewModal } from '../features/projects/FilePreviewModal';
 import { NewProjectModal } from '../features/projects/NewProjectModal';
@@ -17,6 +18,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useProviderStore } from '../stores/providerStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
+import { useI18n } from '../subsystems/i18n';
 import {
   getEffectiveCombo,
   KEYBINDING_DEFINITIONS,
@@ -31,16 +33,19 @@ import { TitleBar } from './TitleBar';
 
 export function DesktopShell() {
   useThemeSynchronizer();
+  const { t } = useI18n();
 
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
-  const assistantWidth = useLayoutStore((s) => s.assistantWidth);
+  const assistantDockedRatio = useLayoutStore((s) => s.assistantDockedRatio);
   const route = useLayoutStore((s) => s.route);
+  const mainRef = useRef<HTMLElement>(null);
 
-  const setSidebarWidth = useLayoutStore((s) => s.setSidebarWidth);
-  const setAssistantWidth = useLayoutStore((s) => s.setAssistantWidth);
+  const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
+  const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
+  const resetAssistantDockedRatio = useLayoutStore((s) => s.resetAssistantDockedRatio);
   const toggleSidebar = useLayoutStore((s) => s.toggleSidebar);
   const toggleAssistant = useLayoutStore((s) => s.toggleAssistant);
   const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
@@ -58,14 +63,21 @@ export function DesktopShell() {
 
   const applyEvent = useGraphStore((s) => s.applyEvent);
   const openTask = useGraphStore((s) => s.openTask);
+  const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
   const setWsConnected = useGraphStore((s) => s.setWsConnected);
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const graph = useGraphStore((s) => s.graph);
+  const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
+  const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const selectNode = useGraphStore((s) => s.selectNode);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const runAutoLayout = useGraphStore((s) => s.runAutoLayout);
+  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
+  const undoCanvas = useGraphStore((s) => s.undoCanvas);
+  const redoCanvas = useGraphStore((s) => s.redoCanvas);
   const notify = useNotificationStore((s) => s.notify);
 
   useEffect(() => {
@@ -95,7 +107,22 @@ export function DesktopShell() {
     })();
 
     wsClient.connect();
-    const offStatus = wsClient.onStatus((ok) => setWsConnected(ok));
+    let hadConnectedOnce = false;
+    let wasDisconnected = false;
+    const offStatus = wsClient.onStatus((ok) => {
+      setWsConnected(ok);
+      if (ok) {
+        if (hadConnectedOnce && wasDisconnected) {
+          // Silently catch up missed task & graph state after network/server reconnect
+          void loadTasks();
+          void syncActiveTaskSilently();
+        }
+        hadConnectedOnce = true;
+        wasDisconnected = false;
+      } else if (hadConnectedOnce) {
+        wasDisconnected = true;
+      }
+    });
     const offEvent = wsClient.onEvent((event) => {
       if (event.type === 'task.updated') upsertTaskFromEvent(event.task);
       applyEvent(event);
@@ -114,6 +141,7 @@ export function DesktopShell() {
     loadTasks,
     setRoute,
     setWsConnected,
+    syncActiveTaskSilently,
     upsertTaskFromEvent,
   ]);
 
@@ -124,6 +152,26 @@ export function DesktopShell() {
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable;
+
+      // Canvas Undo / Redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y)
+      if (!isTyping && !hasOpenDialogs() && useLayoutStore.getState().route.kind === 'task') {
+        const mod = e.ctrlKey || e.metaKey;
+        const keyLower = e.key.toLowerCase();
+        if (mod && keyLower === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          void undoCanvas().then((label) => {
+            if (label) notify(t('canvas.undone', { label }), { kind: 'info' });
+          });
+          return;
+        }
+        if ((mod && e.shiftKey && keyLower === 'z') || (mod && keyLower === 'y')) {
+          e.preventDefault();
+          void redoCanvas().then((label) => {
+            if (label) notify(t('canvas.redone', { label }), { kind: 'info' });
+          });
+          return;
+        }
+      }
 
       for (const def of KEYBINDING_DEFINITIONS) {
         if (isTyping && !def.allowWhileTyping) continue;
@@ -167,9 +215,44 @@ export function DesktopShell() {
           case 'deleteEdge':
             if (selectedEdgeId && activeTaskId) {
               e.preventDefault();
-              void apiClient.deleteEdge(activeTaskId, selectedEdgeId);
+              const edge = graph?.edges.find((x) => x.id === selectedEdgeId);
+              const edgeId = selectedEdgeId;
+              void apiClient.deleteEdge(activeTaskId, edgeId).then(() => {
+                if (edge) {
+                  let restoredId: string | null = null;
+                  pushUndoEntry({
+                    label: t('canvas.cutEdge'),
+                    undo: async () => {
+                      const res = await apiClient.createEdge(
+                        activeTaskId,
+                        edge.source,
+                        edge.target,
+                        edge.payloadMode,
+                      );
+                      restoredId = res.edge.id;
+                    },
+                    redo: async () => {
+                      if (restoredId) await apiClient.deleteEdge(activeTaskId, restoredId);
+                    },
+                  });
+                }
+              });
               selectEdge(null);
-              notify('已断开选中连线');
+              notify(t('canvas.edgeDisconnected'));
+            } else if (selectedNodeId && activeTaskId) {
+              const targetNode = graph?.nodes.find((n) => n.id === selectedNodeId);
+              if (targetNode && targetNode.type !== 'goal') {
+                e.preventDefault();
+                void apiClient
+                  .deleteNode(activeTaskId, targetNode.id)
+                  .then(() => {
+                    selectNode(null);
+                    notify(t('canvas.nodeDeleted', { title: targetNode.title }));
+                  })
+                  .catch((err) =>
+                    notify(err instanceof Error ? err.message : 'Failed', { kind: 'error' }),
+                  );
+              }
             }
             return;
           case 'closeOverlay':
@@ -190,18 +273,24 @@ export function DesktopShell() {
     activeTaskId,
     clearActiveTask,
     closeSettings,
+    graph,
     keybindings,
     notify,
     openSettings,
+    pushUndoEntry,
+    redoCanvas,
     runAutoLayout,
     selectEdge,
     selectNode,
     selectedEdgeId,
+    selectedNodeId,
     setAssistantOpen,
     setCommandPaletteOpen,
     setRoute,
+    t,
     toggleAssistant,
     toggleSidebar,
+    undoCanvas,
   ]);
 
   return (
@@ -209,41 +298,60 @@ export function DesktopShell() {
       {sidebarOpen && (
         <>
           <Sidebar />
-          <VerticalResizeHandle onResize={(dx) => setSidebarWidth(sidebarWidth + dx)} />
+          <VerticalResizeHandle onResize={(dx) => adjustSidebarWidth(dx)} />
         </>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TitleBar />
 
-        <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && <NewTaskWelcome initialProjectId={route.projectId} />}
 
           {route.kind === 'project' && <ProjectHome projectId={route.projectId} />}
 
           {route.kind === 'task' && (
-            <>
-              {assistantOpen && assistantDocked && (
-                <>
-                  <div style={{ width: assistantWidth }} className="h-full shrink-0 overflow-hidden">
-                    <AssistantDrawer />
-                  </div>
-                  <VerticalResizeHandle onResize={(dx) => setAssistantWidth(assistantWidth + dx)} />
-                </>
-              )}
-
-              <div className="relative min-w-0 flex-1 overflow-hidden">
-                <LiveCanvas />
-                {assistantOpen && !assistantDocked && (
-                  <div
-                    style={{ width: assistantWidth }}
-                    className="orkeva-panel-in absolute top-3 bottom-3 left-3 z-30 max-w-[calc(100%-24px)] overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)] backdrop-blur-xl"
-                  >
-                    <AssistantDrawer />
-                  </div>
-                )}
+            !((graph && graph.nodes.length > 0) || (activeTaskId && forceCanvasTaskId === activeTaskId)) ? (
+              <div className="h-full min-w-0 flex-1 overflow-hidden">
+                <ConversationFeed standalone />
               </div>
-            </>
+            ) : (
+              <>
+                <div className="relative min-w-0 flex-1 overflow-hidden">
+                  <LiveCanvas />
+                  {assistantOpen && !assistantDocked && (
+                    <div className="orkeva-panel-in absolute top-3 right-0 bottom-[58px] z-30 w-[320px] max-w-[calc(100%-16px)] overflow-hidden rounded-l-2xl border-y border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]">
+                      <AssistantDrawer />
+                    </div>
+                  )}
+                </div>
+
+                {assistantOpen && assistantDocked && (
+                  <>
+                    <VerticalResizeHandle
+                      onResize={(dx) => {
+                        const totalW = mainRef.current?.clientWidth ?? window.innerWidth;
+                        adjustAssistantDockedRatio(-dx, totalW);
+                      }}
+                      onDoubleClick={resetAssistantDockedRatio}
+                    />
+                    <div
+                      style={{
+                        width: `${
+                          Math.round(
+                            (Number.isFinite(assistantDockedRatio) ? assistantDockedRatio : 0.5) *
+                              1000,
+                          ) / 10
+                        }%`,
+                      }}
+                      className="h-full shrink-0 overflow-hidden"
+                    >
+                      <AssistantDrawer />
+                    </div>
+                  </>
+                )}
+              </>
+            )
           )}
         </main>
       </div>

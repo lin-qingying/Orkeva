@@ -3,11 +3,14 @@ import {
   FileDiff,
   MessageSquare,
   PanelLeftOpen,
+  PanelRight,
   Pause,
   Play,
+  Square,
+  Workflow,
 } from 'lucide-react';
-import { Kbd } from '../components/ui/Kbd';
 import { Tooltip } from '../components/ui/Tooltip';
+import { formatCostUsd, formatTokens } from '../features/canvas/theme';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -18,7 +21,8 @@ import { useI18n } from '../subsystems/i18n';
 import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
 
 export function TitleBar() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
 
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
@@ -35,22 +39,32 @@ export function TitleBar() {
   const activeTask = useGraphStore((s) => s.activeTask);
   const activeProject = useGraphStore((s) => s.activeProject);
   const graph = useGraphStore((s) => s.graph);
+  const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
+  const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
 
-  const diffSummary = useMemo(() => {
+  const taskTelemetry = useMemo(() => {
     let insertions = 0;
     let deletions = 0;
     let files = 0;
+    let totalTokens = 0;
+    let totalCostUsd = 0;
+    let runnableNodes = 0;
     for (const n of graph?.nodes ?? []) {
+      totalTokens += n.tokensUsed ?? 0;
+      totalCostUsd += n.costUsd ?? 0;
+      if (n.type !== 'goal' && (n.status === 'pending' || n.status === 'stale')) {
+        runnableNodes++;
+      }
       if (n.artifact) {
         insertions += n.artifact.insertions;
         deletions += n.artifact.deletions;
         files += n.artifact.filesChanged;
       }
     }
-    return { insertions, deletions, files };
+    return { insertions, deletions, files, totalTokens, totalCostUsd, runnableNodes };
   }, [graph]);
 
   const currentProject =
@@ -69,6 +83,13 @@ export function TitleBar() {
   const assistantShortcut = formatCombo(getEffectiveCombo('toggleAssistant', keybindings));
   const isRunning = graph?.status === 'running';
   const isPaused = graph?.status === 'paused';
+  const isPlanning = graph?.status === 'planning';
+  const costLabel = formatCostUsd(taskTelemetry.totalCostUsd);
+
+  const hasGraphNodes = Boolean(graph && graph.nodes.length > 0);
+  const inCanvasView = Boolean(
+    hasGraphNodes || (activeTask && forceCanvasTaskId === activeTask.id),
+  );
 
   return (
     <header className="flex h-[44px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 select-none">
@@ -140,49 +161,114 @@ export function TitleBar() {
         </div>
       </div>
 
-      {/* Right: Graph Assistant Trigger + Changes + Pause/Resume */}
+      {/* Right: Telemetry + Changes + Pause/Resume/Stop + Far-Right Assistant Drawer Trigger */}
       <div className="flex shrink-0 items-center gap-2">
-        {route.kind === 'task' && (
-          <button
-            type="button"
-            onClick={toggleAssistant}
-            className={`flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition ${
-              assistantOpen
-                ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>{t('titlebar.assistant')}</span>
-            <Kbd>{assistantShortcut}</Kbd>
-          </button>
+        {route.kind === 'task' && (taskTelemetry.totalTokens > 0 || costLabel) && (
+          <div className="tabular-nums hidden items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] sm:flex">
+            <span>{formatTokens(taskTelemetry.totalTokens)}</span>
+            {costLabel && (
+              <>
+                <span>·</span>
+                <span className="text-[var(--text-secondary)]">{costLabel}</span>
+              </>
+            )}
+          </div>
         )}
 
-        {route.kind === 'task' && diffSummary.files > 0 && (
+        {route.kind === 'task' && taskTelemetry.files > 0 && (
           <button
             type="button"
             onClick={() => setChangesDrawerOpen(true)}
             className="tabular-nums flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
           >
             <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span className="text-emerald-500 dark:text-emerald-400">+{diffSummary.insertions}</span>
-            <span className="text-rose-500 dark:text-rose-400">-{diffSummary.deletions}</span>
-            <span className="text-[var(--text-muted)]">· {diffSummary.files}f</span>
+            <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
+            <span className="text-rose-500 dark:text-rose-400">-{taskTelemetry.deletions}</span>
+            <span className="text-[var(--text-muted)]">· {taskTelemetry.files}f</span>
           </button>
         )}
 
-        {route.kind === 'task' && activeTask && (isRunning || isPaused) && (
+        {route.kind === 'task' &&
+          activeTask &&
+          !isRunning &&
+          !isPaused &&
+          !isPlanning &&
+          taskTelemetry.runnableNodes > 0 && (
+            <button
+              type="button"
+              onClick={() => void apiClient.runGraph(activeTask.id)}
+              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] transition hover:bg-[var(--btn-primary-hover)]"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              <span>{t('titlebar.runRunnable', { count: taskTelemetry.runnableNodes })}</span>
+            </button>
+          )}
+
+        {route.kind === 'task' && activeTask && (isRunning || isPaused || isPlanning) && (
+          <div className="flex items-center gap-1">
+            {(isRunning || isPaused) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRunning) void apiClient.pauseGraph(activeTask.id);
+                  else void apiClient.resumeGraph(activeTask.id);
+                }}
+                className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
+              >
+                {isRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                <span>{isRunning ? t('titlebar.pause') : t('titlebar.resume')}</span>
+              </button>
+            )}
+            <Tooltip content={t('titlebar.stop')}>
+              <button
+                type="button"
+                onClick={() => void apiClient.stopGraph(activeTask.id)}
+                aria-label={t('titlebar.stop')}
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-500 transition hover:bg-rose-500/15"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </button>
+            </Tooltip>
+          </div>
+        )}
+
+        {route.kind === 'task' && activeTask && !inCanvasView && (
           <button
             type="button"
-            onClick={() => {
-              if (isRunning) void apiClient.pauseGraph(activeTask.id);
-              else void apiClient.resumeGraph(activeTask.id);
-            }}
-            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
+            onClick={() => setForceCanvasTask(activeTask.id)}
+            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
           >
-            {isRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            <span>{isRunning ? t('titlebar.pause') : t('titlebar.resume')}</span>
+            <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>{isZh ? '切换到画布' : 'Open canvas'}</span>
           </button>
+        )}
+
+        {route.kind === 'task' && activeTask && inCanvasView && !hasGraphNodes && (
+          <button
+            type="button"
+            onClick={() => setForceCanvasTask(null)}
+            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>{isZh ? '返回对话' : 'Back to chat'}</span>
+          </button>
+        )}
+
+        {route.kind === 'task' && inCanvasView && (
+          <Tooltip content={`${t('titlebar.assistant')} (${assistantShortcut})`}>
+            <button
+              type="button"
+              onClick={toggleAssistant}
+              aria-label={t('titlebar.assistant')}
+              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
+                assistantOpen
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <PanelRight className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </Tooltip>
         )}
       </div>
     </header>

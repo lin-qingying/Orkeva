@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   FolderGit2,
+  FolderInput,
   FolderPlus,
   Layers,
   MoreHorizontal,
@@ -18,7 +19,9 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from '../components/ui/ContextMenu';
+import { Dialog } from '../components/ui/Dialog';
 import { Kbd } from '../components/ui/Kbd';
+import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { Tooltip } from '../components/ui/Tooltip';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -93,6 +96,7 @@ export function Sidebar() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
+  const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
 
   const groupedTasks = useMemo(() => groupTasksByRecency(tasks), [tasks]);
 
@@ -138,6 +142,12 @@ export function Sidebar() {
           },
         },
         {
+          id: 'move',
+          label: t('sidebar.moveToProject'),
+          icon: <FolderInput className="h-3.5 w-3.5" />,
+          onSelect: () => setMovingTask(menuState.task),
+        },
+        {
           id: 'delete',
           label: t('common.delete'),
           icon: <Trash2 className="h-3.5 w-3.5" />,
@@ -154,16 +164,14 @@ export function Sidebar() {
       className="flex h-full shrink-0 flex-col bg-[var(--bg-sidebar)] select-none"
     >
       {/* Top Brand Row */}
-      <div className="flex h-[44px] shrink-0 items-center justify-between px-3">
+      <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
         <button
           type="button"
           onClick={() => handleNewTask()}
-          className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 transition hover:bg-[var(--bg-hover)]"
+          className="flex cursor-pointer items-center gap-2 rounded-xl px-1.5 py-1 transition hover:bg-[var(--bg-hover)]"
         >
-          <span className="flex h-5 w-5 items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-primary)]">
-            ◈
-          </span>
-          <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <OrkevaMark size={22} className="shrink-0 shadow-xs" />
+          <span className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
             {t('app.name')}
           </span>
         </button>
@@ -181,24 +189,24 @@ export function Sidebar() {
       </div>
 
       {/* Primary Actions */}
-      <div className="space-y-1 px-2.5 pb-3">
+      <div className="space-y-1 px-2.5 pb-3.5">
         <button
           type="button"
           onClick={() => handleNewTask()}
-          className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition ${
+          className={`flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium transition ${
             route.kind === 'new_task'
-              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              ? 'border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-panel)]'
           }`}
         >
-          <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+          <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={2} />
           <span>{t('sidebar.newTask')}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <span className="flex items-center gap-2">
             <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -248,7 +256,8 @@ export function Sidebar() {
                 return (
                   <div key={proj.id}>
                     <div
-                      className={`group flex items-center gap-1 rounded-lg px-1.5 py-1.5 transition ${
+                      style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
+                      className={`group flex items-center gap-1 rounded-lg px-1.5 transition ${
                         isProjectActive
                           ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -305,8 +314,17 @@ export function Sidebar() {
                               }`}
                             >
                               <span className="truncate">{item.title}</span>
-                              {item.status === 'running' && (
+                              {(item.status === 'running' || item.status === 'planning') && (
                                 <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
+                              )}
+                              {item.status === 'failed' && (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
+                              )}
+                              {item.status === 'paused' && (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                              )}
+                              {item.status === 'completed' && (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/80" />
                               )}
                             </button>
                           ))
@@ -345,11 +363,12 @@ export function Sidebar() {
                       return (
                         <div
                           key={task.id}
+                          style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             setMenuState({ x: e.clientX, y: e.clientY, task });
                           }}
-                          className={`group flex items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 transition ${
+                          className={`group flex items-center justify-between gap-1.5 rounded-lg px-2 transition ${
                             active
                               ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -374,8 +393,14 @@ export function Sidebar() {
                               onClick={() => handleOpenTask(task)}
                               className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
                             >
-                              {task.status === 'running' ? (
+                              {task.status === 'running' || task.status === 'planning' ? (
                                 <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
+                              ) : task.status === 'failed' ? (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
+                              ) : task.status === 'paused' ? (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                              ) : task.status === 'completed' ? (
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/80" />
                               ) : (
                                 <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                               )}
@@ -435,6 +460,64 @@ export function Sidebar() {
           onClose={() => setMenuState(null)}
         />
       )}
+
+      <Dialog
+        open={Boolean(movingTask)}
+        onClose={() => setMovingTask(null)}
+        title={t('sidebar.moveToProject')}
+        maxWidthClass="max-w-[380px]"
+      >
+        <div className="space-y-1.5 p-4">
+          {projects.map((proj) => {
+            const isCurrent = movingTask?.projectId === proj.id;
+            return (
+              <button
+                key={proj.id}
+                type="button"
+                onClick={() => {
+                  if (!movingTask) return;
+                  const target = movingTask;
+                  setMovingTask(null);
+                  void updateTask(target.id, { projectId: proj.id }).then(() => {
+                    notify(t('sidebar.movedToProject', { name: proj.name }), { kind: 'success' });
+                  });
+                }}
+                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[12.5px] transition ${
+                  isCurrent
+                    ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <span className="truncate font-medium">{proj.name}</span>
+                </span>
+                {isCurrent && (
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--accent)]">
+                    ✓
+                  </span>
+                )}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              if (!movingTask) return;
+              const target = movingTask;
+              setMovingTask(null);
+              void updateTask(target.id, { projectId: null }).then(() => {
+                notify(t('sidebar.movedToProject', { name: t('sidebar.unassigned') }), {
+                  kind: 'info',
+                });
+              });
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-2 text-left text-[12px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <span>{t('sidebar.unassigned')}</span>
+          </button>
+        </div>
+      </Dialog>
 
       <ConfirmDialog
         open={Boolean(pendingDeleteTask)}

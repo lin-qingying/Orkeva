@@ -36,9 +36,9 @@ export function Select({
   const [activeIndex, setActiveIndex] = useState(0);
   const [pos, setPos] = useState<{
     left: number;
-    top: number;
+    top?: number;
+    bottom?: number;
     width: number;
-    openUp: boolean;
   } | null>(null);
 
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -52,8 +52,11 @@ export function Select({
     const openUp = spaceBelow < 240 && rect.top > spaceBelow;
     const rawLeft = align === 'right' ? rect.right - menuWidth : rect.left;
     const left = Math.max(10, Math.min(rawLeft, window.innerWidth - menuWidth - 10));
-    const top = openUp ? rect.top - 6 : rect.bottom + 6;
-    setPos({ left, top, width: menuWidth, openUp });
+    setPos(
+      openUp
+        ? { left, bottom: window.innerHeight - rect.top + 6, width: menuWidth }
+        : { left, top: rect.bottom + 6, width: menuWidth },
+    );
   };
 
   useLayoutEffect(() => {
@@ -146,8 +149,8 @@ export function Select({
             style={{
               left: pos.left,
               top: pos.top,
+              bottom: pos.bottom,
               width: pos.width,
-              transform: pos.openUp ? 'translateY(-100%)' : undefined,
               boxShadow: 'var(--shadow-dropdown)',
             }}
             className="fixed z-[9998] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
