@@ -221,12 +221,27 @@ export const RoleModelMappingSchema = z.object({
 });
 export type RoleModelMapping = z.infer<typeof RoleModelMappingSchema>;
 
+export const AssistantModelPoolScopeSchema = z.enum([
+  'defaults_only',
+  'all_enabled_providers',
+  'custom',
+]);
+export type AssistantModelPoolScope = z.infer<typeof AssistantModelPoolScopeSchema>;
+
+export const AssistantRoutingSettingsSchema = z.object({
+  allowAutoModelSelection: z.boolean().default(false),
+  modelPoolScope: AssistantModelPoolScopeSchema.default('all_enabled_providers'),
+  customModelPool: z.array(z.string()).default([]),
+});
+export type AssistantRoutingSettings = z.infer<typeof AssistantRoutingSettingsSchema>;
+
 export const CanvasSettingsSchema = z.object({
   defaultEdgePayloadMode: EdgePayloadModeSchema.default('summary'),
   defaultNodeBudgetTokens: z.number().int().min(2000).max(200000).default(16000),
   autoFollowActive: z.boolean().default(true),
   layoutSpacing: z.enum(['compact', 'normal', 'spacious']).default('normal'),
   showMiniMap: z.boolean().default(true),
+  executionMode: z.enum(['autopilot', 'plan_first']).default('autopilot'),
 });
 export type CanvasSettings = z.infer<typeof CanvasSettingsSchema>;
 
@@ -268,6 +283,7 @@ export const AppSettingsSchema = z.object({
   network: NetworkSettingsSchema.default({}),
   canvas: CanvasSettingsSchema.default({}),
   roleModels: RoleModelMappingSchema.default({}),
+  assistantRouting: AssistantRoutingSettingsSchema.default({}),
   guardrails: GuardrailSettingsSchema.default({}),
   mcpServers: z.array(McpServerConfigSchema).default([]),
   keybindings: z.record(z.string(), z.string()).default({}),

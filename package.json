@@ -11,7 +11,8 @@
   "scripts": {
     "dev": "pnpm --filter @orkeva/shared --filter @orkeva/core build && concurrently --kill-others --names \"server,web\" --prefix-colors \"cyan,magenta\" \"pnpm --filter @orkeva/server dev\" \"pnpm --filter @orkeva/web dev\"",
     "build": "pnpm --filter @orkeva/shared build && pnpm --filter @orkeva/core build && pnpm --filter @orkeva/server build && pnpm --filter @orkeva/web build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -20,6 +21,7 @@
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
-    "typescript": "^5.8.2"
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.2"
   }
 }

@@ -25,6 +25,7 @@ export interface TaskRepository {
   delete(id: string): boolean;
   listMessages(taskId: string): ChatMessage[];
   appendMessage(message: ChatMessage): void;
+  deleteMessagesFrom?(taskId: string, fromMessageId: string): number;
 }
 
 export interface GraphRepository {
@@ -33,6 +34,7 @@ export interface GraphRepository {
   listRuns(graphId: string): Record<string, Run>;
   saveRun(graphId: string, run: Run): void;
   deleteByTaskId(taskId: string): void;
+  recoverInterruptedGraphs?(): number;
 }
 
 export interface WorkspaceFsPort {

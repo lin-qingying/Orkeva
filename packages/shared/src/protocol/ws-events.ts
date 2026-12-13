@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   ArtifactSchema,
   ChatMessageSchema,
+  ChatToolStepSchema,
   EdgePayloadModeSchema,
   EdgeSchema,
   GraphStatusSchema,
@@ -27,6 +28,8 @@ export const GraphPatchedEventSchema = z.object({
       repoPath: z.string().optional(),
       rootGoal: z.string().optional(),
       status: GraphStatusSchema.optional(),
+      planningError: z.string().nullable().optional(),
+      planningErrorCode: z.string().nullable().optional(),
     })
     .optional(),
   upsertNodes: z.array(NodeSchema).optional(),
@@ -49,6 +52,7 @@ export const NodeStateEventSchema = z.object({
   run: RunSchema.optional(),
   durationMs: z.number().int().nonnegative().optional(),
   tokensUsed: z.number().int().nonnegative().optional(),
+  costUsd: z.number().nonnegative().optional(),
 });
 export type NodeStateEvent = z.infer<typeof NodeStateEventSchema>;
 
@@ -140,6 +144,31 @@ export const ChatMessageEventSchema = z.object({
 });
 export type ChatMessageEvent = z.infer<typeof ChatMessageEventSchema>;
 
+export const ChatDeltaEventSchema = z.object({
+  type: z.literal('chat.delta'),
+  taskId: z.string(),
+  messageId: z.string(),
+  timestamp: z.number(),
+  kind: z.enum(['text', 'thinking']).optional(),
+  delta: z.string(),
+  toolStep: ChatToolStepSchema.optional(),
+  done: z.boolean().optional(),
+});
+export type ChatDeltaEvent = z.infer<typeof ChatDeltaEventSchema>;
+
+export const TerminalOutputEventSchema = z.object({
+  type: z.literal('terminal.output'),
+  taskId: z.string(),
+  nodeId: z.string(),
+  sessionId: z.string(),
+  timestamp: z.number(),
+  chunk: z.string(),
+  status: z.enum(['running', 'ok', 'error']).optional(),
+  exitCode: z.number().int().optional(),
+  ports: z.array(z.number().int().positive()).optional(),
+});
+export type TerminalOutputEvent = z.infer<typeof TerminalOutputEventSchema>;
+
 export const TaskUpdatedEventSchema = z.object({
   type: z.literal('task.updated'),
   timestamp: z.number(),
@@ -157,6 +186,8 @@ export const WsServerEventSchema = z.discriminatedUnion('type', [
   ArtifactReadyEventSchema,
   GuardAskEventSchema,
   ChatMessageEventSchema,
+  ChatDeltaEventSchema,
+  TerminalOutputEventSchema,
   TaskUpdatedEventSchema,
 ]);
 export type WsServerEvent = z.infer<typeof WsServerEventSchema>;

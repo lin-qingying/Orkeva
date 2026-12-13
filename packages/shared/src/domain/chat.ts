@@ -2,11 +2,25 @@ import { z } from 'zod';
 import { EdgePayloadModeSchema } from './graph.js';
 
 export const ChatAttachmentSchema = z.object({
-  kind: z.enum(['file', 'node']),
+  kind: z.enum(['file', 'node', 'image']),
   label: z.string(),
   value: z.string(),
+  assetUrl: z.string().optional(),
+  mimeType: z.string().optional(),
+  content: z.string().optional(),
 });
 export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
+
+export const ChatToolStepSchema = z.object({
+  callId: z.string(),
+  tool: z.string(),
+  argsSummary: z.string(),
+  status: z.enum(['running', 'ok', 'error']),
+  durationMs: z.number().int().nonnegative().optional(),
+  preview: z.string().optional(),
+  timestamp: z.number(),
+});
+export type ChatToolStep = z.infer<typeof ChatToolStepSchema>;
 
 export const ChatActionCardSchema = z.object({
   id: z.string(),
@@ -29,11 +43,25 @@ export const ChatActionCardSchema = z.object({
 });
 export type ChatActionCard = z.infer<typeof ChatActionCardSchema>;
 
+export const ChatMessageUsageSchema = z.object({
+  promptTokens: z.number().int().nonnegative(),
+  completionTokens: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative().optional(),
+});
+export type ChatMessageUsage = z.infer<typeof ChatMessageUsageSchema>;
+
 export const ChatMessageSchema = z.object({
   id: z.string(),
   taskId: z.string(),
   role: z.enum(['user', 'assistant', 'system']),
   content: z.string(),
+  thinking: z.string().optional(),
+  thinkingDurationMs: z.number().int().nonnegative().optional(),
+  toolSteps: z.array(ChatToolStepSchema).default([]),
+  durationMs: z.number().int().nonnegative().optional(),
+  usage: ChatMessageUsageSchema.optional(),
+  eventKind: z.enum(['message', 'orchestration']).optional(),
   attachments: z.array(ChatAttachmentSchema).default([]),
   actionCards: z.array(ChatActionCardSchema).default([]),
   model: z.string().optional(),

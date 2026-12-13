@@ -37,6 +37,92 @@ export function extractEdgePayload(
   mode: EdgePayloadMode,
   sourceRun?: Run,
 ): ExtractedPayload {
+  // 1. Live Software Tool Nodes: feed real terminal logs, browser errors/screenshots, HTTP JSON, or SQL results!
+  if (sourceNode.nodeKind === 'tool' || sourceNode.toolConfig) {
+    const cfg = sourceNode.toolConfig;
+    const snap = sourceNode.toolSnapshot;
+    const lines: string[] = [`[Tool:${cfg?.toolKind ?? 'tool'}] ${sourceNode.title}`];
+    if (cfg?.toolKind === 'terminal') {
+      if (cfg.command) lines.push(`Command: ${cfg.command}`);
+      if (snap?.ports?.length) lines.push(`Detected ports: ${snap.ports.map((p) => `:${p}`).join(', ')}`);
+      if (snap?.exitCode != null) lines.push(`Exit code: ${snap.exitCode}`);
+      if (snap?.logTail?.length) lines.push('', 'Recent output:', snap.logTail.slice(-40).join('\n'));
+    } else if (cfg?.toolKind === 'browser') {
+      if (cfg.url) lines.push(`URL: ${cfg.url}`);
+      if (snap?.pageTitle) lines.push(`Title: ${snap.pageTitle}`);
+      if (snap?.screenshotUrl) lines.push(`Screenshot asset: ${snap.screenshotUrl}`);
+      if (snap?.consoleErrors?.length) lines.push('', 'Console errors:', ...snap.consoleErrors.slice(0, 15));
+      if (snap?.networkErrors?.length) lines.push('', 'Network errors:', ...snap.networkErrors.slice(0, 15));
+    } else if (cfg?.toolKind === 'http_client') {
+      lines.push(`Request: ${cfg.method ?? 'GET'} ${cfg.url ?? ''}`);
+      if (snap?.httpStatus != null) lines.push(`HTTP ${snap.httpStatus} (${snap.latencyMs ?? 0}ms)`);
+      if (snap?.responsePreview) lines.push('', snap.responsePreview.slice(0, 6000));
+    } else if (cfg?.toolKind === 'database') {
+      if (cfg.dbPath) lines.push(`Database: ${cfg.dbPath}`);
+      if (snap?.tables?.length) {
+        lines.push('Tables:', ...snap.tables.map((t) => `- ${t.name}(${t.columns.join(', ')})`));
+      }
+      if (cfg.sql) lines.push(`SQL: ${cfg.sql}`);
+      if (snap?.columns?.length && snap.rows) {
+        lines.push(`Rows (${snap.rowCount ?? snap.rows.length}):`);
+        lines.push(snap.columns.join(' | '));
+        for (const row of snap.rows.slice(0, 25)) {
+          lines.push(row.map((v) => String(v ?? '')).join(' | '));
+        }
+      }
+    } else if (cfg?.toolKind === 'live_preview') {
+      lines.push(`Format: ${cfg.previewFormat ?? 'html'}`);
+      if (cfg.previewCode) lines.push('', cfg.previewCode.slice(0, 6000));
+    }
+    if (snap?.error) lines.push('', `Error: ${snap.error}`);
+    const content = lines.join('\n');
+    const single = content.replace(/\s+/g, ' ').trim();
+    return {
+      content,
+      preview: single.length > 140 ? `${single.slice(0, 140)}…` : single,
+      tokens: estimateTokens(content),
+    };
+  }
+
+  // 2. Interactive Decision Nodes: feed the user's selected choice cleanly downstream!
+  if (sourceNode.decisionState) {
+    const ds = sourceNode.decisionState;
+    const picked = ds.options.find((o) => o.id === ds.selectedOptionId);
+    const lines = [`[Decision] ${ds.question}`];
+    if (picked) lines.push(`Selected: ${picked.label}${picked.description ? ` — ${picked.description}` : ''}`);
+    if (ds.customAnswer) lines.push(`User note: ${ds.customAnswer}`);
+    if (!picked && !ds.customAnswer) lines.push('(Waiting for user decision)');
+    const content = lines.join('\n');
+    const single = content.replace(/\s+/g, ' ').trim();
+    return {
+      content,
+      preview: single.length > 140 ? `${single.slice(0, 140)}…` : single,
+      tokens: estimateTokens(content),
+    };
+  }
+
+  // 3. First-Class Artifact Entity Nodes (Document / Image / Video / Audio / Structured / File)
+  if (sourceNode.artifactEntity) {
+    const ent = sourceNode.artifactEntity;
+    const activeRev =
+      ent.revisions.find((r) => r.version === ent.activeVersion) ??
+      ent.revisions[ent.revisions.length - 1];
+    const bodyText = activeRev?.content ?? ent.content ?? sourceNode.artifact?.summary ?? '';
+    const assetUrl = activeRev?.assetUrl ?? ent.assetUrl;
+    const lines: string[] = [`[Artifact:${ent.kind} v${ent.activeVersion}] ${sourceNode.title}`];
+    if (assetUrl) lines.push(`Asset URL: ${assetUrl}${ent.mimeType ? ` (${ent.mimeType})` : ''}`);
+    if (bodyText) {
+      lines.push('', mode === 'summary' && bodyText.length > 1200 ? `${bodyText.slice(0, 1200)}…` : bodyText);
+    }
+    const content = lines.join('\n');
+    const single = content.replace(/\s+/g, ' ').trim();
+    return {
+      content,
+      preview: single.length > 140 ? `${single.slice(0, 140)}…` : single,
+      tokens: estimateTokens(content),
+    };
+  }
+
   const artifact = sourceNode.artifact;
 
   if (!artifact) {
@@ -193,7 +279,7 @@ export function compileNodeContext(
 
   return {
     nodeId,
-    rootGoal: graph.rootGoal,
+    rootGoal: targetNode?.config.inheritGoal === false ? '' : graph.rootGoal,
     slices: rawSlices,
     totalTokens,
     budgetTokens,
@@ -202,8 +288,9 @@ export function compileNodeContext(
 }
 
 export function formatCompiledContextXml(ctx: CompiledContext): string {
+  const goalAttr = ctx.rootGoal ? ` root_goal="${escapeXmlAttr(ctx.rootGoal)}"` : '';
   if (ctx.slices.length === 0) {
-    return `<upstream_context root_goal="${escapeXmlAttr(ctx.rootGoal)}" />\n`;
+    return `<upstream_context${goalAttr} />\n`;
   }
   const inner = ctx.slices
     .map(
@@ -211,7 +298,7 @@ export function formatCompiledContextXml(ctx: CompiledContext): string {
         `  <from node="${escapeXmlAttr(s.sourceNodeId)}" title="${escapeXmlAttr(s.sourceTitle)}" mode="${s.mode}" tokens="${s.tokens}"${s.truncated ? ' truncated="true"' : ''}>\n${indent(s.content, 4)}\n  </from>`,
     )
     .join('\n');
-  return `<upstream_context root_goal="${escapeXmlAttr(ctx.rootGoal)}">\n${inner}\n</upstream_context>`;
+  return `<upstream_context${goalAttr}>\n${inner}\n</upstream_context>`;
 }
 
 function escapeXmlAttr(value: string): string {

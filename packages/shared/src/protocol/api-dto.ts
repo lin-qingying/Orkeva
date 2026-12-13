@@ -1,14 +1,21 @@
 import { z } from 'zod';
 import {
   AppSettingsSchema,
+  ArtifactEntitySchema,
   ChatAttachmentSchema,
   ChatMessageSchema,
+  DecisionStateSchema,
+  EdgeKindSchema,
   EdgePayloadModeSchema,
   GraphSchema,
+  NodeKindSchema,
   NodeTypeSchema,
+  PlacementHintSchema,
+  PositionSchema,
   ProjectSchema,
   RunSchema,
   TaskSummarySchema,
+  ToolNodeConfigSchema,
 } from '../domain/index.js';
 
 // Projects
@@ -60,14 +67,21 @@ export type TaskDetailResponse = z.infer<typeof TaskDetailResponseSchema>;
 export const SendChatMessageRequestSchema = z.object({
   content: z.string().min(1),
   model: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  executionMode: z.enum(['autopilot', 'plan_first']).optional(),
+  modeHint: z.enum(['explore', 'image_gen', 'write', 'review']).optional(),
   attachments: z.array(ChatAttachmentSchema).default([]),
   selectedNodeId: z.string().nullable().optional(),
+  /** When editing & resending an earlier user message, truncate messages starting from this ID */
+  replaceFromMessageId: z.string().optional(),
 });
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 
 // Graph & Edges & Nodes
 export const UpdateEdgeRequestSchema = z.object({
+  edgeKind: EdgeKindSchema.optional(),
   payloadMode: EdgePayloadModeSchema.optional(),
+  label: z.string().optional(),
   enabled: z.boolean().optional(),
 });
 export type UpdateEdgeRequest = z.infer<typeof UpdateEdgeRequestSchema>;
@@ -75,24 +89,89 @@ export type UpdateEdgeRequest = z.infer<typeof UpdateEdgeRequestSchema>;
 export const CreateEdgeRequestSchema = z.object({
   source: z.string().min(1),
   target: z.string().min(1),
+  edgeKind: EdgeKindSchema.default('context'),
   payloadMode: EdgePayloadModeSchema.default('summary'),
+  label: z.string().optional(),
 });
 export type CreateEdgeRequest = z.infer<typeof CreateEdgeRequestSchema>;
 
 export const AppendNodeRequestSchema = z.object({
   title: z.string().min(1),
-  prompt: z.string().min(1),
+  prompt: z.string().default(''),
   type: NodeTypeSchema.default('code'),
+  nodeKind: NodeKindSchema.optional(),
+  edgeKind: EdgeKindSchema.default('context'),
   payloadMode: EdgePayloadModeSchema.default('summary'),
+  placementHint: PlacementHintSchema.optional(),
+  artifactEntity: ArtifactEntitySchema.optional(),
+  toolConfig: ToolNodeConfigSchema.optional(),
+  decisionState: DecisionStateSchema.optional(),
+  autoRun: z.boolean().default(true),
 });
 export type AppendNodeRequest = z.infer<typeof AppendNodeRequestSchema>;
 
+export const CreateNodeRequestSchema = z.object({
+  title: z.string().min(1),
+  prompt: z.string().default(''),
+  type: NodeTypeSchema.default('code'),
+  nodeKind: NodeKindSchema.optional(),
+  position: PositionSchema.optional(),
+  placementHint: PlacementHintSchema.optional(),
+  artifactEntity: ArtifactEntitySchema.optional(),
+  toolConfig: ToolNodeConfigSchema.optional(),
+  decisionState: DecisionStateSchema.optional(),
+  groupSize: z.object({ width: z.number(), height: z.number() }).optional(),
+  autoRun: z.boolean().default(false),
+});
+export type CreateNodeRequest = z.infer<typeof CreateNodeRequestSchema>;
+
+export const UpdateNodePositionsRequestSchema = z.object({
+  positions: z.array(
+    z.object({
+      nodeId: z.string().min(1),
+      x: z.number(),
+      y: z.number(),
+      userPositioned: z.boolean().optional(),
+    }),
+  ),
+});
+export type UpdateNodePositionsRequest = z.infer<typeof UpdateNodePositionsRequestSchema>;
+
 export const UpdateNodeRequestSchema = z.object({
   title: z.string().min(1).optional(),
-  prompt: z.string().min(1).optional(),
+  prompt: z.string().optional(),
   model: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  modelLockedByUser: z.boolean().optional(),
+  budgetTokens: z.number().int().min(2000).max(200000).optional(),
+  toolPermissions: z.enum(['read-only', 'workspace-write', 'full']).optional(),
+  inheritGoal: z.boolean().optional(),
+  position: PositionSchema.optional(),
+  userPositioned: z.boolean().optional(),
+  collapsed: z.boolean().optional(),
+  artifactEntity: ArtifactEntitySchema.optional(),
+  toolConfig: ToolNodeConfigSchema.optional(),
+  decisionState: DecisionStateSchema.optional(),
+  groupSize: z.object({ width: z.number(), height: z.number() }).optional(),
 });
 export type UpdateNodeRequest = z.infer<typeof UpdateNodeRequestSchema>;
+
+export const EditArtifactContentRequestSchema = z.object({
+  content: z.string(),
+  summary: z.string().optional(),
+});
+export type EditArtifactContentRequest = z.infer<typeof EditArtifactContentRequestSchema>;
+
+export const SwitchArtifactRevisionRequestSchema = z.object({
+  version: z.number().int().positive(),
+});
+export type SwitchArtifactRevisionRequest = z.infer<typeof SwitchArtifactRevisionRequestSchema>;
+
+export const ResolveDecisionRequestSchema = z.object({
+  selectedOptionId: z.string().optional(),
+  customAnswer: z.string().optional(),
+});
+export type ResolveDecisionRequest = z.infer<typeof ResolveDecisionRequestSchema>;
 
 export const GuardResponseRequestSchema = z.object({
   approved: z.boolean(),

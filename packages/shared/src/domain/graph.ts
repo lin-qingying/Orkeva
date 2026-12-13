@@ -4,12 +4,61 @@ export const NodeTypeSchema = z.enum([
   'goal',
   'explore',
   'plan',
+  'decision',
   'code',
+  'test',
+  'shell',
+  'docs',
   'verify',
+  'review',
   'fix',
   'merge',
+  'external',
+  // Universal full-workflow & live tool types
+  'write',
+  'image_gen',
+  'video_gen',
+  'audio_gen',
+  'artifact',
+  'tool',
+  'group',
 ]);
 export type NodeType = z.infer<typeof NodeTypeSchema>;
+
+export const NodeKindSchema = z.enum(['process', 'artifact', 'tool', 'decision', 'group']);
+export type NodeKind = z.infer<typeof NodeKindSchema>;
+
+export const ArtifactEntityKindSchema = z.enum([
+  'document',
+  'image',
+  'video',
+  'audio',
+  'code_diff',
+  'structured',
+  'file',
+]);
+export type ArtifactEntityKind = z.infer<typeof ArtifactEntityKindSchema>;
+
+export const ToolNodeKindSchema = z.enum([
+  'terminal',
+  'browser',
+  'http_client',
+  'database',
+  'live_preview',
+]);
+export type ToolNodeKind = z.infer<typeof ToolNodeKindSchema>;
+
+export const EdgeKindSchema = z.enum(['context', 'produces', 'derives', 'feedback']);
+export type EdgeKind = z.infer<typeof EdgeKindSchema>;
+
+export const PlacementHintSchema = z.enum([
+  'flow',
+  'satellite',
+  'parallel',
+  'converge',
+  'sidecar',
+]);
+export type PlacementHint = z.infer<typeof PlacementHintSchema>;
 
 export const NodeStatusSchema = z.enum([
   'pending',
@@ -32,6 +81,7 @@ export type EdgePayloadMode = z.infer<typeof EdgePayloadModeSchema>;
 
 export const GraphStatusSchema = z.enum([
   'idle',
+  'planning',
   'running',
   'paused',
   'completed',
@@ -101,6 +151,123 @@ export const ArtifactSchema = z.object({
 });
 export type Artifact = z.infer<typeof ArtifactSchema>;
 
+// ============================================================================
+// First-Class Artifact Entity, Decision & Live Tool Node Payloads
+// ============================================================================
+
+export const ArtifactRevisionSchema = z.object({
+  id: z.string(),
+  version: z.number().int().positive(),
+  createdAt: z.number(),
+  editedBy: z.enum(['ai', 'user']).default('ai'),
+  summary: z.string().optional(),
+  content: z.string().optional(),
+  assetUrl: z.string().optional(),
+  mimeType: z.string().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  durationSec: z.number().nonnegative().optional(),
+  prompt: z.string().optional(),
+  modelUsed: z.string().optional(),
+});
+export type ArtifactRevision = z.infer<typeof ArtifactRevisionSchema>;
+
+export const NodeProvenanceSchema = z.object({
+  sourceNodeId: z.string().optional(),
+  prompt: z.string().optional(),
+  modelUsed: z.string().optional(),
+  reasoningEffort: z.string().optional(),
+  durationMs: z.number().int().nonnegative().optional(),
+  tokensUsed: z.number().int().nonnegative().optional(),
+  costUsd: z.number().nonnegative().optional(),
+  createdAt: z.number().optional(),
+});
+export type NodeProvenance = z.infer<typeof NodeProvenanceSchema>;
+
+export const ArtifactEntitySchema = z.object({
+  kind: ArtifactEntityKindSchema,
+  content: z.string().optional(),
+  assetUrl: z.string().optional(),
+  mimeType: z.string().optional(),
+  fileName: z.string().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  durationSec: z.number().nonnegative().optional(),
+  revisions: z.array(ArtifactRevisionSchema).default([]),
+  activeVersion: z.number().int().positive().default(1),
+  provenance: NodeProvenanceSchema.optional(),
+});
+export type ArtifactEntity = z.infer<typeof ArtifactEntitySchema>;
+
+export const DecisionOptionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  recommended: z.boolean().optional(),
+});
+export type DecisionOption = z.infer<typeof DecisionOptionSchema>;
+
+export const DecisionStateSchema = z.object({
+  question: z.string(),
+  options: z.array(DecisionOptionSchema).default([]),
+  allowCustom: z.boolean().default(true),
+  selectedOptionId: z.string().optional(),
+  customAnswer: z.string().optional(),
+  decidedAt: z.number().optional(),
+});
+export type DecisionState = z.infer<typeof DecisionStateSchema>;
+
+export const ToolNodeConfigSchema = z.object({
+  toolKind: ToolNodeKindSchema,
+  // terminal
+  command: z.string().optional(),
+  cwd: z.string().optional(),
+  // browser
+  url: z.string().optional(),
+  viewport: z.enum(['desktop', 'tablet', 'mobile']).optional(),
+  // http_client
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
+  body: z.string().optional(),
+  // database
+  dbPath: z.string().optional(),
+  sql: z.string().optional(),
+  // live_preview
+  previewCode: z.string().optional(),
+  previewFormat: z.enum(['html', 'svg', 'mermaid']).optional(),
+});
+export type ToolNodeConfig = z.infer<typeof ToolNodeConfigSchema>;
+
+export const ToolNodeSnapshotSchema = z.object({
+  status: z.enum(['idle', 'running', 'ok', 'error']).default('idle'),
+  sessionId: z.string().optional(),
+  exitCode: z.number().int().optional(),
+  ports: z.array(z.number().int().positive()).default([]),
+  logTail: z.array(z.string()).default([]),
+  screenshotUrl: z.string().optional(),
+  pageTitle: z.string().optional(),
+  consoleErrors: z.array(z.string()).default([]),
+  networkErrors: z.array(z.string()).default([]),
+  httpStatus: z.number().int().optional(),
+  latencyMs: z.number().int().nonnegative().optional(),
+  responseHeaders: z.record(z.string(), z.string()).optional(),
+  responsePreview: z.string().optional(),
+  columns: z.array(z.string()).optional(),
+  rows: z.array(z.array(z.unknown())).optional(),
+  rowCount: z.number().int().nonnegative().optional(),
+  tables: z
+    .array(
+      z.object({
+        name: z.string(),
+        columns: z.array(z.string()),
+      }),
+    )
+    .optional(),
+  error: z.string().optional(),
+  updatedAt: z.number().optional(),
+});
+export type ToolNodeSnapshot = z.infer<typeof ToolNodeSnapshotSchema>;
+
 export const RunStepSchema = z.discriminatedUnion('kind', [
   z.object({
     id: z.string(),
@@ -132,6 +299,7 @@ export const TokenUsageSchema = z.object({
   promptTokens: z.number().int().nonnegative(),
   completionTokens: z.number().int().nonnegative(),
   totalTokens: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative().optional(),
 });
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 
@@ -139,6 +307,7 @@ export const RunSchema = z.object({
   id: z.string(),
   nodeId: z.string(),
   status: NodeStatusSchema,
+  modelUsed: z.string().optional(),
   compiledContext: CompiledContextSchema,
   steps: z.array(RunStepSchema),
   output: z.string(),
@@ -153,7 +322,9 @@ export const EdgeSchema = z.object({
   id: z.string(),
   source: z.string(),
   target: z.string(),
+  edgeKind: EdgeKindSchema.default('context'),
   payloadMode: EdgePayloadModeSchema.default('summary'),
+  label: z.string().optional(),
   tokenEstimate: z.number().int().nonnegative().default(0),
   preview: z.string().optional(),
   enabled: z.boolean().default(true),
@@ -162,9 +333,12 @@ export type GraphEdge = z.infer<typeof EdgeSchema>;
 
 export const NodeConfigSchema = z.object({
   model: z.string().default(''),
+  reasoningEffort: z.string().default(''),
+  modelLockedByUser: z.boolean().optional(),
   inheritGoal: z.boolean().default(true),
   toolPermissions: z.enum(['read-only', 'workspace-write', 'full']).default('workspace-write'),
   budgetTokens: z.number().int().positive().default(16000),
+  lifecycleMode: z.enum(['keep', 'morph', 'dissolve']).optional(),
 });
 export type NodeConfig = z.infer<typeof NodeConfigSchema>;
 
@@ -196,19 +370,30 @@ export type GuardRequest = z.infer<typeof GuardRequestSchema>;
 export const NodeSchema = z.object({
   id: z.string(),
   type: NodeTypeSchema,
+  nodeKind: NodeKindSchema.optional(),
   title: z.string(),
   prompt: z.string(),
   status: NodeStatusSchema.default('pending'),
   position: PositionSchema,
   userPositioned: z.boolean().optional(),
+  placementHint: PlacementHintSchema.optional(),
+  collapsed: z.boolean().optional(),
+  spawnDepth: z.number().int().nonnegative().optional(),
+  spawnedBy: z.string().optional(),
   config: NodeConfigSchema.default({}),
   latestRunId: z.string().optional(),
   artifact: ArtifactSchema.optional(),
+  artifactEntity: ArtifactEntitySchema.optional(),
+  toolConfig: ToolNodeConfigSchema.optional(),
+  toolSnapshot: ToolNodeSnapshotSchema.optional(),
+  decisionState: DecisionStateSchema.optional(),
+  groupSize: z.object({ width: z.number(), height: z.number() }).optional(),
   activeTools: z.array(ActiveToolSchema).default([]),
   completedTools: z.array(CompletedToolSchema).default([]),
   streamPreview: z.string().optional(),
   streamKind: z.enum(['thinking', 'text']).optional(),
   tokensUsed: z.number().int().nonnegative().default(0),
+  costUsd: z.number().nonnegative().optional(),
   durationMs: z.number().int().nonnegative().optional(),
   guardRequest: GuardRequestSchema.optional(),
   meta: z
@@ -216,6 +401,10 @@ export const NodeSchema = z.object({
       triggerErrorFrom: z.string().optional(),
       branchLabel: z.string().optional(),
       keyFileCount: z.number().int().nonnegative().optional(),
+      worktreePath: z.string().optional(),
+      worktreeApplied: z.boolean().optional(),
+      lastModelUsed: z.string().optional(),
+      revisionTargetNodeId: z.string().optional(),
     })
     .optional(),
 });
@@ -228,6 +417,8 @@ export const GraphSchema = z.object({
   repoPath: z.string(),
   rootGoal: z.string(),
   status: GraphStatusSchema.default('idle'),
+  planningError: z.string().optional(),
+  planningErrorCode: z.string().optional(),
   nodes: z.array(NodeSchema),
   edges: z.array(EdgeSchema),
   createdAt: z.number(),
