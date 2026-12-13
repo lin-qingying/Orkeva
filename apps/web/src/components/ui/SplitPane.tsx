@@ -2,10 +2,15 @@ import { useRef } from 'react';
 
 interface ResizeHandleProps {
   onResize: (deltaX: number) => void;
+  onDoubleClick?: () => void;
   className?: string;
 }
 
-export function VerticalResizeHandle({ onResize, className = '' }: ResizeHandleProps) {
+export function VerticalResizeHandle({
+  onResize,
+  onDoubleClick,
+  className = '',
+}: ResizeHandleProps) {
   const draggingRef = useRef(false);
   const lastXRef = useRef(0);
 
@@ -38,8 +43,9 @@ export function VerticalResizeHandle({ onResize, className = '' }: ResizeHandleP
   return (
     <div
       onPointerDown={handlePointerDown}
+      onDoubleClick={onDoubleClick}
       className={`group relative z-20 w-[5px] shrink-0 cursor-col-resize select-none ${className}`}
-      title="拖拽调整分栏宽度"
+      title="拖拽调整分栏宽度（双击恢复平分）"
     >
       <div className="mx-auto h-full w-px bg-[var(--border-subtle)] transition-colors group-hover:w-[2px] group-hover:bg-[var(--accent)]" />
     </div>

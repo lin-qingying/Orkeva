@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Check,
   Cpu,
   DollarSign,
@@ -11,6 +12,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { useLayoutStore, type SettingsSectionId } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -31,6 +33,9 @@ export function SettingsView() {
   const section = useLayoutStore((s) => s.settingsSection);
   const setSettingsSection = useLayoutStore((s) => s.setSettingsSection);
   const closeSettings = useLayoutStore((s) => s.closeSettings);
+  const pendingSettingsNav = useLayoutStore((s) => s.pendingSettingsNav);
+  const confirmDiscardSettingsDraft = useLayoutStore((s) => s.confirmDiscardSettingsDraft);
+  const cancelDiscardSettingsDraft = useLayoutStore((s) => s.cancelDiscardSettingsDraft);
   const syncStatus = useSettingsStore((s) => s.syncStatus);
 
   const navItems: Array<{ id: SettingsSectionId; label: string; icon: typeof Cpu }> = [
@@ -99,6 +104,12 @@ export function SettingsView() {
                     <span>{t('settings.autoSaved')}</span>
                   </>
                 )}
+                {syncStatus === 'error' && (
+                  <>
+                    <AlertCircle className="h-3.5 w-3.5 text-rose-500" />
+                    <span className="text-rose-500">{isZh ? '保存失败' : 'Save failed'}</span>
+                  </>
+                )}
               </div>
 
               <button
@@ -124,6 +135,20 @@ export function SettingsView() {
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={Boolean(pendingSettingsNav)}
+        title={isZh ? '放弃未保存的供应商修改？' : 'Discard unsaved provider changes?'}
+        description={
+          isZh
+            ? '当前供应商配置中有尚未保存的端点、密钥或模型改动，离开后将会丢失。'
+            : 'You have unsaved endpoint, API key, or model edits in this provider. Leaving will discard them.'
+        }
+        confirmLabel={isZh ? '放弃修改' : 'Discard'}
+        cancelLabel={t('common.cancel')}
+        danger
+        onClose={cancelDiscardSettingsDraft}
+        onConfirm={confirmDiscardSettingsDraft}
+      />
     </Dialog>
   );
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { EdgePayloadMode } from '@orkeva/shared';
 import { Plus, X } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
@@ -24,6 +24,11 @@ export function CanvasExecutionSection() {
   const settings = useSettingsStore((s) => s.settings);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
   const [newPattern, setNewPattern] = useState('');
+  const [maxFixDraft, setMaxFixDraft] = useState(String(settings?.guardrails.maxAutoFixRounds ?? 3));
+
+  useEffect(() => {
+    if (settings) setMaxFixDraft(String(settings.guardrails.maxAutoFixRounds));
+  }, [settings?.guardrails.maxAutoFixRounds]);
 
   if (!settings) return null;
   const c = settings.canvas;
@@ -116,6 +121,25 @@ export function CanvasExecutionSection() {
 
       <SectionCard title={isZh ? '执行策略与安全护栏' : 'Execution & Safety Guardrails'}>
         <FieldRow
+          label={isZh ? '活图编排执行模式' : 'Graph orchestration mode'}
+          description={
+            isZh
+              ? '自动推进会在建图后连续执行波次；先审图模式会在每次规划节点后停在画布等你确认'
+              : 'Autopilot executes waves continuously; Plan-First pauses for your review before running'
+          }
+          control={
+            <SegmentedControl<'autopilot' | 'plan_first'>
+              value={c.executionMode ?? 'autopilot'}
+              onChange={(executionMode) => patchCanvas({ executionMode })}
+              options={[
+                { value: 'autopilot', label: isZh ? '自动推进' : 'Autopilot' },
+                { value: 'plan_first', label: isZh ? '先审图再执行' : 'Plan-First' },
+              ]}
+            />
+          }
+        />
+
+        <FieldRow
           label={isZh ? '默认自动执行' : 'Autopilot by default'}
           description={isZh ? '常规仓库内文件读写与单测自动流转，不弹窗打断心流' : 'Run routine file edits and tests without blocking dialogs'}
           control={
@@ -169,12 +193,19 @@ export function CanvasExecutionSection() {
                 type="number"
                 min={1}
                 max={6}
-                value={g.maxAutoFixRounds}
-                onChange={(e) =>
-                  patchGuardrails({
-                    maxAutoFixRounds: Math.max(1, Math.min(6, Number(e.target.value) || 3)),
-                  })
-                }
+                value={maxFixDraft}
+                onChange={(e) => setMaxFixDraft(e.target.value)}
+                onBlur={() => {
+                  const parsed = Number(maxFixDraft);
+                  const next = Number.isFinite(parsed)
+                    ? Math.max(1, Math.min(6, Math.round(parsed)))
+                    : g.maxAutoFixRounds;
+                  setMaxFixDraft(String(next));
+                  if (next !== g.maxAutoFixRounds) patchGuardrails({ maxAutoFixRounds: next });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
               />
             </div>
           }

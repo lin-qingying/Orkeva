@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowUp, Folder, FolderOpen } from 'lucide-react';
+import { ArrowUp, Folder, FolderOpen, HardDrive } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
@@ -27,6 +27,7 @@ export function NewProjectModal() {
   const [browsePath, setBrowsePath] = useState('');
   const [parentPath, setParentPath] = useState<string | null>(null);
   const [folders, setFolders] = useState<Array<{ name: string; path: string }>>([]);
+  const [drives, setDrives] = useState<Array<{ name: string; path: string }>>([]);
 
   const loadFolders = async (target?: string) => {
     try {
@@ -34,7 +35,8 @@ export function NewProjectModal() {
       setBrowsePath(res.currentPath);
       setParentPath(res.parentPath);
       setFolders(res.folders);
-      if (!repoPath) setRepoPath(res.currentPath);
+      if (res.drives) setDrives(res.drives);
+      if (!repoPath && res.currentPath !== '__DRIVES__') setRepoPath(res.currentPath);
     } catch {
       // ignore
     }
@@ -92,10 +94,38 @@ export function NewProjectModal() {
         </div>
 
         <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
+          {drives.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+              <HardDrive className="mr-1 h-3 w-3 text-[var(--text-muted)]" />
+              {drives.map((d) => {
+                const isActiveDrive = browsePath.toLowerCase().startsWith(d.path.toLowerCase());
+                return (
+                  <button
+                    key={d.path}
+                    type="button"
+                    onClick={() => {
+                      setRepoPath(d.path);
+                      void loadFolders(d.path);
+                    }}
+                    className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                      isActiveDrive
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {d.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
               <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              <span className="truncate">{browsePath}</span>
+              <span className="truncate">
+                {browsePath === '__DRIVES__' ? 'Drives' : browsePath}
+              </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {parentPath && (
@@ -104,9 +134,11 @@ export function NewProjectModal() {
                   <span>{t('project.parentDir')}</span>
                 </Button>
               )}
-              <Button variant="secondary" size="xs" onClick={() => setRepoPath(browsePath)}>
-                {t('project.useCurrentDir')}
-              </Button>
+              {browsePath && browsePath !== '__DRIVES__' && (
+                <Button variant="secondary" size="xs" onClick={() => setRepoPath(browsePath)}>
+                  {t('project.useCurrentDir')}
+                </Button>
+              )}
             </div>
           </div>
 

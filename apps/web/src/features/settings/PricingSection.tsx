@@ -4,6 +4,7 @@ import { DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { SectionCard } from '../../components/ui/SectionCard';
+import { Tooltip } from '../../components/ui/Tooltip';
 import { apiClient } from '../../services/api-client';
 import { useProviderStore } from '../../stores/providerStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -25,6 +26,7 @@ export function PricingSection() {
   const syncCatalog = useProviderStore((s) => s.syncCatalog);
   const updateProvider = useProviderStore((s) => s.updateProvider);
 
+  const [rateDrafts, setRateDrafts] = useState<Record<string, string>>({});
   const [editingCell, setEditingCell] = useState<{
     providerId: string;
     modelId: string;
@@ -153,11 +155,26 @@ export function PricingSection() {
                     step="0.05"
                     min={0.01}
                     max={1000}
-                    value={provider.priceRate}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (Number.isFinite(val) && val > 0) {
+                    value={rateDrafts[provider.id] ?? String(provider.priceRate)}
+                    onChange={(e) =>
+                      setRateDrafts((prev) => ({ ...prev, [provider.id]: e.target.value }))
+                    }
+                    onBlur={() => {
+                      const raw = rateDrafts[provider.id];
+                      if (raw === undefined) return;
+                      const val = Number(raw);
+                      setRateDrafts((prev) => {
+                        const next = { ...prev };
+                        delete next[provider.id];
+                        return next;
+                      });
+                      if (Number.isFinite(val) && val > 0 && val !== provider.priceRate) {
                         void updateProvider(provider.id, { priceRate: val });
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        (e.target as HTMLInputElement).blur();
                       }
                     }}
                   />
@@ -189,8 +206,9 @@ export function PricingSection() {
                       const isEditing =
                         editingCell?.providerId === provider.id && editingCell?.modelId === m.id;
                       const p = m.pricing;
+                      const sym = p?.currency === 'CNY' ? '¥' : '$';
                       const fmt = (v?: number) =>
-                        v === undefined ? '—' : `$${(v * provider.priceRate).toFixed(v < 1 ? 3 : 2)}`;
+                        v === undefined ? '—' : `${sym}${(v * provider.priceRate).toFixed(v < 1 ? 3 : 2)}`;
 
                       return (
                         <tr key={m.id} className="hover:bg-[var(--bg-hover)]">
@@ -305,14 +323,15 @@ export function PricingSection() {
                               <td className="px-4 py-2.5 text-right">
                                 <div className="flex justify-end gap-1">
                                   {p?.overridden && (
-                                    <Button
-                                      variant="ghost"
-                                      size="xs"
-                                      onClick={() => void resetModelPrice(provider, m)}
-                                      title={isZh ? '恢复自动同步价' : 'Reset to synced price'}
-                                    >
-                                      <RotateCcw className="h-3 w-3" />
-                                    </Button>
+                                    <Tooltip content={isZh ? '恢复自动同步价' : 'Reset to synced price'}>
+                                      <Button
+                                        variant="ghost"
+                                        size="xs"
+                                        onClick={() => void resetModelPrice(provider, m)}
+                                      >
+                                        <RotateCcw className="h-3 w-3" />
+                                      </Button>
+                                    </Tooltip>
                                   )}
                                   <Button
                                     variant="ghost"

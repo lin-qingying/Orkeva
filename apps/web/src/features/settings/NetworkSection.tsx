@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { NetworkProbeResult, ProxyMode } from '@orkeva/shared';
 import { CheckCircle2, Globe, RefreshCw, XCircle } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
@@ -18,6 +18,23 @@ export function NetworkSection() {
   const [probeTarget, setProbeTarget] = useState('https://api.openai.com');
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<NetworkProbeResult | null>(null);
+  const [proxyUrlDraft, setProxyUrlDraft] = useState(settings?.network.proxyUrl ?? '');
+  const [noProxyDraft, setNoProxyDraft] = useState(settings?.network.noProxy ?? '');
+  const [timeoutDraft, setTimeoutDraft] = useState(String(settings?.network.defaultTimeoutMs ?? 60000));
+  const [retriesDraft, setRetriesDraft] = useState(String(settings?.network.maxRetries ?? 1));
+
+  useEffect(() => {
+    if (!settings) return;
+    setProxyUrlDraft(settings.network.proxyUrl);
+    setNoProxyDraft(settings.network.noProxy);
+    setTimeoutDraft(String(settings.network.defaultTimeoutMs));
+    setRetriesDraft(String(settings.network.maxRetries));
+  }, [
+    settings?.network.proxyUrl,
+    settings?.network.noProxy,
+    settings?.network.defaultTimeoutMs,
+    settings?.network.maxRetries,
+  ]);
 
   if (!settings) return null;
   const net = settings.network;
@@ -25,12 +42,41 @@ export function NetworkSection() {
   const patchNet = (next: Partial<typeof net>) =>
     void patchSettings({ network: { ...net, ...next } });
 
+  const commitProxyUrl = () => {
+    const trimmed = proxyUrlDraft.trim();
+    if (trimmed !== net.proxyUrl) patchNet({ proxyUrl: trimmed });
+  };
+
+  const commitNoProxy = () => {
+    const trimmed = noProxyDraft.trim();
+    if (trimmed !== net.noProxy) patchNet({ noProxy: trimmed });
+  };
+
+  const commitTimeout = () => {
+    const parsed = Number(timeoutDraft);
+    const next = Number.isFinite(parsed) ? Math.max(5000, Math.min(300000, Math.round(parsed))) : net.defaultTimeoutMs;
+    setTimeoutDraft(String(next));
+    if (next !== net.defaultTimeoutMs) patchNet({ defaultTimeoutMs: next });
+  };
+
+  const commitRetries = () => {
+    const parsed = Number(retriesDraft);
+    const next = Number.isFinite(parsed) ? Math.max(0, Math.min(5, Math.round(parsed))) : net.maxRetries;
+    setRetriesDraft(String(next));
+    if (next !== net.maxRetries) patchNet({ maxRetries: next });
+  };
+
   const handleProbe = async () => {
     setProbing(true);
     try {
+      const effectiveNet = {
+        ...net,
+        proxyUrl: proxyUrlDraft.trim(),
+        noProxy: noProxyDraft.trim(),
+      };
       const { result } = await apiClient.testNetwork({
         targetUrl: probeTarget.trim() || 'https://api.openai.com',
-        network: net,
+        network: effectiveNet,
       });
       setProbeResult(result);
     } catch (err) {
@@ -75,8 +121,12 @@ export function NetworkSection() {
             </div>
             <Input
               mono
-              value={net.proxyUrl}
-              onChange={(e) => patchNet({ proxyUrl: e.target.value })}
+              value={proxyUrlDraft}
+              onChange={(e) => setProxyUrlDraft(e.target.value)}
+              onBlur={commitProxyUrl}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+              }}
               placeholder="http://127.0.0.1:7890"
             />
           </div>
@@ -91,8 +141,12 @@ export function NetworkSection() {
           </div>
           <Input
             mono
-            value={net.noProxy}
-            onChange={(e) => patchNet({ noProxy: e.target.value })}
+            value={noProxyDraft}
+            onChange={(e) => setNoProxyDraft(e.target.value)}
+            onBlur={commitNoProxy}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+            }}
             placeholder="localhost,127.0.0.1,::1"
           />
         </div>
@@ -109,10 +163,12 @@ export function NetworkSection() {
                 type="number"
                 min={5000}
                 max={300000}
-                value={net.defaultTimeoutMs}
-                onChange={(e) =>
-                  patchNet({ defaultTimeoutMs: Math.max(5000, Number(e.target.value) || 60000) })
-                }
+                value={timeoutDraft}
+                onChange={(e) => setTimeoutDraft(e.target.value)}
+                onBlur={commitTimeout}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
               />
             </div>
           }
@@ -128,10 +184,12 @@ export function NetworkSection() {
                 type="number"
                 min={0}
                 max={5}
-                value={net.maxRetries}
-                onChange={(e) =>
-                  patchNet({ maxRetries: Math.max(0, Math.min(5, Number(e.target.value) || 0)) })
-                }
+                value={retriesDraft}
+                onChange={(e) => setRetriesDraft(e.target.value)}
+                onBlur={commitRetries}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                }}
               />
             </div>
           }

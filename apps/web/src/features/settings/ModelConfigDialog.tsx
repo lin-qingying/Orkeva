@@ -497,7 +497,10 @@ export function ModelConfigDialog({
             </span>
             {draft.pricing?.input !== undefined || draft.pricing?.output !== undefined ? (
               <span className="font-mono">
-                In ${draft.pricing?.input ?? '—'} · Out ${draft.pricing?.output ?? '—'} / 1M
+                {(() => {
+                  const sym = draft.pricing?.currency === 'CNY' ? '¥' : '$';
+                  return `In ${sym}${draft.pricing?.input ?? '—'} · Out ${sym}${draft.pricing?.output ?? '—'} / 1M`;
+                })()}
               </span>
             ) : (
               <span className="text-[var(--text-muted)]">

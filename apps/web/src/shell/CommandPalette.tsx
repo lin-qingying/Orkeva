@@ -1,16 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  FileDiff,
   FolderGit2,
   FolderPlus,
   Layers,
   LayoutGrid,
   MessageSquare,
   Plus,
+  Redo2,
   Search,
   Settings,
+  Square,
+  Undo2,
 } from 'lucide-react';
 import { Dialog } from '../components/ui/Dialog';
 import { Kbd } from '../components/ui/Kbd';
+import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -39,15 +44,21 @@ export function CommandPalette() {
   const toggleAssistant = useLayoutStore((s) => s.toggleAssistant);
   const openSettings = useLayoutStore((s) => s.openSettings);
   const setNewProjectOpen = useLayoutStore((s) => s.setNewProjectOpen);
+  const setChangesDrawerOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
 
   const projects = useProjectStore((s) => s.projects);
   const tasks = useTaskStore((s) => s.tasks);
 
+  const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
   const openTask = useGraphStore((s) => s.openTask);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const selectNode = useGraphStore((s) => s.selectNode);
   const runAutoLayout = useGraphStore((s) => s.runAutoLayout);
+  const undoCanvas = useGraphStore((s) => s.undoCanvas);
+  const redoCanvas = useGraphStore((s) => s.redoCanvas);
+  const undoCount = useGraphStore((s) => s.undoStack.length);
+  const redoCount = useGraphStore((s) => s.redoStack.length);
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -100,6 +111,45 @@ export function CommandPalette() {
       },
     ];
 
+    if (activeTaskId && graph) {
+      list.push({
+        id: 'act-changes',
+        group: cmdGroup,
+        label: t('changes.title'),
+        icon: FileDiff,
+        action: () => setChangesDrawerOpen(true),
+      });
+      if (graph.status === 'running' || graph.status === 'paused' || graph.status === 'planning') {
+        list.push({
+          id: 'act-stop',
+          group: cmdGroup,
+          label: t('titlebar.stop'),
+          icon: Square,
+          action: () => void apiClient.stopGraph(activeTaskId),
+        });
+      }
+      if (undoCount > 0) {
+        list.push({
+          id: 'act-undo',
+          group: cmdGroup,
+          label: t('canvas.undo'),
+          shortcut: 'Ctrl+Z',
+          icon: Undo2,
+          action: () => void undoCanvas(),
+        });
+      }
+      if (redoCount > 0) {
+        list.push({
+          id: 'act-redo',
+          group: cmdGroup,
+          label: t('canvas.redo'),
+          shortcut: 'Ctrl+Shift+Z',
+          icon: Redo2,
+          action: () => void redoCanvas(),
+        });
+      }
+    }
+
     for (const p of projects) {
       list.push({
         id: `proj-${p.id}`,
@@ -111,7 +161,8 @@ export function CommandPalette() {
       });
     }
 
-    for (const task of tasks.slice(0, 12)) {
+    // Index ALL tasks so older tasks remain searchable via Command Palette
+    for (const task of tasks) {
       list.push({
         id: `task-${task.id}`,
         group: t('cmd.group.tasks'),
@@ -138,19 +189,25 @@ export function CommandPalette() {
 
     return list;
   }, [
+    activeTaskId,
     clearActiveTask,
     graph,
     keybindings,
     openSettings,
     openTask,
     projects,
+    redoCanvas,
+    redoCount,
     runAutoLayout,
     selectNode,
+    setChangesDrawerOpen,
     setNewProjectOpen,
     setRoute,
     t,
     tasks,
     toggleAssistant,
+    undoCanvas,
+    undoCount,
   ]);
 
   const filtered = useMemo(() => {

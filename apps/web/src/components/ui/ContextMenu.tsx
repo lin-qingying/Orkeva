@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 export interface ContextMenuItem {
   id: string;
@@ -32,13 +33,16 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     };
   }, [onClose]);
 
-  const left = Math.min(x, window.innerWidth - 200);
-  const top = Math.min(y, window.innerHeight - items.length * 34 - 24);
+  if (typeof document === 'undefined') return null;
 
-  return (
+  const estHeight = items.length * 34 + 24;
+  const left = Math.max(8, Math.min(x, window.innerWidth - 208));
+  const top = Math.max(8, Math.min(y, window.innerHeight - estHeight));
+
+  return createPortal(
     <div
       style={{ left, top }}
-      className="fixed z-50 min-w-[180px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)] backdrop-blur-xl"
+      className="fixed z-[9995] min-w-[184px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-dropdown)] backdrop-blur-xl"
       onClick={(e) => e.stopPropagation()}
     >
       {items.map((item) => (
@@ -61,6 +65,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
           </button>
         </div>
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }

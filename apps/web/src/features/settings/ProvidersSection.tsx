@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import type { ProviderConfig, ProviderPreset } from '@orkeva/shared';
-import { ChevronRight, KeyRound, Plus, Server, Trash2 } from 'lucide-react';
+import type { AssistantModelPoolScope, ProviderConfig, ProviderPreset } from '@orkeva/shared';
+import { Check, ChevronRight, KeyRound, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { ModelSelect } from '../../components/ui/ModelSelect';
-import { SectionCard } from '../../components/ui/SectionCard';
+import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Switch } from '../../components/ui/Switch';
 import { useProviderStore } from '../../stores/providerStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -222,6 +223,133 @@ export function ProvidersSection() {
               </div>
             )}
           </div>
+        </SectionCard>
+      )}
+
+      {settings && (
+        <SectionCard
+          title={
+            locale === 'zh-CN'
+              ? '助手智能选模与思考强度路由'
+              : 'Assistant Smart Model & Reasoning Routing'
+          }
+        >
+          <FieldRow
+            label={
+              locale === 'zh-CN'
+                ? '允许助手为节点自动选择模型与思考强度'
+                : 'Allow assistant to pick model & reasoning effort per node'
+            }
+            description={
+              locale === 'zh-CN'
+                ? '开启后，总控助手会根据节点复杂度和模态（代码、推理、视觉、生图）从允许的候选池中自动分配最优模型与思考档位'
+                : 'When enabled, the Graph Manager dynamically selects the best model and reasoning effort from your allowed pool'
+            }
+            control={
+              <Switch
+                checked={Boolean(settings.assistantRouting?.allowAutoModelSelection)}
+                onChange={(allowAutoModelSelection) =>
+                  void patchSettings({
+                    assistantRouting: {
+                      ...settings.assistantRouting,
+                      allowAutoModelSelection,
+                    },
+                  })
+                }
+              />
+            }
+          />
+
+          {settings.assistantRouting?.allowAutoModelSelection && (
+            <>
+              <FieldRow
+                label={locale === 'zh-CN' ? '候选模型池范围' : 'Allowed model pool'}
+                description={
+                  locale === 'zh-CN'
+                    ? '限制助手可以从哪些模型中自动挑选（始终受白名单强校验保护）'
+                    : 'Restrict which models the assistant may choose from'
+                }
+                control={
+                  <SegmentedControl<AssistantModelPoolScope>
+                    value={settings.assistantRouting.modelPoolScope}
+                    onChange={(modelPoolScope) =>
+                      void patchSettings({
+                        assistantRouting: {
+                          ...settings.assistantRouting,
+                          modelPoolScope,
+                        },
+                      })
+                    }
+                    options={[
+                      {
+                        value: 'defaults_only',
+                        label: locale === 'zh-CN' ? '仅默认模型' : 'Defaults only',
+                      },
+                      {
+                        value: 'all_enabled_providers',
+                        label: locale === 'zh-CN' ? '供应商全部' : 'All enabled',
+                      },
+                      {
+                        value: 'custom',
+                        label: locale === 'zh-CN' ? '自定义池' : 'Custom',
+                      },
+                    ]}
+                  />
+                }
+              />
+
+              {settings.assistantRouting.modelPoolScope === 'custom' && (
+                <div className="space-y-2 px-4 py-3">
+                  <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>
+                      {locale === 'zh-CN'
+                        ? `勾选允许助手自动调度的模型（已选 ${settings.assistantRouting.customModelPool.length}）`
+                        : `Select models allowed for assistant auto-routing (${settings.assistantRouting.customModelPool.length} selected)`}
+                    </span>
+                  </div>
+                  {catalogModels.length === 0 ? (
+                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                      {t('settings.providers.roleModelsEmpty')}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {catalogModels.map((opt) => {
+                        const selected = settings.assistantRouting.customModelPool.includes(opt.value);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => {
+                              const cur = settings.assistantRouting.customModelPool;
+                              const next = selected
+                                ? cur.filter((x) => x !== opt.value)
+                                : [...cur, opt.value];
+                              void patchSettings({
+                                assistantRouting: {
+                                  ...settings.assistantRouting,
+                                  customModelPool: next,
+                                },
+                              });
+                            }}
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                              selected
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                            <span>{opt.label}</span>
+                            <span className="text-[9.5px] opacity-65">{opt.providerName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
         </SectionCard>
       )}
 

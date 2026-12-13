@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AuthHeaderStrategy,
   KeyRoutingStrategy,
@@ -35,6 +35,7 @@ import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { apiClient } from '../../services/api-client';
+import { useLayoutStore } from '../../stores/layoutStore';
 import { useProviderStore } from '../../stores/providerStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
@@ -74,9 +75,24 @@ export function ProviderEditor({
   const createProvider = useProviderStore((s) => s.createProvider);
   const updateProvider = useProviderStore((s) => s.updateProvider);
   const fetchModels = useProviderStore((s) => s.fetchModels);
+  const setHasUnsavedSettingsDraft = useLayoutStore((s) => s.setHasUnsavedSettingsDraft);
   const notify = useNotificationStore((s) => s.notify);
 
   const [draft, setDraft] = useState<ProviderConfig>(() => structuredClone(provider));
+  const initialJsonRef = useRef(JSON.stringify(provider));
+  const [timeoutInput, setTimeoutInput] = useState(String(provider.timeoutMs));
+  const [concurrencyInput, setConcurrencyInput] = useState(String(provider.maxConcurrency));
+  const [retriesInput, setRetriesInput] = useState(String(provider.maxRetries));
+  const [weightInputs, setWeightInputs] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const dirty = isNew || JSON.stringify(draft) !== initialJsonRef.current;
+    setHasUnsavedSettingsDraft(dirty);
+  }, [draft, isNew, setHasUnsavedSettingsDraft]);
+
+  useEffect(() => {
+    return () => setHasUnsavedSettingsDraft(false);
+  }, [setHasUnsavedSettingsDraft]);
   const [saving, setSaving] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
@@ -125,6 +141,8 @@ export function ProviderEditor({
       const saved = isNew
         ? await createProvider(draft)
         : await updateProvider(draft.id, draft);
+      initialJsonRef.current = JSON.stringify(saved);
+      setHasUnsavedSettingsDraft(false);
       setDraft(structuredClone(saved));
       notify(t('settings.saved'), { kind: 'success' });
       onSaved(saved);
@@ -464,12 +482,24 @@ export function ProviderEditor({
                       type="number"
                       min={1}
                       max={100}
-                      value={k.weight}
+                      value={weightInputs[k.id] ?? String(k.weight)}
                       onChange={(e) =>
-                        updateKey(k.id, {
-                          weight: Math.max(1, Math.min(100, Number(e.target.value) || 10)),
-                        })
+                        setWeightInputs((prev) => ({ ...prev, [k.id]: e.target.value }))
                       }
+                      onBlur={() => {
+                        const raw = weightInputs[k.id];
+                        if (raw === undefined) return;
+                        const parsed = Number(raw);
+                        const next = Number.isFinite(parsed)
+                          ? Math.max(1, Math.min(100, Math.round(parsed)))
+                          : k.weight;
+                        setWeightInputs((prev) => {
+                          const copy = { ...prev };
+                          delete copy[k.id];
+                          return copy;
+                        });
+                        updateKey(k.id, { weight: next });
+                      }}
                     />
                   </div>
                 </div>
@@ -802,13 +832,16 @@ export function ProviderEditor({
                   type="number"
                   min={5000}
                   max={300000}
-                  value={draft.timeoutMs}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      timeoutMs: Math.max(5000, Number(e.target.value) || 60000),
-                    }))
-                  }
+                  value={timeoutInput}
+                  onChange={(e) => setTimeoutInput(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Number(timeoutInput);
+                    const next = Number.isFinite(parsed)
+                      ? Math.max(5000, Math.min(300000, Math.round(parsed)))
+                      : draft.timeoutMs;
+                    setTimeoutInput(String(next));
+                    setDraft((d) => ({ ...d, timeoutMs: next }));
+                  }}
                 />
               </div>
               <div>
@@ -820,13 +853,16 @@ export function ProviderEditor({
                   type="number"
                   min={1}
                   max={64}
-                  value={draft.maxConcurrency}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      maxConcurrency: Math.max(1, Math.min(64, Number(e.target.value) || 4)),
-                    }))
-                  }
+                  value={concurrencyInput}
+                  onChange={(e) => setConcurrencyInput(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Number(concurrencyInput);
+                    const next = Number.isFinite(parsed)
+                      ? Math.max(1, Math.min(64, Math.round(parsed)))
+                      : draft.maxConcurrency;
+                    setConcurrencyInput(String(next));
+                    setDraft((d) => ({ ...d, maxConcurrency: next }));
+                  }}
                 />
               </div>
               <div>
@@ -838,13 +874,16 @@ export function ProviderEditor({
                   type="number"
                   min={0}
                   max={5}
-                  value={draft.maxRetries}
-                  onChange={(e) =>
-                    setDraft((d) => ({
-                      ...d,
-                      maxRetries: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
-                    }))
-                  }
+                  value={retriesInput}
+                  onChange={(e) => setRetriesInput(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Number(retriesInput);
+                    const next = Number.isFinite(parsed)
+                      ? Math.max(0, Math.min(5, Math.round(parsed)))
+                      : draft.maxRetries;
+                    setRetriesInput(String(next));
+                    setDraft((d) => ({ ...d, maxRetries: next }));
+                  }}
                 />
               </div>
             </div>

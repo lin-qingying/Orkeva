@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
+import type { ToolNodeKind } from '@orkeva/shared';
 import {
   ExternalLink,
   FileText,
   FolderGit2,
   GitBranch,
+  Pencil,
   Save,
   Trash2,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { Textarea } from '../../components/ui/Input';
+import { Dialog } from '../../components/ui/Dialog';
+import { Input, Textarea } from '../../components/ui/Input';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
@@ -19,10 +22,12 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
-import { RichComposer } from '../chat/RichComposer';
+import { RichComposer, type ComposerSubmitPayload } from '../chat/RichComposer';
+import { spawnToolNodeOnTask } from '../chat/spawnToolNode';
 
 export function ProjectHome({ projectId }: { projectId: string }) {
-  const { t, formatDateTime } = useI18n();
+  const { t, locale, formatDateTime } = useI18n();
+  const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
 
   const projects = useProjectStore((s) => s.projects);
@@ -31,6 +36,10 @@ export function ProjectHome({ projectId }: { projectId: string }) {
   const tasks = useTaskStore((s) => s.tasks);
   const createTask = useTaskStore((s) => s.createTask);
   const openTask = useGraphStore((s) => s.openTask);
+  const setSendingMessage = useGraphStore((s) => s.setSendingMessage);
+  const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
+  const selectNode = useGraphStore((s) => s.selectNode);
+  const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const setRoute = useLayoutStore((s) => s.setRoute);
   const setFilePreview = useLayoutStore((s) => s.setFilePreview);
 
@@ -41,11 +50,16 @@ export function ProjectHome({ projectId }: { projectId: string }) {
   const [defaultModel, setDefaultModel] = useState(project?.defaultModel ?? '');
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [nameDraft, setNameDraft] = useState(project?.name ?? '');
+  const [descDraft, setDescDraft] = useState(project?.description ?? '');
 
   useEffect(() => {
     setInstructions(project?.instructions ?? '');
     setDefaultModel(project?.defaultModel ?? '');
-  }, [project?.id, project?.instructions, project?.defaultModel]);
+    setNameDraft(project?.name ?? '');
+    setDescDraft(project?.description ?? '');
+  }, [project?.id, project?.instructions, project?.defaultModel, project?.name, project?.description]);
 
   if (!project) {
     return (
@@ -65,15 +79,67 @@ export function ProjectHome({ projectId }: { projectId: string }) {
     }
   };
 
-  const handleStartTask = async (payload: {
-    content: string;
-    model: string;
-    attachments: Array<{ kind: 'file' | 'node'; label: string; value: string }>;
-  }) => {
-    const task = await createTask({ projectId: project.id, model: payload.model });
-    setRoute({ kind: 'task', taskId: task.id });
-    await openTask(task.id);
-    await apiClient.sendChatMessage(task.id, { ...payload, selectedNodeId: null });
+  const handleSaveMeta = async () => {
+    const trimmed = nameDraft.trim();
+    if (!trimmed) return;
+    await updateProject(project.id, { name: trimmed, description: descDraft.trim() });
+    setEditOpen(false);
+    notify(t('settings.saved'), { kind: 'success' });
+  };
+
+  const handleOpenBlankCanvas = async () => {
+    try {
+      const task = await createTask({
+        projectId: project.id,
+        title: isZh ? '自由画布' : 'Blank canvas',
+      });
+      setForceCanvasTask(task.id);
+      setRoute({ kind: 'task', taskId: task.id });
+      await openTask(task.id);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to open canvas', { kind: 'error' });
+    }
+  };
+
+  const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
+    try {
+      const task = await createTask({
+        projectId: project.id,
+        title: isZh ? '工具工作台' : 'Tool workbench',
+      });
+      const node = await spawnToolNodeOnTask(task.id, toolKind, isZh);
+      setForceCanvasTask(task.id);
+      setRoute({ kind: 'task', taskId: task.id });
+      await openTask(task.id);
+      selectNode(node.id);
+      openToolWorkbench(node.id);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to open tool node', { kind: 'error' });
+    }
+  };
+
+  const handleStartTask = async (payload: ComposerSubmitPayload) => {
+    try {
+      const task = await createTask({ projectId: project.id, model: payload.model });
+      setForceCanvasTask(null);
+      setRoute({ kind: 'task', taskId: task.id });
+      await openTask(task.id);
+      setSendingMessage(true);
+      try {
+        const res = await apiClient.sendChatMessage(task.id, { ...payload, selectedNodeId: null });
+        if (
+          res.assistantMessage.actionCards.length === 0 &&
+          /失败|尚未配置/.test(res.assistantMessage.content)
+        ) {
+          notify(res.assistantMessage.content, { kind: 'error' });
+        }
+      } finally {
+        setSendingMessage(false);
+      }
+    } catch (err) {
+      setSendingMessage(false);
+      notify(err instanceof Error ? err.message : 'Failed to start task', { kind: 'error' });
+    }
   };
 
   return (
@@ -100,9 +166,24 @@ export function ProjectHome({ projectId }: { projectId: string }) {
               )}
             </div>
             <p className="font-mono text-[12px] text-[var(--text-muted)]">{project.repoPath}</p>
+            {project.description && (
+              <p className="mt-1 text-[12.5px] text-[var(--text-secondary)]">{project.description}</p>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setNameDraft(project.name);
+                setDescDraft(project.description);
+                setEditOpen(true);
+              }}
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>{t('common.edit')}</span>
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -123,8 +204,15 @@ export function ProjectHome({ projectId }: { projectId: string }) {
           <div className="space-y-6 lg:col-span-7">
             <RichComposer
               projectId={project.id}
+              showModeSelector
+              onOpenCanvas={() => void handleOpenBlankCanvas()}
+              onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
               onSubmit={handleStartTask}
-              placeholder={t('welcome.placeholder')}
+              placeholder={
+                isZh
+                  ? '描述你想要构建的内容，/ 调用指令，@ 引用文件'
+                  : 'Describe what you want to build, / for commands, @ for files'
+              }
             />
 
             <div>
@@ -146,7 +234,8 @@ export function ProjectHome({ projectId }: { projectId: string }) {
                         setRoute({ kind: 'task', taskId: task.id });
                         void openTask(task.id);
                       }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-left transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
+                      style={{ paddingTop: 'var(--row-py)', paddingBottom: 'var(--row-py)' }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 text-left transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
                     >
                       <div className="min-w-0">
                         <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
@@ -233,6 +322,53 @@ export function ProjectHome({ projectId }: { projectId: string }) {
           </div>
         </div>
       </div>
+
+      <Dialog
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title={t('project.editTitle')}
+        maxWidthClass="max-w-[440px]"
+      >
+        <div className="space-y-4 p-5">
+          <div>
+            <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+              {t('project.nameLabel')}
+            </label>
+            <Input
+              autoFocus
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleSaveMeta();
+              }}
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+              {t('project.descLabel')}
+            </label>
+            <Textarea
+              rows={3}
+              value={descDraft}
+              onChange={(e) => setDescDraft(e.target.value)}
+              placeholder={t('project.descPlaceholder')}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="ghost" size="sm" onClick={() => setEditOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!nameDraft.trim()}
+              onClick={() => void handleSaveMeta()}
+            >
+              {t('common.save')}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
 
       <ConfirmDialog
         open={confirmDelete}

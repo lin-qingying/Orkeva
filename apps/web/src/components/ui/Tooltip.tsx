@@ -44,7 +44,7 @@ export function Tooltip({ content, children }: TooltipProps) {
               top: pos.y,
               transform: pos.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
             }}
-            className="pointer-events-none fixed z-[9999] max-w-[280px] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal whitespace-nowrap text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+            className="pointer-events-none fixed z-[9999] max-w-[280px] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
           >
             {content}
           </div>,

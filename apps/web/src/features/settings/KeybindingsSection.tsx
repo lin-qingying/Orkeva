@@ -64,7 +64,7 @@ export function KeybindingsSection() {
       )}
 
       <SectionCard
-        title="全局与画布快捷键"
+        title={t('settings.keybindings.sectionTitle')}
         action={
           Object.keys(keybindings).length > 0 ? (
             <Button
