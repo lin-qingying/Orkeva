@@ -7,12 +7,13 @@ interface SettingsState {
   loading: boolean;
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
   loadSettings: () => Promise<void>;
-  /** Optimistic instant auto-save — no Save/Cancel footer needed */
+  /** Optimistic instant auto-save with sequence guard — newer edits are never overwritten by stale responses */
   patchSettings: (patch: Partial<AppSettings>) => Promise<void>;
   resetSettings: () => Promise<void>;
 }
 
 let savedTimer: ReturnType<typeof setTimeout> | null = null;
+let patchSeq = 0;
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: null,
@@ -30,6 +31,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   patchSettings: async (patch) => {
+    const seq = ++patchSeq;
     const current = get().settings;
     if (current) {
       const optimistic: AppSettings = {
@@ -48,19 +50,34 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
     try {
       const { settings } = await apiClient.updateSettings(patch);
+      // Ignore stale responses if a newer patch has already been dispatched
+      if (seq !== patchSeq) return;
       set({ settings, syncStatus: 'saved' });
       if (savedTimer) clearTimeout(savedTimer);
       savedTimer = setTimeout(() => {
-        if (get().syncStatus === 'saved') set({ syncStatus: 'idle' });
+        if (seq === patchSeq && get().syncStatus === 'saved') {
+          set({ syncStatus: 'idle' });
+        }
       }, 1400);
     } catch {
-      set({ syncStatus: 'error' });
+      if (seq === patchSeq) {
+        set({ syncStatus: 'error' });
+      }
     }
   },
 
   resetSettings: async () => {
+    const seq = ++patchSeq;
     set({ syncStatus: 'saving' });
-    const { settings } = await apiClient.resetSettings();
-    set({ settings, syncStatus: 'saved' });
+    try {
+      const { settings } = await apiClient.resetSettings();
+      if (seq === patchSeq) {
+        set({ settings, syncStatus: 'saved' });
+      }
+    } catch {
+      if (seq === patchSeq) {
+        set({ syncStatus: 'error' });
+      }
+    }
   },
 }));

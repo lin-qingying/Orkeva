@@ -8,6 +8,10 @@ export interface CatalogModelOption {
   providerName: string;
   maker?: string;
   contextWindow?: number;
+  reasoning: boolean;
+  supportedEfforts: string[];
+  defaultEffort: string;
+  vision: boolean;
 }
 
 /**
@@ -35,6 +39,10 @@ export function useModelCatalog() {
           providerName: p.name,
           maker: m.maker,
           contextWindow: m.limit.context,
+          reasoning: Boolean(m.capabilities.reasoning),
+          supportedEfforts: m.reasoningConfig.supportedEfforts ?? [],
+          defaultEffort: m.reasoningConfig.defaultEffort ?? '',
+          vision: m.modalities.input.includes('image'),
         });
       }
     }

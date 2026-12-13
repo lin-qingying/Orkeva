@@ -15,7 +15,7 @@ export type MainRoute =
   | { kind: 'task'; taskId: string }
   | { kind: 'project'; projectId: string };
 
-const STORAGE_KEY = 'orkeva.desktop.layout.v2';
+const STORAGE_KEY = 'orkeva.desktop.layout.v3';
 
 interface PersistedLayout {
   sidebarOpen: boolean;
@@ -23,6 +23,7 @@ interface PersistedLayout {
   assistantOpen: boolean;
   assistantDocked: boolean;
   assistantWidth: number;
+  assistantDockedRatio: number;
 }
 
 function loadLayout(): PersistedLayout {
@@ -35,7 +36,8 @@ function loadLayout(): PersistedLayout {
         sidebarWidth: Math.max(216, Math.min(340, parsed.sidebarWidth ?? 252)),
         assistantOpen: parsed.assistantOpen ?? false,
         assistantDocked: parsed.assistantDocked ?? false,
-        assistantWidth: Math.max(320, Math.min(480, parsed.assistantWidth ?? 360)),
+        assistantWidth: Math.max(280, Math.min(520, parsed.assistantWidth ?? 320)),
+        assistantDockedRatio: Math.max(0.25, Math.min(0.75, parsed.assistantDockedRatio ?? 0.5)),
       };
     }
   } catch {
@@ -46,7 +48,8 @@ function loadLayout(): PersistedLayout {
     sidebarWidth: 252,
     assistantOpen: false,
     assistantDocked: false,
-    assistantWidth: 360,
+    assistantWidth: 320,
+    assistantDockedRatio: 0.5,
   };
 }
 
@@ -58,10 +61,16 @@ function saveLayout(state: PersistedLayout) {
   }
 }
 
+export type PendingSettingsNavigation =
+  | { kind: 'section'; section: SettingsSectionId }
+  | { kind: 'close' };
+
 interface LayoutState extends PersistedLayout {
   route: MainRoute;
   settingsOpen: boolean;
   settingsSection: SettingsSectionId;
+  hasUnsavedSettingsDraft: boolean;
+  pendingSettingsNav: PendingSettingsNavigation | null;
   commandPaletteOpen: boolean;
   newProjectOpen: boolean;
   changesDrawerOpen: boolean;
@@ -71,12 +80,19 @@ interface LayoutState extends PersistedLayout {
   openSettings: (section?: SettingsSectionId) => void;
   setSettingsSection: (section: SettingsSectionId) => void;
   closeSettings: () => void;
+  setHasUnsavedSettingsDraft: (dirty: boolean) => void;
+  confirmDiscardSettingsDraft: () => void;
+  cancelDiscardSettingsDraft: () => void;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
+  adjustSidebarWidth: (delta: number) => void;
   setAssistantOpen: (open: boolean) => void;
   toggleAssistant: () => void;
   setAssistantDocked: (docked: boolean) => void;
   setAssistantWidth: (width: number) => void;
+  adjustAssistantWidth: (delta: number) => void;
+  adjustAssistantDockedRatio: (deltaPx: number, containerWidth: number) => void;
+  resetAssistantDockedRatio: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setNewProjectOpen: (open: boolean) => void;
   setChangesDrawerOpen: (open: boolean) => void;
@@ -90,6 +106,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   route: { kind: 'new_task', projectId: null },
   settingsOpen: false,
   settingsSection: 'general',
+  hasUnsavedSettingsDraft: false,
+  pendingSettingsNav: null,
   commandPaletteOpen: false,
   newProjectOpen: false,
   changesDrawerOpen: false,
@@ -103,8 +121,38 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       settingsSection: section ?? s.settingsSection,
     })),
 
-  setSettingsSection: (settingsSection) => set({ settingsSection }),
-  closeSettings: () => set({ settingsOpen: false }),
+  setSettingsSection: (settingsSection) =>
+    set((s) => {
+      if (s.hasUnsavedSettingsDraft && settingsSection !== s.settingsSection) {
+        return { pendingSettingsNav: { kind: 'section', section: settingsSection } };
+      }
+      return { settingsSection, pendingSettingsNav: null };
+    }),
+  closeSettings: () =>
+    set((s) => {
+      if (s.hasUnsavedSettingsDraft) {
+        return { pendingSettingsNav: { kind: 'close' } };
+      }
+      return { settingsOpen: false, pendingSettingsNav: null };
+    }),
+  setHasUnsavedSettingsDraft: (hasUnsavedSettingsDraft) => set({ hasUnsavedSettingsDraft }),
+  confirmDiscardSettingsDraft: () =>
+    set((s) => {
+      const pending = s.pendingSettingsNav;
+      if (pending?.kind === 'section') {
+        return {
+          hasUnsavedSettingsDraft: false,
+          pendingSettingsNav: null,
+          settingsSection: pending.section,
+        };
+      }
+      return {
+        hasUnsavedSettingsDraft: false,
+        pendingSettingsNav: null,
+        settingsOpen: false,
+      };
+    }),
+  cancelDiscardSettingsDraft: () => set({ pendingSettingsNav: null }),
 
   toggleSidebar: () =>
     set((s) => {
@@ -116,6 +164,13 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   setSidebarWidth: (width) =>
     set((s) => {
       const clamped = Math.max(216, Math.min(340, Math.round(width)));
+      saveLayout({ ...s, sidebarWidth: clamped });
+      return { sidebarWidth: clamped };
+    }),
+
+  adjustSidebarWidth: (delta) =>
+    set((s) => {
+      const clamped = Math.max(216, Math.min(340, Math.round(s.sidebarWidth + delta)));
       saveLayout({ ...s, sidebarWidth: clamped });
       return { sidebarWidth: clamped };
     }),
@@ -135,15 +190,38 @@ export const useLayoutStore = create<LayoutState>((set) => ({
 
   setAssistantDocked: (assistantDocked) =>
     set((s) => {
-      saveLayout({ ...s, assistantDocked });
-      return { assistantDocked };
+      const assistantDockedRatio = assistantDocked ? 0.5 : s.assistantDockedRatio;
+      saveLayout({ ...s, assistantDocked, assistantDockedRatio });
+      return { assistantDocked, assistantDockedRatio };
     }),
 
   setAssistantWidth: (width) =>
     set((s) => {
-      const clamped = Math.max(320, Math.min(480, Math.round(width)));
+      const clamped = Math.max(280, Math.min(520, Math.round(width)));
       saveLayout({ ...s, assistantWidth: clamped });
       return { assistantWidth: clamped };
+    }),
+
+  adjustAssistantWidth: (delta) =>
+    set((s) => {
+      const clamped = Math.max(280, Math.min(520, Math.round(s.assistantWidth + delta)));
+      saveLayout({ ...s, assistantWidth: clamped });
+      return { assistantWidth: clamped };
+    }),
+
+  adjustAssistantDockedRatio: (deltaPx, containerWidth) =>
+    set((s) => {
+      if (containerWidth <= 0) return s;
+      const base = Number.isFinite(s.assistantDockedRatio) ? s.assistantDockedRatio : 0.5;
+      const next = Math.max(0.24, Math.min(0.76, base + deltaPx / containerWidth));
+      saveLayout({ ...s, assistantDockedRatio: next });
+      return { assistantDockedRatio: next };
+    }),
+
+  resetAssistantDockedRatio: () =>
+    set((s) => {
+      saveLayout({ ...s, assistantDockedRatio: 0.5 });
+      return { assistantDockedRatio: 0.5 };
     }),
 
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),

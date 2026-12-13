@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { WorkspaceGitFileChange } from '@orkeva/shared';
-import { ExternalLink, FileDiff, GitBranch, History, X } from 'lucide-react';
+import { ExternalLink, FileDiff, GitBranch, History, RotateCcw, X } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
+import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { formatCostUsd, formatTokens } from '../canvas/theme';
 import { DiffViewer } from '../inspector/DiffViewer';
 
 export function ChangesDrawer() {
   const { t } = useI18n();
+  const notify = useNotificationStore((s) => s.notify);
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
+  const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
   const activeProject = useGraphStore((s) => s.activeProject);
   const selectNode = useGraphStore((s) => s.selectNode);
@@ -20,9 +25,11 @@ export function ChangesDrawer() {
   const [tab, setTab] = useState<'graph_diff' | 'repo_git' | 'checkpoints'>('graph_diff');
   const [repoChanges, setRepoChanges] = useState<WorkspaceGitFileChange[]>([]);
   const [repoDiff, setRepoDiff] = useState('');
+  const [pendingRestoreNodeId, setPendingRestoreNodeId] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
-  useEffect(() => {
-    if (!open || !activeProject) return;
+  const refreshRepoGit = useCallback(() => {
+    if (!activeProject) return;
     void apiClient
       .getProjectGitChanges(activeProject.id)
       .then((res) => {
@@ -30,7 +37,12 @@ export function ChangesDrawer() {
         setRepoDiff(res.diff);
       })
       .catch(() => {});
-  }, [open, activeProject]);
+  }, [activeProject]);
+
+  useEffect(() => {
+    if (!open || !activeProject) return;
+    refreshRepoGit();
+  }, [open, activeProject, refreshRepoGit]);
 
   const diffNodes = useMemo(
     () => (graph?.nodes ?? []).filter((n) => Boolean(n.artifact?.diff)),
@@ -40,6 +52,15 @@ export function ChangesDrawer() {
     () => (graph?.nodes ?? []).filter((n) => Boolean(n.artifact?.gitCheckpoint)),
     [graph],
   );
+  const usageTotals = useMemo(() => {
+    let tokens = 0;
+    let costUsd = 0;
+    for (const n of graph?.nodes ?? []) {
+      tokens += n.tokensUsed ?? 0;
+      costUsd += n.costUsd ?? 0;
+    }
+    return { tokens, costLabel: formatCostUsd(costUsd) };
+  }, [graph]);
 
   if (!open) return null;
 
@@ -53,9 +74,17 @@ export function ChangesDrawer() {
       <div className="orkeva-panel-in flex h-full w-[560px] max-w-[92vw] flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div>
-            <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
-              {t('changes.title')}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                {t('changes.title')}
+              </h2>
+              {usageTotals.tokens > 0 && (
+                <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                  {formatTokens(usageTotals.tokens)}
+                  {usageTotals.costLabel ? ` · ${usageTotals.costLabel}` : ''}
+                </span>
+              )}
+            </div>
             {activeProject && (
               <p className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
                 {activeProject.repoPath}
@@ -190,16 +219,27 @@ export function ChangesDrawer() {
                         {n.artifact?.gitCheckpoint}
                       </div>
                     </div>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => {
-                        selectNode(n.id);
-                        setOpen(false);
-                      }}
-                    >
-                      {t('changes.locateNode')}
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={restoring}
+                        onClick={() => setPendingRestoreNodeId(n.id)}
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>{t('changes.restoreCheckpoint')}</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          selectNode(n.id);
+                          setOpen(false);
+                        }}
+                      >
+                        {t('changes.locateNode')}
+                      </Button>
+                    </div>
                   </div>
                 ))
               )}
@@ -207,6 +247,38 @@ export function ChangesDrawer() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingRestoreNodeId)}
+        title={t('changes.restoreTitle')}
+        description={t('changes.restoreDesc')}
+        confirmLabel={t('changes.restoreCheckpoint')}
+        cancelLabel={t('common.cancel')}
+        danger
+        onClose={() => setPendingRestoreNodeId(null)}
+        onConfirm={() => {
+          if (!pendingRestoreNodeId || !activeTaskId) return;
+          const nodeId = pendingRestoreNodeId;
+          setPendingRestoreNodeId(null);
+          setRestoring(true);
+          void apiClient
+            .restoreCheckpoint(activeTaskId, nodeId)
+            .then((res) => {
+              notify(
+                t('changes.restored', {
+                  restored: res.restoredFiles.length,
+                  deleted: res.deletedFiles.length,
+                }),
+                { kind: 'success' },
+              );
+              refreshRepoGit();
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Restore failed', { kind: 'error' }),
+            )
+            .finally(() => setRestoring(false));
+        }}
+      />
     </div>
   );
 }

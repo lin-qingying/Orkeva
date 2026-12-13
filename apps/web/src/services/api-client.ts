@@ -1,11 +1,16 @@
 import type {
   AppSettings,
+  ArtifactEntity,
   CatalogStatus,
   ChatMessage,
   CreateProjectRequest,
   CreateTaskRequest,
+  DecisionState,
   DiskStorageOverview,
+  EdgeKind,
   EdgePayloadMode,
+  GraphEdge,
+  GraphNode,
   ModelCapabilities,
   ModelLimits,
   ModelModalities,
@@ -13,7 +18,10 @@ import type {
   ModelReasoningConfig,
   NetworkProbeResult,
   NetworkSettings,
+  NodeKind,
   NodeType,
+  PlacementHint,
+  Position,
   Project,
   ProviderConfig,
   ProviderPreset,
@@ -22,6 +30,8 @@ import type {
   StorageCategoryId,
   TaskDetailResponse,
   TaskSummary,
+  ToolNodeConfig,
+  ToolNodeSnapshot,
   UpdateProjectRequest,
   UpdateTaskRequest,
   WorkspaceGitFileChange,
@@ -75,12 +85,13 @@ export const apiClient = {
       `/api/projects/${encodeURIComponent(id)}/git-changes`,
     ),
 
-  // Local folder picker
+  // Local folder picker (includes Windows drive roots)
   browseFolders: (dirPath?: string) =>
     request<{
       currentPath: string;
       parentPath: string | null;
       folders: Array<{ name: string; path: string }>;
+      drives?: Array<{ name: string; path: string }>;
     }>(`/api/workspace/folders${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
 
   // Tasks
@@ -105,9 +116,22 @@ export const apiClient = {
 
   // Conversational Orchestrator
   sendChatMessage: (taskId: string, body: SendChatMessageRequest) =>
-    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>(
+    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[] }>(
       `/api/tasks/${encodeURIComponent(taskId)}/messages`,
       { method: 'POST', body: JSON.stringify(body) },
+    ),
+  abortChatMessage: (taskId: string) =>
+    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/messages/abort`, {
+      method: 'POST',
+    }),
+  regenerateChatMessage: (
+    taskId: string,
+    messageId: string,
+    body?: { model?: string; reasoningEffort?: string; executionMode?: 'autopilot' | 'plan_first' },
+  ) =>
+    request<{ messages: ChatMessage[]; assistantMessage: ChatMessage }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
+      { method: 'POST', body: JSON.stringify(body ?? {}) },
     ),
 
   // Graph Playback & Context Mutations
@@ -119,13 +143,39 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/resume`, {
       method: 'POST',
     }),
-  createEdge: (taskId: string, source: string, target: string, payloadMode: EdgePayloadMode = 'summary') =>
-    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/edges`, {
+  stopGraph: (taskId: string) =>
+    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/stop`, {
       method: 'POST',
-      body: JSON.stringify({ source, target, payloadMode }),
     }),
-  updateEdge: (taskId: string, edgeId: string, patch: { payloadMode?: EdgePayloadMode; enabled?: boolean }) =>
-    request<{ ok: boolean }>(
+  runGraph: (taskId: string) =>
+    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/run`, {
+      method: 'POST',
+    }),
+  updateNodePositions: (
+    taskId: string,
+    positions: Array<{ nodeId: string; x: number; y: number; userPositioned?: boolean }>,
+  ) =>
+    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/positions`, {
+      method: 'PATCH',
+      body: JSON.stringify({ positions }),
+    }),
+  createEdge: (
+    taskId: string,
+    source: string,
+    target: string,
+    payloadMode: EdgePayloadMode = 'summary',
+    edgeKind: EdgeKind = 'context',
+  ) =>
+    request<{ edge: GraphEdge }>(`/api/tasks/${encodeURIComponent(taskId)}/edges`, {
+      method: 'POST',
+      body: JSON.stringify({ source, target, payloadMode, edgeKind }),
+    }),
+  updateEdge: (
+    taskId: string,
+    edgeId: string,
+    patch: { edgeKind?: EdgeKind; payloadMode?: EdgePayloadMode; label?: string; enabled?: boolean },
+  ) =>
+    request<{ edge: GraphEdge }>(
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     ),
@@ -134,10 +184,100 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
       { method: 'DELETE' },
     ),
-  updateNode: (taskId: string, nodeId: string, patch: { title?: string; prompt?: string; model?: string }) =>
+  createNode: (
+    taskId: string,
+    body: {
+      title: string;
+      prompt?: string;
+      type: NodeType;
+      nodeKind?: NodeKind;
+      position?: Position;
+      placementHint?: PlacementHint;
+      artifactEntity?: ArtifactEntity;
+      toolConfig?: ToolNodeConfig;
+      decisionState?: DecisionState;
+      groupSize?: { width: number; height: number };
+      autoRun?: boolean;
+    },
+  ) =>
+    request<{ node: GraphNode }>(`/api/tasks/${encodeURIComponent(taskId)}/nodes`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteNode: (taskId: string, nodeId: string) =>
+    request<{ ok: boolean }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}`,
+      { method: 'DELETE' },
+    ),
+  applyWorktree: (taskId: string, nodeId: string) =>
+    request<{ ok: boolean; appliedFiles: string[]; deletedFiles: string[] }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/apply-worktree`,
+      { method: 'POST' },
+    ),
+  restoreCheckpoint: (taskId: string, nodeId: string) =>
+    request<{ ok: boolean; checkpointId: string; restoredFiles: string[]; deletedFiles: string[] }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/checkpoints/${encodeURIComponent(nodeId)}/restore`,
+      { method: 'POST' },
+    ),
+  updateNode: (
+    taskId: string,
+    nodeId: string,
+    patch: {
+      title?: string;
+      prompt?: string;
+      model?: string;
+      reasoningEffort?: string;
+      modelLockedByUser?: boolean;
+      budgetTokens?: number;
+      toolPermissions?: 'read-only' | 'workspace-write' | 'full';
+      inheritGoal?: boolean;
+      collapsed?: boolean;
+      toolConfig?: ToolNodeConfig;
+      groupSize?: { width: number; height: number };
+    },
+  ) =>
     request<{ ok: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
+    ),
+  editArtifactContent: (taskId: string, nodeId: string, content: string, summary?: string) =>
+    request<{ node: GraphNode }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/artifact-content`,
+      { method: 'PATCH', body: JSON.stringify({ content, summary }) },
+    ),
+  switchArtifactRevision: (taskId: string, nodeId: string, version: number) =>
+    request<{ node: GraphNode }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/artifact-revision`,
+      { method: 'POST', body: JSON.stringify({ version }) },
+    ),
+  resolveDecision: (
+    taskId: string,
+    nodeId: string,
+    body: { selectedOptionId?: string; customAnswer?: string },
+  ) =>
+    request<{ node: GraphNode }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/decision`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  runToolNode: (taskId: string, nodeId: string, toolConfigPatch?: Partial<ToolNodeConfig>) =>
+    request<{ snapshot: ToolNodeSnapshot }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/run`,
+      { method: 'POST', body: JSON.stringify(toolConfigPatch ?? {}) },
+    ),
+  sendToolInput: (taskId: string, nodeId: string, data: string) =>
+    request<{ ok: boolean }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/input`,
+      { method: 'POST', body: JSON.stringify({ data }) },
+    ),
+  stopToolNode: (taskId: string, nodeId: string) =>
+    request<{ ok: boolean; snapshot?: ToolNodeSnapshot }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/stop`,
+      { method: 'POST' },
+    ),
+  uploadTaskAsset: (taskId: string, body: { dataUrl: string; fileName?: string; mimeType?: string }) =>
+    request<{ asset: { assetUrl: string; fileName: string; mimeType: string } }>(
+      `/api/assets/${encodeURIComponent(taskId)}`,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
   rerunNode: (taskId: string, nodeId: string) =>
     request<{ ok: boolean }>(
@@ -152,9 +292,21 @@ export const apiClient = {
   appendNode: (
     taskId: string,
     parentNodeId: string,
-    body: { title: string; prompt: string; type: NodeType; payloadMode: EdgePayloadMode },
+    body: {
+      title: string;
+      prompt?: string;
+      type: NodeType;
+      nodeKind?: NodeKind;
+      edgeKind?: EdgeKind;
+      payloadMode: EdgePayloadMode;
+      placementHint?: PlacementHint;
+      artifactEntity?: ArtifactEntity;
+      toolConfig?: ToolNodeConfig;
+      decisionState?: DecisionState;
+      autoRun?: boolean;
+    },
   ) =>
-    request<{ ok: boolean }>(
+    request<{ node: GraphNode }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(parentNodeId)}/append`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
@@ -228,6 +380,50 @@ export const apiClient = {
         presetId ? `&presetId=${encodeURIComponent(presetId)}` : ''
       }`,
     ),
+
+  // Built-in & External MCP Tools Catalog
+  listBuiltinTools: () =>
+    request<{
+      tools: Array<{
+        name: string;
+        category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
+        permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
+        description: string;
+        descriptionZh: string;
+        source?: 'builtin' | 'mcp';
+        serverName?: string;
+      }>;
+      mcpServers?: Array<{
+        id: string;
+        name: string;
+        enabled: boolean;
+        status: 'connected' | 'connecting' | 'disconnected' | 'error';
+        toolCount: number;
+        tools: string[];
+        error?: string;
+      }>;
+    }>('/api/tools'),
+  reloadMcpServers: () =>
+    request<{
+      tools: Array<{
+        name: string;
+        category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
+        permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
+        description: string;
+        descriptionZh: string;
+        source?: 'builtin' | 'mcp';
+        serverName?: string;
+      }>;
+      mcpServers: Array<{
+        id: string;
+        name: string;
+        enabled: boolean;
+        status: 'connected' | 'connecting' | 'disconnected' | 'error';
+        toolCount: number;
+        tools: string[];
+        error?: string;
+      }>;
+    }>('/api/tools/mcp/reload', { method: 'POST' }),
 
   // Real Disk Storage Overview & Cleanup
   getStorageOverview: () => request<{ storage: DiskStorageOverview }>('/api/storage/overview'),

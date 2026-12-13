@@ -8,7 +8,7 @@ export function NotificationCenter() {
   if (items.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2">
+    <div className="pointer-events-none fixed top-14 right-4 z-[70] flex flex-col gap-2">
       {items.map((item) => (
         <div
           key={item.id}

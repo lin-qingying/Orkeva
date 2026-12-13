@@ -1,13 +1,40 @@
-import ELK from 'elkjs/lib/elk.bundled.js';
+import type { ELK } from 'elkjs/lib/elk.bundled.js';
 import type { GraphEdge, GraphNode, Position } from '@orkeva/shared';
+import { NODE_TYPE_META } from './theme';
 
-const elk = new ELK();
+let elkInstancePromise: Promise<ELK> | null = null;
+
+async function getElk(): Promise<ELK> {
+  if (!elkInstancePromise) {
+    elkInstancePromise = import('elkjs/lib/elk.bundled.js').then((mod) => {
+      const ElkCtor = mod.default;
+      return new ElkCtor();
+    });
+  }
+  return elkInstancePromise;
+}
 
 const SPACING_MAP = {
-  compact: { nodeNode: '36', betweenLayers: '72' },
-  normal: { nodeNode: '52', betweenLayers: '98' },
-  spacious: { nodeNode: '72', betweenLayers: '136' },
+  compact: { nodeNode: '38', betweenLayers: '76' },
+  normal: { nodeNode: '54', betweenLayers: '104' },
+  spacious: { nodeNode: '74', betweenLayers: '140' },
 } as const;
+
+function estimateNodeSize(node: GraphNode): { width: number; height: number } {
+  const meta = NODE_TYPE_META[node.type] ?? NODE_TYPE_META.code;
+  let height = meta.baseHeight;
+
+  if (node.type === 'code' || node.type === 'test' || node.type === 'docs') {
+    const fileRows = Math.min(3, node.artifact?.files.length ?? 0);
+    if (fileRows > 0) height += fileRows * 22;
+  } else if (node.type === 'verify' || node.type === 'shell') {
+    if (node.status === 'failed') height += 26;
+  } else if (node.type === 'fix') {
+    if (node.meta?.triggerErrorFrom) height += 22;
+  }
+
+  return { width: meta.defaultWidth, height };
+}
 
 export async function computeElkLayout(
   nodes: readonly GraphNode[],
@@ -30,16 +57,16 @@ export async function computeElkLayout(
       'elk.layered.crossingMinimization.strategy': 'LAYER_SWEEP',
       'elk.padding': '[top=36,left=36,bottom=36,right=36]',
     },
-    children: nodes.map((n) => ({
-      id: n.id,
-      width: n.type === 'goal' ? 244 : 268,
-      height: n.type === 'goal' ? 104 : 148,
-    })),
+    children: nodes.map((n) => {
+      const size = estimateNodeSize(n);
+      return { id: n.id, width: size.width, height: size.height };
+    }),
     edges: edges
       .filter((e) => nodes.some((n) => n.id === e.source) && nodes.some((n) => n.id === e.target))
       .map((e) => ({ id: e.id, sources: [e.source], targets: [e.target] })),
   };
 
+  const elk = await getElk();
   const laidOut = await elk.layout(elkGraph);
   const positions: Record<string, Position> = {};
 

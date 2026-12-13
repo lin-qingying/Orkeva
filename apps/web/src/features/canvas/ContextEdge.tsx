@@ -3,16 +3,18 @@ import {
   BaseEdge,
   EdgeLabelRenderer,
   getBezierPath,
+  useInternalNode,
   type Edge,
   type EdgeProps,
 } from '@xyflow/react';
 import { Trash2 } from 'lucide-react';
-import type { EdgePayloadMode, GraphEdge } from '@orkeva/shared';
+import type { EdgeKind, EdgePayloadMode, GraphEdge } from '@orkeva/shared';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
-import { EDGE_MODE_META, EDGE_MODES, formatTokens } from './theme';
+import { computeFloatingEdgeParams } from './floating-edge-math';
+import { EDGE_KIND_META, EDGE_MODE_META, EDGE_MODES, formatTokens, NODE_TYPE_META } from './theme';
 
 export interface ContextFlowEdgeData extends Record<string, unknown> {
   edge: GraphEdge;
@@ -26,6 +28,8 @@ export type ContextFlowEdge = Edge<ContextFlowEdgeData, 'context'>;
 
 export const ContextEdge = memo(function ContextEdge({
   id,
+  source,
+  target,
   sourceX,
   sourceY,
   targetX,
@@ -39,11 +43,16 @@ export const ContextEdge = memo(function ContextEdge({
   const [hovered, setHovered] = useState(false);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
 
+  const srcInternal = useInternalNode(source);
+  const dstInternal = useInternalNode(target);
+
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const selectEdge = useGraphStore((s) => s.selectEdge);
+  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
   const notify = useNotificationStore((s) => s.notify);
 
   const edge = data?.edge;
+  const edgeKind: EdgeKind = edge?.edgeKind ?? 'context';
   const mode: EdgePayloadMode = edge?.payloadMode ?? 'summary';
   const modeMeta = EDGE_MODE_META[mode];
   const highlightState = data?.highlightState ?? 'normal';
@@ -52,40 +61,121 @@ export const ContextEdge = memo(function ContextEdge({
   const isStaleRippling = data?.isStaleRippling ?? false;
   const isDisabled = edge?.enabled === false;
 
+  // Compute omnidirectional floating perimeter coordinates from real measured node bounds
+  let sx = sourceX;
+  let sy = sourceY;
+  let tx = targetX;
+  let ty = targetY;
+  let sPos = sourcePosition;
+  let tPos = targetPosition;
+
+  if (srcInternal && dstInternal) {
+    const srcNodeData = (srcInternal.data as { node?: { type?: keyof typeof NODE_TYPE_META } } | undefined)?.node;
+    const dstNodeData = (dstInternal.data as { node?: { type?: keyof typeof NODE_TYPE_META } } | undefined)?.node;
+    const srcFallback = srcNodeData?.type ? NODE_TYPE_META[srcNodeData.type] : NODE_TYPE_META.code;
+    const dstFallback = dstNodeData?.type ? NODE_TYPE_META[dstNodeData.type] : NODE_TYPE_META.code;
+    const floating = computeFloatingEdgeParams(
+      {
+        x: srcInternal.internals.positionAbsolute.x,
+        y: srcInternal.internals.positionAbsolute.y,
+        width: srcInternal.measured.width ?? srcFallback.defaultWidth,
+        height: srcInternal.measured.height ?? srcFallback.baseHeight,
+      },
+      {
+        x: dstInternal.internals.positionAbsolute.x,
+        y: dstInternal.internals.positionAbsolute.y,
+        width: dstInternal.measured.width ?? dstFallback.defaultWidth,
+        height: dstInternal.measured.height ?? dstFallback.baseHeight,
+      },
+    );
+    sx = floating.sx;
+    sy = floating.sy;
+    tx = floating.tx;
+    ty = floating.ty;
+    sPos = floating.sourcePos;
+    tPos = floating.targetPos;
+  }
+
   const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
+    sourceX: sx,
+    sourceY: sy,
+    sourcePosition: sPos,
+    targetX: tx,
+    targetY: ty,
+    targetPosition: tPos,
     curvature: 0.28,
   });
 
   const isHighlighted =
     selected || hovered || highlightState === 'direct-upstream' || highlightState === 'selected';
   const isDimmed = highlightState === 'dimmed' && !hovered && !selected;
-  const isErrorEdge = mode === 'error';
+  const isErrorEdge = mode === 'error' || edgeKind === 'feedback';
 
-  const strokeWidth = isHighlighted ? 2.4 : isErrorEdge ? 2.0 : 1.5;
+  // Semantic stroke color & dash pattern by edgeKind (produces / context / derives / feedback)
+  const strokeColor =
+    edgeKind === 'produces'
+      ? EDGE_KIND_META.produces.defaultStroke
+      : edgeKind === 'derives'
+        ? EDGE_KIND_META.derives.defaultStroke
+        : edgeKind === 'feedback'
+          ? mode === 'error'
+            ? '#f26d7d'
+            : '#94a3b8'
+          : modeMeta.stroke;
+
+  const strokeWidth = isHighlighted
+    ? 2.4
+    : edgeKind === 'produces'
+      ? 1.9
+      : isErrorEdge
+        ? 1.9
+        : 1.5;
+
+  const strokeDasharray = isDisabled
+    ? '4 5'
+    : edgeKind === 'derives'
+      ? '5 4'
+      : edgeKind === 'feedback'
+        ? '2 4'
+        : undefined;
+
   const baseOpacity = isDisabled
     ? 0.2
     : isDimmed
       ? 0.16
       : isHighlighted
-        ? 0.92
-        : isErrorEdge
-          ? 0.85
-          : 0.45;
+        ? 0.94
+        : edgeKind === 'produces'
+          ? 0.82
+          : isErrorEdge
+            ? 0.85
+            : 0.52;
 
   const showPill =
-    hovered || selected || modeMenuOpen || highlightState === 'direct-upstream' || isErrorEdge;
+    hovered ||
+    selected ||
+    modeMenuOpen ||
+    highlightState === 'direct-upstream' ||
+    mode === 'error' ||
+    Boolean(edge?.label);
+
+  const markerId = `orkeva-arrow-${edgeKind}-${id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   const handleModeSwitch = (nextMode: EdgePayloadMode) => (e: React.MouseEvent) => {
     e.stopPropagation();
     setModeMenuOpen(false);
-    if (!activeTaskId) return;
+    if (!activeTaskId || nextMode === mode) return;
+    const prevMode = mode;
     void apiClient.updateEdge(activeTaskId, id, { payloadMode: nextMode });
+    pushUndoEntry({
+      label: `${t('canvas.switchMode')} → ${nextMode}`,
+      undo: async () => {
+        await apiClient.updateEdge(activeTaskId, id, { payloadMode: prevMode });
+      },
+      redo: async () => {
+        await apiClient.updateEdge(activeTaskId, id, { payloadMode: nextMode });
+      },
+    });
     notify(`${t('canvas.switchMode')} → ${nextMode}`);
   };
 
@@ -93,7 +183,28 @@ export const ContextEdge = memo(function ContextEdge({
     e.stopPropagation();
     setModeMenuOpen(false);
     if (!activeTaskId) return;
-    void apiClient.deleteEdge(activeTaskId, id);
+    const snap = edge ? { ...edge } : null;
+    void apiClient.deleteEdge(activeTaskId, id).then(() => {
+      if (snap) {
+        let recreatedId: string | null = null;
+        pushUndoEntry({
+          label: t('canvas.cutEdge'),
+          undo: async () => {
+            const res = await apiClient.createEdge(
+              activeTaskId,
+              snap.source,
+              snap.target,
+              snap.payloadMode,
+              snap.edgeKind,
+            );
+            recreatedId = res.edge.id;
+          },
+          redo: async () => {
+            if (recreatedId) await apiClient.deleteEdge(activeTaskId, recreatedId);
+          },
+        });
+      }
+    });
     selectEdge(null);
     notify(t('canvas.cutEdge'));
   };
@@ -111,16 +222,66 @@ export const ContextEdge = memo(function ContextEdge({
       }}
       className="cursor-pointer"
     >
+      {/* Semantic SVG Arrowhead Markers */}
+      <defs>
+        {edgeKind === 'produces' ? (
+          <marker
+            id={markerId}
+            viewBox="0 0 12 12"
+            refX="10"
+            refY="6"
+            markerWidth="10"
+            markerHeight="10"
+            orient="auto-start-reverse"
+          >
+            <path d="M 1 1.5 L 11 6 L 1 10.5 L 3.2 6 Z" fill={strokeColor} fillOpacity={baseOpacity} />
+          </marker>
+        ) : edgeKind === 'derives' ? (
+          <marker
+            id={markerId}
+            viewBox="0 0 12 12"
+            refX="9.5"
+            refY="6"
+            markerWidth="10"
+            markerHeight="10"
+            orient="auto-start-reverse"
+          >
+            <path
+              d="M 2 2 L 10 6 L 2 10"
+              fill="none"
+              stroke={strokeColor}
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeOpacity={baseOpacity}
+            />
+          </marker>
+        ) : (
+          <marker
+            id={markerId}
+            viewBox="0 0 10 10"
+            refX="8.5"
+            refY="5"
+            markerWidth="8.5"
+            markerHeight="8.5"
+            orient="auto-start-reverse"
+          >
+            <path d="M 1 1.5 L 9 5 L 1 8.5 Z" fill={strokeColor} fillOpacity={baseOpacity} />
+          </marker>
+        )}
+      </defs>
+
       <path d={edgePath} fill="none" stroke="transparent" strokeWidth={22} />
 
       <BaseEdge
         id={id}
         path={edgePath}
+        markerEnd={`url(#${markerId})`}
         style={{
-          stroke: modeMeta.stroke,
+          stroke: strokeColor,
           strokeWidth,
           strokeOpacity: baseOpacity,
-          strokeDasharray: isDisabled ? '4 5' : undefined,
+          strokeDasharray,
           transition: 'stroke-opacity 160ms ease, stroke-width 160ms ease',
         }}
       />
@@ -152,7 +313,7 @@ export const ContextEdge = memo(function ContextEdge({
 
       {pulse && (
         <g key={pulse.pulseId} className="pointer-events-none">
-          <circle r={4.5} fill={EDGE_MODE_META[pulse.mode].stroke} opacity={0.45}>
+          <circle r={4.5} fill={strokeColor} opacity={0.45}>
             <animateMotion dur="1.0s" repeatCount="1" path={edgePath} />
           </circle>
           <circle r={2.5} fill="#ffffff">
@@ -186,9 +347,17 @@ export const ContextEdge = memo(function ContextEdge({
                 }}
                 className="flex cursor-pointer items-center gap-1.5 font-mono"
               >
-                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: modeMeta.stroke }} />
-                <span>{mode}</span>
-                <span className="text-[var(--text-muted)]">· {formatTokens(edge.tokenEstimate)}</span>
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: strokeColor }} />
+                <span>
+                  {edge.label
+                    ? edge.label
+                    : edgeKind !== 'context'
+                      ? edgeKind
+                      : mode}
+                </span>
+                {edge.tokenEstimate > 0 && (
+                  <span className="text-[var(--text-muted)]">· {formatTokens(edge.tokenEstimate)}</span>
+                )}
               </button>
 
               {(hovered || selected) && (

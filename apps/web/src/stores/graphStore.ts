@@ -1,8 +1,10 @@
 import { create } from 'zustand';
 import type {
   ChatMessage,
+  ChatToolStep,
   EdgePayloadMode,
   Graph,
+  NodeType,
   Position,
   Project,
   Run,
@@ -23,16 +25,55 @@ export interface EdgePulseVisual {
   startedAt: number;
 }
 
+export interface CanvasUndoEntry {
+  label: string;
+  undo: () => Promise<void>;
+  redo: () => Promise<void>;
+}
+
+interface PendingStreamDelta {
+  nodeId: string;
+  runId?: string;
+  kind: 'thinking' | 'text';
+  delta: string;
+  timestamp: number;
+}
+
+export type NodeComposerRequest =
+  | {
+      mode: 'append';
+      parentNodeId: string;
+      defaultType: NodeType;
+      defaultPayloadMode: EdgePayloadMode;
+    }
+  | {
+      mode: 'standalone';
+      position: Position;
+      defaultType: NodeType;
+    };
+
+export interface StreamingChatDraft {
+  text: string;
+  thinking: string;
+  thinkingStartedAt?: number;
+  toolSteps: ChatToolStep[];
+}
+
 interface GraphWorkspaceState {
   activeTaskId: string | null;
   activeTask: TaskSummary | null;
   activeProject: Project | null;
   messages: ChatMessage[];
+  /** Live streaming assistant replies (text + thinking + inline toolSteps) keyed by messageId */
+  streamingMessages: Record<string, StreamingChatDraft>;
+  /** Allows user to open visual canvas manually even before any nodes exist */
+  forceCanvasTaskId: string | null;
   graph: Graph | null;
   runs: Record<string, Run>;
   wsConnected: boolean;
   loadingTask: boolean;
   sendingMessage: boolean;
+  planningPendingTaskId: string | null;
 
   // Selection & Inspector
   selectedNodeId: string | null;
@@ -45,6 +86,12 @@ interface GraphWorkspaceState {
   followActive: boolean;
   lastActiveNodeId: string | null;
 
+  // Undo / Redo history for interactive canvas mutations
+  undoStack: CanvasUndoEntry[];
+  redoStack: CanvasUndoEntry[];
+  nodeComposerRequest: NodeComposerRequest | null;
+  activeToolWorkbenchNodeId: string | null;
+
   // Ephemeral visual animations
   pulsingEdges: Record<string, EdgePulseVisual>;
   staleEdges: Record<string, number>;
@@ -53,6 +100,7 @@ interface GraphWorkspaceState {
   // Actions
   setWsConnected: (connected: boolean) => void;
   openTask: (taskId: string) => Promise<void>;
+  syncActiveTaskSilently: () => Promise<void>;
   clearActiveTask: () => void;
   applyEvent: (event: WsServerEvent) => void;
   selectNode: (nodeId: string | null) => void;
@@ -60,449 +108,789 @@ interface GraphWorkspaceState {
   setInspectorTab: (tab: InspectorTab) => void;
   setFollowActive: (enabled: boolean) => void;
   setNodeUserPosition: (nodeId: string, pos: Position) => void;
+  flushPersistedPositions: () => void;
   runAutoLayout: (resetUserPositions?: boolean) => Promise<void>;
   setSendingMessage: (sending: boolean) => void;
+  setPlanningPending: (taskId: string | null) => void;
+  replaceMessages: (messages: ChatMessage[]) => void;
+  setForceCanvasTask: (taskId: string | null) => void;
+  pushUndoEntry: (entry: CanvasUndoEntry) => void;
+  undoCanvas: () => Promise<string | null>;
+  redoCanvas: () => Promise<string | null>;
+  openNodeComposer: (req: NodeComposerRequest) => void;
+  closeNodeComposer: () => void;
+  openToolWorkbench: (nodeId: string) => void;
+  closeToolWorkbench: () => void;
 }
 
 let pulseSeq = 1;
+let persistPosTimer: ReturnType<typeof setTimeout> | null = null;
+let dirtyNodePosIds = new Set<string>();
 
-export const useGraphStore = create<GraphWorkspaceState>((set, get) => ({
-  activeTaskId: null,
-  activeTask: null,
-  activeProject: null,
-  messages: [],
-  graph: null,
-  runs: {},
-  wsConnected: false,
-  loadingTask: false,
-  sendingMessage: false,
+// Frame-batched node.stream buffer so high-speed LLM streams never thrash React Flow
+let pendingStreamDeltas: PendingStreamDelta[] = [];
+let streamRafId: number | null = null;
 
-  selectedNodeId: null,
-  selectedEdgeId: null,
-  inspectorTab: 'context',
+export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
+  const flushStreamDeltas = () => {
+    streamRafId = null;
+    if (pendingStreamDeltas.length === 0) return;
+    const batch = pendingStreamDeltas;
+    pendingStreamDeltas = [];
 
-  layoutPositions: {},
-  userPositions: {},
-  followActive: true,
-  lastActiveNodeId: null,
+    set((state) => {
+      if (!state.graph) return state;
+      const nodeMap = new Map(state.graph.nodes.map((n) => [n.id, n]));
+      const runs = { ...state.runs };
+      let changed = false;
 
-  pulsingEdges: {},
-  staleEdges: {},
-  shakingNodes: {},
+      for (const item of batch) {
+        const prevNode = nodeMap.get(item.nodeId);
+        if (prevNode) {
+          const prev = prevNode.streamKind === item.kind ? (prevNode.streamPreview ?? '') : '';
+          nodeMap.set(item.nodeId, {
+            ...prevNode,
+            streamKind: item.kind,
+            streamPreview: (prev + item.delta).slice(-280),
+          });
+          changed = true;
+        }
+        if (item.runId && runs[item.runId]) {
+          const run = runs[item.runId]!;
+          const steps = [...run.steps];
+          const last = steps[steps.length - 1];
+          if (last && last.kind === item.kind) {
+            steps[steps.length - 1] = { ...last, content: last.content + item.delta };
+          } else {
+            steps.push({
+              id: `step_${item.kind}_${item.timestamp}`,
+              kind: item.kind,
+              content: item.delta,
+              timestamp: item.timestamp,
+            });
+          }
+          runs[item.runId] = { ...run, steps };
+          changed = true;
+        }
+      }
 
-  setWsConnected: (wsConnected) => set({ wsConnected }),
-  setSendingMessage: (sendingMessage) => set({ sendingMessage }),
-
-  clearActiveTask: () => {
-    wsClient.subscribeTask(null);
-    set({
-      activeTaskId: null,
-      activeTask: null,
-      activeProject: null,
-      messages: [],
-      graph: null,
-      runs: {},
-      selectedNodeId: null,
-      selectedEdgeId: null,
-      layoutPositions: {},
-      userPositions: {},
-      lastActiveNodeId: null,
+      if (!changed) return state;
+      return {
+        graph: { ...state.graph, nodes: Array.from(nodeMap.values()) },
+        runs,
+      };
     });
-  },
+  };
 
-  openTask: async (taskId) => {
-    wsClient.subscribeTask(taskId);
-    set({
-      activeTaskId: taskId,
-      loadingTask: true,
-      selectedNodeId: null,
-      selectedEdgeId: null,
-      userPositions: {},
-    });
+  const schedulePositionPersist = (nodeId: string) => {
+    dirtyNodePosIds.add(nodeId);
+    if (persistPosTimer) clearTimeout(persistPosTimer);
+    persistPosTimer = setTimeout(() => {
+      get().flushPersistedPositions();
+    }, 450);
+  };
 
-    try {
-      const detail = await apiClient.getTaskDetail(taskId);
-      if (get().activeTaskId !== taskId) return;
+  return {
+    activeTaskId: null,
+    activeTask: null,
+    activeProject: null,
+    messages: [],
+    streamingMessages: {},
+    forceCanvasTaskId: null,
+    graph: null,
+    runs: {},
+    wsConnected: false,
+    loadingTask: false,
+    sendingMessage: false,
+    planningPendingTaskId: null,
+
+    selectedNodeId: null,
+    selectedEdgeId: null,
+    inspectorTab: 'context',
+
+    layoutPositions: {},
+    userPositions: {},
+    followActive: true,
+    lastActiveNodeId: null,
+
+    undoStack: [],
+    redoStack: [],
+    nodeComposerRequest: null,
+    activeToolWorkbenchNodeId: null,
+
+    pulsingEdges: {},
+    staleEdges: {},
+    shakingNodes: {},
+
+    setWsConnected: (wsConnected) => set({ wsConnected }),
+    setSendingMessage: (sendingMessage) => set({ sendingMessage }),
+    setPlanningPending: (planningPendingTaskId) => set({ planningPendingTaskId }),
+    replaceMessages: (messages) => set({ messages }),
+    setForceCanvasTask: (forceCanvasTaskId) => set({ forceCanvasTaskId }),
+    openNodeComposer: (nodeComposerRequest) => set({ nodeComposerRequest }),
+    closeNodeComposer: () => set({ nodeComposerRequest: null }),
+    openToolWorkbench: (activeToolWorkbenchNodeId) => set({ activeToolWorkbenchNodeId }),
+    closeToolWorkbench: () => set({ activeToolWorkbenchNodeId: null }),
+
+    pushUndoEntry: (entry) =>
+      set((s) => ({
+        undoStack: [...s.undoStack.slice(-29), entry],
+        redoStack: [],
+      })),
+
+    undoCanvas: async () => {
+      const { undoStack } = get();
+      if (undoStack.length === 0) return null;
+      const entry = undoStack[undoStack.length - 1]!;
+      set((s) => ({
+        undoStack: s.undoStack.slice(0, -1),
+        redoStack: [...s.redoStack.slice(-29), entry],
+      }));
+      await entry.undo();
+      return entry.label;
+    },
+
+    redoCanvas: async () => {
+      const { redoStack } = get();
+      if (redoStack.length === 0) return null;
+      const entry = redoStack[redoStack.length - 1]!;
+      set((s) => ({
+        redoStack: s.redoStack.slice(0, -1),
+        undoStack: [...s.undoStack.slice(-29), entry],
+      }));
+      await entry.redo();
+      return entry.label;
+    },
+
+    clearActiveTask: () => {
+      wsClient.subscribeTask(null);
+      pendingStreamDeltas = [];
+      dirtyNodePosIds.clear();
       set({
-        activeTask: detail.task,
-        activeProject: detail.project,
-        messages: detail.messages,
-        graph: detail.graph,
-        runs: detail.runs,
-        loadingTask: false,
+        activeTaskId: null,
+        activeTask: null,
+        activeProject: null,
+        messages: [],
+        streamingMessages: {},
+        graph: null,
+        runs: {},
+        selectedNodeId: null,
+        selectedEdgeId: null,
+        layoutPositions: {},
+        userPositions: {},
+        lastActiveNodeId: null,
+        undoStack: [],
+        redoStack: [],
       });
-      if (detail.graph && detail.graph.nodes.length > 0) {
-        void get().runAutoLayout(true);
-      }
-    } catch {
-      set({ loadingTask: false });
-    }
-  },
+    },
 
-  selectNode: (nodeId) =>
-    set((s) => ({
-      selectedNodeId: nodeId,
-      selectedEdgeId: nodeId ? null : s.selectedEdgeId,
-    })),
+    openTask: async (taskId) => {
+      wsClient.subscribeTask(taskId);
+      pendingStreamDeltas = [];
+      dirtyNodePosIds.clear();
+      set({
+        activeTaskId: taskId,
+        loadingTask: true,
+        selectedNodeId: null,
+        selectedEdgeId: null,
+        streamingMessages: {},
+        userPositions: {},
+        undoStack: [],
+        redoStack: [],
+      });
 
-  selectEdge: (edgeId) =>
-    set((s) => ({
-      selectedEdgeId: edgeId,
-      selectedNodeId: edgeId ? null : s.selectedNodeId,
-    })),
+      try {
+        const detail = await apiClient.getTaskDetail(taskId);
+        if (get().activeTaskId !== taskId) return;
 
-  setInspectorTab: (inspectorTab) => set({ inspectorTab }),
-  setFollowActive: (followActive) => set({ followActive }),
-
-  setNodeUserPosition: (nodeId, pos) =>
-    set((s) => ({
-      userPositions: { ...s.userPositions, [nodeId]: pos },
-      layoutPositions: { ...s.layoutPositions, [nodeId]: pos },
-    })),
-
-  runAutoLayout: async (resetUserPositions = false) => {
-    const state = get();
-    if (!state.graph || state.graph.nodes.length === 0) return;
-    const spacing = useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal';
-    const nextUserPositions = resetUserPositions ? {} : state.userPositions;
-    const positions = await computeElkLayout(
-      state.graph.nodes,
-      state.graph.edges,
-      nextUserPositions,
-      !resetUserPositions,
-      spacing,
-    );
-    set({ layoutPositions: positions, userPositions: nextUserPositions });
-  },
-
-  applyEvent: (event) => {
-    const now = Date.now();
-    if (event.type === 'task.updated') {
-      if (get().activeTaskId === event.task.id) {
-        set({ activeTask: event.task });
-      }
-      return;
-    }
-
-    if (event.taskId !== get().activeTaskId) return;
-
-    switch (event.type) {
-      case 'chat.message': {
-        set((s) => {
-          if (s.messages.some((m) => m.id === event.message.id)) return s;
-          return { messages: [...s.messages, event.message] };
-        });
-        break;
-      }
-
-      case 'graph.patched': {
-        let topologyChanged = false;
-        let newestNodeId: string | null = null;
-
-        set((state) => {
-          const baseGraph: Graph =
-            event.reset || !state.graph
-              ? {
-                  id: event.graphId,
-                  taskId: event.taskId,
-                  title: event.graphMeta?.title ?? state.activeTask?.title ?? 'Task Graph',
-                  repoPath: event.graphMeta?.repoPath ?? state.activeProject?.repoPath ?? '',
-                  rootGoal: event.graphMeta?.rootGoal ?? '',
-                  status: event.graphMeta?.status ?? 'running',
-                  nodes: [],
-                  edges: [],
-                  createdAt: now,
-                  updatedAt: now,
-                }
-              : {
-                  ...state.graph,
-                  title: event.graphMeta?.title ?? state.graph.title,
-                  repoPath: event.graphMeta?.repoPath ?? state.graph.repoPath,
-                  rootGoal: event.graphMeta?.rootGoal ?? state.graph.rootGoal,
-                  status: event.graphMeta?.status ?? state.graph.status,
-                  updatedAt: now,
-                  nodes: [...state.graph.nodes],
-                  edges: [...state.graph.edges],
-                };
-
-          const existingEdgeIds = new Set(baseGraph.edges.map((e) => e.id));
-
-          if (event.upsertNodes) {
-            for (const incoming of event.upsertNodes) {
-              const idx = baseGraph.nodes.findIndex((n) => n.id === incoming.id);
-              if (idx >= 0) baseGraph.nodes[idx] = incoming;
-              else {
-                baseGraph.nodes.push(incoming);
-                topologyChanged = true;
-                newestNodeId = incoming.id;
-              }
+        // Restore persisted user-dragged node positions from SQLite!
+        const restoredUserPositions: Record<string, Position> = {};
+        if (detail.graph) {
+          for (const n of detail.graph.nodes) {
+            if (n.userPositioned) {
+              restoredUserPositions[n.id] = n.position;
             }
           }
+        }
 
-          if (event.removeNodeIds?.length) {
-            const setIds = new Set(event.removeNodeIds);
-            baseGraph.nodes = baseGraph.nodes.filter((n) => !setIds.has(n.id));
-            topologyChanged = true;
-          }
-
-          if (event.upsertEdges) {
-            for (const incoming of event.upsertEdges) {
-              const idx = baseGraph.edges.findIndex((e) => e.id === incoming.id);
-              if (idx >= 0) baseGraph.edges[idx] = incoming;
-              else {
-                baseGraph.edges.push(incoming);
-                if (!existingEdgeIds.has(incoming.id)) topologyChanged = true;
-              }
-            }
-          }
-
-          if (event.removeEdgeIds?.length) {
-            const setIds = new Set(event.removeEdgeIds);
-            baseGraph.edges = baseGraph.edges.filter((e) => !setIds.has(e.id));
-            topologyChanged = true;
-          }
-
-          const nextRuns = event.reset ? {} : { ...state.runs };
-          if (event.upsertRuns) {
-            for (const r of event.upsertRuns) nextRuns[r.id] = r;
-          }
-
-          const nextStaleEdges = { ...state.staleEdges };
-          if (event.staleEdgeIds) {
-            for (const id of event.staleEdgeIds) nextStaleEdges[id] = now;
-          }
-
-          return {
-            graph: baseGraph,
-            runs: nextRuns,
-            staleEdges: nextStaleEdges,
-            userPositions: event.reset ? {} : state.userPositions,
-            selectedNodeId: event.reset ? null : state.selectedNodeId,
-            selectedEdgeId: event.reset ? null : state.selectedEdgeId,
-            lastActiveNodeId: newestNodeId ?? state.lastActiveNodeId,
-          };
+        set({
+          activeTask: detail.task,
+          activeProject: detail.project,
+          messages: detail.messages,
+          graph: detail.graph,
+          runs: detail.runs,
+          userPositions: restoredUserPositions,
+          loadingTask: false,
         });
 
-        if (topologyChanged || event.reset) {
-          void get().runAutoLayout(Boolean(event.reset));
-        }
-
-        if (event.staleEdgeIds?.length) {
-          const ids = event.staleEdgeIds;
-          setTimeout(() => {
-            set((s) => {
-              const next = { ...s.staleEdges };
-              for (const id of ids) if (next[id] === now) delete next[id];
-              return { staleEdges: next };
-            });
-          }, 1300);
-        }
-        break;
-      }
-
-      case 'node.state': {
-        set((state) => {
-          if (!state.graph) return state;
-          const nodes = state.graph.nodes.map((n) =>
-            n.id === event.nodeId
-              ? {
-                  ...n,
-                  status: event.status,
-                  latestRunId: event.runId ?? n.latestRunId,
-                  durationMs: event.durationMs ?? n.durationMs,
-                  tokensUsed: event.tokensUsed ?? n.tokensUsed,
-                  activeTools: event.status === 'running' ? n.activeTools : [],
-                }
-              : n,
-          );
-          const runs = { ...state.runs };
-          if (event.run) runs[event.run.id] = event.run;
-          else if (event.runId && runs[event.runId]) {
-            runs[event.runId] = { ...runs[event.runId]!, status: event.status };
+        if (detail.graph && detail.graph.nodes.length > 0) {
+          const allHaveSavedPos =
+            detail.graph.nodes.every((n) => n.userPositioned);
+          if (allHaveSavedPos) {
+            const directPos: Record<string, Position> = {};
+            for (const n of detail.graph.nodes) directPos[n.id] = n.position;
+            set({ layoutPositions: directPos, userPositions: directPos });
+          } else {
+            const hasSavedPositions = Object.keys(restoredUserPositions).length > 0;
+            void get().runAutoLayout(!hasSavedPositions);
           }
+        }
+      } catch {
+        set({ loadingTask: false });
+      }
+    },
 
-          const shakingNodes =
-            event.status === 'failed'
-              ? { ...state.shakingNodes, [event.nodeId]: now }
-              : state.shakingNodes;
+    syncActiveTaskSilently: async () => {
+      const taskId = get().activeTaskId;
+      if (!taskId) return;
+      try {
+        const detail = await apiClient.getTaskDetail(taskId);
+        if (get().activeTaskId !== taskId) return;
+        const prevGraph = get().graph;
+        const topologyChanged =
+          (prevGraph?.nodes.length ?? 0) !== (detail.graph?.nodes.length ?? 0) ||
+          (prevGraph?.edges.length ?? 0) !== (detail.graph?.edges.length ?? 0);
 
-          return {
-            graph: { ...state.graph, nodes, updatedAt: now },
-            runs,
-            shakingNodes,
-            lastActiveNodeId:
-              event.status === 'running' || event.status === 'failed'
-                ? event.nodeId
-                : state.lastActiveNodeId,
-          };
+        set({
+          activeTask: detail.task,
+          activeProject: detail.project,
+          messages: detail.messages,
+          graph: detail.graph,
+          runs: detail.runs,
+          streamingMessages: {},
         });
 
-        if (event.status === 'failed') {
-          setTimeout(() => {
-            set((s) => {
-              const next = { ...s.shakingNodes };
-              if (next[event.nodeId] === now) delete next[event.nodeId];
-              return { shakingNodes: next };
-            });
-          }, 550);
+        if (topologyChanged && detail.graph && detail.graph.nodes.length > 0) {
+          void get().runAutoLayout(false);
         }
-        break;
+      } catch {
+        // silent reconnect sync
       }
+    },
 
-      case 'edge.pulse': {
-        const pulseId = ++pulseSeq;
-        set((s) => ({
-          pulsingEdges: {
-            ...s.pulsingEdges,
-            [event.edgeId]: { pulseId, mode: event.mode, tokens: event.tokens, startedAt: now },
-          },
+    selectNode: (nodeId) =>
+      set((s) => ({
+        selectedNodeId: nodeId,
+        selectedEdgeId: nodeId ? null : s.selectedEdgeId,
+      })),
+
+    selectEdge: (edgeId) =>
+      set((s) => ({
+        selectedEdgeId: edgeId,
+        selectedNodeId: edgeId ? null : s.selectedNodeId,
+      })),
+
+    setInspectorTab: (inspectorTab) => set({ inspectorTab }),
+    setFollowActive: (followActive) => set({ followActive }),
+
+    setNodeUserPosition: (nodeId, pos) => {
+      set((s) => ({
+        userPositions: { ...s.userPositions, [nodeId]: pos },
+        layoutPositions: { ...s.layoutPositions, [nodeId]: pos },
+      }));
+      schedulePositionPersist(nodeId);
+    },
+
+    flushPersistedPositions: () => {
+      if (persistPosTimer) {
+        clearTimeout(persistPosTimer);
+        persistPosTimer = null;
+      }
+      const { activeTaskId, userPositions } = get();
+      if (!activeTaskId || dirtyNodePosIds.size === 0) return;
+      const batch: Array<{ nodeId: string; x: number; y: number; userPositioned: boolean }> = [];
+      for (const nodeId of dirtyNodePosIds) {
+        const pos = userPositions[nodeId];
+        if (pos) {
+          batch.push({ nodeId, x: pos.x, y: pos.y, userPositioned: true });
+        }
+      }
+      dirtyNodePosIds.clear();
+      if (batch.length > 0) {
+        void apiClient.updateNodePositions(activeTaskId, batch).catch(() => {});
+      }
+    },
+
+    runAutoLayout: async (resetUserPositions = false) => {
+      const state = get();
+      if (!state.graph || state.graph.nodes.length === 0) return;
+      const spacing = useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal';
+      const nextUserPositions = resetUserPositions ? {} : state.userPositions;
+      const positions = await computeElkLayout(
+        state.graph.nodes,
+        state.graph.edges,
+        nextUserPositions,
+        !resetUserPositions,
+        spacing,
+      );
+      set({ layoutPositions: positions, userPositions: nextUserPositions });
+
+      // Persist clean reset positions when user explicitly invokes Auto Layout
+      if (resetUserPositions && state.activeTaskId) {
+        const batch = Object.entries(positions).map(([nodeId, pos]) => ({
+          nodeId,
+          x: pos.x,
+          y: pos.y,
+          userPositioned: false,
         }));
-        setTimeout(() => {
+        if (batch.length > 0) {
+          void apiClient.updateNodePositions(state.activeTaskId, batch).catch(() => {});
+        }
+      }
+    },
+
+    applyEvent: (event) => {
+      const now = Date.now();
+      if (event.type === 'task.updated') {
+        if (get().activeTaskId === event.task.id) {
+          set({ activeTask: event.task });
+        }
+        return;
+      }
+
+      if (event.taskId !== get().activeTaskId) return;
+
+      switch (event.type) {
+        case 'chat.delta': {
           set((s) => {
-            if (s.pulsingEdges[event.edgeId]?.pulseId !== pulseId) return s;
-            const next = { ...s.pulsingEdges };
-            delete next[event.edgeId];
-            return { pulsingEdges: next };
-          });
-        }, 1200);
-        break;
-      }
-
-      case 'node.stream': {
-        set((state) => {
-          if (!state.graph) return state;
-          const nodes = state.graph.nodes.map((n) => {
-            if (n.id !== event.nodeId) return n;
-            const prev = n.streamKind === event.kind ? (n.streamPreview ?? '') : '';
-            return { ...n, streamKind: event.kind, streamPreview: prev + event.delta };
-          });
-          const runs = { ...state.runs };
-          if (event.runId && runs[event.runId]) {
-            const run = runs[event.runId]!;
-            const steps = [...run.steps];
-            const last = steps[steps.length - 1];
-            if (last && last.kind === event.kind) {
-              steps[steps.length - 1] = { ...last, content: last.content + event.delta };
-            } else {
-              steps.push({ id: `step_${event.kind}_${now}`, kind: event.kind, content: event.delta, timestamp: now });
+            if (event.done) {
+              const next = { ...s.streamingMessages };
+              delete next[event.messageId];
+              return { streamingMessages: next };
             }
-            runs[event.runId] = { ...run, steps };
-          }
-          return { graph: { ...state.graph, nodes }, runs };
-        });
-        break;
-      }
+            const prev: StreamingChatDraft = s.streamingMessages[event.messageId] ?? {
+              text: '',
+              thinking: '',
+              toolSteps: [],
+            };
+            const nextDraft: StreamingChatDraft = {
+              text: event.kind === 'thinking' ? prev.text : prev.text + event.delta,
+              thinking: event.kind === 'thinking' ? prev.thinking + event.delta : prev.thinking,
+              thinkingStartedAt:
+                event.kind === 'thinking'
+                  ? (prev.thinkingStartedAt ?? event.timestamp)
+                  : prev.thinkingStartedAt,
+              toolSteps: event.toolStep
+                ? prev.toolSteps.some((t) => t.callId === event.toolStep!.callId)
+                  ? prev.toolSteps.map((t) =>
+                      t.callId === event.toolStep!.callId ? event.toolStep! : t,
+                    )
+                  : [...prev.toolSteps, event.toolStep]
+                : prev.toolSteps,
+            };
+            return {
+              streamingMessages: {
+                ...s.streamingMessages,
+                [event.messageId]: nextDraft,
+              },
+            };
+          });
+          break;
+        }
 
-      case 'tool.call': {
-        set((state) => {
-          if (!state.graph) return state;
-          const nodes = state.graph.nodes.map((n) =>
-            n.id === event.nodeId
-              ? {
-                  ...n,
-                  activeTools: [
-                    ...n.activeTools.filter((t) => t.callId !== event.callId),
-                    { callId: event.callId, tool: event.tool, argsSummary: event.argsSummary, startedAt: event.timestamp },
-                  ],
+        case 'chat.message': {
+          set((s) => {
+            const nextStreaming = { ...s.streamingMessages };
+            delete nextStreaming[event.message.id];
+            if (s.messages.some((m) => m.id === event.message.id)) {
+              return { streamingMessages: nextStreaming };
+            }
+            return {
+              messages: [...s.messages, event.message],
+              streamingMessages: nextStreaming,
+            };
+          });
+          break;
+        }
+
+        case 'graph.patched': {
+          let topologyChanged = false;
+          let newestNodeId: string | null = null;
+
+          set((state) => {
+            const baseGraph: Graph =
+              event.reset || !state.graph
+                ? {
+                    id: event.graphId,
+                    taskId: event.taskId,
+                    title: event.graphMeta?.title ?? state.activeTask?.title ?? 'Task Graph',
+                    repoPath: event.graphMeta?.repoPath ?? state.activeProject?.repoPath ?? '',
+                    rootGoal: event.graphMeta?.rootGoal ?? '',
+                    status: event.graphMeta?.status ?? 'running',
+                    planningError: event.graphMeta?.planningError ?? undefined,
+                    planningErrorCode: event.graphMeta?.planningErrorCode ?? undefined,
+                    nodes: [],
+                    edges: [],
+                    createdAt: now,
+                    updatedAt: now,
+                  }
+                : {
+                    ...state.graph,
+                    title: event.graphMeta?.title ?? state.graph.title,
+                    repoPath: event.graphMeta?.repoPath ?? state.graph.repoPath,
+                    rootGoal: event.graphMeta?.rootGoal ?? state.graph.rootGoal,
+                    status: event.graphMeta?.status ?? state.graph.status,
+                    planningError:
+                      event.graphMeta && 'planningError' in event.graphMeta
+                        ? (event.graphMeta.planningError ?? undefined)
+                        : state.graph.planningError,
+                    planningErrorCode:
+                      event.graphMeta && 'planningErrorCode' in event.graphMeta
+                        ? (event.graphMeta.planningErrorCode ?? undefined)
+                        : state.graph.planningErrorCode,
+                    updatedAt: now,
+                    nodes: [...state.graph.nodes],
+                    edges: [...state.graph.edges],
+                  };
+
+            const existingEdgeIds = new Set(baseGraph.edges.map((e) => e.id));
+            const nextUserPositions = event.reset ? {} : { ...state.userPositions };
+
+            let nextNeedsAutoLayout = false;
+            if (event.upsertNodes) {
+              for (const incoming of event.upsertNodes) {
+                const idx = baseGraph.nodes.findIndex((n) => n.id === incoming.id);
+                if (idx >= 0) baseGraph.nodes[idx] = incoming;
+                else {
+                  baseGraph.nodes.push(incoming);
+                  topologyChanged = true;
+                  newestNodeId = incoming.id;
+                  if (incoming.userPositioned) {
+                    nextUserPositions[incoming.id] = incoming.position;
+                  } else {
+                    nextNeedsAutoLayout = true;
+                  }
                 }
-              : n,
-          );
-          const runs = { ...state.runs };
-          if (event.runId && runs[event.runId]) {
-            const run = runs[event.runId]!;
-            if (!run.steps.some((s) => s.kind === 'tool' && s.callId === event.callId)) {
-              runs[event.runId] = {
-                ...run,
-                steps: [
-                  ...run.steps,
+              }
+            }
+
+            let nextSelectedNode = event.reset ? null : state.selectedNodeId;
+            if (event.removeNodeIds?.length) {
+              const setIds = new Set(event.removeNodeIds);
+              baseGraph.nodes = baseGraph.nodes.filter((n) => !setIds.has(n.id));
+              for (const id of setIds) delete nextUserPositions[id];
+              if (nextSelectedNode && setIds.has(nextSelectedNode)) nextSelectedNode = null;
+              topologyChanged = true;
+            }
+
+            if (event.upsertEdges) {
+              for (const incoming of event.upsertEdges) {
+                const idx = baseGraph.edges.findIndex((e) => e.id === incoming.id);
+                if (idx >= 0) baseGraph.edges[idx] = incoming;
+                else {
+                  baseGraph.edges.push(incoming);
+                  if (!existingEdgeIds.has(incoming.id)) topologyChanged = true;
+                }
+              }
+            }
+
+            let nextSelectedEdge = event.reset ? null : state.selectedEdgeId;
+            if (event.removeEdgeIds?.length) {
+              const setIds = new Set(event.removeEdgeIds);
+              baseGraph.edges = baseGraph.edges.filter((e) => !setIds.has(e.id));
+              if (nextSelectedEdge && setIds.has(nextSelectedEdge)) nextSelectedEdge = null;
+              topologyChanged = true;
+            }
+
+            const nextRuns = event.reset ? {} : { ...state.runs };
+            if (event.upsertRuns) {
+              for (const r of event.upsertRuns) nextRuns[r.id] = r;
+            }
+
+            const nextStaleEdges = { ...state.staleEdges };
+            if (event.staleEdgeIds) {
+              for (const id of event.staleEdgeIds) nextStaleEdges[id] = now;
+            }
+
+            const nextPlanningPending =
+              baseGraph.status !== 'planning' && state.planningPendingTaskId === event.taskId
+                ? null
+                : state.planningPendingTaskId;
+
+            const nextLayoutPositions = event.reset ? {} : { ...state.layoutPositions };
+            if (event.upsertNodes) {
+              for (const incoming of event.upsertNodes) {
+                if (incoming.userPositioned || !nextLayoutPositions[incoming.id]) {
+                  nextLayoutPositions[incoming.id] = incoming.position;
+                }
+              }
+            }
+
+            if (nextNeedsAutoLayout) topologyChanged = true;
+
+            return {
+              graph: baseGraph,
+              runs: nextRuns,
+              staleEdges: nextStaleEdges,
+              layoutPositions: nextLayoutPositions,
+              userPositions: nextUserPositions,
+              selectedNodeId: nextSelectedNode,
+              selectedEdgeId: nextSelectedEdge,
+              lastActiveNodeId: newestNodeId ?? state.lastActiveNodeId,
+              planningPendingTaskId: nextPlanningPending,
+            };
+          });
+
+          // Never destructively re-layout user-positioned or collision-free locally placed nodes!
+          if (event.reset && (get().graph?.nodes.some((n) => !n.userPositioned) ?? false)) {
+            void get().runAutoLayout(true);
+          } else if (topologyChanged && (get().graph?.nodes.some((n) => !n.userPositioned) ?? false)) {
+            void get().runAutoLayout(false);
+          }
+
+          if (event.staleEdgeIds?.length) {
+            const ids = event.staleEdgeIds;
+            setTimeout(() => {
+              set((s) => {
+                const next = { ...s.staleEdges };
+                for (const id of ids) if (next[id] === now) delete next[id];
+                return { staleEdges: next };
+              });
+            }, 1300);
+          }
+          break;
+        }
+
+        case 'node.state': {
+          set((state) => {
+            if (!state.graph) return state;
+            const nodes = state.graph.nodes.map((n) =>
+              n.id === event.nodeId
+                ? {
+                    ...n,
+                    status: event.status,
+                    latestRunId: event.runId ?? n.latestRunId,
+                    durationMs: event.durationMs ?? n.durationMs,
+                    tokensUsed: event.tokensUsed ?? n.tokensUsed,
+                    costUsd: event.costUsd ?? n.costUsd,
+                    activeTools: event.status === 'running' ? n.activeTools : [],
+                  }
+                : n,
+            );
+            const runs = { ...state.runs };
+            if (event.run) runs[event.run.id] = event.run;
+            else if (event.runId && runs[event.runId]) {
+              runs[event.runId] = { ...runs[event.runId]!, status: event.status };
+            }
+
+            const shakingNodes =
+              event.status === 'failed'
+                ? { ...state.shakingNodes, [event.nodeId]: now }
+                : state.shakingNodes;
+
+            return {
+              graph: { ...state.graph, nodes, updatedAt: now },
+              runs,
+              shakingNodes,
+              lastActiveNodeId:
+                event.status === 'running' || event.status === 'failed'
+                  ? event.nodeId
+                  : state.lastActiveNodeId,
+            };
+          });
+
+          if (event.status === 'failed') {
+            setTimeout(() => {
+              set((s) => {
+                const next = { ...s.shakingNodes };
+                if (next[event.nodeId] === now) delete next[event.nodeId];
+                return { shakingNodes: next };
+              });
+            }, 550);
+          }
+          break;
+        }
+
+        case 'edge.pulse': {
+          const pulseId = ++pulseSeq;
+          set((s) => ({
+            pulsingEdges: {
+              ...s.pulsingEdges,
+              [event.edgeId]: { pulseId, mode: event.mode, tokens: event.tokens, startedAt: now },
+            },
+          }));
+          setTimeout(() => {
+            set((s) => {
+              if (s.pulsingEdges[event.edgeId]?.pulseId !== pulseId) return s;
+              const next = { ...s.pulsingEdges };
+              delete next[event.edgeId];
+              return { pulsingEdges: next };
+            });
+          }, 1200);
+          break;
+        }
+
+        case 'node.stream': {
+          pendingStreamDeltas.push({
+            nodeId: event.nodeId,
+            runId: event.runId,
+            kind: event.kind,
+            delta: event.delta,
+            timestamp: now,
+          });
+          if (streamRafId === null) {
+            streamRafId = requestAnimationFrame(flushStreamDeltas);
+          }
+          break;
+        }
+
+        case 'tool.call': {
+          set((state) => {
+            if (!state.graph) return state;
+            const nodes = state.graph.nodes.map((n) =>
+              n.id === event.nodeId
+                ? {
+                    ...n,
+                    activeTools: [
+                      ...n.activeTools.filter((t) => t.callId !== event.callId),
+                      {
+                        callId: event.callId,
+                        tool: event.tool,
+                        argsSummary: event.argsSummary,
+                        startedAt: event.timestamp,
+                      },
+                    ],
+                  }
+                : n,
+            );
+            const runs = { ...state.runs };
+            if (event.runId && runs[event.runId]) {
+              const run = runs[event.runId]!;
+              if (!run.steps.some((s) => s.kind === 'tool' && s.callId === event.callId)) {
+                runs[event.runId] = {
+                  ...run,
+                  steps: [
+                    ...run.steps,
+                    {
+                      id: `step_${event.callId}`,
+                      kind: 'tool',
+                      callId: event.callId,
+                      tool: event.tool,
+                      argsSummary: event.argsSummary,
+                      status: 'running',
+                      timestamp: event.timestamp,
+                    },
+                  ],
+                };
+              }
+            }
+            return { graph: { ...state.graph, nodes }, runs };
+          });
+          break;
+        }
+
+        case 'tool.result': {
+          set((state) => {
+            if (!state.graph) return state;
+            const nodes = state.graph.nodes.map((n) => {
+              if (n.id !== event.nodeId) return n;
+              const active = n.activeTools.find((t) => t.callId === event.callId);
+              return {
+                ...n,
+                activeTools: n.activeTools.filter((t) => t.callId !== event.callId),
+                completedTools: [
+                  ...n.completedTools,
                   {
-                    id: `step_${event.callId}`,
-                    kind: 'tool',
                     callId: event.callId,
-                    tool: event.tool,
-                    argsSummary: event.argsSummary,
-                    status: 'running',
-                    timestamp: event.timestamp,
+                    tool: active?.tool ?? 'tool',
+                    argsSummary: active?.argsSummary ?? '',
+                    ok: event.ok,
+                    durationMs: event.durationMs,
+                    preview: event.preview,
                   },
                 ],
               };
+            });
+            const runs = { ...state.runs };
+            if (event.runId && runs[event.runId]) {
+              const run = runs[event.runId]!;
+              runs[event.runId] = {
+                ...run,
+                steps: run.steps.map((s) =>
+                  s.kind === 'tool' && s.callId === event.callId
+                    ? { ...s, status: event.ok ? 'ok' : 'error', durationMs: event.durationMs, preview: event.preview }
+                    : s,
+                ),
+              };
             }
-          }
-          return { graph: { ...state.graph, nodes }, runs };
-        });
-        break;
-      }
-
-      case 'tool.result': {
-        set((state) => {
-          if (!state.graph) return state;
-          const nodes = state.graph.nodes.map((n) => {
-            if (n.id !== event.nodeId) return n;
-            const active = n.activeTools.find((t) => t.callId === event.callId);
-            return {
-              ...n,
-              activeTools: n.activeTools.filter((t) => t.callId !== event.callId),
-              completedTools: [
-                ...n.completedTools,
-                {
-                  callId: event.callId,
-                  tool: active?.tool ?? 'tool',
-                  argsSummary: active?.argsSummary ?? '',
-                  ok: event.ok,
-                  durationMs: event.durationMs,
-                  preview: event.preview,
-                },
-              ],
-            };
+            return { graph: { ...state.graph, nodes }, runs };
           });
-          const runs = { ...state.runs };
-          if (event.runId && runs[event.runId]) {
-            const run = runs[event.runId]!;
-            runs[event.runId] = {
-              ...run,
-              steps: run.steps.map((s) =>
-                s.kind === 'tool' && s.callId === event.callId
-                  ? { ...s, status: event.ok ? 'ok' : 'error', durationMs: event.durationMs, preview: event.preview }
-                  : s,
-              ),
-            };
-          }
-          return { graph: { ...state.graph, nodes }, runs };
-        });
-        break;
-      }
+          break;
+        }
 
-      case 'artifact.ready': {
-        set((state) => {
-          if (!state.graph) return state;
-          const nodes = state.graph.nodes.map((n) =>
-            n.id === event.nodeId ? { ...n, artifact: event.artifact } : n,
-          );
-          const runs = { ...state.runs };
-          if (event.runId && runs[event.runId]) {
-            runs[event.runId] = { ...runs[event.runId]!, artifact: event.artifact, output: event.summary };
-          }
-          return { graph: { ...state.graph, nodes, updatedAt: now }, runs };
-        });
-        break;
-      }
+        case 'artifact.ready': {
+          set((state) => {
+            if (!state.graph) return state;
+            const nodes = state.graph.nodes.map((n) =>
+              n.id === event.nodeId ? { ...n, artifact: event.artifact } : n,
+            );
+            const runs = { ...state.runs };
+            if (event.runId && runs[event.runId]) {
+              runs[event.runId] = { ...runs[event.runId]!, artifact: event.artifact, output: event.summary };
+            }
+            return { graph: { ...state.graph, nodes, updatedAt: now }, runs };
+          });
+          break;
+        }
 
-      case 'guard.ask': {
-        set((state) => {
-          if (!state.graph) return state;
-          const nodes = state.graph.nodes.map((n) =>
-            n.id === event.nodeId
-              ? {
-                  ...n,
-                  status: 'waiting_guard' as const,
-                  guardRequest: { action: event.action, reason: event.reason, requestedAt: event.timestamp },
-                }
-              : n,
-          );
-          return { graph: { ...state.graph, nodes, updatedAt: now }, lastActiveNodeId: event.nodeId };
-        });
-        break;
+        case 'terminal.output': {
+          set((state) => {
+            if (!state.graph) return state;
+            const nodes = state.graph.nodes.map((n) => {
+              if (n.id !== event.nodeId) return n;
+              const prev = n.toolSnapshot ?? {
+                status: 'running' as const,
+                ports: [],
+                logTail: [],
+                consoleErrors: [],
+                networkErrors: [],
+              };
+              const appended = event.chunk
+                .replace(/\r\n/g, '\n')
+                .split('\n')
+                .filter((l) => l.length > 0);
+              const nextTail = [...prev.logTail, ...appended].slice(-80);
+              return {
+                ...n,
+                status:
+                  event.status === 'error'
+                    ? ('failed' as const)
+                    : event.status === 'running'
+                      ? ('running' as const)
+                      : ('completed' as const),
+                toolSnapshot: {
+                  ...prev,
+                  sessionId: event.sessionId,
+                  status: event.status ?? prev.status,
+                  exitCode: event.exitCode ?? prev.exitCode,
+                  ports: event.ports ?? prev.ports,
+                  logTail: nextTail,
+                  updatedAt: event.timestamp,
+                },
+              };
+            });
+            return { graph: { ...state.graph, nodes } };
+          });
+          break;
+        }
+
+        case 'guard.ask': {
+          set((state) => {
+            if (!state.graph) return state;
+            const nodes = state.graph.nodes.map((n) =>
+              n.id === event.nodeId
+                ? {
+                    ...n,
+                    status: 'waiting_guard' as const,
+                    guardRequest: { action: event.action, reason: event.reason, requestedAt: event.timestamp },
+                  }
+                : n,
+            );
+            return { graph: { ...state.graph, nodes, updatedAt: now }, lastActiveNodeId: event.nodeId };
+          });
+          break;
+        }
       }
-    }
-  },
-}));
+    },
+  };
+});
