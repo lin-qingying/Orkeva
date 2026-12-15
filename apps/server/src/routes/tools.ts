@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { Hono } from 'hono';
 import type { ToolRegistry } from '@orkeva/core';
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
@@ -37,7 +38,21 @@ export function createToolRoutes(
       return c.json({ error: 'Missing tool name' }, 400);
     }
 
-    let repoPath = body.repoPath;
+    let repoPath: string | undefined;
+    if (body.repoPath) {
+      const normalized = path.resolve(body.repoPath);
+      const projects = await projectService.listProjects();
+      const matched = projects.find((p) => {
+        const pNorm = path.resolve(p.repoPath);
+        return process.platform === 'win32'
+          ? pNorm.toLowerCase() === normalized.toLowerCase()
+          : pNorm === normalized;
+      });
+      if (!matched) {
+        return c.json({ error: 'Requested repoPath does not match any registered project' }, 403);
+      }
+      repoPath = matched.repoPath;
+    }
     if (!repoPath && body.projectId) {
       const project = await projectService.getProject(body.projectId);
       repoPath = project?.repoPath;

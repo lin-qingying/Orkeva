@@ -29,7 +29,11 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
 
   router.patch('/:id', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const provider = providerStore.patch(c.req.param('id'), body);
+    const parsed = ProviderConfigSchema.partial().safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid provider update', issues: parsed.error.issues }, 400);
+    }
+    const provider = providerStore.patch(c.req.param('id'), parsed.data);
     if (!provider) return c.json({ error: 'Provider not found' }, 404);
     return c.json({ provider });
   });
@@ -42,7 +46,11 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
 
   router.post('/:id/fetch-models', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const res = await providerStore.fetchModels(c.req.param('id'), body);
+    const parsed = ProviderConfigSchema.partial().safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: 'Invalid provider override', issues: parsed.error.issues }, 400);
+    }
+    const res = await providerStore.fetchModels(c.req.param('id'), parsed.data);
     return c.json(res);
   });
 
@@ -52,10 +60,18 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
       override?: Record<string, unknown>;
     };
     if (!body.modelId) return c.json({ error: 'Missing modelId' }, 400);
+    let overrideParsed: Partial<ReturnType<typeof ProviderConfigSchema.parse>> | undefined;
+    if (body.override) {
+      const parsed = ProviderConfigSchema.partial().safeParse(body.override);
+      if (!parsed.success) {
+        return c.json({ error: 'Invalid provider override', issues: parsed.error.issues }, 400);
+      }
+      overrideParsed = parsed.data;
+    }
     const result = await providerStore.testModel(
       c.req.param('id'),
       body.modelId,
-      body.override,
+      overrideParsed,
     );
     return c.json({ result });
   });

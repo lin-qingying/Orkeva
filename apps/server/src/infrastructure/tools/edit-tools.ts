@@ -117,7 +117,7 @@ export const editFileTool: ToolDefinition<{
         }
       }
       let next = original;
-      for (const e of input.edits) next = next.replace(e.target, e.replacement);
+      for (const e of input.edits) next = next.replace(e.target, () => e.replacement);
       await fs.writeFile(absPath, next, 'utf8');
       return {
         data: { path: relPath, applied: input.edits.length },
@@ -146,9 +146,10 @@ export const editFileTool: ToolDefinition<{
       };
     }
 
+    const repl = input.replacement;
     const updated = input.replaceAll
-      ? original.split(input.target).join(input.replacement)
-      : original.replace(input.target, input.replacement);
+      ? original.split(input.target).join(repl)
+      : original.replace(input.target, () => repl);
     await fs.writeFile(absPath, updated, 'utf8');
     return {
       data: { path: relPath, replacements: input.replaceAll ? count : 1 },

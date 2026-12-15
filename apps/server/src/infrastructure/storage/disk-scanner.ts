@@ -70,8 +70,13 @@ export class DiskStorageService {
   }
 
   public scan(): DiskStorageOverview {
-    // 1. Tasks & graph session storage (db + wal + shm)
-    const dbFiles = [this.dbPath, `${this.dbPath}-wal`, `${this.dbPath}-shm`];
+    // 1. Tasks, graph session storage (db + wal + shm) & generated/uploaded task media assets
+    const dbFiles = [
+      this.dbPath,
+      `${this.dbPath}-wal`,
+      `${this.dbPath}-shm`,
+      path.join(this.dataDir, 'assets'),
+    ];
     let tasksBytes = 0;
     let tasksCount = 0;
     for (const f of dbFiles) {

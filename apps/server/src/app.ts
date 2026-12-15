@@ -100,6 +100,7 @@ export async function createServerApp() {
     checkpointManager,
     projectRepo,
     assetStore,
+    terminalManager,
   );
   const taskService = new TaskService(taskRepo, graphRepo, projectService, graphService, wsHub);
   const chatService = new ChatOrchestratorService(
@@ -112,11 +113,21 @@ export async function createServerApp() {
     toolRegistry,
     providerStore,
     () => settingsStore.getSettings(),
+    assetStore,
   );
 
-  // Event-driven Wave Frontier -> Assistant Graph Manager Auto-Wakeup
+  // Abort active chat turns and clean up live terminals before deleting any task
+  taskService.setBeforeDeleteHook((taskId) => {
+    chatService.cleanupTask(taskId);
+    terminalManager.stopByTask(taskId);
+  });
+
+  // Event-driven Wave Frontier & Decision Resolution -> Assistant Graph Manager Auto-Wakeup
   waveScheduler.setWaveFrontierHandler((ev) => {
     void chatService.handleWaveFrontier(ev);
+  });
+  graphService.setDecisionResolvedHandler((ev) => {
+    void chatService.handleDecisionResolved(ev);
   });
 
   await projectService.ensureDefaultProject();

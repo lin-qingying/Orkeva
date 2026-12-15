@@ -59,11 +59,22 @@ export class WorktreeManager {
 
       // Carry over current working-tree uncommitted changes so the fork sees upstream node edits
       try {
-        const statusOut = await runGit(repoPath, ['status', '--porcelain', '-uall'], 5000);
+        const statusOut = await runGit(
+          repoPath,
+          ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'],
+          5000,
+        );
         const lines = statusOut.split(/\r?\n/).filter((l) => l.length >= 4);
         for (const line of lines) {
           const code = line.slice(0, 2);
-          const rel = line.slice(3).trim().replace(/^"|"$/g, '');
+          const raw = line.slice(3).trim();
+          const arrowIdx = raw.indexOf(' -> ');
+          const oldRel = arrowIdx >= 0 ? raw.slice(0, arrowIdx).trim().replace(/^"|"$/g, '') : null;
+          const rel = (arrowIdx >= 0 ? raw.slice(arrowIdx + 4).trim() : raw).replace(/^"|"$/g, '');
+          if (oldRel) {
+            const oldDst = resolveWorkspacePath(worktreePath, oldRel).absPath;
+            await fs.rm(oldDst, { force: true }).catch(() => {});
+          }
           if (!rel) continue;
           const srcAbs = resolveWorkspacePath(repoPath, rel).absPath;
           const dstAbs = resolveWorkspacePath(worktreePath, rel).absPath;
@@ -108,9 +119,9 @@ export class WorktreeManager {
     const appliedFiles: string[] = [];
     const deletedFiles: string[] = [];
 
-    if (artifactFiles && artifactFiles.length > 0) {
-      for (const f of artifactFiles) {
-        if (f.role === 'read') continue;
+    const writableArtifactFiles = (artifactFiles ?? []).filter((f) => f.role !== 'read');
+    if (writableArtifactFiles.length > 0) {
+      for (const f of writableArtifactFiles) {
         const srcAbs = resolveWorkspacePath(worktreePath, f.path).absPath;
         const dstAbs = resolveWorkspacePath(mainRepoPath, f.path).absPath;
         if (f.role === 'deleted') {
@@ -127,11 +138,23 @@ export class WorktreeManager {
       }
     } else {
       // Fallback: inspect git status inside worktree
-      const statusOut = await runGit(worktreePath, ['status', '--porcelain', '-uall'], 8000);
+      const statusOut = await runGit(
+        worktreePath,
+        ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'],
+        8000,
+      );
       for (const line of statusOut.split(/\r?\n/)) {
         if (line.length < 4) continue;
         const code = line.slice(0, 2);
-        const rel = line.slice(3).trim().replace(/^"|"$/g, '');
+        const raw = line.slice(3).trim();
+        const arrowIdx = raw.indexOf(' -> ');
+        const oldRel = arrowIdx >= 0 ? raw.slice(0, arrowIdx).trim().replace(/^"|"$/g, '') : null;
+        const rel = (arrowIdx >= 0 ? raw.slice(arrowIdx + 4).trim() : raw).replace(/^"|"$/g, '');
+        if (oldRel) {
+          const oldDst = resolveWorkspacePath(mainRepoPath, oldRel).absPath;
+          await fs.rm(oldDst, { force: true }).catch(() => {});
+          deletedFiles.push(oldRel);
+        }
         if (!rel) continue;
         const srcAbs = resolveWorkspacePath(worktreePath, rel).absPath;
         const dstAbs = resolveWorkspacePath(mainRepoPath, rel).absPath;

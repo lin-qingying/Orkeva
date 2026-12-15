@@ -115,6 +115,8 @@ export async function outboundFetch(
     providerOverride?: OutboundProxyOverride;
     timeoutMs?: number;
     abortSignal?: { aborted: boolean };
+    /** When true, keeps timeout + abort guard active through body read until caller invokes `clearGuard()`. */
+    keepGuardForBody?: boolean;
   },
 ) {
   if (options.abortSignal?.aborted) {
@@ -128,6 +130,7 @@ export async function outboundFetch(
   );
   const timeoutMs = options.timeoutMs ?? options.globalNetwork.defaultTimeoutMs ?? 60000;
   const controller = new AbortController();
+  let cleared = false;
   const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs);
 
   // Bridge external cooperative abortSignal so clicking Stop immediately cancels in-flight requests!
@@ -139,6 +142,13 @@ export async function outboundFetch(
       }, 120)
     : null;
 
+  const clearGuard = () => {
+    if (cleared) return;
+    cleared = true;
+    clearTimeout(timer);
+    if (abortPoll) clearInterval(abortPoll);
+  };
+
   const dispatcher = getCachedDispatcher(effectiveProxy, Boolean(options.globalNetwork.tlsSkipVerify));
 
   try {
@@ -147,10 +157,11 @@ export async function outboundFetch(
       dispatcher,
       signal: controller.signal,
     });
-    return { response, effectiveProxy };
-  } finally {
-    clearTimeout(timer);
-    if (abortPoll) clearInterval(abortPoll);
+    if (!options.keepGuardForBody) clearGuard();
+    return { response, effectiveProxy, clearGuard };
+  } catch (err) {
+    clearGuard();
+    throw err;
   }
 }
 

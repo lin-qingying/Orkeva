@@ -16,7 +16,7 @@ export function createAssetRoutes(assetStore: LocalAssetStore) {
     let rawBase64 = body.base64 ?? '';
     let mimeType = body.mimeType || 'application/octet-stream';
     if (body.dataUrl) {
-      const m = /^data:([^;]+);base64,(.+)$/.exec(body.dataUrl);
+      const m = /^data:([^;,]+)(?:;[^,]+)*;base64,(.+)$/s.exec(body.dataUrl);
       if (m) {
         mimeType = m[1]!;
         rawBase64 = m[2]!;

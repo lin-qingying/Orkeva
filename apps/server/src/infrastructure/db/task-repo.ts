@@ -113,7 +113,7 @@ export class SqliteTaskRepository implements TaskRepository {
 
   public listMessages(taskId: string): ChatMessage[] {
     const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE task_id = ? ORDER BY created_at ASC')
+      .prepare('SELECT * FROM chat_messages WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(taskId) as unknown as MessageRow[];
 
     return rows.map((r) => {

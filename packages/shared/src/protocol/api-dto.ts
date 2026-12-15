@@ -65,7 +65,7 @@ export type TaskDetailResponse = z.infer<typeof TaskDetailResponseSchema>;
 
 // Conversational Orchestrator
 export const SendChatMessageRequestSchema = z.object({
-  content: z.string().min(1),
+  content: z.string().trim().min(1),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
   executionMode: z.enum(['autopilot', 'plan_first']).optional(),

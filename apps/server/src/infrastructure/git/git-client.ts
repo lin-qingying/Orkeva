@@ -60,14 +60,17 @@ export class LocalGitClient implements GitPort {
   }
 
   public async listChangedFiles(repoPath: string): Promise<WorkspaceGitFileChange[]> {
-    const out = await this.runGit(repoPath, ['status', '--porcelain', '-uall']);
+    const out = await this.runGit(repoPath, ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall']);
     if (!out) return [];
     const results: WorkspaceGitFileChange[] = [];
     for (const line of out.split(/\r?\n/)) {
       if (line.length < 4) continue;
       const x = line[0] ?? ' ';
       const y = line[1] ?? ' ';
-      const filePath = line.slice(3).trim().replace(/^"|"$/g, '');
+      let raw = line.slice(3).trim();
+      const arrowIdx = raw.indexOf(' -> ');
+      if (arrowIdx >= 0) raw = raw.slice(arrowIdx + 4).trim();
+      const filePath = raw.replace(/^"|"$/g, '');
       const rawCode = x !== ' ' ? x : y;
       const status: WorkspaceGitFileChange['status'] =
         rawCode === '?'
@@ -110,7 +113,7 @@ export class LocalGitClient implements GitPort {
     }
 
     // Append synthesized unified diffs for untracked new files
-    const statusOut = await this.runGit(repoPath, ['status', '--porcelain', '-uall']);
+    const statusOut = await this.runGit(repoPath, ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall']);
     if (statusOut) {
       let untrackedCount = 0;
       for (const line of statusOut.split(/\r?\n/)) {

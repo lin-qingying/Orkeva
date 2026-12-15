@@ -9,6 +9,8 @@ import type { GraphService } from './graph-service.js';
 import type { ProjectService } from './project-service.js';
 
 export class TaskService {
+  private beforeDeleteHook?: (taskId: string) => void;
+
   constructor(
     private readonly taskRepo: TaskRepository,
     private readonly graphRepo: GraphRepository,
@@ -16,6 +18,10 @@ export class TaskService {
     private readonly graphService: GraphService,
     private readonly eventBus: EventBusPort,
   ) {}
+
+  public setBeforeDeleteHook(hook: (taskId: string) => void): void {
+    this.beforeDeleteHook = hook;
+  }
 
   public listTasks(projectId?: string | null): TaskSummary[] {
     return this.taskRepo.list(projectId);
@@ -74,6 +80,7 @@ export class TaskService {
   }
 
   public deleteTask(taskId: string): boolean {
+    this.beforeDeleteHook?.(taskId);
     void this.graphService.cleanupTask(taskId);
     this.graphRepo.deleteByTaskId(taskId);
     return this.taskRepo.delete(taskId);

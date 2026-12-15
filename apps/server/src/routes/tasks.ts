@@ -9,6 +9,7 @@ import {
   ResolveDecisionRequestSchema,
   SendChatMessageRequestSchema,
   SwitchArtifactRevisionRequestSchema,
+  ToolNodeConfigSchema,
   UpdateEdgeRequestSchema,
   UpdateNodePositionsRequestSchema,
   UpdateNodeRequestSchema,
@@ -89,7 +90,9 @@ export function createTaskRoutes(
       const result = await chatService.sendMessage(c.req.param('taskId'), parsed.data);
       return c.json(result);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : 'Failed to send message' }, 404);
+      const msg = err instanceof Error ? err.message : 'Failed to send message';
+      const status = msg === 'Task not found' ? 404 : 500;
+      return c.json({ error: msg }, status);
     }
   });
 
@@ -234,8 +237,9 @@ export function createTaskRoutes(
     }
   });
 
-  router.post('/:taskId/nodes/:nodeId/rerun', (c) => {
-    void graphService.rerunNode(c.req.param('taskId'), c.req.param('nodeId'));
+  router.post('/:taskId/nodes/:nodeId/rerun', async (c) => {
+    const ok = await graphService.rerunNode(c.req.param('taskId'), c.req.param('nodeId'));
+    if (!ok) return c.json({ error: 'Node not found or cannot be rerun' }, 404);
     return c.json({ ok: true });
   });
 
@@ -330,24 +334,32 @@ export function createTaskRoutes(
       return c.json({ error: 'Tool node not found' }, 404);
     }
 
-    const body = (await c.req.json().catch(() => ({}))) as Partial<typeof node.toolConfig>;
-    if (body && Object.keys(body).length > 0) {
-      node.toolConfig = { ...node.toolConfig, ...body, toolKind: node.toolConfig.toolKind };
+    const rawBody = await c.req.json().catch(() => ({}));
+    if (rawBody && typeof rawBody === 'object' && Object.keys(rawBody as object).length > 0) {
+      const parsedCfg = ToolNodeConfigSchema.partial().safeParse(rawBody);
+      if (!parsedCfg.success) {
+        return c.json({ error: 'Invalid tool config', issues: parsedCfg.error.issues }, 400);
+      }
+      node.toolConfig = { ...node.toolConfig, ...parsedCfg.data, toolKind: node.toolConfig.toolKind };
     }
     const cfg = node.toolConfig;
 
     if (cfg.toolKind === 'terminal') {
-      const snap = deps.terminalManager.start({
-        taskId,
-        nodeId,
-        repoPath: graph.repoPath,
-        command: cfg.command,
-        cwd: cfg.cwd,
-        onSnapshotUpdate: (s) => {
-          graphService.updateToolSnapshot(taskId, nodeId, s);
-        },
-      });
-      return c.json({ snapshot: snap });
+      try {
+        const snap = deps.terminalManager.start({
+          taskId,
+          nodeId,
+          repoPath: graph.repoPath,
+          command: cfg.command,
+          cwd: cfg.cwd,
+          onSnapshotUpdate: (s) => {
+            graphService.updateToolSnapshot(taskId, nodeId, s);
+          },
+        });
+        return c.json({ snapshot: snap });
+      } catch (err) {
+        return c.json({ error: err instanceof Error ? err.message : 'Failed to start terminal' }, 400);
+      }
     }
 
     if (cfg.toolKind === 'http_client') {
@@ -363,7 +375,12 @@ export function createTaskRoutes(
     }
 
     if (cfg.toolKind === 'browser') {
-      const snap = await probeBrowserToolNode(cfg, deps.settingsStore.getSettings().network, deps.assetStore);
+      const snap = await probeBrowserToolNode(
+        cfg,
+        deps.settingsStore.getSettings().network,
+        deps.assetStore,
+        taskId,
+      );
       graphService.updateToolSnapshot(taskId, nodeId, snap);
       return c.json({ snapshot: snap });
     }
@@ -382,10 +399,15 @@ export function createTaskRoutes(
   });
 
   router.post('/:taskId/nodes/:nodeId/tool/input', async (c) => {
+    const taskId = c.req.param('taskId');
     const nodeId = c.req.param('nodeId');
     const body = (await c.req.json().catch(() => ({}))) as { data?: string };
     if (!deps || typeof body.data !== 'string') return c.json({ error: 'Invalid input' }, 400);
-    const ok = deps.terminalManager.sendInput(nodeId, body.data);
+    const graph = graphService.getGraph(taskId);
+    if (!graph?.nodes.some((n) => n.id === nodeId)) {
+      return c.json({ error: 'Tool node not found' }, 404);
+    }
+    const ok = deps.terminalManager.sendInput(taskId, nodeId, body.data);
     return c.json({ ok });
   });
 
@@ -393,7 +415,11 @@ export function createTaskRoutes(
     const taskId = c.req.param('taskId');
     const nodeId = c.req.param('nodeId');
     if (!deps) return c.json({ error: 'Unavailable' }, 500);
-    const snap = deps.terminalManager.stop(nodeId);
+    const graph = graphService.getGraph(taskId);
+    if (!graph?.nodes.some((n) => n.id === nodeId)) {
+      return c.json({ error: 'Tool node not found' }, 404);
+    }
+    const snap = deps.terminalManager.stop(taskId, nodeId);
     if (snap) graphService.updateToolSnapshot(taskId, nodeId, snap);
     return c.json({ ok: true, snapshot: snap });
   });

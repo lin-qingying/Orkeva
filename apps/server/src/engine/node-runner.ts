@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -96,7 +97,7 @@ function parseNumstatDiff(diff: string): {
 
   for (const line of diff.split('\n')) {
     if (line.startsWith('diff --git ')) {
-      const m = /b\/(.+)$/.exec(line);
+      const m = /^diff --git "?a\/.+?"? "?b\/(.+?)"?$/.exec(line.trim());
       current = {
         path: m?.[1] ?? line.replace('diff --git ', ''),
         additions: 0,
@@ -121,16 +122,23 @@ function parseNumstatDiff(diff: string): {
 
 async function listGitPorcelainPaths(cwd: string): Promise<Set<string>> {
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain', '-uall'], {
-      cwd,
-      timeout: 4000,
-      windowsHide: true,
-      maxBuffer: 2 * 1024 * 1024,
-    });
+    const { stdout } = await execFileAsync(
+      'git',
+      ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'],
+      {
+        cwd,
+        timeout: 4000,
+        windowsHide: true,
+        maxBuffer: 2 * 1024 * 1024,
+      },
+    );
     const set = new Set<string>();
     for (const line of stdout.split(/\r?\n/)) {
       if (line.length < 4) continue;
-      const rel = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
+      let raw = line.slice(3).trim();
+      const arrowIdx = raw.indexOf(' -> ');
+      if (arrowIdx >= 0) raw = raw.slice(arrowIdx + 4).trim();
+      const rel = raw.replace(/^"|"$/g, '').replace(/\\/g, '/');
       if (rel) set.add(rel);
     }
     return set;
@@ -195,7 +203,7 @@ export class NodeRunner {
   }): Promise<'completed' | 'failed' | 'aborted'> {
     const { taskId, graph, runs, node, settings, projectInstructions, defaultModel, hooks } = params;
     const startedAt = Date.now();
-    const runId = `run_${node.id}_${startedAt.toString(36).slice(-4)}`;
+    const runId = `run_${node.id}_${crypto.randomUUID().slice(0, 8)}`;
     const execRepoPath = node.meta?.worktreePath || graph.repoPath;
 
     // 1. Pulse all enabled incoming edges
@@ -248,18 +256,30 @@ export class NodeRunner {
       run,
     });
 
-    // 3. Resolve configured provider/model without overwriting `node.config.model`
-    const target = this.llmClient.resolveTarget(
-      node.config.model || defaultModel || undefined,
-      mapNodeTypeToRoleKey(node.type),
-    );
-    const resolvedModelRef = `${target.provider.id}/${target.model.id}`;
-    run.modelUsed = resolvedModelRef;
-    node.meta = { ...node.meta, lastModelUsed: resolvedModelRef };
+    const markAborted = (): 'aborted' => {
+      run.status = 'stale';
+      run.endedAt = Date.now();
+      hooks.onPersist(graph, run);
+      return 'aborted';
+    };
 
-    // Special native multimodal path: Image Generation node -> Morph into native Image Artifact Entity!
-    if (node.type === 'image_gen') {
-      try {
+    try {
+      // 3. Resolve configured provider/model without overwriting `node.config.model`
+      const explicitOrImageModel =
+        node.config.model ||
+        (node.type === 'image_gen' ? this.llmClient.findFirstImageModelRef() : undefined) ||
+        defaultModel ||
+        undefined;
+      const target = this.llmClient.resolveTarget(
+        explicitOrImageModel,
+        mapNodeTypeToRoleKey(node.type),
+      );
+      const resolvedModelRef = `${target.provider.id}/${target.model.id}`;
+      run.modelUsed = resolvedModelRef;
+      node.meta = { ...node.meta, lastModelUsed: resolvedModelRef };
+
+      // Special native multimodal path: Image Generation node -> Morph into native Image Artifact Entity!
+      if (node.type === 'image_gen') {
         const promptParts = [
           node.prompt,
           compiledContext.slices.length > 0
@@ -273,17 +293,18 @@ export class NodeRunner {
           prompt: promptParts,
           abortSignal: hooks.abortSignal,
         });
+        if (hooks.abortSignal.aborted) return markAborted();
         const saved = this.assetStore
           ? await this.assetStore.saveBuffer({
               taskId,
               buffer: img.buffer,
               mimeType: img.mimeType,
-              fileName: `${node.id}.png`,
+              fileName: node.id,
             })
           : null;
 
         const endedAt = Date.now();
-        const revId = `rev_${endedAt.toString(36)}`;
+        const revId = `rev_${endedAt.toString(36)}_${crypto.randomUUID().slice(0, 4)}`;
         const prevRevs = node.artifactEntity?.revisions ?? [];
         const nextVersion = prevRevs.length + 1;
         node.nodeKind = 'artifact';
@@ -328,6 +349,7 @@ export class NodeRunner {
         node.artifact = imgArtifact;
         node.status = 'completed';
         node.durationMs = endedAt - startedAt;
+        node.activeTools = [];
         run.artifact = imgArtifact;
         run.status = 'completed';
         run.output = imgArtifact.summary;
@@ -353,130 +375,95 @@ export class NodeRunner {
           durationMs: node.durationMs,
         });
         return 'completed';
-      } catch (err) {
-        if (hooks.abortSignal.aborted) return 'aborted';
-        const errMsg = err instanceof Error ? err.message : String(err);
-        const endedAt = Date.now();
-        const failArtifact: Artifact = {
-          summary: `图像生成失败：${errMsg}`,
-          decisions: [],
-          openQuestions: [],
-          files: [],
-          filesChanged: 0,
-          insertions: 0,
-          deletions: 0,
-        };
-        node.status = 'failed';
-        node.artifact = failArtifact;
-        node.durationMs = endedAt - startedAt;
-        run.status = 'failed';
-        run.artifact = failArtifact;
-        run.output = failArtifact.summary;
-        run.endedAt = endedAt;
-        hooks.onPersist(graph, run);
-        this.eventBus.emit({
-          type: 'node.state',
-          taskId,
-          graphId: graph.id,
-          timestamp: endedAt,
-          nodeId: node.id,
-          status: 'failed',
-          runId,
-          run,
-          durationMs: node.durationMs,
-        });
-        return 'failed';
       }
-    }
 
-    // 4. Baseline workspace state + pre-edit snapshots for accurate per-node diff & checkpoints
-    const preEditSnapshots = new Map<string, string | null>();
-    const touchedWriteFiles = new Set<string>();
-    const baselineDirtySet = WRITE_NODE_TYPES.has(node.type)
-      ? await listGitPorcelainPaths(execRepoPath)
-      : new Set<string>();
+      // 4. Baseline workspace state + pre-edit snapshots for accurate per-node diff & checkpoints
+      const preEditSnapshots = new Map<string, string | null>();
+      const touchedWriteFiles = new Set<string>();
+      const baselineDirtySet = WRITE_NODE_TYPES.has(node.type)
+        ? await listGitPorcelainPaths(execRepoPath)
+        : new Set<string>();
 
-    let gitRefCheckpoint: string | undefined;
-    if (WRITE_NODE_TYPES.has(node.type) && settings.guardrails.autoGitCheckpoint) {
-      const ck = await this.toolRegistry.execute(
-        'git_checkpoint',
-        { action: 'create' },
-        { repoPath: execRepoPath, guardrails: settings.guardrails, network: settings.network },
-      );
-      if (ck.ok && ck.data && typeof (ck.data as { checkpointRef?: string }).checkpointRef === 'string') {
-        gitRefCheckpoint = (ck.data as { checkpointRef: string }).checkpointRef;
-      }
-    }
-
-    const capturePreEditSnapshot = async (inputPath?: string) => {
-      if (!inputPath) return;
-      try {
-        const { absPath, relPath } = resolveWorkspacePath(execRepoPath, inputPath);
-        const cleanRel = relPath.replace(/\\/g, '/');
-        if (cleanRel === '.' || cleanRel.startsWith('..')) return;
-        if (!preEditSnapshots.has(cleanRel)) {
-          const existing = await readTextOrNull(absPath);
-          preEditSnapshots.set(cleanRel, existing);
+      let gitRefCheckpoint: string | undefined;
+      if (WRITE_NODE_TYPES.has(node.type) && settings.guardrails.autoGitCheckpoint) {
+        const ck = await this.toolRegistry.execute(
+          'git_checkpoint',
+          { action: 'create' },
+          { repoPath: execRepoPath, guardrails: settings.guardrails, network: settings.network },
+        );
+        if (ck.ok && ck.data && typeof (ck.data as { checkpointRef?: string }).checkpointRef === 'string') {
+          gitRefCheckpoint = (ck.data as { checkpointRef: string }).checkpointRef;
         }
-        touchedWriteFiles.add(cleanRel);
-      } catch {
-        // outside workspace handled by tool guard
       }
-    };
 
-    // 5. Build permission-scoped tool specs
-    const allowedTools = this.selectToolsForNode(node);
-    const toolSpecs: LlmToolSpec[] = allowedTools.map((def) => ({
-      name: def.name,
-      description: def.description,
-      parameters: zodToJsonSchema(def.inputSchema),
-    }));
+      const capturePreEditSnapshot = async (inputPath?: string) => {
+        if (!inputPath) return;
+        try {
+          const { absPath, relPath } = resolveWorkspacePath(execRepoPath, inputPath);
+          const cleanRel = relPath.replace(/\\/g, '/');
+          if (cleanRel === '.' || cleanRel.startsWith('..')) return;
+          if (!preEditSnapshots.has(cleanRel)) {
+            const existing = await readTextOrNull(absPath);
+            preEditSnapshots.set(cleanRel, existing);
+          }
+          touchedWriteFiles.add(cleanRel);
+        } catch {
+          // outside workspace handled by tool guard
+        }
+      };
 
-    // 6. Compose Graph-as-Context prompt messages
-    const isCreativeWrite = node.type === 'write' || node.type === 'video_gen' || node.type === 'audio_gen';
-    const systemPrompt = [
-      `You are an execution node inside Orkeva, a Coding-First Universal Living Graph Studio.`,
-      ROLE_INSTRUCTIONS[node.type] ?? ROLE_INSTRUCTIONS.code,
-      !isCreativeWrite ? `Workspace root: ${execRepoPath}` : '',
-      node.meta?.worktreePath
-        ? `Note: You are executing inside an isolated Git worktree branch (${node.meta.branchLabel ?? 'Fork'}) so your changes do not collide with sibling branches.`
-        : '',
-      projectInstructions?.trim() && !isCreativeWrite
-        ? `\n<project_instructions>\n${projectInstructions.trim()}\n</project_instructions>`
-        : '',
-      !isCreativeWrite
-        ? `Always prefer built-in tools (read_file, search_code, find_files, edit_file, write_file, git_inspect) over run_shell for file/search/git operations.`
-        : '',
-      `When finished, call report_artifact to submit structured conclusions (decisions, openQuestions, keyFiles, or full documentContent) and then give a concise final answer.`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+      // 5. Build permission-scoped tool specs (preserve raw JSON Schema for MCP tools)
+      const allowedTools = this.selectToolsForNode(node);
+      const toolSpecs: LlmToolSpec[] = allowedTools.map((def) => ({
+        name: def.name,
+        description: def.description,
+        parameters: def.rawJsonSchema ?? zodToJsonSchema(def.inputSchema),
+      }));
 
-    const userContent = [
-      node.config.inheritGoal && graph.rootGoal ? `<root_goal>${graph.rootGoal}</root_goal>` : '',
-      contextXml,
-      `<node_task type="${node.type}" title="${node.title}">\n${node.prompt}\n</node_task>`,
-    ]
-      .filter(Boolean)
-      .join('\n\n');
+      // 6. Compose Graph-as-Context prompt messages
+      const isCreativeWrite = node.type === 'write' || node.type === 'video_gen' || node.type === 'audio_gen';
+      const systemPrompt = [
+        `You are an execution node inside Orkeva, a Coding-First Universal Living Graph Studio.`,
+        ROLE_INSTRUCTIONS[node.type] ?? ROLE_INSTRUCTIONS.code,
+        !isCreativeWrite ? `Workspace root: ${execRepoPath}` : '',
+        node.meta?.worktreePath
+          ? `Note: You are executing inside an isolated Git worktree branch (${node.meta.branchLabel ?? 'Fork'}) so your changes do not collide with sibling branches.`
+          : '',
+        projectInstructions?.trim() && !isCreativeWrite
+          ? `\n<project_instructions>\n${projectInstructions.trim()}\n</project_instructions>`
+          : '',
+        !isCreativeWrite
+          ? `Always prefer built-in tools (read_file, search_code, find_files, edit_file, write_file, git_inspect) over run_shell for file/search/git operations.`
+          : '',
+        `When finished, call report_artifact to submit structured conclusions (decisions, openQuestions, keyFiles, or full documentContent) and then give a concise final answer.`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
-    const messages: LlmMessage[] = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userContent },
-    ];
+      const userContent = [
+        node.config.inheritGoal && graph.rootGoal ? `<root_goal>${graph.rootGoal}</root_goal>` : '',
+        contextXml,
+        `<node_task type="${node.type}" title="${node.title}">\n${node.prompt}\n</node_task>`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
-    const touchedReadFiles = new Set<string>();
-    let lastShellResult: TestResult | undefined;
-    let structuredReport: StructuredReportData | undefined;
-    let finalAssistantText = '';
-    const maxTurns = 16;
-    const contextLimit = target.model.limit.context ?? 128_000;
-    const failureCounts = new Map<string, number>();
+      const messages: LlmMessage[] = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ];
 
-    try {
+      const touchedReadFiles = new Set<string>();
+      let lastShellResult: TestResult | undefined;
+      let structuredReport: StructuredReportData | undefined;
+      let finalAssistantText = '';
+      const maxTurns = 16;
+      const contextLimit = target.model.limit.context ?? 128_000;
+      const failureCounts = new Map<string, number>();
+
       for (let turn = 0; turn < maxTurns; turn++) {
         if (!(await hooks.waitIfPaused()) || hooks.abortSignal.aborted) {
-          return 'aborted';
+          return markAborted();
         }
 
         // Context-window compaction above 75% threshold to prevent 400 overflow on long runs
@@ -538,13 +525,14 @@ export class NodeRunner {
           role: 'assistant',
           content: turnRes.text,
           toolCalls: turnRes.toolCalls.length > 0 ? turnRes.toolCalls : undefined,
+          thinkingBlocks: turnRes.thinkingBlocks,
         });
 
         if (turnRes.toolCalls.length === 0) break;
 
         for (const tc of turnRes.toolCalls) {
           if (!(await hooks.waitIfPaused()) || hooks.abortSignal.aborted) {
-            return 'aborted';
+            return markAborted();
           }
 
           const parsedArgs = safeJsonParse(tc.argumentsJson);
@@ -616,6 +604,7 @@ export class NodeRunner {
               `${tc.name}: ${argsSummary}`,
               '已关闭自动执行模式：请确认是否允许此写入/命令操作。',
             );
+            if (hooks.abortSignal.aborted) return markAborted();
             result = !approved
               ? {
                   ok: false,
@@ -644,6 +633,7 @@ export class NodeRunner {
               result.guardRequired.action,
               result.guardRequired.reason,
             );
+            if (hooks.abortSignal.aborted) return markAborted();
             if (approved) {
               result = await this.toolRegistry.execute(tc.name, parsedArgs, {
                 repoPath: execRepoPath,
@@ -893,7 +883,7 @@ export class NodeRunner {
 
       return finalStatus;
     } catch (err) {
-      if (hooks.abortSignal.aborted) return 'aborted';
+      if (hooks.abortSignal.aborted) return markAborted();
       const errMsg = err instanceof Error ? err.message : String(err);
       logger.error('node-runner', `Node execution failed: ${node.id}`, {
         taskId,

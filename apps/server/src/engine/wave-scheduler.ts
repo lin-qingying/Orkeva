@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   extractEdgePayload,
   type EventBusPort,
@@ -202,6 +203,8 @@ export class WaveScheduler {
     const session = this.getOrCreateSession(taskId);
     if (session.runningLoop) return;
     session.runningLoop = true;
+    session.paused = false;
+    for (const w of session.pauseWaiters.splice(0)) w();
     session.userStopped = false;
     session.abortSignal = { aborted: false };
     const gen = session.generation;
@@ -209,6 +212,13 @@ export class WaveScheduler {
     graph.status = 'running';
     graph.updatedAt = Date.now();
     this.persistGraph(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched',
+      taskId,
+      graphId: graph.id,
+      timestamp: graph.updatedAt,
+      graphMeta: { status: 'running' },
+    });
 
     const activePromises = new Set<Promise<void>>();
     const completedIds: string[] = [];
@@ -259,6 +269,9 @@ export class WaveScheduler {
               const approved = await new Promise<boolean>((resolve) => {
                 session.guardWaiters.set(nodeId, resolve);
               });
+              if (session.abortSignal.aborted || session.generation !== gen) {
+                return false;
+              }
               if (target) {
                 target.guardRequest = undefined;
                 target.status = 'running';
@@ -296,6 +309,31 @@ export class WaveScheduler {
           }
           if (outcome === 'completed') completedIds.push(node.id);
           else if (outcome === 'failed') failedIds.push(node.id);
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          node.status = 'failed';
+          node.activeTools = [];
+          node.guardRequest = undefined;
+          node.artifact = {
+            summary: `节点执行异常：${msg}`,
+            decisions: [],
+            openQuestions: [],
+            files: [],
+            filesChanged: 0,
+            insertions: 0,
+            deletions: 0,
+          };
+          this.persistGraph(taskId, graph);
+          this.eventBus.emit({
+            type: 'node.state',
+            taskId,
+            graphId: graph.id,
+            timestamp: Date.now(),
+            nodeId: node.id,
+            status: 'failed',
+          });
+          failedIds.push(node.id);
         })
         .finally(() => {
           if (isMainWriter) mainWriterActive = false;
@@ -401,6 +439,9 @@ export class WaveScheduler {
         if (src.nodeKind === 'artifact' || src.nodeKind === 'tool' || src.nodeKind === 'group') {
           return true;
         }
+        if (e.edgeKind === 'derives') {
+          return true;
+        }
         if (e.payloadMode === 'error' || e.edgeKind === 'feedback') {
           return src.status === 'failed' || src.status === 'completed';
         }
@@ -434,7 +475,7 @@ export class WaveScheduler {
     const newEdges: GraphEdge[] = [];
 
     capped.forEach((p, idx) => {
-      const id = `n_sub_${Date.now().toString(36).slice(-4)}_${idx}`;
+      const id = `n_sub_${crypto.randomUUID().slice(0, 8)}_${idx}`;
       const pos = computeLocalPlacement({
         existingNodes: [...graph.nodes, ...newNodes],
         anchorNodes: [parent],
@@ -443,10 +484,16 @@ export class WaveScheduler {
         siblingTotal: capped.length,
       });
 
+      const resolvedType: NodeType =
+        p.type === 'goal' || p.type === 'artifact' || p.type === 'tool' || p.type === 'group'
+          ? 'code'
+          : p.type;
+      const isDecision = resolvedType === 'decision';
+
       const node: GraphNode = {
         id,
-        type: p.type === 'goal' ? 'code' : p.type,
-        nodeKind: p.type === 'decision' ? 'decision' : p.type === 'artifact' ? 'artifact' : 'process',
+        type: resolvedType,
+        nodeKind: isDecision ? 'decision' : 'process',
         title: p.title,
         prompt: p.prompt,
         status: 'pending',
@@ -455,11 +502,21 @@ export class WaveScheduler {
         placementHint: p.placementHint ?? 'flow',
         spawnDepth: parentDepth + 1,
         spawnedBy: parentNodeId,
+        decisionState: isDecision
+          ? {
+              question: p.prompt || p.title,
+              options: [
+                { id: 'opt_confirm', label: '确认继续', recommended: true },
+                { id: 'opt_adjust', label: '需要调整方案' },
+              ],
+              allowCustom: true,
+            }
+          : undefined,
         config: {
           model: '',
           reasoningEffort: '',
           inheritGoal: true,
-          toolPermissions: READ_ONLY_NODE_TYPES.has(p.type) ? 'read-only' : 'workspace-write',
+          toolPermissions: READ_ONLY_NODE_TYPES.has(resolvedType) ? 'read-only' : 'workspace-write',
           budgetTokens: this.getSettings().canvas.defaultNodeBudgetTokens,
         },
         activeTools: [],
@@ -531,19 +588,18 @@ export class WaveScheduler {
   }
 
   private persistGraph(taskId: string, graph: Graph) {
-    this.graphRepo.saveGraph(graph);
     const task = this.taskRepo.getById(taskId);
-    if (task) {
-      const updated = {
-        ...task,
-        status: graph.status,
-        nodeCount: graph.nodes.length,
-        hasGraph: graph.nodes.length > 0,
-        updatedAt: Date.now(),
-      };
-      this.taskRepo.save(updated);
-      this.eventBus.emit({ type: 'task.updated', timestamp: Date.now(), task: updated });
-    }
+    if (!task) return;
+    this.graphRepo.saveGraph(graph);
+    const updated = {
+      ...task,
+      status: graph.status,
+      nodeCount: graph.nodes.length,
+      hasGraph: graph.nodes.length > 0,
+      updatedAt: Date.now(),
+    };
+    this.taskRepo.save(updated);
+    this.eventBus.emit({ type: 'task.updated', timestamp: Date.now(), task: updated });
   }
 
   private getOrCreateSession(taskId: string): SchedulerSession {

@@ -45,11 +45,12 @@ export function resolveWorkspacePath(
 
   const normalizedRoot = process.platform === 'win32' ? root.toLowerCase() : root;
   const normalizedTarget = process.platform === 'win32' ? absPath.toLowerCase() : absPath;
+  const rootPrefix = normalizedRoot.endsWith(path.sep) ? normalizedRoot : normalizedRoot + path.sep;
 
   if (
     !allowOutside &&
     normalizedTarget !== normalizedRoot &&
-    !normalizedTarget.startsWith(normalizedRoot + path.sep)
+    !normalizedTarget.startsWith(rootPrefix)
   ) {
     throw new OutsideWorkspaceError(inputPath, absPath, root);
   }

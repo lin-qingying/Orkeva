@@ -28,6 +28,9 @@ export function createSettingsRoutes(
 
   router.post('/reset', (c) => {
     const settings = settingsStore.resetToDefaults();
+    if (onMcpServersChanged) {
+      onMcpServersChanged(settings.mcpServers);
+    }
     return c.json({ settings });
   });
 

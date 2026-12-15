@@ -17,6 +17,7 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
 
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS projects (

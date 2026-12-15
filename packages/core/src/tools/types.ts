@@ -41,6 +41,8 @@ export interface ToolDefinition<TInput = unknown, TData = unknown> {
   source?: 'builtin' | 'mcp';
   serverName?: string;
   inputSchema: z.ZodType<TInput, z.ZodTypeDef, unknown>;
+  /** Optional raw JSON Schema preserved for external MCP tools instead of lossy Zod conversion */
+  rawJsonSchema?: Record<string, unknown>;
   summarizeArgs: (input: TInput) => string;
   execute: (
     input: TInput,

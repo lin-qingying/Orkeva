@@ -43,9 +43,11 @@ export class SqliteProjectRepository implements ProjectRepository {
   }
 
   public getByRepoPath(repoPath: string): Project | null {
-    const row = this.db
-      .prepare('SELECT * FROM projects WHERE repo_path = ?')
-      .get(repoPath) as unknown as ProjectRow | undefined;
+    const sql =
+      process.platform === 'win32'
+        ? 'SELECT * FROM projects WHERE repo_path = ? COLLATE NOCASE'
+        : 'SELECT * FROM projects WHERE repo_path = ?';
+    const row = this.db.prepare(sql).get(repoPath) as unknown as ProjectRow | undefined;
     return row ? this.mapRow(row) : null;
   }
 

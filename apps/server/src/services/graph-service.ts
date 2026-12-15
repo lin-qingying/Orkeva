@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import {
   compileNodeContext,
   estimateTokens,
@@ -29,6 +31,7 @@ import type {
 import { computeLocalPlacement } from '../engine/spatial-placement.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
+import type { TerminalSessionManager } from '../infrastructure/tools/live-tool-runtime.js';
 import type {
   CheckpointManager,
   RestoreCheckpointResult,
@@ -85,6 +88,7 @@ export interface BatchCreateEdgeSpec {
 export class GraphService {
   private readonly graphCache = new Map<string, Graph>();
   private readonly runsCache = new Map<string, Record<string, Run>>();
+  private decisionResolvedHandler?: (ev: { taskId: string; nodeId: string; summary: string }) => void;
 
   constructor(
     private readonly graphRepo: GraphRepository,
@@ -96,7 +100,14 @@ export class GraphService {
     private readonly checkpointManager?: CheckpointManager,
     private readonly projectRepo?: ProjectRepository,
     private readonly assetStore?: LocalAssetStore,
+    private readonly terminalManager?: TerminalSessionManager,
   ) {}
+
+  public setDecisionResolvedHandler(
+    handler: (ev: { taskId: string; nodeId: string; summary: string }) => void,
+  ): void {
+    this.decisionResolvedHandler = handler;
+  }
 
   private resolveProjectContext(
     taskId: string,
@@ -105,10 +116,15 @@ export class GraphService {
   ): { instructions?: string; defaultModel?: string; repoPath: string } {
     const task = this.taskRepo.getById(taskId);
     const project = task?.projectId ? this.projectRepo?.getById(task.projectId) : null;
+    const existingGraph = this.graphCache.get(taskId) ?? this.graphRepo.getByTaskId(taskId);
+    const fallbackRepo =
+      existingGraph?.repoPath && fs.existsSync(existingGraph.repoPath)
+        ? existingGraph.repoPath
+        : process.cwd();
     return {
       instructions: overrideInstructions ?? (project?.instructions?.trim() || undefined),
       defaultModel: overrideModel || task?.model || project?.defaultModel || undefined,
-      repoPath: project?.repoPath ?? process.cwd(),
+      repoPath: project?.repoPath ?? fallbackRepo,
     };
   }
 
@@ -197,14 +213,16 @@ export class GraphService {
 
   public async cleanupTask(taskId: string): Promise<void> {
     const graph = this.getGraph(taskId);
+    // Clear caches & stop live processes synchronously BEFORE awaiting async disk cleanup
+    this.graphCache.delete(taskId);
+    this.runsCache.delete(taskId);
+    this.terminalManager?.stopByTask(taskId);
     if (graph) {
       this.scheduler.stop(taskId, graph);
     }
     await this.worktreeManager?.cleanupTaskWorktrees(graph?.repoPath, taskId);
     await this.checkpointManager?.cleanupTask(taskId);
     await this.assetStore?.cleanupTask(taskId);
-    this.graphCache.delete(taskId);
-    this.runsCache.delete(taskId);
   }
 
   /**
@@ -636,13 +654,34 @@ export class GraphService {
       upsertEdges: outEdges,
     });
 
-    // Auto-resume downstream pending nodes if any are now unblocked!
+    // Auto-resume downstream pending nodes if any are now unblocked; otherwise wake Assistant Graph Manager!
     const hasPending = graph.nodes.some(
       (n) => n.status === 'pending' && n.nodeKind !== 'decision' && n.type !== 'decision',
     );
     if (hasPending) {
       const ctx = this.resolveProjectContext(taskId);
       void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    } else {
+      const stillWaitingDecision = graph.nodes.some(
+        (n) => (n.nodeKind === 'decision' || n.type === 'decision') && n.status === 'pending',
+      );
+      if (!stillWaitingDecision && graph.status === 'paused') {
+        graph.status = 'completed';
+        graph.updatedAt = Date.now();
+        this.persistGraphAndTask(taskId, graph);
+        this.eventBus.emit({
+          type: 'graph.patched',
+          taskId,
+          graphId: graph.id,
+          timestamp: graph.updatedAt,
+          graphMeta: { status: 'completed' },
+        });
+      }
+      this.decisionResolvedHandler?.({
+        taskId,
+        nodeId,
+        summary: summaryText || '已确认决策',
+      });
     }
 
     return node;
@@ -838,11 +877,12 @@ export class GraphService {
       autoRun?: boolean;
     },
   ): GraphNode | null {
+    if (!this.taskRepo.getById(taskId)) return null;
     const { graph } = this.ensureGraph(taskId, input.title);
     const nodeKind = inferNodeKind(input.type, input.nodeKind);
     const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
 
-    const suffix = Date.now().toString(36).slice(-4);
+    const suffix = crypto.randomUUID().slice(0, 8);
     const nodeId = `n_free_${suffix}`;
     const pos =
       input.position ??
@@ -930,7 +970,7 @@ export class GraphService {
             const bridge = this.makeEdge(
               graph,
               runs,
-              `e_bypass_${inc.source}_${out.target}_${Date.now().toString(36).slice(-3)}`,
+              `e_bypass_${inc.source}_${out.target}_${crypto.randomUUID().slice(0, 6)}`,
               inc.source,
               out.target,
               inc.payloadMode,
@@ -942,6 +982,8 @@ export class GraphService {
         }
       }
     }
+
+    this.terminalManager?.stop(taskId, nodeId);
 
     if (node.meta?.worktreePath && this.worktreeManager) {
       await this.worktreeManager.removeWorktree(graph.repoPath, node.meta.worktreePath);
@@ -1128,7 +1170,7 @@ export class GraphService {
     const source = graph.nodes.find((n) => n.id === nodeId);
     if (!source) return null;
 
-    const suffix = Date.now().toString(36).slice(-3);
+    const suffix = crypto.randomUUID().slice(0, 8);
     const forkId = `${source.id}_fork_${suffix}`;
     const forkType: NodeType = source.type === 'goal' ? 'code' : source.type;
 
@@ -1269,7 +1311,7 @@ export class GraphService {
 
     const nodeKind = inferNodeKind(input.type, input.nodeKind);
     const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
-    const suffix = Date.now().toString(36).slice(-4);
+    const suffix = crypto.randomUUID().slice(0, 8);
     const nodeId = `n_step_${suffix}`;
     const pos = computeLocalPlacement({
       existingNodes: graph.nodes,
@@ -1346,6 +1388,16 @@ export class GraphService {
       timestamp: Date.now(),
       upsertNodes: [node],
     });
+    if (approved) {
+      const ctx = this.resolveProjectContext(taskId);
+      void this.scheduler.runWaveLoop(
+        taskId,
+        graph,
+        this.getRuns(taskId),
+        ctx.instructions,
+        ctx.defaultModel,
+      );
+    }
     return true;
   }
 
@@ -1354,19 +1406,18 @@ export class GraphService {
   // ==========================================================================
 
   private persistGraphAndTask(taskId: string, graph: Graph) {
-    this.graphRepo.saveGraph(graph);
     const task = this.taskRepo.getById(taskId);
-    if (task) {
-      const updated = {
-        ...task,
-        status: graph.status,
-        nodeCount: graph.nodes.length,
-        hasGraph: graph.nodes.length > 0,
-        updatedAt: Date.now(),
-      };
-      this.taskRepo.save(updated);
-      this.eventBus.emit({ type: 'task.updated', timestamp: Date.now(), task: updated });
-    }
+    if (!task) return;
+    this.graphRepo.saveGraph(graph);
+    const updated = {
+      ...task,
+      status: graph.status,
+      nodeCount: graph.nodes.length,
+      hasGraph: graph.nodes.length > 0,
+      updatedAt: Date.now(),
+    };
+    this.taskRepo.save(updated);
+    this.eventBus.emit({ type: 'task.updated', timestamp: Date.now(), task: updated });
   }
 
   private rehydrateEdge(graph: Graph, runs: Record<string, Run>, edge: GraphEdge) {
@@ -1409,7 +1460,9 @@ export class GraphService {
   }
 
   private markSubgraphStale(graph: Graph, startNodeId: string, includeStart: boolean) {
-    const downstream = getDownstreamChain(graph.edges, startNodeId);
+    // Exclude informational `derives` lineage edges so independent forks don't cascade stale
+    const dependencyEdges = graph.edges.filter((e) => e.edgeKind !== 'derives');
+    const downstream = getDownstreamChain(dependencyEdges, startNodeId);
     const staleIds = new Set<string>(downstream.nodeIds);
     if (includeStart) staleIds.add(startNodeId);
     const staleNodes: GraphNode[] = [];

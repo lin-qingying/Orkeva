@@ -23,15 +23,31 @@ export interface LlmToolCall {
   argumentsJson: string;
 }
 
+export interface LlmImagePart {
+  mimeType: string;
+  base64: string;
+  label?: string;
+}
+
+export type LlmThinkingBlock =
+  | { type: 'thinking'; thinking: string; signature?: string }
+  | { type: 'redacted_thinking'; data: string };
+
 export type LlmMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
-  | { role: 'assistant'; content: string; toolCalls?: LlmToolCall[] }
+  | { role: 'user'; content: string; images?: LlmImagePart[] }
+  | {
+      role: 'assistant';
+      content: string;
+      toolCalls?: LlmToolCall[];
+      thinkingBlocks?: LlmThinkingBlock[];
+    }
   | { role: 'tool'; toolCallId: string; toolName: string; content: string };
 
 export interface LlmTurnResult {
   text: string;
   thinking: string;
+  thinkingBlocks?: LlmThinkingBlock[];
   toolCalls: LlmToolCall[];
   usage: {
     promptTokens: number;
@@ -112,17 +128,48 @@ export function buildAnthropicMessages(
     }
   };
 
+  const pushAssistantBlocks = (blocks: unknown[]) => {
+    const safeBlocks = blocks.length > 0 ? blocks : [{ type: 'text', text: ' ' }];
+    const prev = wireMsgs[wireMsgs.length - 1];
+    if (prev && prev.role === 'assistant') {
+      if (Array.isArray(prev.content)) {
+        prev.content.push(...safeBlocks);
+      } else {
+        prev.content = [{ type: 'text', text: String(prev.content) }, ...safeBlocks];
+      }
+    } else {
+      wireMsgs.push({ role: 'assistant', content: safeBlocks });
+    }
+  };
+
   for (const m of messages) {
     if (m.role === 'system') continue;
     if (m.role === 'user') {
-      const prev = wireMsgs[wireMsgs.length - 1];
-      if (prev && prev.role === 'user') {
-        pushUserBlock({ type: 'text', text: m.content });
+      if (m.images && m.images.length > 0) {
+        if (m.content) pushUserBlock({ type: 'text', text: m.content });
+        for (const img of m.images) {
+          pushUserBlock({
+            type: 'image',
+            source: { type: 'base64', media_type: img.mimeType, data: img.base64 },
+          });
+        }
       } else {
-        wireMsgs.push({ role: 'user', content: m.content });
+        const prev = wireMsgs[wireMsgs.length - 1];
+        if (prev && prev.role === 'user') {
+          pushUserBlock({ type: 'text', text: m.content });
+        } else {
+          wireMsgs.push({ role: 'user', content: m.content });
+        }
       }
     } else if (m.role === 'assistant') {
       const blocks: unknown[] = [];
+      for (const tb of m.thinkingBlocks ?? []) {
+        if (tb.type === 'redacted_thinking') {
+          blocks.push({ type: 'redacted_thinking', data: tb.data });
+        } else if (tb.signature) {
+          blocks.push({ type: 'thinking', thinking: tb.thinking, signature: tb.signature });
+        }
+      }
       if (m.content) blocks.push({ type: 'text', text: m.content });
       for (const tc of m.toolCalls ?? []) {
         blocks.push({
@@ -132,7 +179,7 @@ export function buildAnthropicMessages(
           input: safeParseObject(tc.argumentsJson),
         });
       }
-      wireMsgs.push({ role: 'assistant', content: blocks.length > 0 ? blocks : m.content || ' ' });
+      pushAssistantBlocks(blocks);
     } else if (m.role === 'tool') {
       pushUserBlock({
         type: 'tool_result',
@@ -141,12 +188,17 @@ export function buildAnthropicMessages(
       });
     }
   }
+
+  // Anthropic requires the first message to be role: 'user'
+  while (wireMsgs.length > 0 && wireMsgs[0]!.role !== 'user') {
+    wireMsgs.shift();
+  }
   return wireMsgs;
 }
 
 /**
  * Merges consecutive `tool` messages into a single Gemini `user` content with multiple
- * `functionResponse` parts.
+ * `functionResponse` parts, sanitizes leading/consecutive model turns, and encodes images.
  */
 export function buildGeminiContents(
   messages: LlmMessage[],
@@ -162,17 +214,30 @@ export function buildGeminiContents(
     }
   };
 
+  const pushModelParts = (parts: unknown[]) => {
+    const safeParts = parts.length > 0 ? parts : [{ text: ' ' }];
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === 'model') {
+      prev.parts.push(...safeParts);
+    } else {
+      contents.push({ role: 'model', parts: safeParts });
+    }
+  };
+
   for (const m of messages) {
     if (m.role === 'system') continue;
     if (m.role === 'user') {
       pushUserPart({ text: m.content });
+      for (const img of m.images ?? []) {
+        pushUserPart({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
+      }
     } else if (m.role === 'assistant') {
       const parts: unknown[] = [];
       if (m.content) parts.push({ text: m.content });
       for (const tc of m.toolCalls ?? []) {
         parts.push({ functionCall: { name: tc.name, args: safeParseObject(tc.argumentsJson) } });
       }
-      contents.push({ role: 'model', parts: parts.length > 0 ? parts : [{ text: '' }] });
+      pushModelParts(parts);
     } else if (m.role === 'tool') {
       pushUserPart({
         functionResponse: {
@@ -181,6 +246,11 @@ export function buildGeminiContents(
         },
       });
     }
+  }
+
+  // Gemini requires conversations to start with a user turn
+  while (contents.length > 0 && contents[0]!.role !== 'user') {
+    contents.shift();
   }
   return contents;
 }
@@ -225,19 +295,75 @@ export class MultiProtocolLlmClient {
     private readonly getSettings: () => AppSettings,
   ) {}
 
-  private async acquireSlot(providerId: string, maxConcurrency: number): Promise<void> {
+  private async acquireSlot(
+    providerId: string,
+    maxConcurrency: number,
+    abortSignal?: { aborted: boolean },
+  ): Promise<void> {
+    if (abortSignal?.aborted) throw new Error('Execution aborted');
     const cap = Math.max(1, maxConcurrency || 4);
     const active = this.activeByProvider.get(providerId) ?? 0;
     if (active < cap) {
       this.activeByProvider.set(providerId, active + 1);
       return;
     }
-    // Race-free handoff: releaseSlot transfers the active slot directly to the queued waiter
-    await new Promise<void>((resolve) => {
+    // Race-free handoff with abort support so cancelled turns don't wait indefinitely
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let poll: ReturnType<typeof setInterval> | null = null;
+      const waiter = () => {
+        if (settled) return;
+        settled = true;
+        if (poll) clearInterval(poll);
+        resolve();
+      };
       const q = this.waitQueuesByProvider.get(providerId) ?? [];
-      q.push(resolve);
+      q.push(waiter);
       this.waitQueuesByProvider.set(providerId, q);
+      if (abortSignal) {
+        poll = setInterval(() => {
+          if (abortSignal.aborted && !settled) {
+            settled = true;
+            if (poll) clearInterval(poll);
+            const idx = q.indexOf(waiter);
+            if (idx >= 0) q.splice(idx, 1);
+            reject(new Error('Execution aborted'));
+          }
+        }, 120);
+      }
     });
+  }
+
+  private async sleepAbortable(ms: number, abortSignal?: { aborted: boolean }): Promise<void> {
+    if (abortSignal?.aborted) throw new Error('Execution aborted');
+    await new Promise<void>((resolve, reject) => {
+      let poll: ReturnType<typeof setInterval> | null = null;
+      const timer = setTimeout(() => {
+        if (poll) clearInterval(poll);
+        resolve();
+      }, ms);
+      if (abortSignal) {
+        poll = setInterval(() => {
+          if (abortSignal.aborted) {
+            clearTimeout(timer);
+            if (poll) clearInterval(poll);
+            reject(new Error('Execution aborted'));
+          }
+        }, 100);
+      }
+    });
+  }
+
+  public findFirstImageModelRef(): string | undefined {
+    const allProviders = this.providerStore
+      .listPublic()
+      .map((p) => this.providerStore.getRaw(p.id))
+      .filter((p): p is ProviderConfig => Boolean(p && p.enabled));
+    for (const p of allProviders) {
+      const imgModel = p.models.find((m) => m.picked && m.modalities.output.includes('image'));
+      if (imgModel) return `${p.id}/${imgModel.id}`;
+    }
+    return undefined;
   }
 
   private releaseSlot(providerId: string): void {
@@ -301,7 +427,7 @@ export class MultiProtocolLlmClient {
     const network = this.getSettings().network;
     const maxRetries = Math.max(0, target.provider.maxRetries ?? network.maxRetries ?? 1);
 
-    await this.acquireSlot(target.provider.id, target.provider.maxConcurrency);
+    await this.acquireSlot(target.provider.id, target.provider.maxConcurrency, params.abortSignal);
     try {
       let lastError: Error | null = null;
       for (const keyAccount of keyCandidates) {
@@ -348,7 +474,7 @@ export class MultiProtocolLlmClient {
             // Transient -> exponential backoff before retrying same key
             if (attempt < maxRetries) {
               const delayMs = Math.min(4000, 450 * Math.pow(2, attempt)) + Math.floor(Math.random() * 200);
-              await new Promise((r) => setTimeout(r, delayMs));
+              await this.sleepAbortable(delayMs, params.abortSignal);
             }
           }
         }
@@ -367,9 +493,37 @@ export class MultiProtocolLlmClient {
   }): Promise<{ buffer: Buffer; mimeType: string; revisedPrompt?: string }> {
     const { target, prompt } = params;
     const orderedKeys = this.orderKeys(target.provider, target.keys);
-    const apiKey = orderedKeys[0]?.apiKey ?? '';
+    const keyCandidates = orderedKeys.length > 0 ? orderedKeys : [null];
     const network = this.getSettings().network;
 
+    await this.acquireSlot(target.provider.id, target.provider.maxConcurrency, params.abortSignal);
+    try {
+      let lastError: Error | null = null;
+      for (const keyAccount of keyCandidates) {
+        if (params.abortSignal?.aborted) throw new Error('Execution aborted');
+        const apiKey = keyAccount?.apiKey ?? '';
+        try {
+          return await this.executeSingleImageAttempt(target, apiKey, network, prompt, params.abortSignal);
+        } catch (err) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (params.abortSignal?.aborted) throw lastError;
+          const isFailoverable = /HTTP (401|402|403|429|5\d\d)\b/i.test(lastError.message);
+          if (!isFailoverable) throw lastError;
+        }
+      }
+      throw lastError ?? new Error('Image generation failed across all provider keys');
+    } finally {
+      this.releaseSlot(target.provider.id);
+    }
+  }
+
+  private async executeSingleImageAttempt(
+    target: ResolvedModelTarget,
+    apiKey: string,
+    network: NetworkSettings,
+    prompt: string,
+    abortSignal?: { aborted: boolean },
+  ): Promise<{ buffer: Buffer; mimeType: string; revisedPrompt?: string }> {
     if (target.protocol === 'gemini') {
       const base = target.baseUrl.includes('/v1') ? target.baseUrl : `${target.baseUrl}/v1beta`;
       const url = `${base}/models/${encodeURIComponent(target.model.id)}:generateContent${
@@ -390,7 +544,7 @@ export class MultiProtocolLlmClient {
           globalNetwork: network,
           providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
           timeoutMs: Math.max(45_000, target.provider.timeoutMs),
-          abortSignal: params.abortSignal,
+          abortSignal,
         },
       );
       if (!response.ok) {
@@ -430,7 +584,7 @@ export class MultiProtocolLlmClient {
         globalNetwork: network,
         providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
         timeoutMs: Math.max(60_000, target.provider.timeoutMs),
-        abortSignal: params.abortSignal,
+        abortSignal,
       },
     );
     if (!response.ok) {
@@ -452,7 +606,7 @@ export class MultiProtocolLlmClient {
       const imgRes = await outboundFetch(
         item.url,
         { method: 'GET' },
-        { globalNetwork: network, timeoutMs: 30_000, abortSignal: params.abortSignal },
+        { globalNetwork: network, timeoutMs: 30_000, abortSignal },
       );
       if (imgRes.response.ok) {
         const arr = await imgRes.response.arrayBuffer();
@@ -520,6 +674,18 @@ export class MultiProtocolLlmClient {
     const wireMessages = params.messages.map((m) => {
       if (m.role === 'tool') {
         return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
+      }
+      if (m.role === 'user' && m.images && m.images.length > 0) {
+        return {
+          role: 'user',
+          content: [
+            { type: 'text', text: m.content },
+            ...m.images.map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+            })),
+          ],
+        };
       }
       if (m.role === 'assistant' && m.toolCalls?.length) {
         return {
@@ -682,7 +848,20 @@ export class MultiProtocolLlmClient {
     for (const m of params.messages) {
       if (m.role === 'system') continue;
       if (m.role === 'user') {
-        inputItems.push({ role: 'user', content: m.content });
+        if (m.images && m.images.length > 0) {
+          inputItems.push({
+            role: 'user',
+            content: [
+              { type: 'input_text', text: m.content },
+              ...m.images.map((img) => ({
+                type: 'input_image',
+                image_url: `data:${img.mimeType};base64,${img.base64}`,
+              })),
+            ],
+          });
+        } else {
+          inputItems.push({ role: 'user', content: m.content });
+        }
       } else if (m.role === 'assistant') {
         if (m.content) inputItems.push({ role: 'assistant', content: m.content });
         for (const tc of m.toolCalls ?? []) {
@@ -824,13 +1003,29 @@ export class MultiProtocolLlmClient {
 
     const wireMsgs = buildAnthropicMessages(params.messages);
 
+    const rawBudget = target.model.capabilities.reasoning
+      ? mapReasoningEffortToAnthropicBudget(
+          (params as { reasoningEffortOverride?: string }).reasoningEffortOverride ?? '',
+          target.model.reasoningConfig.budgetTokens,
+        )
+      : undefined;
+    // Anthropic strictly requires max_tokens > thinking.budget_tokens and forbids custom temperature when thinking is enabled
+    const modelMaxOut = target.model.limit.output ?? 64_000;
+    const effectiveMaxTokens = rawBudget
+      ? Math.min(modelMaxOut, Math.max(maxTokens, rawBudget + 4096))
+      : maxTokens;
+    const effectiveBudget =
+      rawBudget && effectiveMaxTokens > 1024
+        ? Math.min(rawBudget, effectiveMaxTokens - 1024)
+        : undefined;
+
     const body: Record<string, unknown> = {
       model: target.model.id,
       ...(systemText ? { system: systemText } : {}),
       messages: wireMsgs,
-      max_tokens: maxTokens,
+      max_tokens: effectiveMaxTokens,
       stream: true,
-      ...(temperature !== undefined ? { temperature } : {}),
+      ...(!effectiveBudget && temperature !== undefined ? { temperature } : {}),
       ...(params.tools?.length
         ? {
             tools: params.tools.map((t) => ({
@@ -840,15 +1035,7 @@ export class MultiProtocolLlmClient {
             })),
           }
         : {}),
-      ...(() => {
-        const budget = target.model.capabilities.reasoning
-          ? mapReasoningEffortToAnthropicBudget(
-              (params as { reasoningEffortOverride?: string }).reasoningEffortOverride ?? '',
-              target.model.reasoningConfig.budgetTokens,
-            )
-          : undefined;
-        return budget ? { thinking: { type: 'enabled', budget_tokens: budget } } : {};
-      })(),
+      ...(effectiveBudget ? { thinking: { type: 'enabled', budget_tokens: effectiveBudget } } : {}),
       ...extraBody,
     };
 
@@ -872,6 +1059,7 @@ export class MultiProtocolLlmClient {
     let text = '';
     let thinking = '';
     const blockTools = new Map<number, { id: string; name: string; args: string }>();
+    const thinkingBlocksByIdx = new Map<number, LlmThinkingBlock>();
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
     if (response.body) {
@@ -890,13 +1078,31 @@ export class MultiProtocolLlmClient {
               name: String(block.name ?? ''),
               args: '',
             });
+          } else if (block?.type === 'thinking') {
+            thinkingBlocksByIdx.set(idx, {
+              type: 'thinking',
+              thinking: typeof block.thinking === 'string' ? block.thinking : '',
+              signature: typeof block.signature === 'string' ? block.signature : undefined,
+            });
+          } else if (block?.type === 'redacted_thinking') {
+            thinkingBlocksByIdx.set(idx, {
+              type: 'redacted_thinking',
+              data: typeof block.data === 'string' ? block.data : '',
+            });
           }
         } else if (evType === 'content_block_delta') {
           const idx = Number(ev.index ?? 0);
           const delta = ev.delta as Record<string, unknown> | undefined;
           if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
             thinking += delta.thinking;
+            const tb = thinkingBlocksByIdx.get(idx);
+            if (tb && tb.type === 'thinking') tb.thinking += delta.thinking;
             params.onThinkingDelta?.(delta.thinking);
+          } else if (delta?.type === 'signature_delta' && typeof delta.signature === 'string') {
+            const tb = thinkingBlocksByIdx.get(idx);
+            if (tb && tb.type === 'thinking') {
+              tb.signature = (tb.signature ?? '') + delta.signature;
+            }
           } else if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
             text += delta.text;
             params.onTextDelta?.(delta.text);
@@ -917,8 +1123,19 @@ export class MultiProtocolLlmClient {
       name: b.name,
       argumentsJson: b.args || '{}',
     }));
+    const thinkingBlocks = Array.from(thinkingBlocksByIdx.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([, block]) => block);
 
-    return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
+    return {
+      text,
+      thinking,
+      thinkingBlocks: thinkingBlocks.length > 0 ? thinkingBlocks : undefined,
+      toolCalls,
+      usage,
+      modelUsed: target.model.id,
+      providerId: target.provider.id,
+    };
   }
 
   // ==========================================================================
@@ -1073,7 +1290,21 @@ export class MultiProtocolLlmClient {
           throw new Error('Execution aborted');
         }
         const { done, value } = await readNextWithGuard();
-        if (done) break;
+        if (done) {
+          buffer += decoder.decode();
+          const tail = buffer.trim();
+          if (tail.startsWith('data:')) {
+            const payload = tail.slice(5).trim();
+            if (payload) {
+              try {
+                onData(payload);
+              } catch {
+                // ignore malformed SSE tail
+              }
+            }
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         let nlIdx = buffer.indexOf('\n');
@@ -1094,7 +1325,7 @@ export class MultiProtocolLlmClient {
         }
       }
     } catch (err) {
-      await reader.cancel().catch(() => {});
+      void reader.cancel().catch(() => {});
       throw err;
     } finally {
       reader.releaseLock();

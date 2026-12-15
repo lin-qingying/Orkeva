@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { ToolRegistry } from '@orkeva/core';
 import type { McpServerConfig } from '@orkeva/shared';
 import { z } from 'zod';
@@ -115,8 +115,13 @@ class StdioMcpConnection {
   public disconnect(): void {
     this.rejectAll(new Error('Disconnected'));
     if (this.child) {
+      const pid = this.child.pid;
       try {
-        this.child.kill();
+        if (process.platform === 'win32' && pid) {
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+        } else {
+          this.child.kill();
+        }
       } catch {
         // ignore
       }
@@ -247,6 +252,7 @@ export class McpManager {
       const configChanged =
         !nextCfg ||
         !nextCfg.enabled ||
+        nextCfg.name !== conn.config.name ||
         nextCfg.command !== conn.config.command ||
         JSON.stringify(nextCfg.args) !== JSON.stringify(conn.config.args) ||
         JSON.stringify(nextCfg.env) !== JSON.stringify(conn.config.env);
@@ -280,6 +286,10 @@ export class McpManager {
               description: `[MCP:${srv.name}] ${rt.description || rt.name}`,
               descriptionZh: `[MCP:${srv.name}] ${rt.description || rt.name}`,
               inputSchema: z.record(z.string(), z.unknown()).default({}),
+              rawJsonSchema:
+                rt.inputSchema && typeof rt.inputSchema === 'object'
+                  ? rt.inputSchema
+                  : { type: 'object', properties: {} },
               summarizeArgs: (a) => {
                 const keys = Object.keys(a ?? {});
                 return keys.length > 0 ? `${rt.name}(${keys.slice(0, 3).join(', ')})` : rt.name;

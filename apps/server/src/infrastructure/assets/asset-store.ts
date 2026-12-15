@@ -17,9 +17,10 @@ const MIME_TO_EXT: Record<string, string> = {
   'text/markdown': '.md',
 };
 
-const EXT_TO_MIME: Record<string, string> = Object.fromEntries(
-  Object.entries(MIME_TO_EXT).map(([m, e]) => [e, m]),
-);
+const EXT_TO_MIME: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(MIME_TO_EXT).map(([m, e]) => [e, m])),
+  '.jpeg': 'image/jpeg',
+};
 
 /**
  * Manages binary & media assets under `<dataDir>/assets/<taskId>/`

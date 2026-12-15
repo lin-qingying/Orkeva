@@ -19,6 +19,7 @@ import {
   type ResolvedModelTarget,
 } from '../infrastructure/llm/llm-client.js';
 import { zodToJsonSchema } from '../infrastructure/llm/zod-schema.js';
+import { editFileTool } from '../infrastructure/tools/edit-tools.js';
 import { executeDatabaseToolNode } from '../infrastructure/tools/live-tool-runtime.js';
 import { GraphService } from '../services/graph-service.js';
 import {
@@ -426,5 +427,122 @@ describe('GraphService cascade rerun & project context hydration', () => {
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
+  });
+
+  it('guards internal default DB as read-only and blocks escaping dbPath', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orkeva-dbguard-'));
+    const internalDb = path.join(tmpDir, 'orkeva.db');
+    try {
+      const db = new DatabaseSync(internalDb);
+      try {
+        db.exec("CREATE TABLE secrets (id INTEGER PRIMARY KEY, val TEXT); INSERT INTO secrets VALUES (1, 'safe');");
+      } finally {
+        db.close();
+      }
+
+      // Default DB (empty dbPath) must refuse writes (readOnly: true)
+      const writeSnap = executeDatabaseToolNode(
+        { toolKind: 'database', sql: 'DROP TABLE secrets;' },
+        tmpDir,
+        internalDb,
+      );
+      expect(writeSnap.status).toBe('error');
+
+      // Escaping dbPath must return structured error instead of throwing uncaught
+      const escapeSnap = executeDatabaseToolNode(
+        { toolKind: 'database', dbPath: '../outside.db', sql: 'SELECT 1;' },
+        tmpDir,
+        internalDb,
+      );
+      expect(escapeSnap.status).toBe('error');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('edit_file preserves special replacement tokens ($&, $$, $\') without corruption', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'orkeva-edit-'));
+    const file = path.join(tmpDir, 'sample.ts');
+    try {
+      await fs.writeFile(file, 'const x = oldExpr;\n', 'utf8');
+      const res = await editFileTool.execute(
+        {
+          path: 'sample.ts',
+          target: 'oldExpr',
+          replacement: "str.replace(/[.*+?]/g, '\\\\$&') + '$$'",
+        },
+        { repoPath: tmpDir },
+      );
+      expect(res.ok).not.toBe(false);
+      const updated = await fs.readFile(file, 'utf8');
+      expect(updated).toBe("const x = str.replace(/[.*+?]/g, '\\\\$&') + '$$';\n");
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  });
+
+  it('sanitizes leading/consecutive assistant turns and encodes multimodal images for Anthropic & Gemini', () => {
+    const msgs: LlmMessage[] = [
+      { role: 'assistant', content: 'Leading assistant turn from slice' },
+      {
+        role: 'user',
+        content: 'Inspect this screenshot',
+        images: [{ mimeType: 'image/png', base64: 'AAAA', label: 'shot.png' }],
+      },
+      { role: 'assistant', content: 'First assistant block' },
+      { role: 'assistant', content: 'Second consecutive assistant block' },
+    ];
+
+    const anth = buildAnthropicMessages(msgs);
+    expect(anth[0]?.role).toBe('user');
+    expect(anth).toHaveLength(2);
+    expect(Array.isArray(anth[0]?.content)).toBe(true);
+    expect(JSON.stringify(anth[0]?.content)).toContain('"type":"image"');
+    expect(anth[1]?.role).toBe('assistant');
+    expect(Array.isArray(anth[1]?.content)).toBe(true);
+
+    const gem = buildGeminiContents(msgs);
+    expect(gem[0]?.role).toBe('user');
+    expect(gem).toHaveLength(2);
+    expect(JSON.stringify(gem[0]?.parts)).toContain('"inlineData"');
+    expect(gem[1]?.role).toBe('model');
+    expect(gem[1]?.parts).toHaveLength(2);
+  });
+
+  it('resolveWorkspacePath accepts children inside drive/filesystem root', () => {
+    const root = path.parse(process.cwd()).root;
+    const child = path.join(root, 'sample-dir', 'file.ts');
+    const resolved = resolveWorkspacePath(root, child);
+    expect(resolved.absPath.toLowerCase()).toBe(path.resolve(child).toLowerCase());
+  });
+
+  it('preserves Anthropic thinking blocks with signatures ahead of tool_use blocks across multi-turn tool calls', () => {
+    const msgs: LlmMessage[] = [
+      { role: 'user', content: 'Analyze bug' },
+      {
+        role: 'assistant',
+        content: 'Let me inspect',
+        thinkingBlocks: [
+          { type: 'thinking', thinking: 'step 1 reasoning', signature: 'sig_abc123' },
+          { type: 'redacted_thinking', data: 'opaque_xyz' },
+        ],
+        toolCalls: [{ id: 'tu_1', name: 'read_file', argumentsJson: '{"path":"a.ts"}' }],
+      },
+      { role: 'tool', toolCallId: 'tu_1', toolName: 'read_file', content: 'ok' },
+    ];
+    const wire = buildAnthropicMessages(msgs);
+    expect(wire).toHaveLength(3);
+    const assistantBlocks = wire[1]?.content as Array<Record<string, unknown>>;
+    expect(assistantBlocks[0]).toEqual({
+      type: 'thinking',
+      thinking: 'step 1 reasoning',
+      signature: 'sig_abc123',
+    });
+    expect(assistantBlocks[1]).toEqual({
+      type: 'redacted_thinking',
+      data: 'opaque_xyz',
+    });
+    expect(assistantBlocks[2]).toEqual({ type: 'text', text: 'Let me inspect' });
+    expect(assistantBlocks[3]?.type).toBe('tool_use');
   });
 });

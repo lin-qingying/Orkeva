@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import {
   compileNodeContext,
   parseOrchestratorIntent,
@@ -28,8 +30,10 @@ import {
   type CandidateModelProfile,
 } from '../engine/model-routing.js';
 import type { WaveFrontierEvent } from '../engine/wave-scheduler.js';
+import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
   NoConfiguredModelError,
+  type LlmImagePart,
   type LlmMessage,
   type LlmToolSpec,
   type MultiProtocolLlmClient,
@@ -237,7 +241,13 @@ export class ChatOrchestratorService {
     private readonly toolRegistry: ToolRegistry,
     private readonly providerStore: LocalProviderStore,
     private readonly getSettings: () => AppSettings,
+    private readonly assetStore?: LocalAssetStore,
   ) {}
+
+  public cleanupTask(taskId: string): void {
+    this.abortChat(taskId);
+    this.waveTrackers.delete(taskId);
+  }
 
   public abortChat(taskId: string): boolean {
     const sig = this.activeAborts.get(taskId);
@@ -268,14 +278,24 @@ export class ChatOrchestratorService {
     }
     if (!userMsg) throw new Error('No user prompt found to regenerate from');
 
-    // Remove the old assistant message and anything after it
-    this.taskRepo.deleteMessagesFrom?.(taskId, assistantMessageId);
+    // Delete from the assistant message onward (if given a user message ID, delete starting AFTER it!)
+    const deleteStartId =
+      history[targetIdx]?.role === 'user' ? history[targetIdx + 1]?.id : assistantMessageId;
+    if (deleteStartId) {
+      this.taskRepo.deleteMessagesFrom?.(taskId, deleteStartId);
+    }
     this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0, waking: false });
 
     const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
-    const repoPath = project?.repoPath ?? process.cwd();
-    const attachedFiles = await this.readAttachedFiles(repoPath, userMsg.attachments);
-    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`;
+    const existingGraph = this.graphService.getGraph(taskId);
+    const repoPath =
+      project?.repoPath ??
+      (existingGraph?.repoPath && fs.existsSync(existingGraph.repoPath)
+        ? existingGraph.repoPath
+        : process.cwd());
+    const attachedFiles = await this.readAttachedFiles(repoPath, userMsg.attachments, taskId);
+    const attachedImages = await this.readAttachedImages(taskId, userMsg.attachments);
+    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
 
     const turn = await this.runGraphManagerTurn({
       taskId,
@@ -288,6 +308,7 @@ export class ChatOrchestratorService {
       projectInstructions: project?.instructions,
       selectedNodeId: null,
       attachedFiles,
+      attachedImages,
       eventKind: 'message',
     });
 
@@ -312,7 +333,7 @@ export class ChatOrchestratorService {
 
     const now = Date.now();
     const userMessage: ChatMessage = {
-      id: `msg_${now.toString(36)}_u_${Math.random().toString(36).slice(2, 5)}`,
+      id: `msg_${now.toString(36)}_u_${crypto.randomUUID().slice(0, 6)}`,
       taskId,
       role: 'user',
       content: input.content.trim(),
@@ -325,15 +346,17 @@ export class ChatOrchestratorService {
     this.taskRepo.appendMessage(userMessage);
     this.eventBus.emit({ type: 'chat.message', taskId, timestamp: now, message: userMessage });
 
-    if (task.title === '新任务') {
+    const nextModel = input.model !== undefined && input.model.trim() ? input.model.trim() : task.model;
+    const shouldAutoTitle = task.title === '新任务';
+    if (shouldAutoTitle || nextModel !== task.model) {
       const autoTitle =
         userMessage.content.length > 28
           ? `${userMessage.content.slice(0, 28)}…`
           : userMessage.content;
       const updated = {
         ...task,
-        title: autoTitle,
-        model: input.model !== undefined ? input.model : task.model,
+        title: shouldAutoTitle ? autoTitle : task.title,
+        model: nextModel,
         updatedAt: now,
       };
       this.taskRepo.save(updated);
@@ -341,14 +364,17 @@ export class ChatOrchestratorService {
     }
 
     const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
-    const repoPath = project?.repoPath ?? process.cwd();
-    const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments);
     const graph = this.graphService.getGraph(taskId);
+    const repoPath =
+      project?.repoPath ??
+      (graph?.repoPath && fs.existsSync(graph.repoPath) ? graph.repoPath : process.cwd());
+    const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId);
+    const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments);
     const intent = parseOrchestratorIntent(userMessage.content, graph, {
       selectedNodeId: input.selectedNodeId,
     });
 
-    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`;
+    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
     let replyContent = '';
     const actionCards: ChatActionCard[] = [];
     let modelUsed = input.model || task.model || '';
@@ -404,7 +430,11 @@ export class ChatOrchestratorService {
         },
         'message',
       );
-      return { userMessage, assistantMessage };
+      return {
+        userMessage,
+        assistantMessage,
+        messages: input.replaceFromMessageId ? this.taskRepo.listMessages(taskId) : undefined,
+      };
     }
 
     // Unified Assistant Graph Manager turn
@@ -420,6 +450,7 @@ export class ChatOrchestratorService {
       projectInstructions: project?.instructions,
       selectedNodeId: input.selectedNodeId,
       attachedFiles,
+      attachedImages,
       eventKind: 'message',
     });
 
@@ -537,7 +568,7 @@ export class ChatOrchestratorService {
 
     tracker.waking = true;
     try {
-      const assistantMsgId = `msg_${Date.now().toString(36)}_a_${Math.random().toString(36).slice(2, 5)}`;
+      const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
       const turn = await this.runGraphManagerTurn({
         taskId: event.taskId,
         assistantMsgId,
@@ -547,9 +578,13 @@ export class ChatOrchestratorService {
         projectInstructions: project?.instructions,
         selectedNodeId: null,
         attachedFiles: [],
+        attachedImages: [],
         syntheticPrompt: frontierPrompt,
         eventKind: 'orchestration',
       });
+
+      // Skip persisting a spurious "已停止生成。" message if superseded by a fresh user turn or deleted task
+      if (turn.aborted) return;
 
       const isFinalOrQuestion = turn.actionCards.length === 0 || !turn.triggeredRun;
       this.finalizeAssistantMessage(
@@ -568,6 +603,49 @@ export class ChatOrchestratorService {
     }
   }
 
+  public async handleDecisionResolved(ev: {
+    taskId: string;
+    nodeId: string;
+    summary: string;
+  }): Promise<void> {
+    const task = this.taskRepo.getById(ev.taskId);
+    if (!task) return;
+    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
+    const graph = this.graphService.getGraph(ev.taskId);
+    const repoPath =
+      project?.repoPath ??
+      (graph?.repoPath && fs.existsSync(graph.repoPath) ? graph.repoPath : process.cwd());
+    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
+    try {
+      const turn = await this.runGraphManagerTurn({
+        taskId: ev.taskId,
+        assistantMsgId,
+        preferredModel: task.model || '',
+        repoPath,
+        projectName: project?.name,
+        projectInstructions: project?.instructions,
+        selectedNodeId: ev.nodeId,
+        attachedFiles: [],
+        attachedImages: [],
+        syntheticPrompt: `<user_decision_resolved nodeId="${ev.nodeId}">\n${ev.summary}\n</user_decision_resolved>\nThe user has just resolved this decision card on the canvas. Proceed with the next graph nodes (create_nodes + run_graph) or respond clearly based on their choice.`,
+        eventKind: 'orchestration',
+      });
+      if (turn.aborted) return;
+      const isFinalOrQuestion = turn.actionCards.length === 0 || !turn.triggeredRun;
+      this.finalizeAssistantMessage(
+        ev.taskId,
+        assistantMsgId,
+        turn,
+        isFinalOrQuestion ? 'message' : 'orchestration',
+      );
+    } catch (err) {
+      logger.error('orchestrator', 'Decision resolved wakeup failed', {
+        taskId: ev.taskId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   private async runGraphManagerTurn(params: {
     taskId: string;
     assistantMsgId: string;
@@ -580,6 +658,7 @@ export class ChatOrchestratorService {
     projectInstructions?: string;
     selectedNodeId?: string | null;
     attachedFiles: Array<{ path: string; content: string }>;
+    attachedImages?: LlmImagePart[];
     syntheticPrompt?: string;
     eventKind: 'message' | 'orchestration';
   }): Promise<{
@@ -590,6 +669,7 @@ export class ChatOrchestratorService {
     actionCards: ChatActionCard[];
     modelUsed: string;
     triggeredRun: boolean;
+    aborted: boolean;
     durationMs: number;
     usage?: ChatMessageUsage;
   }> {
@@ -696,15 +776,30 @@ export class ChatOrchestratorService {
           : '';
 
       const history = this.taskRepo.listMessages(params.taskId).slice(-14);
+      const supportsVision = target.model.modalities.input.includes('image');
+      const imagesNote =
+        !supportsVision && params.attachedImages && params.attachedImages.length > 0
+          ? `\n\n[Attached ${params.attachedImages.length} image(s): ${params.attachedImages
+              .map((img) => img.label || 'image')
+              .join(', ')}. Note: current model does not advertise vision input.]`
+          : '';
       const llmMsgs: LlmMessage[] = [
         { role: 'system', content: systemPrompt },
-        ...history.map((m, i): LlmMessage => ({
-          role: m.role === 'assistant' ? 'assistant' : 'user',
-          content:
-            !params.syntheticPrompt && i === history.length - 1 && m.role === 'user'
-              ? `${m.content}${attachedBlock}`
-              : m.content,
-        })),
+        ...history.map((m, i): LlmMessage => {
+          const isCurrentUserTurn =
+            !params.syntheticPrompt && i === history.length - 1 && m.role === 'user';
+          if (m.role === 'assistant') {
+            return { role: 'assistant', content: m.content };
+          }
+          return {
+            role: 'user',
+            content: isCurrentUserTurn ? `${m.content}${attachedBlock}${imagesNote}` : m.content,
+            images:
+              isCurrentUserTurn && supportsVision && params.attachedImages?.length
+                ? params.attachedImages
+                : undefined,
+          };
+        }),
       ];
 
       if (params.syntheticPrompt) {
@@ -788,6 +883,7 @@ export class ChatOrchestratorService {
           role: 'assistant',
           content: res.text,
           toolCalls: res.toolCalls.length > 0 ? res.toolCalls : undefined,
+          thinkingBlocks: res.thinkingBlocks,
         });
 
         if (res.toolCalls.length === 0 || abortSignal.aborted) break;
@@ -914,6 +1010,7 @@ export class ChatOrchestratorService {
       actionCards,
       modelUsed,
       triggeredRun,
+      aborted: abortSignal.aborted,
       durationMs: Date.now() - startedAt,
       usage: totalUsage.totalTokens > 0 ? totalUsage : undefined,
     };
@@ -1275,6 +1372,7 @@ export class ChatOrchestratorService {
       model: turn.modelUsed || undefined,
       createdAt: assistantTs,
     };
+    if (!this.taskRepo.getById(taskId)) return assistantMessage;
     this.taskRepo.appendMessage(assistantMessage);
     this.eventBus.emit({ type: 'chat.message', taskId, timestamp: assistantTs, message: assistantMessage });
     return assistantMessage;
@@ -1283,10 +1381,13 @@ export class ChatOrchestratorService {
   private async readAttachedFiles(
     repoPath: string,
     attachments: ChatAttachment[],
+    taskId?: string,
   ): Promise<Array<{ path: string; content: string }>> {
     if (attachments.length === 0) return [];
-    const fileAtts = attachments.filter((a) => a.kind === 'file').slice(0, 6);
     const out: Array<{ path: string; content: string }> = [];
+
+    // 1. Repository & uploaded local files
+    const fileAtts = attachments.filter((a) => a.kind === 'file').slice(0, 6);
     for (const att of fileAtts) {
       if (att.content && att.content.trim().length > 0) {
         out.push({ path: att.label || att.value, content: att.content.slice(0, 8000) });
@@ -1300,6 +1401,63 @@ export class ChatOrchestratorService {
         }
       } catch {
         // ignore unreadable file
+      }
+    }
+
+    // 2. Referenced graph node attachments
+    const nodeAtts = attachments.filter((a) => a.kind === 'node').slice(0, 4);
+    if (nodeAtts.length > 0 && taskId) {
+      const graph = this.graphService.getGraph(taskId);
+      for (const att of nodeAtts) {
+        const node = graph?.nodes.find((n) => n.id === att.value);
+        if (!node) continue;
+        const summary = [
+          `Node [${node.id}] (${node.type}/${node.status}): ${node.title}`,
+          node.artifact?.summary ? `Summary: ${node.artifact.summary}` : '',
+          node.artifactEntity?.content ? `Content:\n${node.artifactEntity.content.slice(0, 4000)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        out.push({ path: `node:${node.title}`, content: summary });
+      }
+    }
+
+    return out;
+  }
+
+  private async readAttachedImages(
+    taskId: string,
+    attachments: ChatAttachment[],
+  ): Promise<LlmImagePart[]> {
+    const imgAtts = attachments.filter((a) => a.kind === 'image').slice(0, 4);
+    if (imgAtts.length === 0) return [];
+    const out: LlmImagePart[] = [];
+    for (const att of imgAtts) {
+      const rawUrl = att.assetUrl || att.value;
+      if (!rawUrl) continue;
+      if (rawUrl.startsWith('data:')) {
+        const m = /^data:([^;,]+)(?:;[^,]+)*;base64,(.+)$/s.exec(rawUrl);
+        if (m) {
+          out.push({ mimeType: m[1]!, base64: m[2]!, label: att.label });
+        }
+        continue;
+      }
+      const apiMatch = /^\/api\/assets\/([^/]+)\/([^/?#]+)/.exec(rawUrl);
+      if (apiMatch && this.assetStore) {
+        try {
+          const assetTask = decodeURIComponent(apiMatch[1]!);
+          const fileName = decodeURIComponent(apiMatch[2]!);
+          const loaded = await this.assetStore.readAsset(assetTask || taskId, fileName);
+          if (loaded) {
+            out.push({
+              mimeType: att.mimeType || loaded.mimeType || 'image/png',
+              base64: loaded.buffer.toString('base64'),
+              label: att.label,
+            });
+          }
+        } catch {
+          // ignore unreadable asset
+        }
       }
     }
     return out;
