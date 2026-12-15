@@ -126,7 +126,10 @@ function InnerLiveCanvas() {
   const [pendingDeleteNodeId, setPendingDeleteNodeId] = useState<string | null>(null);
   const [retryingPlan, setRetryingPlan] = useState(false);
 
-  // Measure live canvas bounds for 4-direction smart popover placement
+  const hasNodes = Boolean(graph && graph.nodes.length > 0);
+  const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
+
+  // Measure live canvas bounds for 4-direction smart popover placement (works across empty -> non-empty transition)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -135,7 +138,16 @@ function InnerLiveCanvas() {
     const obs = new ResizeObserver(update);
     obs.observe(el);
     return () => obs.disconnect();
-  }, []);
+  }, [hasNodes]);
+
+  useEffect(() => {
+    if (!paneCreateMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPaneCreateMenu(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [paneCreateMenu]);
 
   // Restore saved viewport when switching tasks
   useEffect(() => {
@@ -161,16 +173,22 @@ function InnerLiveCanvas() {
   }, [canvasSettings?.autoFollowActive, setFollowActive]);
 
   useEffect(() => {
-    if (!followActive || !lastActiveNodeId || !graph) return;
-    const node = graph.nodes.find((n) => n.id === lastActiveNodeId);
+    if (!followActive || !lastActiveNodeId) return;
+    const state = useGraphStore.getState();
+    const node = state.graph?.nodes.find((n) => n.id === lastActiveNodeId);
     if (!node) return;
-    const pos = layoutPositions[node.id] ?? node.position;
-    const zoom = Math.max(0.8, Math.min(1.02, getZoom() || 0.9));
+    const pos = state.layoutPositions[node.id] ?? node.position;
+    const currentZoom = getZoom() || 0.9;
+    const layout = useLayoutStore.getState();
+    const drawerOffsetPx = layout.assistantOpen && !layout.assistantDocked ? 182 : 0;
     const timer = setTimeout(() => {
-      void setCenter(pos.x + 140, pos.y + 76, { zoom, duration: 460 });
+      void setCenter(pos.x + 140 + drawerOffsetPx / currentZoom, pos.y + 76, {
+        zoom: currentZoom,
+        duration: 420,
+      });
     }, 80);
     return () => clearTimeout(timer);
-  }, [followActive, lastActiveNodeId, layoutPositions, graph, setCenter, getZoom]);
+  }, [followActive, lastActiveNodeId, setCenter, getZoom]);
 
   const upstreamChain = useMemo(() => {
     if (!graph || !selectedNodeId) return null;
@@ -193,11 +211,13 @@ function InnerLiveCanvas() {
         else if (upstreamChain?.ancestorNodeIds.has(n.id)) highlightState = 'ancestor';
         else highlightState = 'dimmed';
       }
+      const isGroup = n.type === 'group' || n.nodeKind === 'group';
       return {
         id: n.id,
         type: 'orkeva',
         position: layoutPositions[n.id] ?? n.position,
         selected: n.id === selectedNodeId,
+        zIndex: isGroup ? -1 : 0,
         data: { node: n, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
       };
     });
@@ -351,65 +371,15 @@ function InnerLiveCanvas() {
     graph?.status === 'planning' ||
     (activeTaskId != null && planningPendingTaskId === activeTaskId);
 
-  if (!graph || graph.nodes.length === 0) {
-    return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] px-6 text-center">
-        {isPlanning ? (
-          <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] px-5 py-3.5 shadow-[var(--shadow-popover)]">
-            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-            <span className="text-[13px] font-medium text-[var(--text-primary)]">
-              {t('canvas.planning')}
-            </span>
-          </div>
-        ) : (
-          <div className="flex flex-col items-center gap-3">
-            <div className="text-[14px] font-medium text-[var(--text-primary)]">
-              {t('canvas.emptyTitle')}
-            </div>
-            <p className="max-w-[340px] text-[12px] leading-relaxed text-[var(--text-muted)]">
-              {isZh
-                ? '你可以直接新建代码节点、内容实体卡、活体终端/浏览器工具，或让右侧总控助手为你规划编排。'
-                : 'Add a node, drop files/images directly onto the canvas, or open Chat to orchestrate.'}
-            </p>
-            <div className="mt-1 flex items-center gap-2">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() =>
-                  openNodeComposer({
-                    mode: 'standalone',
-                    position: { x: 140, y: 200 },
-                    defaultType: 'code',
-                  })
-                }
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t('canvas.addNode')}</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setAssistantOpen(true)}
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>{t('canvas.openChat')}</span>
-              </Button>
-            </div>
-            <NodeComposerDialog />
-            <ToolWorkbenchDialog />
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>, useDefaultPos = false) => {
     e.preventDefault();
     if (!activeTaskId) return;
     const files = Array.from(e.dataTransfer.files ?? []);
     if (files.length === 0) return;
 
-    const dropFlowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
+    const dropFlowPos = useDefaultPos
+      ? { x: 160, y: 180 }
+      : screenToFlowPosition({ x: e.clientX, y: e.clientY });
     for (let i = 0; i < Math.min(files.length, 4); i++) {
       const f = files[i]!;
       const mime = f.type || 'application/octet-stream';
@@ -486,13 +456,92 @@ function InnerLiveCanvas() {
     }
   };
 
+  if (!graph || graph.nodes.length === 0) {
+    return (
+      <div
+        ref={containerRef}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+        }}
+        onDrop={(e) => void handleDropFiles(e, true)}
+        className="relative flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] px-6 text-center"
+      >
+        {graph?.planningError && (
+          <div className="orkeva-dialog-in mb-2 max-w-[480px] rounded-2xl border border-rose-500/35 bg-[var(--bg-panel)] p-4 text-left shadow-[var(--shadow-popover)]">
+            <div className="text-[12.5px] font-semibold text-rose-500">
+              {isZh ? '规划执行图失败' : 'Graph planning failed'}
+            </div>
+            <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              {graph.planningError}
+            </p>
+            <div className="mt-3 flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="xs"
+                onClick={() => openSettings('providers')}
+              >
+                {t('composer.configureModel')}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {isPlanning ? (
+          <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] px-5 py-3.5 shadow-[var(--shadow-popover)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
+            <span className="text-[13px] font-medium text-[var(--text-primary)]">
+              {t('canvas.planning')}
+            </span>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3">
+            <div className="text-[14px] font-medium text-[var(--text-primary)]">
+              {t('canvas.emptyTitle')}
+            </div>
+            <p className="max-w-[340px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+              {isZh
+                ? '你可以直接新建代码节点、内容实体卡、活体终端/浏览器工具，拖入图片/文件，或让右侧总控助手为你规划编排。'
+                : 'Add a node, drop files/images directly onto the canvas, or open Chat to orchestrate.'}
+            </p>
+            <div className="mt-1 flex items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  openNodeComposer({
+                    mode: 'standalone',
+                    position: { x: 140, y: 200 },
+                    defaultType: 'code',
+                  })
+                }
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t('canvas.addNode')}</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setAssistantOpen(true)}
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                <span>{t('canvas.openChat')}</span>
+              </Button>
+            </div>
+            <NodeComposerDialog />
+            <ToolWorkbenchDialog />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
-      onDrop={(e) => void handleDropFiles(e)}
+      onDrop={(e) => void handleDropFiles(e, false)}
       className="relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
     >
       <ReactFlow
@@ -506,6 +555,12 @@ function InnerLiveCanvas() {
         onNodeClick={(_, node) => {
           setPaneCreateMenu(null);
           selectNode(node.id);
+        }}
+        onNodeDoubleClick={(_, node) => {
+          const target = nodesById.get(node.id);
+          if (target && (target.nodeKind === 'tool' || target.toolConfig)) {
+            openToolWorkbench(target.id);
+          }
         }}
         onNodeContextMenu={(e, node) => {
           e.preventDefault();
@@ -522,7 +577,7 @@ function InnerLiveCanvas() {
           const localY = rect ? e.clientY - rect.top : e.clientY;
           setPaneCreateMenu({
             screenX: Math.max(12, Math.min(localX, canvasSize.width - 316)),
-            screenY: Math.max(12, Math.min(localY, canvasSize.height - 280)),
+            screenY: Math.max(12, Math.min(localY, canvasSize.height - 360)),
             flowPos,
           });
         }}

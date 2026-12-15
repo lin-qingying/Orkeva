@@ -83,14 +83,14 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   if (kind === 'image' && assetUrl) {
     return (
       <div
-        className={`orkeva-node-grow group relative w-[292px] overflow-hidden rounded-2xl border bg-[var(--bg-panel)] shadow-sm transition-all duration-180 ${getNodeFrameClasses(
+        className={`orkeva-node-grow group relative w-[292px] rounded-2xl border bg-[var(--bg-panel)] shadow-sm transition-all duration-180 ${getNodeFrameClasses(
           node,
           highlightState,
           isShaking,
         )}`}
       >
         <OmniHandles />
-        <div className="relative bg-[var(--bg-input)]">
+        <div className="relative overflow-hidden rounded-[15px] bg-[var(--bg-input)]">
           <img
             src={assetUrl}
             alt={node.title}
@@ -158,27 +158,29 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   if (kind === 'video' && assetUrl) {
     return (
       <div
-        className={`orkeva-node-grow group relative w-[320px] overflow-hidden rounded-2xl border bg-[var(--bg-panel)] shadow-sm transition-all duration-180 ${getNodeFrameClasses(
+        className={`orkeva-node-grow group relative w-[320px] rounded-2xl border bg-[var(--bg-panel)] shadow-sm transition-all duration-180 ${getNodeFrameClasses(
           node,
           highlightState,
           isShaking,
         )}`}
       >
         <OmniHandles />
-        <div className="bg-black">
-          <video
-            src={assetUrl}
-            controls
-            onClick={(e) => e.stopPropagation()}
-            className="nodrag max-h-[210px] w-full object-contain"
-          />
-        </div>
-        <div className="flex items-center justify-between px-3 py-2">
-          <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
-            <Film className="h-3.5 w-3.5 shrink-0 text-rose-500" />
-            <span className="truncate">{node.title}</span>
-          </span>
-          <NodeHoverActions node={node} />
+        <div className="overflow-hidden rounded-[15px]">
+          <div className="bg-black">
+            <video
+              src={assetUrl}
+              controls
+              onClick={(e) => e.stopPropagation()}
+              className="nodrag max-h-[210px] w-full object-contain"
+            />
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+              <Film className="h-3.5 w-3.5 shrink-0 text-rose-500" />
+              <span className="truncate">{node.title}</span>
+            </span>
+            <NodeHoverActions node={node} />
+          </div>
         </div>
       </div>
     );
@@ -279,7 +281,11 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
       {/* Body: Live Markdown Reading or Direct Inline Editing */}
       <div className="px-3.5 py-2.5">
         {editing ? (
-          <div className="nodrag nopan space-y-2" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="nodrag nopan nowheel space-y-2"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
             <textarea
               autoFocus
               rows={7}

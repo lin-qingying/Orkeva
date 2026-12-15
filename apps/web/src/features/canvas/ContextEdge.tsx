@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -39,9 +39,34 @@ export const ContextEdge = memo(function ContextEdge({
   selected,
   data,
 }: EdgeProps<ContextFlowEdge>) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const [hovered, setHovered] = useState(false);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
+
+  const enterHover = () => {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHovered(true);
+  };
+
+  const leaveHover = () => {
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHovered(false);
+      setModeMenuOpen(false);
+    }, 160);
+  };
 
   const srcInternal = useInternalNode(source);
   const dstInternal = useInternalNode(target);
@@ -211,11 +236,8 @@ export const ContextEdge = memo(function ContextEdge({
 
   return (
     <g
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => {
-        setHovered(false);
-        setModeMenuOpen(false);
-      }}
+      onMouseEnter={enterHover}
+      onMouseLeave={leaveHover}
       onClick={(e) => {
         e.stopPropagation();
         selectEdge(id);
@@ -331,11 +353,8 @@ export const ContextEdge = memo(function ContextEdge({
               pointerEvents: 'all',
             }}
             className="nodrag nopan z-30 flex flex-col items-center"
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => {
-              setHovered(false);
-              setModeMenuOpen(false);
-            }}
+            onMouseEnter={enterHover}
+            onMouseLeave={leaveHover}
           >
             <div className="tabular-nums flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
               <button
@@ -352,8 +371,10 @@ export const ContextEdge = memo(function ContextEdge({
                   {edge.label
                     ? edge.label
                     : edgeKind !== 'context'
-                      ? edgeKind
-                      : mode}
+                      ? isZh
+                        ? EDGE_KIND_META[edgeKind].labelZh
+                        : EDGE_KIND_META[edgeKind].labelEn
+                      : t(`edge.mode.${mode}`)}
                 </span>
                 {edge.tokenEstimate > 0 && (
                   <span className="text-[var(--text-muted)]">· {formatTokens(edge.tokenEstimate)}</span>

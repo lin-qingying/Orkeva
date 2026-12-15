@@ -61,6 +61,7 @@ export function NodeComposerDialog() {
     setToolKind('terminal');
     setToolTarget('');
     setArtifactKind('document');
+    setDecisionOptionsRaw(isZh ? '方案 A\n方案 B' : 'Option A\nOption B');
     setAutoRun(false);
   }, [req, isZh]);
 
@@ -298,35 +299,37 @@ export function NodeComposerDialog() {
                 className="w-full"
               />
             </div>
-            <div>
-              <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                {toolKind === 'terminal'
-                  ? isZh
-                    ? '启动命令（可选）'
-                    : 'Command (optional)'
-                  : toolKind === 'database'
+            {toolKind !== 'live_preview' && (
+              <div>
+                <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {toolKind === 'terminal'
                     ? isZh
-                      ? '数据库路径（留空默认库）'
-                      : 'DB path'
-                    : isZh
-                      ? '目标 URL（可选）'
-                      : 'Target URL'}
-              </label>
-              <Input
-                mono
-                value={toolTarget}
-                onChange={(e) => setToolTarget(e.target.value)}
-                placeholder={
-                  toolKind === 'terminal'
-                    ? 'pnpm dev'
-                    : toolKind === 'browser'
-                      ? 'http://localhost:5173'
-                      : toolKind === 'http_client'
-                        ? 'http://localhost:3210/api/health'
-                        : ''
-                }
-              />
-            </div>
+                      ? '启动命令（可选）'
+                      : 'Command (optional)'
+                    : toolKind === 'database'
+                      ? isZh
+                        ? '数据库路径（留空默认库）'
+                        : 'DB path'
+                      : isZh
+                        ? '目标 URL（可选）'
+                        : 'Target URL'}
+                </label>
+                <Input
+                  mono
+                  value={toolTarget}
+                  onChange={(e) => setToolTarget(e.target.value)}
+                  placeholder={
+                    toolKind === 'terminal'
+                      ? 'pnpm dev'
+                      : toolKind === 'browser'
+                        ? 'http://localhost:5173'
+                        : toolKind === 'http_client'
+                          ? 'http://localhost:3210/api/health'
+                          : ''
+                  }
+                />
+              </div>
+            )}
           </div>
         )}
 

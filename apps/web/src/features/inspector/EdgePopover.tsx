@@ -50,13 +50,18 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const srcPos = src ? layoutPositions[src.id] ?? src.position : { x: 100, y: 100 };
   const dstPos = dst ? layoutPositions[dst.id] ?? dst.position : { x: 400, y: 100 };
   const srcW = src ? NODE_TYPE_META[src.type].defaultWidth : 260;
+  const dstW = dst ? NODE_TYPE_META[dst.type].defaultWidth : 260;
+  const srcCx = srcPos.x + srcW / 2;
+  const srcCy = srcPos.y + 68;
+  const dstCx = dstPos.x + dstW / 2;
+  const dstCy = dstPos.y + 68;
 
-  const midX = ((srcPos.x + srcW + dstPos.x) / 2) * viewport.zoom + viewport.x;
-  const midY = ((srcPos.y + dstPos.y) / 2 + 64) * viewport.zoom + viewport.y;
+  const midX = ((srcCx + dstCx) / 2) * viewport.zoom + viewport.x;
+  const midY = ((srcCy + dstCy) / 2) * viewport.zoom + viewport.y;
 
   const popW = 364;
   const popH = 348;
-  const rightReserved = assistantOpen && !assistantDocked ? 332 : 0;
+  const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
   const left = Math.max(12, Math.min(midX - popW / 2, canvasSize.width - rightReserved - popW - 12));
   // Smart vertical flip: open above the edge midpoint when near the bottom canvas toolbar
   const openBelow = midY + 14 + popH <= canvasSize.height - 62;
@@ -102,7 +107,13 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
       pushUndoEntry({
         label: t('canvas.cutEdge'),
         undo: async () => {
-          const res = await apiClient.createEdge(activeTaskId, snap.source, snap.target, snap.payloadMode);
+          const res = await apiClient.createEdge(
+            activeTaskId,
+            snap.source,
+            snap.target,
+            snap.payloadMode,
+            snap.edgeKind,
+          );
           recreatedId = res.edge.id;
         },
         redo: async () => {

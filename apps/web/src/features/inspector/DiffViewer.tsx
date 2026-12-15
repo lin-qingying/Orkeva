@@ -14,7 +14,7 @@ function parseUnifiedDiff(raw: string): DiffFileBlock[] {
 
   for (const line of raw.split('\n')) {
     if (line.startsWith('diff --git ')) {
-      const match = /b\/(.+)$/.exec(line);
+      const match = /^diff --git "?a\/.+?"? "?b\/(.+?)"?$/.exec(line.trim());
       current = { path: match?.[1] ?? line.replace('diff --git ', ''), additions: 0, deletions: 0, lines: [] };
       blocks.push(current);
       continue;
@@ -56,9 +56,9 @@ export function DiffViewer({ diff }: { diff: string }) {
 
   return (
     <div className="space-y-2.5">
-      {blocks.map((block) => (
+      {blocks.map((block, idx) => (
         <div
-          key={block.path}
+          key={`${block.path}-${idx}`}
           className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
         >
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">

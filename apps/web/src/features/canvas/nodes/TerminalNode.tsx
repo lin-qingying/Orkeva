@@ -64,9 +64,13 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
         <NodeStatusIndicator node={node} />
       </div>
 
-      {/* Body: Terminal Command & Pass/Fail Progress */}
+      {/* Body: Terminal Command & Pass/Fail Progress (live stream takes precedence during reruns) */}
       <div className="space-y-2 px-3.5 pb-2.5">
-        {tr ? (
+        {node.status === 'running' ? (
+          <p className="line-clamp-2 min-h-[30px] font-mono text-[11px] text-[var(--text-primary)]">
+            {node.streamPreview || '$ running…'}
+          </p>
+        ) : tr ? (
           <>
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[10.5px]">
               <span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)]">
@@ -107,10 +111,6 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
               </div>
             )}
           </>
-        ) : node.status === 'running' ? (
-          <p className="line-clamp-2 min-h-[30px] font-mono text-[11px] text-[var(--text-primary)]">
-            {node.streamPreview || '$ running…'}
-          </p>
         ) : (
           <p className="line-clamp-2 text-[11.5px] text-[var(--text-secondary)]">{node.prompt}</p>
         )}

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
 import type { EdgePayloadMode, GraphNode, NodeType } from '@orkeva/shared';
@@ -21,7 +22,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { Dialog } from '../../components/ui/Dialog';
+import { Dialog, popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { ModelSelect } from '../../components/ui/ModelSelect';
@@ -34,6 +35,7 @@ import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import {
   EDGE_MODE_META,
@@ -140,17 +142,85 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
   const [tabByNode, setTabByNode] = useState<Record<string, PopoverTab>>({});
   const [expandedFocus, setExpandedFocus] = useState(false);
   const [appendMenuOpen, setAppendMenuOpen] = useState(false);
+  const [appendMenuPos, setAppendMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [promptDraft, setPromptDraft] = useState('');
   const [showRawXml, setShowRawXml] = useState(false);
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [applyingWorktree, setApplyingWorktree] = useState(false);
+  const { options: catalogModels } = useModelCatalog();
+  const appendBtnRef = useRef<HTMLButtonElement>(null);
+  const appendMenuRef = useRef<HTMLDivElement>(null);
+  const appendPopoverId = useId();
+
+  // Reset modal focus & append menu whenever node selection changes or clears
+  useEffect(() => {
+    setExpandedFocus(false);
+    setAppendMenuOpen(false);
+  }, [selectedNodeId]);
 
   const node: GraphNode | null = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph, selectedNodeId],
   );
+
+  // Sync controlled drafts when switching selected node or receiving external WS updates
+  useEffect(() => {
+    setTitleDraft(node?.title ?? '');
+    setPromptDraft(node?.prompt ?? '');
+  }, [node?.id, node?.title, node?.prompt]);
+
+  useLayoutEffect(() => {
+    if (!appendMenuOpen) return;
+    const updatePos = () => {
+      const rect = appendBtnRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const menuW = 304;
+      const gap = 6;
+      const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
+      const openUp = spaceBelow < 240 && rect.top > spaceBelow;
+      const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
+      setAppendMenuPos(
+        openUp
+          ? { left, bottom: window.innerHeight - rect.top + gap }
+          : { left, top: rect.bottom + gap },
+      );
+    };
+    updatePos();
+    pushPopoverLayer(appendPopoverId);
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        appendBtnRef.current &&
+        !appendBtnRef.current.contains(target) &&
+        appendMenuRef.current &&
+        !appendMenuRef.current.contains(target)
+      ) {
+        setAppendMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setAppendMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', updatePos);
+    window.addEventListener('scroll', updatePos, true);
+    return () => {
+      popPopoverLayer(appendPopoverId);
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', updatePos);
+      window.removeEventListener('scroll', updatePos, true);
+    };
+  }, [appendMenuOpen, appendPopoverId]);
 
   const compiledContext = useMemo(() => {
     if (!graph || !node) return null;
@@ -177,7 +247,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
 
   const popW = 392;
   const popH = node.type === 'goal' ? 320 : 448;
-  const rightReserved = assistantOpen && !assistantDocked ? 332 : 0;
+  const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
   const placement = computeSmartPlacement(nodeScreen, canvasSize, popW, popH, rightReserved);
 
   const latestRun = node.latestRunId ? runs[node.latestRunId] : undefined;
@@ -220,6 +290,33 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
       notify(err instanceof Error ? err.message : 'Failed to apply worktree', { kind: 'error' });
     } finally {
       setApplyingWorktree(false);
+    }
+  };
+
+  const flushNodeDrafts = async (): Promise<boolean> => {
+    const patch: { title?: string; prompt?: string } = {};
+    const nextTitle = titleDraft.trim();
+    const nextPrompt = promptDraft.trim();
+    if (!isGoal && nextTitle && nextTitle !== node.title) patch.title = nextTitle;
+    if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
+    if (Object.keys(patch).length === 0) return true;
+    try {
+      await apiClient.updateNode(activeTaskId, node.id, patch);
+      notify(t('settings.saved'), { kind: 'success' });
+      return true;
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Save failed', { kind: 'error' });
+      return false;
+    }
+  };
+
+  const handleRerunWithFlush = async () => {
+    const ok = await flushNodeDrafts();
+    if (!ok) return;
+    try {
+      await apiClient.rerunNode(activeTaskId, node.id);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Rerun failed', { kind: 'error' });
     }
   };
 
@@ -274,7 +371,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
               <Button
                 variant={node.status === 'pending' ? 'primary' : 'secondary'}
                 size="xs"
-                onClick={() => void apiClient.rerunNode(activeTaskId, node.id)}
+                onClick={() => void handleRerunWithFlush()}
               >
                 <Play className="h-3 w-3" />
                 <span>
@@ -284,21 +381,28 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
               <Button
                 variant="secondary"
                 size="xs"
-                onClick={() => void apiClient.forkNode(activeTaskId, node.id)}
+                onClick={() =>
+                  void apiClient
+                    .forkNode(activeTaskId, node.id)
+                    .catch((err) =>
+                      notify(err instanceof Error ? err.message : 'Fork failed', { kind: 'error' }),
+                    )
+                }
               >
                 <GitBranch className="h-3 w-3" />
                 <span>{t('canvas.fork')}</span>
               </Button>
             </>
           )}
-          <Button
-            variant="secondary"
-            size="xs"
+          <button
+            ref={appendBtnRef}
+            type="button"
             onClick={() => setAppendMenuOpen((v) => !v)}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Plus className="h-3 w-3" />
             <span>{t('canvas.append')}</span>
-          </Button>
+          </button>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
@@ -328,36 +432,50 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
           )}
         </div>
 
-        {/* 4-Family Typed Node Append Picker */}
-        {appendMenuOpen && (
-          <div className="absolute top-full left-3 z-40 mt-1 w-[300px] space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 shadow-[var(--shadow-dropdown)]">
-            {NODE_FAMILIES.map((fam) => (
-              <div key={fam.id}>
-                <div className="mb-1 px-1 text-[10px] font-medium text-[var(--text-muted)]">
-                  {isZh ? fam.labelZh : fam.labelEn}
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {fam.types.map((nt) => {
-                    const m = NODE_TYPE_META[nt];
-                    return (
-                      <button
-                        key={nt}
-                        type="button"
-                        onClick={() => void handleAppendTyped(nt)}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      >
-                        <span style={{ color: m.accentHex }}>
-                          <NodeRoleIcon type={nt} className="h-3 w-3" />
-                        </span>
-                        <span>{isZh ? m.labelZh : m.labelEn}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+        {/* 4-Family Typed Node Append Picker (Portaled to body so short Goal cards never clip it) */}
+        {appendMenuOpen &&
+          appendMenuPos &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={appendMenuRef}
+              style={{
+                left: appendMenuPos.left,
+                top: appendMenuPos.top,
+                bottom: appendMenuPos.bottom,
+              }}
+              className="fixed z-[9998]"
+            >
+              <div className="orkeva-pop-in w-[304px] space-y-2 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 shadow-[var(--shadow-dropdown)]">
+                {NODE_FAMILIES.map((fam) => (
+                  <div key={fam.id}>
+                    <div className="mb-1 px-1 text-[10px] font-medium text-[var(--text-muted)]">
+                      {isZh ? fam.labelZh : fam.labelEn}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {fam.types.map((nt) => {
+                        const m = NODE_TYPE_META[nt];
+                        return (
+                          <button
+                            key={nt}
+                            type="button"
+                            onClick={() => void handleAppendTyped(nt)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                          >
+                            <span style={{ color: m.accentHex }}>
+                              <NodeRoleIcon type={nt} className="h-3 w-3" />
+                            </span>
+                            <span>{isZh ? m.labelZh : m.labelEn}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        )}
+            </div>,
+            document.body,
+          )}
       </div>
 
       {/* Role-Adaptive Tabs */}
@@ -716,15 +834,14 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
                   {isZh ? '节点标题' : 'Node title'}
                 </label>
                 <Input
-                  defaultValue={node.title}
-                  key={`${node.id}-title`}
-                  onBlur={(e) => {
-                    const val = e.target.value.trim();
-                    if (val && val !== node.title) {
-                      void apiClient.updateNode(activeTaskId, node.id, { title: val });
-                      notify(t('settings.saved'), { kind: 'success' });
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
                     }
                   }}
+                  onBlur={() => void flushNodeDrafts()}
                 />
               </div>
             )}
@@ -735,15 +852,9 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
               </label>
               <Textarea
                 rows={3}
-                defaultValue={node.prompt}
-                key={`${node.id}-prompt`}
-                onBlur={(e) => {
-                  const val = e.target.value.trim();
-                  if (val && val !== node.prompt) {
-                    void apiClient.updateNode(activeTaskId, node.id, { prompt: val });
-                    notify(t('settings.saved'), { kind: 'success' });
-                  }
-                }}
+                value={promptDraft}
+                onChange={(e) => setPromptDraft(e.target.value)}
+                onBlur={() => void flushNodeDrafts()}
               />
             </div>
 
@@ -773,23 +884,48 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
                   <span className="text-[12px] text-[var(--text-secondary)]">
                     {isZh ? '思考强度覆盖' : 'Reasoning effort'}
                   </span>
-                  <div className="flex flex-wrap gap-1">
-                    {(['', 'low', 'medium', 'high'] as const).map((eff) => (
-                      <button
-                        key={eff || 'default'}
-                        type="button"
-                        onClick={() =>
-                          void apiClient.updateNode(activeTaskId, node.id, { reasoningEffort: eff })
-                        }
-                        className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
-                          (node.config.reasoningEffort ?? '') === eff
-                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {eff || (isZh ? '默认' : 'auto')}
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {(() => {
+                      const matchedModel = catalogModels.find(
+                        (m) => m.value === (node.config.model || node.meta?.lastModelUsed),
+                      );
+                      const dynamicLevels =
+                        matchedModel?.supportedEfforts && matchedModel.supportedEfforts.length > 0
+                          ? matchedModel.supportedEfforts
+                          : ['low', 'medium', 'high'];
+                      const labelsZh: Record<string, string> = {
+                        '': '默认',
+                        none: '关闭',
+                        minimal: '极低',
+                        low: '低',
+                        medium: '中',
+                        high: '高',
+                        xhigh: '极高',
+                        max: '最高',
+                      };
+                      return ['', ...dynamicLevels].map((eff) => (
+                        <button
+                          key={eff || 'default'}
+                          type="button"
+                          onClick={() =>
+                            void apiClient
+                              .updateNode(activeTaskId, node.id, { reasoningEffort: eff })
+                              .catch((err) =>
+                                notify(err instanceof Error ? err.message : 'Update failed', {
+                                  kind: 'error',
+                                }),
+                              )
+                          }
+                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] transition ${
+                            (node.config.reasoningEffort ?? '') === eff
+                              ? 'border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {isZh ? (labelsZh[eff] ?? eff) : eff || 'auto'}
+                        </button>
+                      ));
+                    })()}
                   </div>
                 </div>
 
@@ -818,9 +954,21 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
                       defaultValue={node.config.budgetTokens}
                       key={`${node.id}-budget`}
                       onBlur={(e) => {
-                        const n = Number(e.target.value);
-                        if (Number.isFinite(n) && n >= 2000 && n !== node.config.budgetTokens) {
-                          void apiClient.updateNode(activeTaskId, node.id, { budgetTokens: n });
+                        const raw = Number(e.target.value);
+                        if (!Number.isFinite(raw)) {
+                          e.target.value = String(node.config.budgetTokens);
+                          return;
+                        }
+                        const clamped = Math.max(2000, Math.min(200000, Math.round(raw)));
+                        e.target.value = String(clamped);
+                        if (clamped !== node.config.budgetTokens) {
+                          void apiClient
+                            .updateNode(activeTaskId, node.id, { budgetTokens: clamped })
+                            .catch((err) =>
+                              notify(err instanceof Error ? err.message : 'Update failed', {
+                                kind: 'error',
+                              }),
+                            );
                         }
                       }}
                     />

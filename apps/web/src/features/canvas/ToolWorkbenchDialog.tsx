@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
@@ -46,6 +46,8 @@ export function ToolWorkbenchDialog() {
   const [command, setCommand] = useState('');
   const [stdinLine, setStdinLine] = useState('');
   const [url, setUrl] = useState('');
+  const [committedUrl, setCommittedUrl] = useState('');
+  const [browserMode, setBrowserMode] = useState<'iframe' | 'snapshot'>('iframe');
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [iframeKey, setIframeKey] = useState(1);
   const [method, setMethod] = useState<NonNullable<ToolNodeConfig['method']>>('GET');
@@ -56,11 +58,15 @@ export function ToolWorkbenchDialog() {
   const [previewFormat, setPreviewFormat] = useState<'html' | 'svg' | 'mermaid'>('html');
   const [previewCode, setPreviewCode] = useState('');
   const [running, setRunning] = useState(false);
+  const termPreRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
     if (!node || !cfg) return;
+    const initUrl =
+      cfg.url ?? (cfg.toolKind === 'browser' ? 'http://localhost:5173' : 'http://localhost:3210/api/health');
     setCommand(cfg.command ?? '');
-    setUrl(cfg.url ?? (cfg.toolKind === 'browser' ? 'http://localhost:5173' : 'http://localhost:3210/api/health'));
+    setUrl(initUrl);
+    setCommittedUrl(initUrl);
     setViewport(cfg.viewport ?? 'desktop');
     setMethod(cfg.method ?? 'GET');
     setHeadersJson(cfg.headers ? JSON.stringify(cfg.headers, null, 2) : '{}');
@@ -73,6 +79,12 @@ export function ToolWorkbenchDialog() {
         '<!doctype html><html><body style="font-family:sans-serif;padding:24px;"><h2>Live Preview</h2></body></html>',
     );
   }, [node?.id]);
+
+  // Auto-scroll live terminal output to bottom when new lines stream in
+  useEffect(() => {
+    const el = termPreRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [snap?.logTail?.length]);
 
   if (!activeTaskId || !node || !cfg) return null;
 
@@ -154,17 +166,30 @@ export function ToolWorkbenchDialog() {
               key={p}
               type="button"
               onClick={() => {
-                void apiClient.appendNode(activeTaskId, node.id, {
-                  title: `Browser :${p}`,
-                  prompt: `http://localhost:${p}`,
-                  type: 'tool',
-                  nodeKind: 'tool',
-                  edgeKind: 'produces',
-                  payloadMode: 'summary',
-                  toolConfig: { toolKind: 'browser', url: `http://localhost:${p}`, viewport: 'desktop' },
-                  autoRun: false,
-                });
-                notify(`已创建 localhost:${p} 浏览器节点`, { kind: 'success' });
+                void apiClient
+                  .appendNode(activeTaskId, node.id, {
+                    title: `Browser :${p}`,
+                    prompt: `http://localhost:${p}`,
+                    type: 'tool',
+                    nodeKind: 'tool',
+                    edgeKind: 'produces',
+                    payloadMode: 'summary',
+                    toolConfig: { toolKind: 'browser', url: `http://localhost:${p}`, viewport: 'desktop' },
+                    autoRun: false,
+                  })
+                  .then(() => {
+                    notify(
+                      isZh
+                        ? `已创建 localhost:${p} 浏览器节点`
+                        : `Created browser node for localhost:${p}`,
+                      { kind: 'success' },
+                    );
+                  })
+                  .catch((err) =>
+                    notify(err instanceof Error ? err.message : 'Failed to create browser node', {
+                      kind: 'error',
+                    }),
+                  );
               }}
               className="cursor-pointer rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10.5px] text-sky-500 hover:bg-sky-500/20"
             >
@@ -174,7 +199,10 @@ export function ToolWorkbenchDialog() {
         </div>
       )}
 
-      <pre className="flex-1 overflow-auto bg-[#0c0e12] p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200">
+      <pre
+        ref={termPreRef}
+        className="flex-1 overflow-auto bg-[#0c0e12] p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200"
+      >
         {snap?.logTail?.join('\n') || (isZh ? '点击上方「运行」启动实时终端…' : 'Click Run to start live terminal…')}
       </pre>
 
@@ -208,6 +236,20 @@ export function ToolWorkbenchDialog() {
 
   const renderBrowser = () => {
     const frameW = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : '100%';
+    const commitBrowserUrl = () => {
+      const trimmed = url.trim();
+      if (!/^https?:\/\//i.test(trimmed)) {
+        notify(
+          isZh ? '请输入以 http:// 或 https:// 开头的完整地址' : 'URL must start with http:// or https://',
+          { kind: 'error' },
+        );
+        return;
+      }
+      setCommittedUrl(trimmed);
+      setIframeKey((k) => k + 1);
+      void persistAndRun({ url: trimmed, viewport });
+    };
+    const safeIframeSrc = /^https?:\/\//i.test(committedUrl.trim()) ? committedUrl.trim() : 'about:blank';
     return (
       <div className="flex h-[620px] max-h-[80vh] flex-col">
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
@@ -217,10 +259,7 @@ export function ToolWorkbenchDialog() {
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  setIframeKey((k) => k + 1);
-                  void persistAndRun({ url, viewport });
-                }
+                if (e.key === 'Enter') commitBrowserUrl();
               }}
               placeholder="http://localhost:5173"
             />
@@ -249,14 +288,36 @@ export function ToolWorkbenchDialog() {
             ))}
           </div>
 
+          <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setBrowserMode('iframe')}
+              className={`cursor-pointer rounded-md px-2 py-1 transition ${
+                browserMode === 'iframe'
+                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {isZh ? '实时交互' : 'Live'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setBrowserMode('snapshot')}
+              className={`cursor-pointer rounded-md px-2 py-1 transition ${
+                browserMode === 'snapshot'
+                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {isZh ? '真实截图' : 'Snapshot'}
+            </button>
+          </div>
+
           <Button
             variant="secondary"
             size="sm"
             disabled={running}
-            onClick={() => {
-              setIframeKey((k) => k + 1);
-              void persistAndRun({ url, viewport });
-            }}
+            onClick={commitBrowserUrl}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />
             <span>{isZh ? '刷新探测' : 'Reload'}</span>
@@ -265,13 +326,32 @@ export function ToolWorkbenchDialog() {
 
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex flex-1 items-start justify-center overflow-auto bg-[var(--bg-canvas)] p-3">
-            <iframe
-              key={iframeKey}
-              src={url}
-              title={node.title}
-              style={{ width: frameW }}
-              className="h-full min-h-[460px] rounded-xl border border-[var(--border-default)] bg-white shadow-sm"
-            />
+            {browserMode === 'snapshot' ? (
+              snap?.screenshotUrl ? (
+                <img
+                  src={snap.screenshotUrl}
+                  alt={snap.pageTitle || node.title}
+                  style={{ maxWidth: frameW }}
+                  className="rounded-xl border border-[var(--border-default)] bg-white shadow-sm"
+                />
+              ) : (
+                <div className="flex h-full min-h-[360px] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] p-6 text-center text-[12px] text-[var(--text-muted)]">
+                  <span>
+                    {isZh
+                      ? '点击上方「刷新探测」由无头浏览器捕获真实页面截图与控制台诊断'
+                      : 'Click Reload to capture a real headless browser screenshot & diagnostics'}
+                  </span>
+                </div>
+              )
+            ) : (
+              <iframe
+                key={iframeKey}
+                src={safeIframeSrc}
+                title={node.title}
+                style={{ width: frameW }}
+                className="h-full min-h-[460px] rounded-xl border border-[var(--border-default)] bg-white shadow-sm"
+              />
+            )}
           </div>
 
           <div className="flex w-[250px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3 text-[11.5px]">
@@ -338,9 +418,18 @@ export function ToolWorkbenchDialog() {
           onClick={() => {
             let parsedHeaders: Record<string, string> | undefined;
             try {
-              parsedHeaders = JSON.parse(headersJson) as Record<string, string>;
+              const raw = JSON.parse(headersJson) as unknown;
+              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+                throw new Error('Must be JSON object');
+              }
+              parsedHeaders = Object.fromEntries(
+                Object.entries(raw as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+              );
             } catch {
-              notify(isZh ? 'Headers 不是合法 JSON' : 'Invalid Headers JSON', { kind: 'error' });
+              notify(
+                isZh ? 'Headers 必须是合法 JSON 对象' : 'Headers must be a valid JSON object',
+                { kind: 'error' },
+              );
               return;
             }
             void persistAndRun({ method, url, headers: parsedHeaders, body: reqBody });
