@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Brain, Check, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useModelCatalog, type CatalogModelOption } from '../../subsystems/providers/useModelCatalog';
+import { popPopoverLayer, pushPopoverLayer } from './Dialog';
 
 interface ModelGroup {
   providerId: string;
@@ -249,6 +250,7 @@ export function ModelSelect({
   const isZh = locale === 'zh-CN';
   const { options } = useModelCatalog();
 
+  const popoverId = useId();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{
     left: number;
@@ -288,6 +290,7 @@ export function ModelSelect({
 
   useEffect(() => {
     if (!open) return;
+    pushPopoverLayer(popoverId);
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -302,7 +305,7 @@ export function ModelSelect({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
       }
     };
@@ -312,12 +315,13 @@ export function ModelSelect({
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
+      popPopoverLayer(popoverId);
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, updatePosition]);
+  }, [open, popoverId, updatePosition]);
 
   const displayLabel =
     current?.label ??

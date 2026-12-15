@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Brain } from 'lucide-react';
+import { popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
 import { useI18n } from '../../subsystems/i18n';
 
 function formatEffortLabel(level: string, isZh: boolean): string {
@@ -48,6 +49,7 @@ export function ReasoningEffortPicker({
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
 
+  const popoverId = useId();
   const [open, setOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
@@ -93,6 +95,7 @@ export function ReasoningEffortPicker({
 
   useEffect(() => {
     if (!open) return;
+    pushPopoverLayer(popoverId);
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -107,7 +110,7 @@ export function ReasoningEffortPicker({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
       }
     };
@@ -117,12 +120,13 @@ export function ReasoningEffortPicker({
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
+      popPopoverLayer(popoverId);
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, updatePosition]);
+  }, [open, popoverId, updatePosition]);
 
   const pickStopFromClientX = useCallback(
     (clientX: number) => {

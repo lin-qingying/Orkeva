@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ToolNodeKind } from '@orkeva/shared';
 import {
   Compass,
@@ -35,6 +35,13 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
     initialProjectId ?? projects[0]?.id ?? null,
   );
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (initialProjectId !== undefined) {
+      setSelectedProjectId(initialProjectId ?? projects[0]?.id ?? null);
+    }
+  }, [initialProjectId, projects]);
 
   const effectiveProjectId = selectedProjectId ?? projects[0]?.id ?? null;
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
@@ -72,6 +79,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   const handleSubmit = async (payload: ComposerSubmitPayload) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSendingMessage(true);
     try {
       const task = await createTask({
         projectId: effectiveProjectId,
@@ -111,6 +121,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           attachments: hydratedAttachments,
           selectedNodeId: null,
         });
+        if (useGraphStore.getState().activeTaskId === task.id && res.messages) {
+          useGraphStore.getState().replaceMessages(res.messages);
+        }
         if (
           res.assistantMessage.actionCards.length === 0 &&
           /失败|尚未配置/.test(res.assistantMessage.content)
@@ -118,11 +131,16 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           notify(res.assistantMessage.content, { kind: 'error' });
         }
       } finally {
-        setSendingMessage(false);
+        if (useGraphStore.getState().activeTaskId === task.id) {
+          setSendingMessage(false);
+        }
       }
     } catch (err) {
       setSendingMessage(false);
       notify(err instanceof Error ? err.message : 'Failed to start task', { kind: 'error' });
+      throw err;
+    } finally {
+      submittingRef.current = false;
     }
   };
 

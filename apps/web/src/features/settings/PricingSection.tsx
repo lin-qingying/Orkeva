@@ -82,17 +82,25 @@ export function PricingSection() {
     const nextModels = provider.models.map((m) =>
       m.id === model.id ? { ...m, pricing: nextPricing } : m,
     );
-    await updateProvider(provider.id, { models: nextModels });
-    setEditingCell(null);
+    try {
+      await updateProvider(provider.id, { models: nextModels });
+      setEditingCell(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Save failed', { kind: 'error' });
+    }
   };
 
   const resetModelPrice = async (provider: ProviderConfig, model: ProviderModelEntry) => {
-    const { fact } = await apiClient.lookupCatalogModel(model.id, provider.presetId);
-    const nextModels = provider.models.map((m) =>
-      m.id === model.id ? { ...m, pricing: fact?.pricing } : m,
-    );
-    await updateProvider(provider.id, { models: nextModels });
-    notify(isZh ? '已恢复目录同步定价' : 'Reset to synced catalog pricing', { kind: 'info' });
+    try {
+      const { fact } = await apiClient.lookupCatalogModel(model.id, provider.presetId);
+      const nextModels = provider.models.map((m) =>
+        m.id === model.id ? { ...m, pricing: fact?.pricing } : m,
+      );
+      await updateProvider(provider.id, { models: nextModels });
+      notify(isZh ? '已恢复目录同步定价' : 'Reset to synced catalog pricing', { kind: 'info' });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Reset failed', { kind: 'error' });
+    }
   };
 
   return (
@@ -169,7 +177,12 @@ export function PricingSection() {
                         return next;
                       });
                       if (Number.isFinite(val) && val > 0 && val !== provider.priceRate) {
-                        void updateProvider(provider.id, { priceRate: val });
+                        const clamped = Math.min(1000, Math.max(0.001, val));
+                        void updateProvider(provider.id, { priceRate: clamped }).catch((err) =>
+                          notify(err instanceof Error ? err.message : 'Failed to update rate', {
+                            kind: 'error',
+                          }),
+                        );
                       }
                     }}
                     onKeyDown={(e) => {

@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
@@ -105,6 +106,17 @@ export function ProviderEditor({
   const [editingModel, setEditingModel] = useState<ProviderModelEntry | null>(null);
   const [newHeaderKey, setNewHeaderKey] = useState('');
   const [newHeaderVal, setNewHeaderVal] = useState('');
+  const [confirmDiscardBack, setConfirmDiscardBack] = useState(false);
+
+  const isDirty = isNew || JSON.stringify(draft) !== initialJsonRef.current;
+
+  const requestBack = () => {
+    if (isDirty) {
+      setConfirmDiscardBack(true);
+    } else {
+      onBack();
+    }
+  };
 
   const addKeyAccount = () => {
     const next: ProviderKeyAccount = {
@@ -136,14 +148,43 @@ export function ProviderEditor({
 
   const handleSave = async () => {
     if (!draft.name.trim()) return;
+    // Merge any uncommitted numeric inputs so clicking Save right after editing never uses stale state
+    const parsedTimeout = Number(timeoutInput);
+    const parsedConcurrency = Number(concurrencyInput);
+    const parsedRetries = Number(retriesInput);
+    const mergedDraft: ProviderConfig = {
+      ...draft,
+      timeoutMs: Number.isFinite(parsedTimeout)
+        ? Math.max(5000, Math.min(300000, Math.round(parsedTimeout)))
+        : draft.timeoutMs,
+      maxConcurrency: Number.isFinite(parsedConcurrency)
+        ? Math.max(1, Math.min(64, Math.round(parsedConcurrency)))
+        : draft.maxConcurrency,
+      maxRetries: Number.isFinite(parsedRetries)
+        ? Math.max(0, Math.min(5, Math.round(parsedRetries)))
+        : draft.maxRetries,
+      keys: draft.keys.map((k) => {
+        const rawW = weightInputs[k.id];
+        if (rawW === undefined) return k;
+        const parsedW = Number(rawW);
+        return Number.isFinite(parsedW)
+          ? { ...k, weight: Math.max(1, Math.min(100, Math.round(parsedW))) }
+          : k;
+      }),
+    };
+
     setSaving(true);
     try {
       const saved = isNew
-        ? await createProvider(draft)
-        : await updateProvider(draft.id, draft);
+        ? await createProvider(mergedDraft)
+        : await updateProvider(mergedDraft.id, mergedDraft);
       initialJsonRef.current = JSON.stringify(saved);
       setHasUnsavedSettingsDraft(false);
       setDraft(structuredClone(saved));
+      setTimeoutInput(String(saved.timeoutMs));
+      setConcurrencyInput(String(saved.maxConcurrency));
+      setRetriesInput(String(saved.maxRetries));
+      setWeightInputs({});
       notify(t('settings.saved'), { kind: 'success' });
       onSaved(saved);
     } catch (err) {
@@ -164,13 +205,37 @@ export function ProviderEditor({
         const byId = new Map(res.result.fetchedModels.map((m) => [m.id, m]));
         setDraft((d) => ({
           ...d,
-          models: d.models.map((m) => byId.get(m.id) ?? m),
+          models: d.models.map((m) => {
+            const fresh = byId.get(m.id);
+            if (!fresh) return m;
+            // Always preserve user's picked toggle and any user-edited overrides
+            if (m.userEdited) {
+              return { ...fresh, ...m, picked: m.picked };
+            }
+            return {
+              ...fresh,
+              picked: m.picked,
+              displayName: m.displayName || fresh.displayName,
+              protocolOverride: m.protocolOverride ?? fresh.protocolOverride,
+              temperatureOverride: m.temperatureOverride ?? fresh.temperatureOverride,
+            };
+          }),
           lastFetchedAt: Date.now(),
           lastError: undefined,
         }));
       } else {
         notify(res.result.message, { kind: 'error' });
       }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Fetch models failed';
+      setProbeResult({
+        ok: false,
+        protocol: draft.primaryProtocol,
+        endpointTested: draft.endpoints[draft.primaryProtocol] || '',
+        latencyMs: 0,
+        message,
+      });
+      notify(message, { kind: 'error' });
     } finally {
       setFetching(false);
     }
@@ -285,7 +350,7 @@ export function ProviderEditor({
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            onClick={onBack}
+            onClick={requestBack}
             className="cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <ArrowLeft className="h-4 w-4" />
@@ -301,7 +366,7 @@ export function ProviderEditor({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={onBack}>
+          <Button variant="ghost" size="sm" onClick={requestBack}>
             {t('common.cancel')}
           </Button>
           <Button
@@ -997,6 +1062,25 @@ export function ProviderEditor({
         model={editingModel}
         onClose={() => setEditingModel(null)}
         onApply={handleApplyModelConfig}
+      />
+
+      <ConfirmDialog
+        open={confirmDiscardBack}
+        title={isZh ? '放弃未保存的供应商修改？' : 'Discard unsaved provider changes?'}
+        description={
+          isZh
+            ? '当前有未保存的配置更改，返回列表后这些修改将会丢失。'
+            : 'You have unsaved changes to this provider. Returning now will discard them.'
+        }
+        confirmLabel={isZh ? '放弃并返回' : 'Discard & go back'}
+        cancelLabel={t('common.cancel')}
+        danger
+        onClose={() => setConfirmDiscardBack(false)}
+        onConfirm={() => {
+          setConfirmDiscardBack(false);
+          setHasUnsavedSettingsDraft(false);
+          onBack();
+        }}
       />
     </div>
   );

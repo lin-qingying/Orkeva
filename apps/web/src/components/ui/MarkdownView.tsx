@@ -29,10 +29,10 @@ function parseMarkdownBlocks(raw: string): Block[] {
   while (i < lines.length) {
     const line = lines[i]!;
 
-    // Fenced code block
-    const fence = /^```([\w.+-]*)\s*$/.exec(line.trim());
+    // Fenced code block (supports optional info string like ```ts title="foo.ts")
+    const fence = /^```([^\n]*)$/.exec(line.trim());
     if (fence) {
-      const lang = fence[1] ?? '';
+      const lang = (fence[1] ?? '').trim().split(/\s+/)[0] ?? '';
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i]!.trim().startsWith('```')) {
@@ -73,10 +73,13 @@ function parseMarkdownBlocks(raw: string): Block[] {
       continue;
     }
 
-    // Heading
-    const heading = /^(#{1,4})\s+(.+)$/.exec(line);
+    // Heading (handle empty trailing-space headings safely without infinite loops)
+    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
     if (heading) {
-      blocks.push({ kind: 'heading', level: heading[1]!.length, text: heading[2]! });
+      const text = heading[2]!.trim();
+      if (text) {
+        blocks.push({ kind: 'heading', level: heading[1]!.length, text });
+      }
       i++;
       continue;
     }
@@ -114,19 +117,24 @@ function parseMarkdownBlocks(raw: string): Block[] {
       continue;
     }
 
-    // Paragraph (stop at next structural block)
+    // Paragraph (stop at next structural block; always guarantee forward progress)
     const paraLines: string[] = [];
     while (
       i < lines.length &&
       lines[i]!.trim() !== '' &&
-      !lines[i]!.trim().startsWith('```') &&
-      !/^(#{1,4})\s+/.test(lines[i]!) &&
-      !/^\s*[-*•]\s+/.test(lines[i]!) &&
-      !/^\s*\d+\.\s+/.test(lines[i]!) &&
-      !lines[i]!.trimStart().startsWith('> ')
+      (paraLines.length === 0 ||
+        (!lines[i]!.trim().startsWith('```') &&
+          !/^(#{1,4})\s+/.test(lines[i]!) &&
+          !/^\s*[-*•]\s+/.test(lines[i]!) &&
+          !/^\s*\d+\.\s+/.test(lines[i]!) &&
+          !lines[i]!.trimStart().startsWith('> ')))
     ) {
       paraLines.push(lines[i]!);
       i++;
+    }
+    if (paraLines.length === 0) {
+      i++;
+      continue;
     }
     blocks.push({ kind: 'paragraph', text: paraLines.join('\n') });
   }

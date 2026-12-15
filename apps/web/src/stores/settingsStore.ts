@@ -74,10 +74,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       if (seq === patchSeq) {
         set({ settings, syncStatus: 'saved' });
       }
-    } catch {
+    } catch (err) {
       if (seq === patchSeq) {
         set({ syncStatus: 'error' });
       }
+      throw err;
     }
   },
 }));

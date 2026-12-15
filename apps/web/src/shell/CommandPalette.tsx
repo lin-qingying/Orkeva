@@ -53,6 +53,7 @@ export function CommandPalette() {
   const graph = useGraphStore((s) => s.graph);
   const openTask = useGraphStore((s) => s.openTask);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
+  const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
   const selectNode = useGraphStore((s) => s.selectNode);
   const runAutoLayout = useGraphStore((s) => s.runAutoLayout);
   const undoCanvas = useGraphStore((s) => s.undoCanvas);
@@ -135,7 +136,10 @@ export function CommandPalette() {
           label: t('canvas.undo'),
           shortcut: 'Ctrl+Z',
           icon: Undo2,
-          action: () => void undoCanvas(),
+          action: () =>
+            void undoCanvas().catch((err) =>
+              console.error('Undo failed:', err),
+            ),
         });
       }
       if (redoCount > 0) {
@@ -145,7 +149,10 @@ export function CommandPalette() {
           label: t('canvas.redo'),
           shortcut: 'Ctrl+Shift+Z',
           icon: Redo2,
-          action: () => void redoCanvas(),
+          action: () =>
+            void redoCanvas().catch((err) =>
+              console.error('Redo failed:', err),
+            ),
         });
       }
     }
@@ -183,7 +190,13 @@ export function CommandPalette() {
         label: n.title,
         sublabel: `${n.type.toUpperCase()} · ${n.status}`,
         icon: Layers,
-        action: () => selectNode(n.id),
+        action: () => {
+          if (activeTaskId) {
+            setRoute({ kind: 'task', taskId: activeTaskId });
+            setForceCanvasTask(activeTaskId);
+          }
+          selectNode(n.id);
+        },
       });
     }
 

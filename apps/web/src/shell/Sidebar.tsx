@@ -87,6 +87,7 @@ export function Sidebar() {
   const deleteTask = useTaskStore((s) => s.deleteTask);
 
   const openTask = useGraphStore((s) => s.openTask);
+  const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const wsConnected = useGraphStore((s) => s.wsConnected);
 
@@ -117,7 +118,11 @@ export function Sidebar() {
     const trimmed = renameDraft.trim();
     setRenamingId(null);
     if (!trimmed) return;
-    await updateTask(taskId, { title: trimmed });
+    try {
+      await updateTask(taskId, { title: trimmed });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
+    }
   };
 
   const contextMenuItems: ContextMenuItem[] = menuState
@@ -130,7 +135,10 @@ export function Sidebar() {
           ) : (
             <Pin className="h-3.5 w-3.5" />
           ),
-          onSelect: () => void updateTask(menuState.task.id, { pinned: !menuState.task.pinned }),
+          onSelect: () =>
+            void updateTask(menuState.task.id, { pinned: !menuState.task.pinned }).catch((err) =>
+              notify(err instanceof Error ? err.message : 'Update failed', { kind: 'error' }),
+            ),
         },
         {
           id: 'rename',
@@ -478,9 +486,16 @@ export function Sidebar() {
                   if (!movingTask) return;
                   const target = movingTask;
                   setMovingTask(null);
-                  void updateTask(target.id, { projectId: proj.id }).then(() => {
-                    notify(t('sidebar.movedToProject', { name: proj.name }), { kind: 'success' });
-                  });
+                  void updateTask(target.id, { projectId: proj.id })
+                    .then(() => {
+                      if (useGraphStore.getState().activeTaskId === target.id) {
+                        void syncActiveTaskSilently();
+                      }
+                      notify(t('sidebar.movedToProject', { name: proj.name }), { kind: 'success' });
+                    })
+                    .catch((err) =>
+                      notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }),
+                    );
                 }}
                 className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[12.5px] transition ${
                   isCurrent
@@ -506,11 +521,18 @@ export function Sidebar() {
               if (!movingTask) return;
               const target = movingTask;
               setMovingTask(null);
-              void updateTask(target.id, { projectId: null }).then(() => {
-                notify(t('sidebar.movedToProject', { name: t('sidebar.unassigned') }), {
-                  kind: 'info',
-                });
-              });
+              void updateTask(target.id, { projectId: null })
+                .then(() => {
+                  if (useGraphStore.getState().activeTaskId === target.id) {
+                    void syncActiveTaskSilently();
+                  }
+                  notify(t('sidebar.movedToProject', { name: t('sidebar.unassigned') }), {
+                    kind: 'info',
+                  });
+                })
+                .catch((err) =>
+                  notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }),
+                );
             }}
             className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-2 text-left text-[12px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -530,10 +552,14 @@ export function Sidebar() {
         onConfirm={() => {
           if (!pendingDeleteTask) return;
           const id = pendingDeleteTask.id;
-          void deleteTask(id).then(() => {
-            if (route.kind === 'task' && route.taskId === id) handleNewTask();
-            notify(t('common.delete'), { kind: 'info' });
-          });
+          void deleteTask(id)
+            .then(() => {
+              if (route.kind === 'task' && route.taskId === id) handleNewTask();
+              notify(t('common.delete'), { kind: 'info' });
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Delete failed', { kind: 'error' }),
+            );
         }}
       />
     </aside>

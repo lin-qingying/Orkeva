@@ -19,10 +19,12 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
 import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
+import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 export function TitleBar() {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const notify = useNotificationStore((s) => s.notify);
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
 
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
@@ -77,7 +79,11 @@ export function TitleBar() {
     setEditingTitle(false);
     const trimmed = titleDraft.trim();
     if (!trimmed || !activeTask || trimmed === activeTask.title) return;
-    await updateTask(activeTask.id, { title: trimmed });
+    try {
+      await updateTask(activeTask.id, { title: trimmed });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
+    }
   };
 
   const assistantShortcut = formatCombo(getEffectiveCombo('toggleAssistant', keybindings));
@@ -121,7 +127,7 @@ export function TitleBar() {
 
           {route.kind === 'task' && activeTask && (
             <>
-              <span className="text-[var(--text-muted)]">/</span>
+              {currentProject && <span className="text-[var(--text-muted)]">/</span>}
               {editingTitle ? (
                 <input
                   type="text"
@@ -175,16 +181,24 @@ export function TitleBar() {
           </div>
         )}
 
-        {route.kind === 'task' && taskTelemetry.files > 0 && (
+        {route.kind === 'task' && (taskTelemetry.files > 0 || activeProject) && (
           <button
             type="button"
             onClick={() => setChangesDrawerOpen(true)}
             className="tabular-nums flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
           >
             <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
-            <span className="text-rose-500 dark:text-rose-400">-{taskTelemetry.deletions}</span>
-            <span className="text-[var(--text-muted)]">· {taskTelemetry.files}f</span>
+            {taskTelemetry.files > 0 ? (
+              <>
+                <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
+                <span className="text-rose-500 dark:text-rose-400">-{taskTelemetry.deletions}</span>
+                <span className="text-[var(--text-muted)]">· {taskTelemetry.files}f</span>
+              </>
+            ) : (
+              <span className="font-sans text-[var(--text-secondary)]">
+                {isZh ? '变更与快照' : 'Changes'}
+              </span>
+            )}
           </button>
         )}
 
@@ -196,7 +210,13 @@ export function TitleBar() {
           taskTelemetry.runnableNodes > 0 && (
             <button
               type="button"
-              onClick={() => void apiClient.runGraph(activeTask.id)}
+              onClick={() =>
+                void apiClient
+                  .runGraph(activeTask.id)
+                  .catch((err) =>
+                    notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }),
+                  )
+              }
               className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] transition hover:bg-[var(--btn-primary-hover)]"
             >
               <Play className="h-3 w-3 fill-current" />
@@ -210,8 +230,12 @@ export function TitleBar() {
               <button
                 type="button"
                 onClick={() => {
-                  if (isRunning) void apiClient.pauseGraph(activeTask.id);
-                  else void apiClient.resumeGraph(activeTask.id);
+                  const op = isRunning
+                    ? apiClient.pauseGraph(activeTask.id)
+                    : apiClient.resumeGraph(activeTask.id);
+                  void op.catch((err) =>
+                    notify(err instanceof Error ? err.message : 'Action failed', { kind: 'error' }),
+                  );
                 }}
                 className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
               >
@@ -222,7 +246,13 @@ export function TitleBar() {
             <Tooltip content={t('titlebar.stop')}>
               <button
                 type="button"
-                onClick={() => void apiClient.stopGraph(activeTask.id)}
+                onClick={() =>
+                  void apiClient
+                    .stopGraph(activeTask.id)
+                    .catch((err) =>
+                      notify(err instanceof Error ? err.message : 'Stop failed', { kind: 'error' }),
+                    )
+                }
                 aria-label={t('titlebar.stop')}
                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-500 transition hover:bg-rose-500/15"
               >

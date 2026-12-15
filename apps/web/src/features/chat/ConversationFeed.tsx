@@ -206,22 +206,28 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const handleSend = async (payload: ComposerSubmitPayload) => {
-    if (!activeTaskId) return;
+    const targetTaskId = activeTaskId;
+    if (!targetTaskId) return;
     setSendingMessage(true);
     setAtBottom(true);
     try {
-      const res = await apiClient.sendChatMessage(activeTaskId, { ...payload, selectedNodeId });
-      if (res.messages) replaceMessages(res.messages);
+      const res = await apiClient.sendChatMessage(targetTaskId, { ...payload, selectedNodeId });
+      if (useGraphStore.getState().activeTaskId === targetTaskId && res.messages) {
+        replaceMessages(res.messages);
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
+      throw err;
     } finally {
-      setSendingMessage(false);
+      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+        setSendingMessage(false);
+      }
     }
   };
 
   const handleStop = () => {
     if (!activeTaskId) return;
-    void apiClient.abortChatMessage(activeTaskId);
+    void apiClient.abortChatMessage(activeTaskId).catch(() => {});
   };
 
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
@@ -237,42 +243,59 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const handleRegenerate = async (msg: ChatMessage) => {
-    if (!activeTaskId || sendingMessage) return;
+    const targetTaskId = activeTaskId;
+    if (!targetTaskId || sendingMessage) return;
+    const prevMessages = messages;
     setSendingMessage(true);
     setAtBottom(true);
-    // Optimistically slice messages before this assistant reply
     const idx = messages.findIndex((m) => m.id === msg.id);
     if (idx >= 0) replaceMessages(messages.slice(0, idx));
     try {
-      const res = await apiClient.regenerateChatMessage(activeTaskId, msg.id);
-      replaceMessages(res.messages);
+      const res = await apiClient.regenerateChatMessage(targetTaskId, msg.id);
+      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+        replaceMessages(res.messages);
+      }
     } catch (err) {
+      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+        replaceMessages(prevMessages);
+      }
       notify(err instanceof Error ? err.message : 'Regenerate failed', { kind: 'error' });
     } finally {
-      setSendingMessage(false);
+      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+        setSendingMessage(false);
+      }
     }
   };
 
   const handleCommitEditResend = async (origMsg: ChatMessage) => {
+    const targetTaskId = activeTaskId;
     const trimmed = editDraft.trim();
-    if (!activeTaskId || !trimmed || sendingMessage) return;
+    if (!targetTaskId || !trimmed || sendingMessage) return;
+    const prevMessages = messages;
     setEditingMsgId(null);
     setSendingMessage(true);
     setAtBottom(true);
     const idx = messages.findIndex((m) => m.id === origMsg.id);
     if (idx >= 0) replaceMessages(messages.slice(0, idx));
     try {
-      const res = await apiClient.sendChatMessage(activeTaskId, {
+      const res = await apiClient.sendChatMessage(targetTaskId, {
         content: trimmed,
         attachments: origMsg.attachments,
         selectedNodeId,
         replaceFromMessageId: origMsg.id,
       });
-      if (res.messages) replaceMessages(res.messages);
+      if (useGraphStore.getState().activeTaskId === targetTaskId && res.messages) {
+        replaceMessages(res.messages);
+      }
     } catch (err) {
+      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+        replaceMessages(prevMessages);
+      }
       notify(err instanceof Error ? err.message : 'Resend failed', { kind: 'error' });
     } finally {
-      setSendingMessage(false);
+      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+        setSendingMessage(false);
+      }
     }
   };
 
@@ -356,8 +379,16 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                       key={`${att.value}-${i}`}
                                       type="button"
                                       onClick={() => {
-                                        if (activeProject && att.kind === 'file') {
-                                          setFilePreview({ projectId: activeProject.id, path: att.value });
+                                        if (att.kind === 'file') {
+                                          if (att.content !== undefined) {
+                                            setFilePreview({
+                                              projectId: activeProject?.id ?? '',
+                                              path: att.label,
+                                              content: att.content,
+                                            });
+                                          } else if (activeProject) {
+                                            setFilePreview({ projectId: activeProject.id, path: att.value });
+                                          }
                                         }
                                       }}
                                       className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"

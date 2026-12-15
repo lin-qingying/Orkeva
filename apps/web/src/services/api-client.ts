@@ -55,7 +55,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const apiClient = {
   // Health
   health: () =>
-    request<{ ok: boolean; service: string; storage: string; clients: number }>('/api/health'),
+    request<{ ok: boolean; service: string; dataDir: string; clients: number; mcpConnected?: number }>(
+      '/api/health',
+    ),
 
   // Projects
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
@@ -236,7 +238,7 @@ export const apiClient = {
       groupSize?: { width: number; height: number };
     },
   ) =>
-    request<{ ok: boolean }>(
+    request<{ node: GraphNode }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     ),
@@ -285,7 +287,7 @@ export const apiClient = {
       { method: 'POST' },
     ),
   forkNode: (taskId: string, nodeId: string, prompt?: string) =>
-    request<{ ok: boolean }>(
+    request<{ node: GraphNode }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/fork`,
       { method: 'POST', body: JSON.stringify({ prompt }) },
     ),

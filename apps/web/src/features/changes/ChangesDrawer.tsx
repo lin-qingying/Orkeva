@@ -25,19 +25,39 @@ export function ChangesDrawer() {
   const [tab, setTab] = useState<'graph_diff' | 'repo_git' | 'checkpoints'>('graph_diff');
   const [repoChanges, setRepoChanges] = useState<WorkspaceGitFileChange[]>([]);
   const [repoDiff, setRepoDiff] = useState('');
+  const [repoError, setRepoError] = useState<string | null>(null);
   const [pendingRestoreNodeId, setPendingRestoreNodeId] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
 
   const refreshRepoGit = useCallback(() => {
-    if (!activeProject) return;
+    if (!activeProject) {
+      setRepoChanges([]);
+      setRepoDiff('');
+      setRepoError(null);
+      return;
+    }
+    const targetProjectId = activeProject.id;
+    setRepoError(null);
     void apiClient
-      .getProjectGitChanges(activeProject.id)
+      .getProjectGitChanges(targetProjectId)
       .then((res) => {
+        if (useGraphStore.getState().activeProject?.id !== targetProjectId) return;
         setRepoChanges(res.changes);
         setRepoDiff(res.diff);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (useGraphStore.getState().activeProject?.id !== targetProjectId) return;
+        setRepoChanges([]);
+        setRepoDiff('');
+        setRepoError(err instanceof Error ? err.message : 'Failed to inspect git status');
+      });
   }, [activeProject]);
+
+  useEffect(() => {
+    setRepoChanges([]);
+    setRepoDiff('');
+    setRepoError(null);
+  }, [activeProject?.id]);
 
   useEffect(() => {
     if (!open || !activeProject) return;
@@ -176,7 +196,11 @@ export function ChangesDrawer() {
 
           {tab === 'repo_git' && (
             <div className="space-y-3">
-              {repoChanges.length === 0 ? (
+              {repoError ? (
+                <p className="rounded-xl border border-rose-500/25 bg-rose-500/8 px-3.5 py-3 text-[12px] text-rose-500">
+                  {repoError}
+                </p>
+              ) : repoChanges.length === 0 ? (
                 <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
                   {t('changes.cleanRepo')}
                 </p>

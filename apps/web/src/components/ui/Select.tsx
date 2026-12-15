@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { popPopoverLayer, pushPopoverLayer } from './Dialog';
 
 export interface SelectOption {
   value: string;
@@ -32,6 +33,7 @@ export function Select({
   align = 'left',
   className = '',
 }: SelectProps) {
+  const popoverId = useId();
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [pos, setPos] = useState<{
@@ -71,6 +73,7 @@ export function Select({
 
   useEffect(() => {
     if (!open) return;
+    pushPopoverLayer(popoverId);
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -85,7 +88,7 @@ export function Select({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         setOpen(false);
       } else if (e.key === 'ArrowDown' && options.length > 0) {
         e.preventDefault();
@@ -106,12 +109,13 @@ export function Select({
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
     return () => {
+      popPopoverLayer(popoverId);
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [activeIndex, onChange, open, options]);
+  }, [activeIndex, onChange, open, options, popoverId]);
 
   const current = options.find((o) => o.value === value);
 

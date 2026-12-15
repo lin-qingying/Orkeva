@@ -1,15 +1,29 @@
-import { useEffect, useId, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 /**
- * Tracks nested open dialogs so pressing Escape ONLY closes the topmost dialog
- * instead of slamming parent dialogs (like SettingsView) shut simultaneously.
+ * Tracks nested open dialogs & popovers so pressing Escape ONLY closes the topmost
+ * popover or dialog instead of slamming parent dialogs shut simultaneously.
  */
 const dialogStack: string[] = [];
+const popoverStack: string[] = [];
 
 export function hasOpenDialogs(): boolean {
   return dialogStack.length > 0;
+}
+
+export function pushPopoverLayer(id: string): void {
+  if (!popoverStack.includes(id)) popoverStack.push(id);
+}
+
+export function popPopoverLayer(id: string): void {
+  const idx = popoverStack.lastIndexOf(id);
+  if (idx >= 0) popoverStack.splice(idx, 1);
+}
+
+export function hasOpenPopovers(): boolean {
+  return popoverStack.length > 0;
 }
 
 interface DialogProps {
@@ -32,16 +46,22 @@ export function Dialog({
   hideHeader = false,
 }: DialogProps) {
   const id = useId();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     dialogStack.push(id);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && dialogStack[dialogStack.length - 1] === id) {
+      if (
+        e.key === 'Escape' &&
+        !hasOpenPopovers() &&
+        dialogStack[dialogStack.length - 1] === id
+      ) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
 
@@ -51,7 +71,7 @@ export function Dialog({
       const idx = dialogStack.lastIndexOf(id);
       if (idx >= 0) dialogStack.splice(idx, 1);
     };
-  }, [id, open, onClose]);
+  }, [id, open]);
 
   if (!open || typeof document === 'undefined') return null;
 

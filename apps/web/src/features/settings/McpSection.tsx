@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { McpServerConfig } from '@orkeva/shared';
 import { Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
@@ -60,6 +60,13 @@ export function McpSection() {
   const [reloading, setReloading] = useState(false);
   const [name, setName] = useState('');
   const [command, setCommand] = useState('');
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
 
   const refreshTools = useCallback(() => {
     void apiClient
@@ -70,6 +77,17 @@ export function McpSection() {
       })
       .catch(() => {});
   }, []);
+
+  const scheduleRefresh = useCallback(
+    (ms: number) => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null;
+        refreshTools();
+      }, ms);
+    },
+    [refreshTools],
+  );
 
   useEffect(() => {
     refreshTools();
@@ -132,7 +150,7 @@ export function McpSection() {
     await patchSettings({ mcpServers: [...settings.mcpServers, server] });
     setName('');
     setCommand('');
-    setTimeout(refreshTools, 900);
+    scheduleRefresh(900);
   };
 
   return (
@@ -282,7 +300,7 @@ export function McpSection() {
                         mcpServers: settings.mcpServers.map((x) =>
                           x.id === s.id ? { ...x, enabled } : x,
                         ),
-                      }).then(() => setTimeout(refreshTools, 900));
+                      }).then(() => scheduleRefresh(900));
                     }}
                   />
                   <button
@@ -290,7 +308,7 @@ export function McpSection() {
                     onClick={() => {
                       void patchSettings({
                         mcpServers: settings.mcpServers.filter((x) => x.id !== s.id),
-                      }).then(() => setTimeout(refreshTools, 600));
+                      }).then(() => scheduleRefresh(600));
                     }}
                     className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
                   >

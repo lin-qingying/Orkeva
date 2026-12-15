@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
-import { hasOpenDialogs } from '../components/ui/Dialog';
+import { useEffect, useRef, useState } from 'react';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { hasOpenDialogs, hasOpenPopovers } from '../components/ui/Dialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
@@ -41,7 +42,9 @@ export function DesktopShell() {
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
   const assistantDockedRatio = useLayoutStore((s) => s.assistantDockedRatio);
   const route = useLayoutStore((s) => s.route);
+  const setChangesDrawerOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const mainRef = useRef<HTMLElement>(null);
+  const [pendingDeleteNode, setPendingDeleteNode] = useState<{ taskId: string; id: string; title: string } | null>(null);
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
   const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
@@ -153,22 +156,32 @@ export function DesktopShell() {
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable;
 
+      const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || useLayoutStore.getState().changesDrawerOpen;
+
       // Canvas Undo / Redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y)
-      if (!isTyping && !hasOpenDialogs() && useLayoutStore.getState().route.kind === 'task') {
+      if (!isTyping && !modalBlocked && useLayoutStore.getState().route.kind === 'task') {
         const mod = e.ctrlKey || e.metaKey;
         const keyLower = e.key.toLowerCase();
         if (mod && keyLower === 'z' && !e.shiftKey) {
           e.preventDefault();
-          void undoCanvas().then((label) => {
-            if (label) notify(t('canvas.undone', { label }), { kind: 'info' });
-          });
+          void undoCanvas()
+            .then((label) => {
+              if (label) notify(t('canvas.undone', { label }), { kind: 'info' });
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Undo failed', { kind: 'error' }),
+            );
           return;
         }
         if ((mod && e.shiftKey && keyLower === 'z') || (mod && keyLower === 'y')) {
           e.preventDefault();
-          void redoCanvas().then((label) => {
-            if (label) notify(t('canvas.redone', { label }), { kind: 'info' });
-          });
+          void redoCanvas()
+            .then((label) => {
+              if (label) notify(t('canvas.redone', { label }), { kind: 'info' });
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Redo failed', { kind: 'error' }),
+            );
           return;
         }
       }
@@ -184,16 +197,19 @@ export function DesktopShell() {
             setCommandPaletteOpen(!useLayoutStore.getState().commandPaletteOpen);
             return;
           case 'toggleSidebar':
+            if (modalBlocked) return;
             e.preventDefault();
             toggleSidebar();
             return;
           case 'toggleAssistant':
+            if (modalBlocked) return;
             if (useLayoutStore.getState().route.kind === 'task') {
               e.preventDefault();
               toggleAssistant();
             }
             return;
           case 'newTask':
+            if (modalBlocked) return;
             e.preventDefault();
             clearActiveTask();
             setRoute({
@@ -207,56 +223,65 @@ export function DesktopShell() {
             else openSettings();
             return;
           case 'autoLayout':
+            if (modalBlocked) return;
             if (useLayoutStore.getState().route.kind === 'task') {
               e.preventDefault();
               void runAutoLayout(true);
             }
             return;
           case 'deleteEdge':
+            if (modalBlocked || useLayoutStore.getState().route.kind !== 'task') return;
             if (selectedEdgeId && activeTaskId) {
               e.preventDefault();
               const edge = graph?.edges.find((x) => x.id === selectedEdgeId);
               const edgeId = selectedEdgeId;
-              void apiClient.deleteEdge(activeTaskId, edgeId).then(() => {
-                if (edge) {
-                  let restoredId: string | null = null;
-                  pushUndoEntry({
-                    label: t('canvas.cutEdge'),
-                    undo: async () => {
-                      const res = await apiClient.createEdge(
-                        activeTaskId,
-                        edge.source,
-                        edge.target,
-                        edge.payloadMode,
-                      );
-                      restoredId = res.edge.id;
-                    },
-                    redo: async () => {
-                      if (restoredId) await apiClient.deleteEdge(activeTaskId, restoredId);
-                    },
-                  });
-                }
-              });
-              selectEdge(null);
-              notify(t('canvas.edgeDisconnected'));
+              void apiClient
+                .deleteEdge(activeTaskId, edgeId)
+                .then(() => {
+                  if (edge) {
+                    let restoredId: string | null = null;
+                    pushUndoEntry({
+                      label: t('canvas.cutEdge'),
+                      undo: async () => {
+                        const res = await apiClient.createEdge(
+                          activeTaskId,
+                          edge.source,
+                          edge.target,
+                          edge.payloadMode,
+                          edge.edgeKind,
+                        );
+                        restoredId = res.edge.id;
+                      },
+                      redo: async () => {
+                        if (restoredId) await apiClient.deleteEdge(activeTaskId, restoredId);
+                      },
+                    });
+                  }
+                  selectEdge(null);
+                  notify(t('canvas.edgeDisconnected'));
+                })
+                .catch((err) =>
+                  notify(err instanceof Error ? err.message : 'Failed to cut edge', { kind: 'error' }),
+                );
             } else if (selectedNodeId && activeTaskId) {
               const targetNode = graph?.nodes.find((n) => n.id === selectedNodeId);
               if (targetNode && targetNode.type !== 'goal') {
                 e.preventDefault();
-                void apiClient
-                  .deleteNode(activeTaskId, targetNode.id)
-                  .then(() => {
-                    selectNode(null);
-                    notify(t('canvas.nodeDeleted', { title: targetNode.title }));
-                  })
-                  .catch((err) =>
-                    notify(err instanceof Error ? err.message : 'Failed', { kind: 'error' }),
-                  );
+                setPendingDeleteNode({
+                  taskId: activeTaskId,
+                  id: targetNode.id,
+                  title: targetNode.title,
+                });
               }
             }
             return;
           case 'closeOverlay':
-            if (hasOpenDialogs()) return;
+            if (hasOpenDialogs() || hasOpenPopovers()) return;
+            if (useLayoutStore.getState().changesDrawerOpen) {
+              e.preventDefault();
+              setChangesDrawerOpen(false);
+              return;
+            }
             selectNode(null);
             selectEdge(null);
             if (!useLayoutStore.getState().assistantDocked && useLayoutStore.getState().assistantOpen) {
@@ -306,7 +331,9 @@ export function DesktopShell() {
         <TitleBar />
 
         <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
-          {route.kind === 'new_task' && <NewTaskWelcome initialProjectId={route.projectId} />}
+          {route.kind === 'new_task' && (
+            <NewTaskWelcome key={route.projectId ?? 'none'} initialProjectId={route.projectId} />
+          )}
 
           {route.kind === 'project' && <ProjectHome projectId={route.projectId} />}
 
@@ -320,7 +347,7 @@ export function DesktopShell() {
                 <div className="relative min-w-0 flex-1 overflow-hidden">
                   <LiveCanvas />
                   {assistantOpen && !assistantDocked && (
-                    <div className="orkeva-panel-in absolute top-3 right-0 bottom-[58px] z-30 w-[320px] max-w-[calc(100%-16px)] overflow-hidden rounded-l-2xl border-y border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]">
+                    <div className="orkeva-panel-in absolute top-3 right-0 bottom-[58px] z-30 w-[364px] max-w-[calc(100%-16px)] overflow-hidden rounded-l-2xl border-y border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]">
                       <AssistantDrawer />
                     </div>
                   )}
@@ -362,6 +389,30 @@ export function DesktopShell() {
       <ChangesDrawer />
       <FilePreviewModal />
       <NotificationCenter />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteNode)}
+        title={t('canvas.deleteNode')}
+        description={pendingDeleteNode?.title ?? ''}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        danger
+        onClose={() => setPendingDeleteNode(null)}
+        onConfirm={() => {
+          if (!pendingDeleteNode) return;
+          const target = pendingDeleteNode;
+          setPendingDeleteNode(null);
+          void apiClient
+            .deleteNode(target.taskId, target.id)
+            .then(() => {
+              selectNode(null);
+              notify(t('canvas.nodeDeleted', { title: target.title }));
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Failed to delete node', { kind: 'error' }),
+            );
+        }}
+      />
     </div>
   );
 }

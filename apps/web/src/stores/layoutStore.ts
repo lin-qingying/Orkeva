@@ -74,7 +74,7 @@ interface LayoutState extends PersistedLayout {
   commandPaletteOpen: boolean;
   newProjectOpen: boolean;
   changesDrawerOpen: boolean;
-  filePreview: { projectId: string; path: string } | null;
+  filePreview: { projectId: string; path: string; content?: string } | null;
 
   setRoute: (route: MainRoute) => void;
   openSettings: (section?: SettingsSectionId) => void;
@@ -96,7 +96,7 @@ interface LayoutState extends PersistedLayout {
   setCommandPaletteOpen: (open: boolean) => void;
   setNewProjectOpen: (open: boolean) => void;
   setChangesDrawerOpen: (open: boolean) => void;
-  setFilePreview: (file: { projectId: string; path: string } | null) => void;
+  setFilePreview: (file: { projectId: string; path: string; content?: string } | null) => void;
 }
 
 const initial = loadLayout();
@@ -116,10 +116,15 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   setRoute: (route) => set({ route, changesDrawerOpen: false }),
 
   openSettings: (section) =>
-    set((s) => ({
-      settingsOpen: true,
-      settingsSection: section ?? s.settingsSection,
-    })),
+    set((s) => {
+      if (s.settingsOpen && section && section !== s.settingsSection && s.hasUnsavedSettingsDraft) {
+        return { pendingSettingsNav: { kind: 'section', section } };
+      }
+      return {
+        settingsOpen: true,
+        settingsSection: section ?? s.settingsSection,
+      };
+    }),
 
   setSettingsSection: (settingsSection) =>
     set((s) => {

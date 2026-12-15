@@ -124,6 +124,7 @@ interface GraphWorkspaceState {
 }
 
 let pulseSeq = 1;
+let layoutSeq = 1;
 let persistPosTimer: ReturnType<typeof setTimeout> | null = null;
 let dirtyNodePosIds = new Set<string>();
 
@@ -242,11 +243,11 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       const { undoStack } = get();
       if (undoStack.length === 0) return null;
       const entry = undoStack[undoStack.length - 1]!;
+      await entry.undo();
       set((s) => ({
         undoStack: s.undoStack.slice(0, -1),
         redoStack: [...s.redoStack.slice(-29), entry],
       }));
-      await entry.undo();
       return entry.label;
     },
 
@@ -254,15 +255,22 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       const { redoStack } = get();
       if (redoStack.length === 0) return null;
       const entry = redoStack[redoStack.length - 1]!;
+      await entry.redo();
       set((s) => ({
         redoStack: s.redoStack.slice(0, -1),
         undoStack: [...s.undoStack.slice(-29), entry],
       }));
-      await entry.redo();
       return entry.label;
     },
 
     clearActiveTask: () => {
+      // Persist any pending dragged node positions before leaving the task
+      get().flushPersistedPositions();
+      if (streamRafId !== null) {
+        cancelAnimationFrame(streamRafId);
+        streamRafId = null;
+      }
+      layoutSeq++;
       wsClient.subscribeTask(null);
       pendingStreamDeltas = [];
       dirtyNodePosIds.clear();
@@ -272,6 +280,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         activeProject: null,
         messages: [],
         streamingMessages: {},
+        sendingMessage: false,
         graph: null,
         runs: {},
         selectedNodeId: null,
@@ -279,22 +288,49 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         layoutPositions: {},
         userPositions: {},
         lastActiveNodeId: null,
+        nodeComposerRequest: null,
+        activeToolWorkbenchNodeId: null,
+        pulsingEdges: {},
+        staleEdges: {},
+        shakingNodes: {},
         undoStack: [],
         redoStack: [],
       });
     },
 
     openTask: async (taskId) => {
+      // Flush dragged node positions for the previous task before switching
+      if (get().activeTaskId && get().activeTaskId !== taskId) {
+        get().flushPersistedPositions();
+      }
+      if (streamRafId !== null) {
+        cancelAnimationFrame(streamRafId);
+        streamRafId = null;
+      }
+      layoutSeq++;
       wsClient.subscribeTask(taskId);
       pendingStreamDeltas = [];
       dirtyNodePosIds.clear();
       set({
         activeTaskId: taskId,
+        activeTask: null,
+        activeProject: null,
+        messages: [],
+        graph: null,
+        runs: {},
         loadingTask: true,
+        sendingMessage: false,
         selectedNodeId: null,
         selectedEdgeId: null,
         streamingMessages: {},
+        layoutPositions: {},
         userPositions: {},
+        lastActiveNodeId: null,
+        nodeComposerRequest: null,
+        activeToolWorkbenchNodeId: null,
+        pulsingEdges: {},
+        staleEdges: {},
+        shakingNodes: {},
         undoStack: [],
         redoStack: [],
       });
@@ -324,8 +360,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         });
 
         if (detail.graph && detail.graph.nodes.length > 0) {
-          const allHaveSavedPos =
-            detail.graph.nodes.every((n) => n.userPositioned);
+          const allHaveSavedPos = detail.graph.nodes.every((n) => n.userPositioned);
           if (allHaveSavedPos) {
             const directPos: Record<string, Position> = {};
             for (const n of detail.graph.nodes) directPos[n.id] = n.position;
@@ -336,7 +371,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           }
         }
       } catch {
-        set({ loadingTask: false });
+        if (get().activeTaskId === taskId) {
+          set({ loadingTask: false });
+        }
       }
     },
 
@@ -414,6 +451,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     runAutoLayout: async (resetUserPositions = false) => {
       const state = get();
       if (!state.graph || state.graph.nodes.length === 0) return;
+      const targetTaskId = state.activeTaskId;
+      const mySeq = ++layoutSeq;
       const spacing = useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal';
       const nextUserPositions = resetUserPositions ? {} : state.userPositions;
       const positions = await computeElkLayout(
@@ -423,10 +462,17 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         !resetUserPositions,
         spacing,
       );
-      set({ layoutPositions: positions, userPositions: nextUserPositions });
+      // Abort stale layout results if user switched tasks or triggered a newer layout
+      const latest = get();
+      if (latest.activeTaskId !== targetTaskId || layoutSeq !== mySeq) return;
+      const mergedUserPos = resetUserPositions ? {} : latest.userPositions;
+      const mergedLayout = resetUserPositions
+        ? positions
+        : { ...positions, ...mergedUserPos };
+      set({ layoutPositions: mergedLayout, userPositions: mergedUserPos });
 
       // Persist clean reset positions when user explicitly invokes Auto Layout
-      if (resetUserPositions && state.activeTaskId) {
+      if (resetUserPositions && targetTaskId) {
         const batch = Object.entries(positions).map(([nodeId, pos]) => ({
           nodeId,
           x: pos.x,
@@ -434,7 +480,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           userPositioned: false,
         }));
         if (batch.length > 0) {
-          void apiClient.updateNodePositions(state.activeTaskId, batch).catch(() => {});
+          void apiClient.updateNodePositions(targetTaskId, batch).catch(() => {});
         }
       }
     },
@@ -857,7 +903,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
                     ? ('failed' as const)
                     : event.status === 'running'
                       ? ('running' as const)
-                      : ('completed' as const),
+                      : event.status === 'ok'
+                        ? ('completed' as const)
+                        : n.status,
                 toolSnapshot: {
                   ...prev,
                   sessionId: event.sessionId,

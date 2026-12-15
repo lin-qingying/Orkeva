@@ -148,6 +148,8 @@ export function ModelConfigDialog({
           metadataSource: 'catalog',
         });
       }
+    } catch {
+      // ignore catalog lookup failure silently
     } finally {
       setLookingUp(false);
     }
@@ -558,7 +560,11 @@ export function ModelConfigDialog({
             variant="primary"
             size="sm"
             onClick={() => {
-              onApply({ ...draft, userEdited: true, metadataSource: 'manual' });
+              onApply({
+                ...draft,
+                userEdited: true,
+                metadataSource: draft.metadataSource === 'catalog' ? 'catalog' : 'manual',
+              });
               onClose();
             }}
           >

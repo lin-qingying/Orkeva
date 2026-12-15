@@ -32,6 +32,8 @@ export function StorageSection() {
     try {
       const { storage } = await apiClient.getStorageOverview();
       setOverview(storage);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to scan storage', { kind: 'error' });
     } finally {
       setScanning(false);
     }
@@ -53,6 +55,8 @@ export function StorageSection() {
         t('settings.storage.cleaned', { name: catTitle(id), size: formatBytes(res.freedBytes) }),
         { kind: 'success' },
       );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Cleanup failed', { kind: 'error' });
     } finally {
       setCleaningId(null);
     }
@@ -83,7 +87,19 @@ export function StorageSection() {
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
               <span>{t('settings.storage.rescan')}</span>
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => void apiClient.openStorageFolder()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                void apiClient
+                  .openStorageFolder()
+                  .catch((err) =>
+                    notify(err instanceof Error ? err.message : 'Failed to open folder', {
+                      kind: 'error',
+                    }),
+                  )
+              }
+            >
               <FolderOpen className="h-3.5 w-3.5" />
               <span>{t('settings.storage.openFolder')}</span>
             </Button>
@@ -195,7 +211,11 @@ export function StorageSection() {
         danger
         onClose={() => setConfirmReset(false)}
         onConfirm={() => {
-          void resetSettings().then(() => notify(t('settings.saved'), { kind: 'info' }));
+          void resetSettings()
+            .then(() => notify(t('settings.saved'), { kind: 'info' }))
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Reset failed', { kind: 'error' }),
+            );
         }}
       />
     </div>

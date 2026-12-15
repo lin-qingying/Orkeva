@@ -251,7 +251,8 @@ export function ProvidersSection() {
                 onChange={(allowAutoModelSelection) =>
                   void patchSettings({
                     assistantRouting: {
-                      ...settings.assistantRouting,
+                      modelPoolScope: settings.assistantRouting?.modelPoolScope ?? 'all_enabled_providers',
+                      customModelPool: settings.assistantRouting?.customModelPool ?? [],
                       allowAutoModelSelection,
                     },
                   })
@@ -271,11 +272,12 @@ export function ProvidersSection() {
                 }
                 control={
                   <SegmentedControl<AssistantModelPoolScope>
-                    value={settings.assistantRouting.modelPoolScope}
+                    value={settings.assistantRouting.modelPoolScope ?? 'all_enabled_providers'}
                     onChange={(modelPoolScope) =>
                       void patchSettings({
                         assistantRouting: {
-                          ...settings.assistantRouting,
+                          allowAutoModelSelection: settings.assistantRouting?.allowAutoModelSelection ?? true,
+                          customModelPool: settings.assistantRouting?.customModelPool ?? [],
                           modelPoolScope,
                         },
                       })

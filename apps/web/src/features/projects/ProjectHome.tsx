@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ToolNodeKind } from '@orkeva/shared';
 import {
   ExternalLink,
@@ -34,8 +34,12 @@ export function ProjectHome({ projectId }: { projectId: string }) {
   const updateProject = useProjectStore((s) => s.updateProject);
   const deleteProject = useProjectStore((s) => s.deleteProject);
   const tasks = useTaskStore((s) => s.tasks);
+  const loadTasks = useTaskStore((s) => s.loadTasks);
   const createTask = useTaskStore((s) => s.createTask);
   const openTask = useGraphStore((s) => s.openTask);
+  const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
+  const activeProject = useGraphStore((s) => s.activeProject);
+  const startingRef = useRef(false);
   const setSendingMessage = useGraphStore((s) => s.setSendingMessage);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
   const selectNode = useGraphStore((s) => s.selectNode);
@@ -119,14 +123,41 @@ export function ProjectHome({ projectId }: { projectId: string }) {
   };
 
   const handleStartTask = async (payload: ComposerSubmitPayload) => {
+    if (startingRef.current) return;
+    startingRef.current = true;
+    setSendingMessage(true);
     try {
       const task = await createTask({ projectId: project.id, model: payload.model });
+      const hydratedAttachments = await Promise.all(
+        payload.attachments.map(async (att) => {
+          if (att.kind === 'image' && att.assetUrl?.startsWith('data:')) {
+            try {
+              const { asset } = await apiClient.uploadTaskAsset(task.id, {
+                dataUrl: att.assetUrl,
+                fileName: att.label,
+                mimeType: att.mimeType,
+              });
+              return { ...att, value: asset.assetUrl, assetUrl: asset.assetUrl };
+            } catch {
+              return att;
+            }
+          }
+          return att;
+        }),
+      );
       setForceCanvasTask(null);
       setRoute({ kind: 'task', taskId: task.id });
       await openTask(task.id);
       setSendingMessage(true);
       try {
-        const res = await apiClient.sendChatMessage(task.id, { ...payload, selectedNodeId: null });
+        const res = await apiClient.sendChatMessage(task.id, {
+          ...payload,
+          attachments: hydratedAttachments,
+          selectedNodeId: null,
+        });
+        if (useGraphStore.getState().activeTaskId === task.id && res.messages) {
+          useGraphStore.getState().replaceMessages(res.messages);
+        }
         if (
           res.assistantMessage.actionCards.length === 0 &&
           /失败|尚未配置/.test(res.assistantMessage.content)
@@ -134,11 +165,16 @@ export function ProjectHome({ projectId }: { projectId: string }) {
           notify(res.assistantMessage.content, { kind: 'error' });
         }
       } finally {
-        setSendingMessage(false);
+        if (useGraphStore.getState().activeTaskId === task.id) {
+          setSendingMessage(false);
+        }
       }
     } catch (err) {
       setSendingMessage(false);
       notify(err instanceof Error ? err.message : 'Failed to start task', { kind: 'error' });
+      throw err;
+    } finally {
+      startingRef.current = false;
     }
   };
 
@@ -242,7 +278,9 @@ export function ProjectHome({ projectId }: { projectId: string }) {
                           {task.title}
                         </div>
                         <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-[var(--text-muted)]">
-                          <span>{task.nodeCount} nodes</span>
+                          <span>
+                            {isZh ? `${task.nodeCount} 个节点` : `${task.nodeCount} nodes`}
+                          </span>
                           <span>·</span>
                           <span>{formatDateTime(task.updatedAt)}</span>
                         </div>
@@ -379,10 +417,18 @@ export function ProjectHome({ projectId }: { projectId: string }) {
         danger
         onClose={() => setConfirmDelete(false)}
         onConfirm={() => {
-          void deleteProject(project.id).then(() => {
-            setRoute({ kind: 'new_task', projectId: null });
-            notify(t('common.remove'), { kind: 'info' });
-          });
+          void deleteProject(project.id)
+            .then(() => {
+              if (activeProject?.id === project.id) clearActiveTask();
+              void loadTasks();
+              setRoute({ kind: 'new_task', projectId: null });
+              notify(t('common.remove'), { kind: 'info' });
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Failed to delete project', {
+                kind: 'error',
+              }),
+            );
         }}
       />
     </div>

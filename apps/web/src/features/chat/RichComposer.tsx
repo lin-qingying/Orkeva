@@ -714,6 +714,9 @@ export function RichComposer({
   const handleSend = async () => {
     const trimmed = value.trim();
     if ((!trimmed && attachments.length === 0) || sending) return;
+    const prevValue = value;
+    const prevAttachments = attachments;
+    const prevModeHint = modeHint;
     const payload: ComposerSubmitPayload = {
       content: trimmed || (isZh ? '请结合我附带的素材进行分析。' : 'Analyze the attached items.'),
       model,
@@ -725,7 +728,14 @@ export function RichComposer({
     setValue('');
     setAttachments([]);
     setModeHint(null);
-    await onSubmit(payload);
+    try {
+      await onSubmit(payload);
+    } catch {
+      // Restore draft if submission threw synchronously or rejected
+      setValue(prevValue);
+      setAttachments(prevAttachments);
+      setModeHint(prevModeHint);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -756,10 +766,17 @@ export function RichComposer({
       e.preventDefault();
       void handleSend();
     } else if (e.key === '@' && activeProject) {
-      e.preventDefault();
-      setFilePickerOpen(true);
-      setFileQuery('');
-      setFileActiveIdx(0);
+      // Only trigger repo file mention picker at start of input or after whitespace
+      // so users can freely type emails (a@b.com), scoped packages, or decorators.
+      const currentVal = e.currentTarget.value;
+      const cursor = e.currentTarget.selectionStart ?? currentVal.length;
+      const prevChar = cursor > 0 ? currentVal[cursor - 1] : '';
+      if (!prevChar || /\s/.test(prevChar)) {
+        e.preventDefault();
+        setFilePickerOpen(true);
+        setFileQuery('');
+        setFileActiveIdx(0);
+      }
     }
   };
 

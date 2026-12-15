@@ -1,4 +1,5 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
+import { useI18n } from '../../subsystems/i18n';
 
 interface ResizeHandleProps {
   onResize: (deltaX: number) => void;
@@ -11,11 +12,22 @@ export function VerticalResizeHandle({
   onDoubleClick,
   className = '',
 }: ResizeHandleProps) {
+  const { locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const draggingRef = useRef(false);
   const lastXRef = useRef(0);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    cleanupRef.current?.();
     draggingRef.current = true;
     lastXRef.current = e.clientX;
     document.body.style.cursor = 'col-resize';
@@ -28,16 +40,22 @@ export function VerticalResizeHandle({
       if (dx !== 0) onResize(dx);
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       draggingRef.current = false;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (cleanupRef.current === cleanup) cleanupRef.current = null;
     };
 
+    cleanupRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
   };
 
   return (
@@ -45,7 +63,11 @@ export function VerticalResizeHandle({
       onPointerDown={handlePointerDown}
       onDoubleClick={onDoubleClick}
       className={`group relative z-20 w-[5px] shrink-0 cursor-col-resize select-none ${className}`}
-      title="拖拽调整分栏宽度（双击恢复平分）"
+      title={
+        isZh
+          ? '拖拽调整分栏宽度（双击恢复平分）'
+          : 'Drag to resize panes (double-click to reset)'
+      }
     >
       <div className="mx-auto h-full w-px bg-[var(--border-subtle)] transition-colors group-hover:w-[2px] group-hover:bg-[var(--accent)]" />
     </div>
