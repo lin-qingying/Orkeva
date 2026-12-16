@@ -59,7 +59,6 @@ export class DiskStorageService {
   constructor(
     private readonly dataDir: string,
     private readonly dbPath: string,
-    private readonly onAfterCleanCheckpoints?: () => void,
   ) {
     this.cacheDir = path.join(dataDir, 'cache');
     this.checkpointsDir = path.join(dataDir, 'checkpoints');
@@ -67,6 +66,15 @@ export class DiskStorageService {
     fs.mkdirSync(this.cacheDir, { recursive: true });
     fs.mkdirSync(this.checkpointsDir, { recursive: true });
     fs.mkdirSync(this.logsDir, { recursive: true });
+  }
+
+  // A checkpoint may be the only backup of an edit and worktrees may still be in use.
+  // Bulk cleanup is for disposable data only, even when an older client posts directly.
+  private cleanupDirectory(categoryId: StorageCategoryId): string | null {
+    const dir = categoryId === 'cache' ? this.cacheDir : categoryId === 'logs' ? this.logsDir : null;
+    if (!dir) return null;
+    // A redirected cache/log directory may point at non-disposable data.
+    return fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : null;
   }
 
   public scan(): DiskStorageOverview {
@@ -120,21 +128,21 @@ export class DiskStorageService {
         path: this.cacheDir,
         bytes: cache.bytes,
         fileCount: cache.fileCount,
-        cleanable: true,
+        cleanable: this.cleanupDirectory('cache') !== null,
       },
       {
         id: 'checkpoints',
         path: this.checkpointsDir,
         bytes: checkpoints.bytes,
         fileCount: checkpoints.fileCount,
-        cleanable: true,
+        cleanable: this.cleanupDirectory('checkpoints') !== null,
       },
       {
         id: 'logs',
         path: this.logsDir,
         bytes: logs.bytes,
         fileCount: logs.fileCount,
-        cleanable: true,
+        cleanable: this.cleanupDirectory('logs') !== null,
       },
       {
         id: 'config',
@@ -155,13 +163,12 @@ export class DiskStorageService {
     };
   }
 
-  public cleanCategory(categoryId: StorageCategoryId): { freedBytes: number; overview: DiskStorageOverview } {
-    let freedBytes = 0;
-    if (categoryId === 'cache') freedBytes = clearDirectoryContents(this.cacheDir);
-    else if (categoryId === 'checkpoints') {
-      freedBytes = clearDirectoryContents(this.checkpointsDir);
-      this.onAfterCleanCheckpoints?.();
-    } else if (categoryId === 'logs') freedBytes = clearDirectoryContents(this.logsDir);
+  public cleanCategory(
+    categoryId: StorageCategoryId,
+  ): { freedBytes: number; overview: DiskStorageOverview } | null {
+    const dir = this.cleanupDirectory(categoryId);
+    if (!dir) return null;
+    const freedBytes = clearDirectoryContents(dir);
     return { freedBytes, overview: this.scan() };
   }
 

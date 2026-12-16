@@ -352,7 +352,7 @@ export const enUS: Record<TranslationKey, string> = {
   'settings.storage.cat.cache.title': 'Model & runtime cache',
   'settings.storage.cat.cache.desc': 'Cached model lists and temporary runtime artifacts, safe to clear',
   'settings.storage.cat.checkpoints.title': 'Checkpoints & worktrees',
-  'settings.storage.cat.checkpoints.desc': 'Git rollback checkpoints and parallel fork worktrees',
+  'settings.storage.cat.checkpoints.desc': 'Rollback snapshots and fork worktrees may contain uncommitted changes. Bulk cleanup is disabled.',
   'settings.storage.cat.logs.title': 'Application logs',
   'settings.storage.cat.logs.desc': 'Local service and diagnostic logs, safe to clear',
   'settings.storage.cat.config.title': 'Preferences & providers',
