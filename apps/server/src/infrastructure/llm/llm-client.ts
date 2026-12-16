@@ -795,7 +795,7 @@ export class MultiProtocolLlmClient {
           };
         }
         type Choice = { index?: number; delta?: Record<string, unknown>; finish_reason?: string | null };
-        const choice = (chunk.choices as Choice[] | undefined)?.find((c) => (c.index ?? 0) === 0);
+        const choice = primaryStreamItem<Choice>(chunk.choices);
         const finish = choice?.finish_reason;
         if (finish != null && finish !== 'stop' && finish !== 'tool_calls') {
           throw new Error('chat SSE: incomplete or unsupported finish_reason');
@@ -827,7 +827,7 @@ export class MultiProtocolLlmClient {
         }
         if (finish === 'tool_calls' && !toolMap.size) throw new Error('chat SSE: missing tool calls');
         return finish != null;
-      });
+      }, (chunk) => isTrailingUsageOrOtherItems(chunk.choices, chunk.usage));
     }
 
     const toolCalls: LlmToolCall[] = Array.from(toolMap.values())
@@ -1142,7 +1142,7 @@ export class MultiProtocolLlmClient {
       } else if (evType === 'message_stop') {
         return true;
       }
-    });
+    }, (ev) => ev.type === 'ping');
 
     usage.totalTokens = usage.promptTokens + usage.completionTokens;
     const toolCalls: LlmToolCall[] = Array.from(blockTools.values()).map((b) => ({
@@ -1249,8 +1249,8 @@ export class MultiProtocolLlmClient {
       if (feedback?.blockReason && feedback.blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
         throw new Error('gemini SSE: prompt blocked');
       }
-      type Candidate = { finishReason?: string; content?: { parts?: Array<Record<string, unknown>> } };
-      const candidate = (chunk.candidates as Candidate[] | undefined)?.[0];
+      type Candidate = { index?: number; finishReason?: string; content?: { parts?: Array<Record<string, unknown>> } };
+      const candidate = primaryStreamItem<Candidate>(chunk.candidates);
       const reason = candidate?.finishReason;
       if (reason && reason !== 'FINISH_REASON_UNSPECIFIED' && reason !== 'STOP') {
         throw new Error('gemini SSE: incomplete or blocked candidate');
@@ -1273,7 +1273,7 @@ export class MultiProtocolLlmClient {
         }
       }
       return reason === 'STOP';
-    });
+    }, (chunk) => isTrailingUsageOrOtherItems(chunk.candidates, chunk.usageMetadata));
 
     return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
   }
@@ -1288,13 +1288,15 @@ export class MultiProtocolLlmClient {
     body: ReadableStream<Uint8Array> | null,
     abortSignal: { aborted: boolean } | undefined,
     onData: (event: Record<string, unknown>) => boolean | void,
-    idleTimeoutMs = 90_000,
+    isTrailingMetadata: (event: Record<string, unknown>) => boolean = () => false,
   ): Promise<void> {
     const incomplete = () => new Error(`${protocol} SSE: incomplete stream, no successful terminal event`);
     if (!body) throw incomplete();
     const reader = body.getReader();
     const decoder = new TextDecoder('utf-8', { fatal: true });
+    const idleTimeoutMs = 90_000;
     let buffer = '';
+    let skipLeadingLf = false;
     let completed = false;
     let eventName = '';
     let dataLines: string[] = [];
@@ -1318,11 +1320,14 @@ export class MultiProtocolLlmClient {
       dataLines = [];
       if (payload === '[DONE]') {
         if (!completed) throw incomplete();
-        return;
+        return true; // Framing terminator: do not wait for the upstream connection to close.
       }
       const event = parseStreamObject(payload, `${protocol} SSE: malformed event`);
       checkFailure(event.type);
       if (event.error != null) throw new Error(`${protocol} SSE: provider error`);
+      if (completed && !isTrailingMetadata(event)) {
+        throw new Error(`${protocol} SSE: unexpected event after model completion`);
+      }
       // Callback errors are not parse failures, and must reach the caller.
       if (onData(event)) completed = true;
     };
@@ -1367,13 +1372,21 @@ export class MultiProtocolLlmClient {
         if (abortSignal?.aborted) throw new Error('Execution aborted');
         const { done, value } = await readNextWithGuard();
         if (abortSignal?.aborted) throw new Error('Execution aborted');
-        buffer += decoder.decode(value, { stream: !done });
-
-        // Retain a trailing CR so a CRLF split across byte chunks is a single newline.
-        const pendingCr = !done && buffer.endsWith('\r');
-        const lines = (pendingCr ? buffer.slice(0, -1) : buffer).split(/\r\n?|\n/);
-        buffer = lines.pop()! + (pendingCr ? '\r' : '');
-        for (const line of lines) consumeLine(line);
+        let chunk = decoder.decode(value, { stream: !done });
+        if (chunk) {
+          // CR is itself a newline. If the following byte is LF, ignore it so
+          // CRLF split across chunks is not mistaken for an event boundary.
+          if (skipLeadingLf && chunk.startsWith('\n')) chunk = chunk.slice(1);
+          skipLeadingLf = chunk.endsWith('\r');
+          const lines = (buffer + chunk).split(/\r\n?|\n/);
+          buffer = lines.pop()!;
+          for (const line of lines) {
+            if (consumeLine(line)) {
+              void reader.cancel().catch(() => {});
+              return;
+            }
+          }
+        }
         if (done) {
           if (buffer) consumeLine(buffer);
           dispatch(); // Accept a complete final event without a trailing blank line.
@@ -1482,6 +1495,22 @@ export class MultiProtocolLlmClient {
       return {};
     }
   }
+}
+
+function primaryStreamItem<T extends { index?: number }>(raw: unknown): T | undefined {
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw) || raw.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+    throw new Error('SSE: malformed choices or candidates');
+  }
+  const items = raw as T[];
+  const first = items[0];
+  // Some providers omit index zero. Never turn an explicit nonzero candidate
+  // into our primary choice, even when it is alone in a later chunk.
+  return items.find((item) => item.index === 0) ?? (first?.index === undefined ? first : undefined);
+}
+
+function isTrailingUsageOrOtherItems(items: unknown, usage: unknown): boolean {
+  return items == null ? usage != null : primaryStreamItem(items) === undefined;
 }
 
 function parseStreamObject(raw: string, message: string): Record<string, unknown> {

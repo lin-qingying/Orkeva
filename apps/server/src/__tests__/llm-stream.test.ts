@@ -75,6 +75,74 @@ describe('LLM stream completion', () => {
     expect(onTextDelta).toHaveBeenCalledExactlyOnceWith('答案');
   });
 
+  it.each([
+    ['responses', delta, complete, delta],
+    ['responses', delta, complete, tool],
+    ['chat', chat, frame({ choices: [{ finish_reason: 'stop' }] }), chat],
+    ['anthropic', anthropic, frame({ type: 'message_stop' }), anthropic],
+    ['gemini', gemini, frame({ candidates: [{ finishReason: 'STOP' }] }), gemini],
+  ] as const)('rejects extra %s output after the model terminal without forwarding it', async (protocol, start, end, tail) => {
+    const onTextDelta = vi.fn();
+    await expect(turn(protocol, start + end + tail, { onTextDelta })).rejects.toThrow(/after model completion/);
+    expect(onTextDelta).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a repeated terminal or a failure between the model terminal and [DONE]', async () => {
+    await expect(turn('responses', delta + complete + complete)).rejects.toThrow(/after model completion/);
+    const failure = frame({ type: 'response.failed' });
+    await expect(turn('responses', delta + complete + failure + 'data: [DONE]\n\n')).rejects.toThrow('response.failed');
+  });
+
+  it.each(['\n', '\r\n', '\r'])('returns immediately and unlocks a still-open stream on [DONE] with %j', async (nl) => {
+    const cancel = vi.fn();
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(delta + complete + 'data: [DONE]' + nl + nl));
+      },
+      cancel,
+    });
+    const abort = new AbortController();
+    const guard = setTimeout(() => abort.abort(), 1000); // Fail fast if the reader waits for EOF.
+    try {
+      await expect(turn('responses', new Response(source), { abortSignal: abort.signal })).resolves.toMatchObject({
+        text: '答案', usage: { totalTokens: 2 },
+      });
+    } finally {
+      clearTimeout(guard);
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(source.locked).toBe(false);
+  });
+
+  it('accepts Anthropic pings and SSE comments after its model terminal', async () => {
+    const end = frame({ type: 'message_stop' });
+    const ping = 'event: ping\n' + frame({ type: 'ping' });
+    await expect(turn('anthropic', anthropic + end + ping + ': ping\n\n')).resolves.toMatchObject({ text: 'hello' });
+  });
+
+  it('does not let a later Gemini candidate complete the primary one', async () => {
+    const first = frame({ candidates: [{ index: 0, content: { parts: [{ text: 'first' }] } }] });
+    const second = frame({ candidates: [{ index: 1, finishReason: 'STOP', content: { parts: [{ text: 'other' }] } }] });
+    const onTextDelta = vi.fn();
+    await expect(turn('gemini', first + second, { onTextDelta })).rejects.toThrow(/incomplete stream/);
+    expect(onTextDelta).toHaveBeenCalledExactlyOnceWith('first');
+  });
+
+  it('selects Gemini index zero across reordered chunks and preserves trailing usage', async () => {
+    const start = frame({ candidates: [
+      { index: 1, finishReason: 'STOP', content: { parts: [{ text: 'other' }] } },
+      { index: 0, content: { parts: [{ text: 'first' }] } },
+    ] });
+    const end = frame({ candidates: [{ index: 0, finishReason: 'STOP' }] });
+    const tail = frame({ candidates: [{ index: 2, finishReason: 'STOP' }] }) +
+      frame({ usageMetadata: { totalTokenCount: 17 } });
+    const onTextDelta = vi.fn();
+    await expect(turn('gemini', start + end + tail, { onTextDelta })).resolves.toMatchObject({
+      text: 'first', usage: { totalTokens: 17 },
+    });
+    expect(onTextDelta).toHaveBeenCalledExactlyOnceWith('first');
+  });
+
   it('allows a completed tool-only response', async () => {
     await expect(turn('responses', tool + complete)).resolves.toMatchObject({
       toolCalls: [{ name: 'lookup', id: 'call_1', argumentsJson: '{"id":1}' }],
