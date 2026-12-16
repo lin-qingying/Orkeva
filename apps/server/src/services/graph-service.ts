@@ -10,7 +10,7 @@ import {
   type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
-import { isWorkflowProcess } from '@orkeva/shared';
+import { isContextEdge, isWorkflowProcess } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -773,14 +773,22 @@ export class GraphService {
     const edge = graph.edges.find((e) => e.id === edgeId);
     if (!edge) return null;
 
+    const wasContext = isContextEdge(edge);
+    const previousKind = edge.edgeKind ?? 'context';
+    const previousMode = edge.payloadMode;
     if (patch.edgeKind) edge.edgeKind = patch.edgeKind;
     if (patch.payloadMode) edge.payloadMode = patch.payloadMode;
     if (patch.label !== undefined) edge.label = patch.label;
     if (typeof patch.enabled === 'boolean') edge.enabled = patch.enabled;
 
+    const isContext = isContextEdge(edge);
+    const changedInput = wasContext !== isContext ||
+      (isContext && (previousKind !== (edge.edgeKind ?? 'context') || previousMode !== edge.payloadMode));
     this.rehydrateEdge(graph, runs, edge);
-    const updatedRuns = this.recompileTargetRun(graph, runs, edge.target);
-    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, edge.target, true);
+    const updatedRuns = changedInput ? this.recompileTargetRun(graph, runs, edge.target) : [];
+    const { staleNodes, staleEdgeIds } = changedInput
+      ? this.markSubgraphStale(graph, edge.target, true)
+      : { staleNodes: [], staleEdgeIds: [] };
 
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
@@ -797,7 +805,7 @@ export class GraphService {
       staleEdgeIds,
     });
 
-    if (edge.enabled !== false) {
+    if (isContext && changedInput) {
       this.eventBus.emit({
         type: 'edge.pulse',
         taskId,
@@ -819,9 +827,10 @@ export class GraphService {
     if (idx === -1) return null;
 
     const [removed] = graph.edges.splice(idx, 1);
-    const updatedRuns = removed ? this.recompileTargetRun(graph, runs, removed.target) : [];
-    const { staleNodes, staleEdgeIds } = removed
-      ? this.markSubgraphStale(graph, removed.target, true)
+    const removedContext = removed && isContextEdge(removed) ? removed : undefined;
+    const updatedRuns = removedContext ? this.recompileTargetRun(graph, runs, removedContext.target) : [];
+    const { staleNodes, staleEdgeIds } = removedContext
+      ? this.markSubgraphStale(graph, removedContext.target, true)
       : { staleNodes: [], staleEdgeIds: [] };
 
     graph.updatedAt = Date.now();
@@ -873,8 +882,11 @@ export class GraphService {
       label,
     );
     graph.edges.push(edge);
-    const updatedRuns = this.recompileTargetRun(graph, runs, target);
-    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(graph, target, true);
+    const isContext = isContextEdge(edge);
+    const updatedRuns = isContext ? this.recompileTargetRun(graph, runs, target) : [];
+    const { staleNodes, staleEdgeIds } = isContext
+      ? this.markSubgraphStale(graph, target, true)
+      : { staleNodes: [], staleEdgeIds: [] };
 
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
@@ -890,7 +902,7 @@ export class GraphService {
       upsertRuns: updatedRuns,
       staleEdgeIds,
     });
-    this.eventBus.emit({
+    if (isContext) this.eventBus.emit({
       type: 'edge.pulse',
       taskId,
       graphId: graph.id,
@@ -1008,8 +1020,8 @@ export class GraphService {
 
     const bypassEdges: GraphEdge[] = [];
     if (options.rewireBypass && incoming.length > 0 && outgoing.length > 0) {
-      for (const inc of incoming) {
-        for (const out of outgoing) {
+      for (const inc of incoming.filter(isContextEdge)) {
+        for (const out of outgoing.filter(isContextEdge)) {
           if (
             inc.source !== out.target &&
             !wouldCreateCycle(graph.edges, inc.source, out.target) &&
@@ -1171,7 +1183,7 @@ export class GraphService {
       return false;
     }
 
-    const downstream = getDownstreamChain(graph.edges, nodeId);
+    const downstream = getDownstreamChain(graph.edges.filter(isContextEdge), nodeId);
     // Never orphan a guard waiter or partially reset a live subgraph.
     if (graph.nodes.some((n) =>
       (n.id === nodeId || downstream.nodeIds.has(n.id)) &&
@@ -1291,10 +1303,9 @@ export class GraphService {
     const newEdges: GraphEdge[] = [
       // Always draw a crisp `derives` dashed-chevron visual link from source -> fork
       this.makeEdge(graph, runs, `e_derive_${suffix}`, nodeId, forkId, 'summary', 'derives'),
-      ...incoming.map((e, i) => ({
-        ...this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind, e.label),
-        enabled: e.enabled,
-      })),
+      ...incoming.map((e, i) =>
+        this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind, e.label, e.enabled),
+      ),
     ];
 
     graph.nodes.push(forkNode);
@@ -1506,6 +1517,11 @@ export class GraphService {
   }
 
   private rehydrateEdge(graph: Graph, runs: Record<string, Run>, edge: GraphEdge) {
+    if (!isContextEdge(edge)) {
+      edge.tokenEstimate = 0;
+      edge.preview = undefined;
+      return;
+    }
     const source = graph.nodes.find((n) => n.id === edge.source);
     if (!source) return;
     const sourceRun = source.latestRunId ? runs[source.latestRunId] : undefined;
@@ -1545,8 +1561,7 @@ export class GraphService {
   }
 
   private markSubgraphStale(graph: Graph, startNodeId: string, includeStart: boolean) {
-    // Exclude informational `derives` lineage edges so independent forks don't cascade stale
-    const dependencyEdges = graph.edges.filter((e) => e.edgeKind !== 'derives');
+    const dependencyEdges = graph.edges.filter(isContextEdge);
     const downstream = getDownstreamChain(dependencyEdges, startNodeId);
     const staleIds = new Set<string>(downstream.nodeIds);
     if (includeStart) staleIds.add(startNodeId);
@@ -1594,6 +1609,7 @@ export class GraphService {
     payloadMode: EdgePayloadMode,
     edgeKind: EdgeKind = 'context',
     label?: string,
+    enabled = true,
   ): GraphEdge {
     const edge: GraphEdge = {
       id,
@@ -1603,7 +1619,7 @@ export class GraphService {
       payloadMode,
       label,
       tokenEstimate: 0,
-      enabled: true,
+      enabled,
     };
     this.rehydrateEdge(graph, runs, edge);
     return edge;

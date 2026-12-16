@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
-import type { EdgePayloadMode } from '@orkeva/shared';
+import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
 import { ArrowRight, Trash2, X } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Switch } from '../../components/ui/Switch';
@@ -45,7 +45,7 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const src = graph.nodes.find((n) => n.id === edge.source);
   const dst = graph.nodes.find((n) => n.id === edge.target);
   const srcRun = src?.latestRunId ? runs[src.latestRunId] : undefined;
-  const extracted = src ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
+  const extracted = src && isContextEdge(edge) ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
 
   const srcPos = src ? layoutPositions[src.id] ?? src.position : { x: 100, y: 100 };
   const dstPos = dst ? layoutPositions[dst.id] ?? dst.position : { x: 400, y: 100 };
@@ -185,6 +185,12 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
             </button>
           ))}
         </div>
+
+        {!isContextEdge(edge) && (
+          <p className="text-[11px] text-[var(--text-muted)]">
+            {isZh ? '这条连线不传递上下文。' : 'This connection does not pass context.'}
+          </p>
+        )}
 
         {extracted && (
           <div>
