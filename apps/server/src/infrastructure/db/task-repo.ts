@@ -3,6 +3,7 @@ import type { TaskRepository } from '@orkeva/core';
 import type {
   ChatActionCard,
   ChatAttachment,
+  ChatHistorySnapshot,
   ChatMessage,
   ChatMessageUsage,
   ChatToolStep,
@@ -112,11 +113,25 @@ export class SqliteTaskRepository implements TaskRepository {
   }
 
   public listMessages(taskId: string): ChatMessage[] {
-    const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
-      .all(taskId) as unknown as MessageRow[];
+    return this.getChatHistory(taskId)?.messages ?? [];
+  }
 
-    return rows.map((r) => {
+  public getChatHistory(taskId: string, atRevision?: number): ChatHistorySnapshot | null {
+    const head = this.db.prepare('SELECT chat_revision AS revision FROM tasks WHERE id = ?')
+      .get(taskId) as { revision: number } | undefined;
+    if (!head) return null;
+    const revision = atRevision ?? head.revision;
+    if (!Number.isSafeInteger(revision) || revision < 0 || revision > head.revision) return null;
+    // Old databases retain their chronological/rowid order at revision zero;
+    // future append/replace order is stable even if the system clock moves back.
+    const rows = this.db.prepare(
+      `SELECT * FROM chat_messages
+       WHERE task_id = ? AND introduced_revision <= ?
+         AND (retired_revision IS NULL OR retired_revision > ?)
+       ORDER BY introduced_revision, CASE WHEN introduced_revision = 0 THEN created_at ELSE 0 END, rowid`,
+    ).all(taskId, revision, revision) as unknown as MessageRow[];
+
+    const messages: ChatMessage[] = rows.map((r) => {
       const meta = r.meta_json ? safeJson<StoredMessageMeta>(r.meta_json, {}) : {};
       return {
         id: r.id,
@@ -135,9 +150,64 @@ export class SqliteTaskRepository implements TaskRepository {
         createdAt: r.created_at,
       };
     });
+    return { revision, messages };
   }
 
-  public appendMessage(message: ChatMessage): void {
+  public appendMessage(message: ChatMessage): number {
+    return this.writeChat(() => {
+      const revision = this.bumpChatRevision(message.taskId);
+      this.insertMessage(message, revision);
+      return revision;
+    });
+  }
+
+  public replaceChatHistoryTail(
+    taskId: string,
+    expectedRevision: number,
+    fromMessageId: string | null,
+    replacement: readonly ChatMessage[],
+  ): ChatHistorySnapshot | null {
+    if (!replacement.length || replacement.some((m) => m.taskId !== taskId)) {
+      throw new Error('Invalid chat history replacement');
+    }
+    return this.writeChat(() => {
+      const before = this.getChatHistory(taskId);
+      if (!before || before.revision !== expectedRevision) return null;
+      const start = fromMessageId === null
+        ? before.messages.length
+        : before.messages.findIndex((m) => m.id === fromMessageId);
+      if (start < 0) return null;
+      const revision = this.bumpChatRevision(taskId);
+      const retire = this.db.prepare(
+        'UPDATE chat_messages SET retired_revision = ? WHERE task_id = ? AND id = ? AND retired_revision IS NULL',
+      );
+      for (const message of before.messages.slice(start)) retire.run(revision, taskId, message.id);
+      for (const message of replacement) this.insertMessage(message, revision);
+      return { revision, messages: [...before.messages.slice(0, start), ...replacement] };
+    });
+  }
+
+  private writeChat<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private bumpChatRevision(taskId: string): number {
+    const head = this.db.prepare(
+      'UPDATE tasks SET chat_revision = chat_revision + 1 WHERE id = ? RETURNING chat_revision AS revision',
+    ).get(taskId) as { revision: number } | undefined;
+    if (!head) throw new Error('Task not found');
+    return head.revision;
+  }
+
+  private insertMessage(message: ChatMessage, revision: number): void {
     const meta: StoredMessageMeta = {
       ...(message.thinking ? { thinking: message.thinking } : {}),
       ...(message.thinkingDurationMs != null ? { thinkingDurationMs: message.thinkingDurationMs } : {}),
@@ -147,8 +217,9 @@ export class SqliteTaskRepository implements TaskRepository {
     };
     this.db
       .prepare(
-        `INSERT INTO chat_messages (id, task_id, role, content, event_kind, meta_json, attachments_json, action_cards_json, model, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO chat_messages
+          (id, task_id, role, content, event_kind, meta_json, attachments_json, action_cards_json, model, created_at, introduced_revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         message.id,
@@ -161,18 +232,8 @@ export class SqliteTaskRepository implements TaskRepository {
         JSON.stringify(message.actionCards),
         message.model ?? null,
         message.createdAt,
+        revision,
       );
-  }
-
-  public deleteMessagesFrom(taskId: string, fromMessageId: string): number {
-    const target = this.db
-      .prepare('SELECT rowid, created_at FROM chat_messages WHERE task_id = ? AND id = ?')
-      .get(taskId, fromMessageId) as unknown as { rowid: number; created_at: number } | undefined;
-    if (!target) return 0;
-    const res = this.db
-      .prepare('DELETE FROM chat_messages WHERE task_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))')
-      .run(taskId, target.created_at, target.created_at, target.rowid);
-    return Number(res.changes);
   }
 
   private mapTaskRow(row: TaskRow): TaskSummary {

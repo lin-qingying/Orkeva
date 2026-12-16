@@ -7,6 +7,7 @@ import {
   EditArtifactContentRequestSchema,
   GuardResponseRequestSchema,
   ResolveDecisionRequestSchema,
+  RegenerateChatMessageRequestSchema,
   SendChatMessageRequestSchema,
   SwitchArtifactRevisionRequestSchema,
   ToolNodeConfigSchema,
@@ -24,7 +25,7 @@ import {
   probeBrowserToolNode,
   type TerminalSessionManager,
 } from '../infrastructure/tools/live-tool-runtime.js';
-import type { ChatOrchestratorService } from '../services/chat-orchestrator.js';
+import { ChatHistoryChangeError, type ChatOrchestratorService } from '../services/chat-orchestrator.js';
 import type { GraphService } from '../services/graph-service.js';
 import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import type { TaskService } from '../services/task-service.js';
@@ -86,6 +87,11 @@ export function createTaskRoutes(
   });
 
   // Conversational Orchestrator Chat
+  router.get('/:taskId/messages', (c) => {
+    const history = taskService.getChatHistory(c.req.param('taskId'));
+    return history ? c.json(history) : c.json({ error: 'Task not found' }, 404);
+  });
+
   router.post('/:taskId/messages', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const parsed = SendChatMessageRequestSchema.safeParse(body);
@@ -97,6 +103,7 @@ export function createTaskRoutes(
       return c.json(result);
     } catch (err) {
       if (err instanceof WorkspaceBindingError) throw err;
+      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message }, err.status);
       const msg = err instanceof Error ? err.message : 'Failed to send message';
       const status = msg === 'Task not found' ? 404 : 500;
       return c.json({ error: msg }, status);
@@ -109,20 +116,18 @@ export function createTaskRoutes(
   });
 
   router.post('/:taskId/messages/:messageId/regenerate', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      model?: string;
-      reasoningEffort?: string;
-      executionMode?: 'autopilot' | 'plan_first';
-    };
+    const parsed = RegenerateChatMessageRequestSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: 'Invalid regeneration request' }, 400);
     try {
       const result = await chatService.regenerateMessage(
         c.req.param('taskId'),
         c.req.param('messageId'),
-        body,
+        parsed.data,
       );
       return c.json(result);
     } catch (err) {
       if (err instanceof WorkspaceBindingError) throw err;
+      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message }, err.status);
       return c.json({ error: err instanceof Error ? err.message : 'Failed to regenerate' }, 400);
     }
   });

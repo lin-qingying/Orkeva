@@ -141,9 +141,19 @@ export const ChatMessageEventSchema = z.object({
   type: z.literal('chat.message'),
   taskId: z.string(),
   timestamp: z.number(),
+  revision: z.number().int().nonnegative().optional(),
   message: ChatMessageSchema,
 });
 export type ChatMessageEvent = z.infer<typeof ChatMessageEventSchema>;
+
+// Send a versioned invalidation instead of broadcasting the entire history.
+export const ChatHistoryChangedEventSchema = z.object({
+  type: z.literal('chat.history.changed'),
+  taskId: z.string(),
+  timestamp: z.number(),
+  revision: z.number().int().nonnegative(),
+});
+export type ChatHistoryChangedEvent = z.infer<typeof ChatHistoryChangedEventSchema>;
 
 export const ChatDeltaEventSchema = z.object({
   type: z.literal('chat.delta'),
@@ -187,6 +197,7 @@ export const WsServerEventSchema = z.discriminatedUnion('type', [
   ArtifactReadyEventSchema,
   GuardAskEventSchema,
   ChatMessageEventSchema,
+  ChatHistoryChangedEventSchema,
   ChatDeltaEventSchema,
   TerminalOutputEventSchema,
   TaskUpdatedEventSchema,
