@@ -33,6 +33,7 @@ import {
 import { isInspection } from '../engine/execution-permissions.js';
 import { needsPlanReview } from '../engine/plan-approval.js';
 import type { WaveFrontierEvent } from '../engine/wave-scheduler.js';
+import { ChatWakeups, type DecisionWakeup } from './chat-wakeups.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
   NoConfiguredModelError,
@@ -225,10 +226,13 @@ const ASSISTANT_GRAPH_MANAGER_TOOLS: LlmToolSpec[] = [
 interface AutoWaveTracker {
   waves: number;
   consecutiveFailures: number;
-  waking: boolean;
 }
 
 export class ChatOrchestratorService {
+  private readonly wakeups = new ChatWakeups(
+    (event) => this.processWaveFrontier(event),
+    (event) => this.processDecision(event),
+  );
   private readonly waveTrackers = new Map<string, AutoWaveTracker>();
   private readonly activeAborts = new Map<string, { aborted: boolean }>();
 
@@ -246,6 +250,7 @@ export class ChatOrchestratorService {
 
   public cleanupTask(taskId: string): void {
     this.abortChat(taskId);
+    this.wakeups.discard(taskId);
     this.waveTrackers.delete(taskId);
   }
 
@@ -260,6 +265,18 @@ export class ChatOrchestratorService {
     taskId: string,
     assistantMessageId: string,
     options: { model?: string; reasoningEffort?: string; executionMode?: 'autopilot' | 'plan_first' } = {},
+  ): Promise<{ messages: ChatMessage[]; assistantMessage: ChatMessage }> {
+    return this.wakeups.user(taskId,
+      accept => this.performRegenerateMessage(taskId, assistantMessageId, options, accept),
+      () => this.abortChat(taskId),
+    );
+  }
+
+  private async performRegenerateMessage(
+    taskId: string,
+    assistantMessageId: string,
+    options: { model?: string; reasoningEffort?: string; executionMode?: 'autopilot' | 'plan_first' },
+    accept: () => void,
   ): Promise<{ messages: ChatMessage[]; assistantMessage: ChatMessage }> {
     const task = this.taskRepo.getById(taskId);
     if (!task) throw new Error('Task not found');
@@ -279,13 +296,14 @@ export class ChatOrchestratorService {
     }
     if (!userMsg) throw new Error('No user prompt found to regenerate from');
 
+    accept();
     // Delete from the assistant message onward (if given a user message ID, delete starting AFTER it!)
     const deleteStartId =
       history[targetIdx]?.role === 'user' ? history[targetIdx + 1]?.id : assistantMessageId;
     if (deleteStartId) {
       this.taskRepo.deleteMessagesFrom?.(taskId, deleteStartId);
     }
-    this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0, waking: false });
+    this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0 });
 
     const attachedFiles = await this.readAttachedFiles(repoPath, userMsg.attachments, taskId);
     const attachedImages = await this.readAttachedImages(taskId, userMsg.attachments);
@@ -314,17 +332,26 @@ export class ChatOrchestratorService {
     taskId: string,
     input: SendChatMessageRequest,
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[] }> {
+    return this.wakeups.user(taskId, accept => this.performSendMessage(taskId, input, accept), () => this.abortChat(taskId));
+  }
+
+  private async performSendMessage(
+    taskId: string,
+    input: SendChatMessageRequest,
+    accept: () => void,
+  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[] }> {
     const task = this.taskRepo.getById(taskId);
     if (!task) throw new Error('Task not found');
     const { project, repoPath } = this.graphService.requireWorkspace(taskId);
 
+    accept();
     // If editing & resending an earlier user message, truncate history from that message forward
     if (input.replaceFromMessageId) {
       this.taskRepo.deleteMessagesFrom?.(taskId, input.replaceFromMessageId);
     }
 
     // Reset auto-wave safety budget whenever user sends a fresh message
-    this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0, waking: false });
+    this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0 });
 
     const now = Date.now();
     const userMessage: ChatMessage = {
@@ -462,13 +489,15 @@ export class ChatOrchestratorService {
    * Whenever a wave completes, fails, reports openQuestions, or holds parallel proposals,
    * wake the Assistant Graph Manager to decide next steps (with hard safety circuit breakers).
    */
-  public async handleWaveFrontier(event: WaveFrontierEvent): Promise<void> {
+  public handleWaveFrontier(event: WaveFrontierEvent): Promise<void> {
+    return this.wakeups.enqueue(event);
+  }
+
+  private async processWaveFrontier(event: WaveFrontierEvent): Promise<void> {
     const tracker = this.waveTrackers.get(event.taskId) ?? {
       waves: 0,
       consecutiveFailures: 0,
-      waking: false,
     };
-    if (tracker.waking) return;
 
     tracker.waves += 1;
     if (event.failedIds.length > 0 && event.completedIds.length === 0) {
@@ -558,7 +587,6 @@ export class ChatOrchestratorService {
       .filter(Boolean)
       .join('\n');
 
-    tracker.waking = true;
     try {
       const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
       const { project, repoPath } = this.graphService.requireWorkspace(event.taskId, event.graph.repoPath);
@@ -573,11 +601,12 @@ export class ChatOrchestratorService {
         attachedFiles: [],
         attachedImages: [],
         syntheticPrompt: frontierPrompt,
+        isCurrent: event.stillActive ?? event.isCurrent,
         eventKind: 'orchestration',
       });
 
       // Skip persisting a spurious "已停止生成。" message if superseded by a fresh user turn or deleted task
-      if (turn.aborted) return;
+      if (turn.aborted || (event.stillActive ?? event.isCurrent)?.() === false) return;
 
       const isFinalOrQuestion = turn.actionCards.length === 0 || !turn.triggeredRun;
       this.finalizeAssistantMessage(
@@ -591,16 +620,14 @@ export class ChatOrchestratorService {
         taskId: event.taskId,
         error: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      tracker.waking = false;
     }
   }
 
-  public async handleDecisionResolved(ev: {
-    taskId: string;
-    nodeId: string;
-    summary: string;
-  }): Promise<void> {
+  public handleDecisionResolved(event: DecisionWakeup): Promise<void> {
+    return this.wakeups.enqueue(event);
+  }
+
+  private async processDecision(ev: DecisionWakeup): Promise<void> {
     const task = this.taskRepo.getById(ev.taskId);
     if (!task) return;
     const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
@@ -614,12 +641,13 @@ export class ChatOrchestratorService {
         projectName: project?.name,
         projectInstructions: project?.instructions,
         selectedNodeId: ev.nodeId,
+        isCurrent: ev.isCurrent,
         attachedFiles: [],
         attachedImages: [],
         syntheticPrompt: `<user_decision_resolved nodeId="${ev.nodeId}">\n${ev.summary}\n</user_decision_resolved>\nThe user has just resolved this decision card on the canvas. Proceed with the next graph nodes (create_nodes + run_graph) or respond clearly based on their choice.`,
         eventKind: 'orchestration',
       });
-      if (turn.aborted) return;
+      if (turn.aborted || !ev.isCurrent()) return;
       const isFinalOrQuestion = turn.actionCards.length === 0 || !turn.triggeredRun;
       this.finalizeAssistantMessage(
         ev.taskId,
@@ -649,6 +677,7 @@ export class ChatOrchestratorService {
     attachedFiles: Array<{ path: string; content: string }>;
     attachedImages?: LlmImagePart[];
     syntheticPrompt?: string;
+    isCurrent?: () => boolean;
     eventKind: 'message' | 'orchestration';
   }): Promise<{
     replyContent: string;
@@ -675,7 +704,12 @@ export class ChatOrchestratorService {
       needsPlanReview(this.graphService.getGraph(params.taskId), settings);
     const executionMode = planFirst ? 'plan_first' : 'autopilot';
 
-    const abortSignal = { aborted: false };
+    // Preserve the transport's existing abort contract, including after asynchronous waits.
+    let interrupted = false;
+    const abortSignal = {
+      get aborted() { return interrupted ||= params.isCurrent?.() === false; },
+      set aborted(value: boolean) { interrupted ||= value; },
+    };
     const prevAbort = this.activeAborts.get(params.taskId);
     if (prevAbort) prevAbort.aborted = true;
     this.activeAborts.set(params.taskId, abortSignal);
@@ -817,6 +851,7 @@ export class ChatOrchestratorService {
         let lastThinkEmit = 0;
 
         const flushDelta = (kind: 'text' | 'thinking', delta: string, force = false) => {
+          if (params.isCurrent && abortSignal.aborted) return;
           const tNow = Date.now();
           if (kind === 'thinking') {
             if (delta) {
@@ -865,6 +900,7 @@ export class ChatOrchestratorService {
           onTextDelta: (d) => flushDelta('text', d),
         });
 
+        if (params.isCurrent && abortSignal.aborted) break;
         flushDelta('thinking', '', true);
         flushDelta('text', '', true);
 
@@ -912,6 +948,7 @@ export class ChatOrchestratorService {
           const outcome = await this.executeGraphManagerTool({
             taskId: params.taskId,
             toolName: tc.name,
+            isCurrent: params.isCurrent ? () => !abortSignal.aborted : undefined,
             args,
             planFirst,
             repoPath: params.repoPath,
@@ -921,6 +958,7 @@ export class ChatOrchestratorService {
             allowAutoModels,
             actionCards,
           });
+          if (params.isCurrent && abortSignal.aborted) break;
           if (tc.name === 'run_graph' && outcome.ok) triggeredRun = true;
 
           liveStep.status = outcome.ok === false ? 'error' : 'ok';
@@ -1018,6 +1056,7 @@ export class ChatOrchestratorService {
 
   private async executeGraphManagerTool(params: {
     taskId: string;
+    isCurrent?: () => boolean;
     toolName: string;
     args: Record<string, unknown>;
     planFirst: boolean;
@@ -1255,7 +1294,7 @@ export class ChatOrchestratorService {
       case 'fork_node': {
         const nodeId = String(args.nodeId ?? '');
         const prompt = typeof args.prompt === 'string' ? args.prompt : undefined;
-        const forked = await this.graphService.forkNode(taskId, nodeId, prompt, projectInstructions);
+        const forked = await this.graphService.forkNode(taskId, nodeId, prompt, projectInstructions, params.isCurrent);
         if (!forked) return { ok: false, error: 'Node not found' };
         actionCards.push({
           id: `card_${Date.now().toString(36)}_${actionCards.length}`,

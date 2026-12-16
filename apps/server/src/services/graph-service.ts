@@ -38,6 +38,7 @@ import type {
   RestoreCheckpointResult,
 } from '../infrastructure/git/checkpoint-manager.js';
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
+import type { DecisionWakeup } from './chat-wakeups.js';
 import { requireTaskWorkspace } from './workspace-binding.js';
 
 const READ_ONLY_TYPES = new Set<NodeType>([
@@ -89,7 +90,7 @@ export interface BatchCreateEdgeSpec {
 export class GraphService {
   private readonly graphCache = new Map<string, Graph>();
   private readonly runsCache = new Map<string, Record<string, Run>>();
-  private decisionResolvedHandler?: (ev: { taskId: string; nodeId: string; summary: string }) => void;
+  private decisionResolvedHandler?: (ev: DecisionWakeup) => void;
 
   constructor(
     private readonly graphRepo: GraphRepository,
@@ -105,7 +106,7 @@ export class GraphService {
   ) {}
 
   public setDecisionResolvedHandler(
-    handler: (ev: { taskId: string; nodeId: string; summary: string }) => void,
+    handler: (ev: DecisionWakeup) => void,
   ): void {
     this.decisionResolvedHandler = handler;
   }
@@ -725,7 +726,12 @@ export class GraphService {
           graphMeta: { status: 'completed' },
         });
       }
+      // Every resolution/revision replaces decisionState, even in the same millisecond.
+      const answer = node.decisionState;
+      const active = this.scheduler.wakeupGuard(taskId);
       this.decisionResolvedHandler?.({
+        isCurrent: () => active() && this.getGraph(taskId) === graph && graph.nodes.includes(node) &&
+          node.status === 'completed' && node.decisionState === answer,
         taskId,
         nodeId,
         summary: summaryText || '已确认决策',
@@ -1229,6 +1235,7 @@ export class GraphService {
     nodeId: string,
     customPrompt?: string,
     projectInstructions?: string,
+    isCurrent?: () => boolean,
   ): Promise<GraphNode | null> {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
@@ -1245,12 +1252,21 @@ export class GraphService {
       throw new ForkWorkspaceError('暂不支持嵌套分叉，请基于主项目新建分叉。');
     }
     await resolveNodeWorkspace(graph, source, this.worktreeManager);
+    if (isCurrent?.() === false) return null;
     // Even a read-only fork may later acquire a writable child.
     const wt = await this.worktreeManager?.createWorktree(graph.repoPath, taskId, forkId);
     if (!wt?.worktreePath) {
       throw new ForkWorkspaceError('无法建立隔离工作树，未创建或运行分叉。请检查 Git 仓库与工作区。');
     }
     const worktreePath = wt.worktreePath;
+    if (isCurrent?.() === false) {
+      // A pause/stop can land during Git creation. Never publish or schedule this fork.
+      // The normal, non-forcing removal path preserves any modified checkout.
+      if (!graph.nodes.some((n) => n.meta?.worktreePath === worktreePath)) {
+        await this.worktreeManager?.removeWorktree(graph.repoPath, worktreePath);
+      }
+      return null;
+    }
     if (this.getGraph(taskId) !== graph || !graph.nodes.includes(source)) {
       throw new ForkWorkspaceError('分叉期间原任务已改变，未调度新节点。');
     }
