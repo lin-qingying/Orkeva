@@ -143,6 +143,28 @@ describe('task workspace ownership', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('checks a running terminal before input while still allowing stop', async () => {
+    const { id, taskService, graphService, legacyBinding } = await setup();
+    const node = graphService.createStandaloneNode(id, {
+      type: 'tool', title: 'shell', toolConfig: { toolKind: 'terminal' },
+    })!;
+    const sendInput = vi.fn(() => true);
+    const stop = vi.fn();
+    const routes = createTaskRoutes(taskService, {} as ChatOrchestratorService, graphService, {
+      terminalManager: { sendInput, stop },
+    } as unknown as Parameters<typeof createTaskRoutes>[3]);
+    routes.onError((err, c) => c.json({ error: err.message }, 'status' in err && err.status === 409 ? 409 : 500));
+    const post = (action: string) => routes.request('/' + id + '/nodes/' + node.id + '/tool/' + action, {
+      method: 'POST', body: JSON.stringify({ data: 'sample' }),
+    });
+    expect((await post('input')).status).toBe(200);
+    legacyBinding(null);
+    expect((await post('input')).status).toBe(409);
+    expect(sendInput).toHaveBeenCalledOnce();
+    expect((await post('stop')).status).toBe(200);
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it('checks again before launching a later wave, not only in the HTTP handler', async () => {
     const { id, tasks, graphs, projects, bus, graphService, legacyBinding, getSettings } = await setup();
     const node = graphService.createStandaloneNode(id, { title: 'work', type: 'code', autoRun: false })!;
@@ -172,6 +194,26 @@ describe('task workspace ownership', () => {
     await expect(chat.regenerateMessage(id, 'old')).rejects.toMatchObject({ status: 409 });
     expect(truncate).not.toHaveBeenCalled();
     expect(tasks.listMessages(id)).toEqual([]);
+  });
+
+  it('revalidates the physical directory for every manual tool selection', async () => {
+    const { projectService, a, b, getSettings } = await setup();
+    const execute = vi.fn().mockResolvedValue({ ok: true });
+    const routes = createToolRoutes(
+      { execute } as unknown as ToolRegistry, projectService, { getSettings } as LocalSettingsStore,
+    );
+    routes.onError((err, c) => c.json({ error: err.message }, 'status' in err && err.status === 409 ? 409 : 500));
+    const call = (selection: { projectId?: string; repoPath?: string }) => routes.request('/execute', {
+      method: 'POST', body: JSON.stringify({ ...selection, tool: 'project_info' }),
+    });
+    expect((await call({ projectId: 'A' })).status).toBe(200);
+    expect(execute).toHaveBeenCalledWith('project_info', {}, expect.objectContaining({ repoPath: fs.realpathSync(a) }));
+    fs.renameSync(a, a + '-moved');
+    fs.renameSync(b, b + '-moved');
+    expect((await call({ projectId: 'A' })).status).toBe(409);
+    expect((await call({ repoPath: b })).status).toBe(409);
+    expect((await call({})).status).toBe(409);
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('does not silently run a manual tool in a different project', async () => {

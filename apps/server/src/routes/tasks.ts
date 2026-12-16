@@ -413,6 +413,7 @@ export function createTaskRoutes(
     if (!graph?.nodes.some((n) => n.id === nodeId)) {
       return c.json({ error: 'Tool node not found' }, 404);
     }
+    graphService.requireWorkspace(taskId);
     const ok = deps.terminalManager.sendInput(taskId, nodeId, body.data);
     return c.json({ ok });
   });

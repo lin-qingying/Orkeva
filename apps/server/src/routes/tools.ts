@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { ToolRegistry } from '@orkeva/core';
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
 import type { McpManager } from '../infrastructure/mcp/mcp-manager.js';
+import { workspaceRoot } from '../services/workspace-binding.js';
 import type { ProjectService } from '../services/project-service.js';
 
 export function createToolRoutes(
@@ -72,9 +73,10 @@ export function createToolRoutes(
       repoPath = def.repoPath;
     }
 
+    const root = workspaceRoot(repoPath);
     const settings = settingsStore.getSettings();
     const result = await toolRegistry.execute(body.tool, body.input ?? {}, {
-      repoPath,
+      repoPath: root,
       guardrails: settings.guardrails,
       network: settings.network,
     });
