@@ -437,6 +437,18 @@ export class MultiProtocolLlmClient {
           const t0 = Date.now();
           try {
             const res = await this.executeSingleAttempt(target, apiKey, network, params);
+            if (params.abortSignal?.aborted) throw new Error('Execution aborted');
+            if (target.protocol !== 'chat' || target.provider.streamEnabled !== false) {
+              if (!res.text.trim() && res.toolCalls.length === 0) {
+                throw new Error(`${target.protocol} SSE: empty model output`);
+              }
+              // Validate only after assembling the full argument stream. Downstream
+              // tolerant JSON decoders would otherwise turn partial arguments into {}.
+              for (const tool of res.toolCalls) {
+                if (!tool.name.trim()) throw new Error(`${target.protocol} SSE: missing tool name`);
+                parseStreamObject(tool.argumentsJson, `${target.protocol} SSE: malformed tool arguments`);
+              }
+            }
             const costUsd = computeTurnCostUsd(res.usage, target);
             if (costUsd !== undefined) {
               res.usage.costUsd = costUsd;
@@ -750,7 +762,7 @@ export class MultiProtocolLlmClient {
     const toolMap = new Map<number, { id: string; name: string; args: string }>();
     let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
-    if (!stream || !response.body) {
+    if (!stream) {
       const json = (await response.json()) as Record<string, unknown>;
       const choices = (json.choices as Array<Record<string, unknown>>) ?? [];
       const msg = (choices[0]?.message ?? {}) as Record<string, unknown>;
@@ -773,9 +785,7 @@ export class MultiProtocolLlmClient {
         totalTokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
       };
     } else {
-      await this.readSseEvents(response.body, params.abortSignal, (data) => {
-        if (data === '[DONE]') return;
-        const chunk = JSON.parse(data) as Record<string, unknown>;
+      await this.readSseEvents('chat', response.body, params.abortSignal, (chunk) => {
         const u = chunk.usage as Record<string, number> | undefined;
         if (u) {
           usage = {
@@ -784,21 +794,25 @@ export class MultiProtocolLlmClient {
             totalTokens: u.total_tokens ?? (u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0),
           };
         }
-        const choices = chunk.choices as Array<{ delta?: Record<string, unknown> }> | undefined;
-        const delta = choices?.[0]?.delta;
-        if (!delta) return;
-
-        const rDelta = (delta.reasoning_content ?? delta.reasoning) as string | undefined;
+        type Choice = { index?: number; delta?: Record<string, unknown>; finish_reason?: string | null };
+        const choice = (chunk.choices as Choice[] | undefined)?.find((c) => (c.index ?? 0) === 0);
+        const finish = choice?.finish_reason;
+        if (finish != null && finish !== 'stop' && finish !== 'tool_calls') {
+          throw new Error('chat SSE: incomplete or unsupported finish_reason');
+        }
+        const delta = choice?.delta;
+        const rDelta = (delta?.reasoning_content ?? delta?.reasoning) as string | undefined;
         if (rDelta) {
           thinking += rDelta;
           params.onThinkingDelta?.(rDelta);
         }
-        const cDelta = delta.content as string | undefined;
+        const cDelta = delta?.content;
+        if (cDelta != null && typeof cDelta !== 'string') throw new Error('chat SSE: malformed content');
         if (cDelta) {
           text += cDelta;
           params.onTextDelta?.(cDelta);
         }
-        const tDeltas = delta.tool_calls as
+        const tDeltas = delta?.tool_calls as
           | Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
           | undefined;
         if (tDeltas) {
@@ -811,11 +825,13 @@ export class MultiProtocolLlmClient {
             toolMap.set(idx, prev);
           }
         }
+        if (finish === 'tool_calls' && !toolMap.size) throw new Error('chat SSE: missing tool calls');
+        return finish != null;
       });
     }
 
     const toolCalls: LlmToolCall[] = Array.from(toolMap.values())
-      .filter((t) => Boolean(t.name))
+      .filter((t) => stream || Boolean(t.name))
       .map((t) => ({ id: t.id, name: t.name, argumentsJson: t.args || '{}' }));
 
     return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
@@ -933,43 +949,48 @@ export class MultiProtocolLlmClient {
     const toolCalls: LlmToolCall[] = [];
     let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
-    if (response.body) {
-      await this.readSseEvents(response.body, params.abortSignal, (data) => {
-        if (data === '[DONE]') return;
-        const ev = JSON.parse(data) as Record<string, unknown>;
-        const evType = ev.type as string | undefined;
-        if (evType === 'response.output_text.delta' && typeof ev.delta === 'string') {
-          text += ev.delta;
-          params.onTextDelta?.(ev.delta);
-        } else if (
-          (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') &&
-          typeof ev.delta === 'string'
-        ) {
-          thinking += ev.delta;
-          params.onThinkingDelta?.(ev.delta);
-        } else if (evType === 'response.output_item.done') {
-          const item = ev.item as Record<string, unknown> | undefined;
-          if (item?.type === 'function_call') {
-            toolCalls.push({
-              id: String(item.call_id ?? item.id ?? `fc_${toolCalls.length}`),
-              name: String(item.name ?? ''),
-              argumentsJson: String(item.arguments ?? '{}'),
-            });
+    await this.readSseEvents('responses', response.body, params.abortSignal, (ev) => {
+      const evType = ev.type as string | undefined;
+      if (evType === 'response.output_text.delta') {
+        if (typeof ev.delta !== 'string') throw new Error('responses SSE: malformed text delta');
+        text += ev.delta;
+        params.onTextDelta?.(ev.delta);
+      } else if (
+        (evType === 'response.reasoning_summary_text.delta' || evType === 'response.reasoning_text.delta') &&
+        typeof ev.delta === 'string'
+      ) {
+        thinking += ev.delta;
+        params.onThinkingDelta?.(ev.delta);
+      } else if (evType === 'response.output_item.done') {
+        const item = ev.item as Record<string, unknown> | undefined;
+        if (item?.type === 'function_call') {
+          if (item.status != null && item.status !== 'completed') throw new Error('responses SSE: incomplete tool call');
+          if (typeof item.name !== 'string' || typeof item.arguments !== 'string') {
+            throw new Error('responses SSE: malformed tool call');
           }
-        } else if (evType === 'response.completed') {
-          const resp = ev.response as { usage?: Record<string, number> } | undefined;
-          if (resp?.usage) {
-            usage = {
-              promptTokens: resp.usage.input_tokens ?? 0,
-              completionTokens: resp.usage.output_tokens ?? 0,
-              totalTokens:
-                resp.usage.total_tokens ??
-                (resp.usage.input_tokens ?? 0) + (resp.usage.output_tokens ?? 0),
-            };
-          }
+          toolCalls.push({
+            id: String(item.call_id ?? item.id ?? `fc_${toolCalls.length}`),
+            name: item.name,
+            argumentsJson: item.arguments,
+          });
         }
-      });
-    }
+      } else if (evType === 'response.completed') {
+        const resp = ev.response as { status?: string; error?: unknown; usage?: Record<string, number> } | undefined;
+        if (resp?.error != null || (resp?.status != null && resp.status !== 'completed')) {
+          throw new Error('responses SSE: incomplete or failed response');
+        }
+        if (resp?.usage) {
+          usage = {
+            promptTokens: resp.usage.input_tokens ?? 0,
+            completionTokens: resp.usage.output_tokens ?? 0,
+            totalTokens:
+              resp.usage.total_tokens ??
+              (resp.usage.input_tokens ?? 0) + (resp.usage.output_tokens ?? 0),
+          };
+        }
+        return true;
+      }
+    });
 
     return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
   }
@@ -1062,60 +1083,66 @@ export class MultiProtocolLlmClient {
     const thinkingBlocksByIdx = new Map<number, LlmThinkingBlock>();
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
-    if (response.body) {
-      await this.readSseEvents(response.body, params.abortSignal, (data) => {
-        const ev = JSON.parse(data) as Record<string, unknown>;
-        const evType = ev.type as string | undefined;
-        if (evType === 'message_start') {
-          const msg = ev.message as { usage?: { input_tokens?: number } } | undefined;
-          if (msg?.usage?.input_tokens) usage.promptTokens = msg.usage.input_tokens;
-        } else if (evType === 'content_block_start') {
-          const idx = Number(ev.index ?? 0);
-          const block = ev.content_block as Record<string, unknown> | undefined;
-          if (block?.type === 'tool_use') {
-            blockTools.set(idx, {
-              id: String(block.id ?? `tu_${idx}`),
-              name: String(block.name ?? ''),
-              args: '',
-            });
-          } else if (block?.type === 'thinking') {
-            thinkingBlocksByIdx.set(idx, {
-              type: 'thinking',
-              thinking: typeof block.thinking === 'string' ? block.thinking : '',
-              signature: typeof block.signature === 'string' ? block.signature : undefined,
-            });
-          } else if (block?.type === 'redacted_thinking') {
-            thinkingBlocksByIdx.set(idx, {
-              type: 'redacted_thinking',
-              data: typeof block.data === 'string' ? block.data : '',
-            });
-          }
-        } else if (evType === 'content_block_delta') {
-          const idx = Number(ev.index ?? 0);
-          const delta = ev.delta as Record<string, unknown> | undefined;
-          if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
-            thinking += delta.thinking;
-            const tb = thinkingBlocksByIdx.get(idx);
-            if (tb && tb.type === 'thinking') tb.thinking += delta.thinking;
-            params.onThinkingDelta?.(delta.thinking);
-          } else if (delta?.type === 'signature_delta' && typeof delta.signature === 'string') {
-            const tb = thinkingBlocksByIdx.get(idx);
-            if (tb && tb.type === 'thinking') {
-              tb.signature = (tb.signature ?? '') + delta.signature;
-            }
-          } else if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
-            text += delta.text;
-            params.onTextDelta?.(delta.text);
-          } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
-            const bt = blockTools.get(idx);
-            if (bt) bt.args += delta.partial_json;
-          }
-        } else if (evType === 'message_delta') {
-          const u = ev.usage as { output_tokens?: number } | undefined;
-          if (u?.output_tokens) usage.completionTokens = u.output_tokens;
+    await this.readSseEvents('anthropic', response.body, params.abortSignal, (ev) => {
+      const evType = ev.type as string | undefined;
+      if (evType === 'message_start') {
+        const msg = ev.message as { usage?: { input_tokens?: number } } | undefined;
+        if (msg?.usage?.input_tokens) usage.promptTokens = msg.usage.input_tokens;
+      } else if (evType === 'content_block_start') {
+        const idx = Number(ev.index ?? 0);
+        const block = ev.content_block as Record<string, unknown> | undefined;
+        if (block?.type === 'tool_use') {
+          blockTools.set(idx, {
+            id: String(block.id ?? `tu_${idx}`),
+            name: String(block.name ?? ''),
+            args: '',
+          });
+        } else if (block?.type === 'thinking') {
+          thinkingBlocksByIdx.set(idx, {
+            type: 'thinking',
+            thinking: typeof block.thinking === 'string' ? block.thinking : '',
+            signature: typeof block.signature === 'string' ? block.signature : undefined,
+          });
+        } else if (block?.type === 'redacted_thinking') {
+          thinkingBlocksByIdx.set(idx, {
+            type: 'redacted_thinking',
+            data: typeof block.data === 'string' ? block.data : '',
+          });
         }
-      });
-    }
+      } else if (evType === 'content_block_delta') {
+        const idx = Number(ev.index ?? 0);
+        const delta = ev.delta as Record<string, unknown> | undefined;
+        if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          thinking += delta.thinking;
+          const tb = thinkingBlocksByIdx.get(idx);
+          if (tb && tb.type === 'thinking') tb.thinking += delta.thinking;
+          params.onThinkingDelta?.(delta.thinking);
+        } else if (delta?.type === 'signature_delta' && typeof delta.signature === 'string') {
+          const tb = thinkingBlocksByIdx.get(idx);
+          if (tb && tb.type === 'thinking') {
+            tb.signature = (tb.signature ?? '') + delta.signature;
+          }
+        } else if (delta?.type === 'text_delta') {
+          if (typeof delta.text !== 'string') throw new Error('anthropic SSE: malformed text delta');
+          text += delta.text;
+          params.onTextDelta?.(delta.text);
+        } else if (delta?.type === 'input_json_delta') {
+          const bt = blockTools.get(idx);
+          if (!bt || typeof delta.partial_json !== 'string') throw new Error('anthropic SSE: malformed tool delta');
+          bt.args += delta.partial_json;
+        }
+      } else if (evType === 'message_delta') {
+        const reason = (ev.delta as { stop_reason?: string } | undefined)?.stop_reason;
+        if (reason != null && !['end_turn', 'stop_sequence', 'tool_use'].includes(reason)) {
+          throw new Error('anthropic SSE: incomplete or unsupported stop_reason');
+        }
+        if (reason === 'tool_use' && !blockTools.size) throw new Error('anthropic SSE: missing tool calls');
+        const u = ev.usage as { output_tokens?: number } | undefined;
+        if (u?.output_tokens) usage.completionTokens = u.output_tokens;
+      } else if (evType === 'message_stop') {
+        return true;
+      }
+    });
 
     usage.totalTokens = usage.promptTokens + usage.completionTokens;
     const toolCalls: LlmToolCall[] = Array.from(blockTools.values()).map((b) => ({
@@ -1211,36 +1238,42 @@ export class MultiProtocolLlmClient {
     const toolCalls: LlmToolCall[] = [];
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
-    if (response.body) {
-      await this.readSseEvents(response.body, params.abortSignal, (data) => {
-        const chunk = JSON.parse(data) as Record<string, unknown>;
-        const um = chunk.usageMetadata as Record<string, number> | undefined;
-        if (um) {
-          usage.promptTokens = um.promptTokenCount ?? usage.promptTokens;
-          usage.completionTokens = um.candidatesTokenCount ?? usage.completionTokens;
-          usage.totalTokens = um.totalTokenCount ?? usage.promptTokens + usage.completionTokens;
+    await this.readSseEvents('gemini', response.body, params.abortSignal, (chunk) => {
+      const um = chunk.usageMetadata as Record<string, number> | undefined;
+      if (um) {
+        usage.promptTokens = um.promptTokenCount ?? usage.promptTokens;
+        usage.completionTokens = um.candidatesTokenCount ?? usage.completionTokens;
+        usage.totalTokens = um.totalTokenCount ?? usage.promptTokens + usage.completionTokens;
+      }
+      const feedback = chunk.promptFeedback as { blockReason?: string } | undefined;
+      if (feedback?.blockReason && feedback.blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
+        throw new Error('gemini SSE: prompt blocked');
+      }
+      type Candidate = { finishReason?: string; content?: { parts?: Array<Record<string, unknown>> } };
+      const candidate = (chunk.candidates as Candidate[] | undefined)?.[0];
+      const reason = candidate?.finishReason;
+      if (reason && reason !== 'FINISH_REASON_UNSPECIFIED' && reason !== 'STOP') {
+        throw new Error('gemini SSE: incomplete or blocked candidate');
+      }
+      for (const part of candidate?.content?.parts ?? []) {
+        if (part.thought && typeof part.text === 'string') {
+          thinking += part.text;
+          params.onThinkingDelta?.(part.text);
+        } else if (typeof part.text === 'string') {
+          text += part.text;
+          params.onTextDelta?.(part.text);
+        } else if (part.functionCall && typeof part.functionCall === 'object') {
+          const fc = part.functionCall as { name?: string; args?: unknown };
+          if (typeof fc.name !== 'string') throw new Error('gemini SSE: malformed tool name');
+          toolCalls.push({
+            id: `gem_${toolCalls.length}_${Date.now()}`,
+            name: fc.name,
+            argumentsJson: JSON.stringify(fc.args ?? {}),
+          });
         }
-        const cands = chunk.candidates as Array<{ content?: { parts?: Array<Record<string, unknown>> } }> | undefined;
-        for (const part of cands?.[0]?.content?.parts ?? []) {
-          if (part.thought && typeof part.text === 'string') {
-            thinking += part.text;
-            params.onThinkingDelta?.(part.text);
-          } else if (typeof part.text === 'string') {
-            text += part.text;
-            params.onTextDelta?.(part.text);
-          } else if (part.functionCall && typeof part.functionCall === 'object') {
-            const fc = part.functionCall as { name?: string; args?: unknown };
-            if (fc.name) {
-              toolCalls.push({
-                id: `gem_${toolCalls.length}_${Date.now()}`,
-                name: fc.name,
-                argumentsJson: JSON.stringify(fc.args ?? {}),
-              });
-            }
-          }
-        }
-      });
-    }
+      }
+      return reason === 'STOP';
+    });
 
     return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
   }
@@ -1249,15 +1282,61 @@ export class MultiProtocolLlmClient {
   // Helpers
   // ==========================================================================
 
+  // A provider terminal event confirms success; a transport EOF (or [DONE]) alone does not.
   private async readSseEvents(
-    body: ReadableStream<Uint8Array>,
+    protocol: WireProtocol,
+    body: ReadableStream<Uint8Array> | null,
     abortSignal: { aborted: boolean } | undefined,
-    onData: (payload: string) => void,
+    onData: (event: Record<string, unknown>) => boolean | void,
     idleTimeoutMs = 90_000,
   ): Promise<void> {
+    const incomplete = () => new Error(`${protocol} SSE: incomplete stream, no successful terminal event`);
+    if (!body) throw incomplete();
     const reader = body.getReader();
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
     let buffer = '';
+    let completed = false;
+    let eventName = '';
+    let dataLines: string[] = [];
+
+    const checkFailure = (type: unknown) => {
+      switch (type) {
+        case 'error':
+        case 'response.failed':
+        case 'response.incomplete':
+        case 'response.cancelled':
+          // Do not echo provider payloads: they can contain the original request.
+          throw new Error(`${protocol} SSE: ${type}`);
+      }
+    };
+
+    const dispatch = () => {
+      checkFailure(eventName);
+      eventName = '';
+      if (dataLines.length === 0) return;
+      const payload = dataLines.join('\n').trim();
+      dataLines = [];
+      if (payload === '[DONE]') {
+        if (!completed) throw incomplete();
+        return;
+      }
+      const event = parseStreamObject(payload, `${protocol} SSE: malformed event`);
+      checkFailure(event.type);
+      if (event.error != null) throw new Error(`${protocol} SSE: provider error`);
+      // Callback errors are not parse failures, and must reach the caller.
+      if (onData(event)) completed = true;
+    };
+
+    const consumeLine = (line: string) => {
+      if (abortSignal?.aborted) throw new Error('Execution aborted');
+      if (!line) return dispatch();
+      if (line.startsWith(':')) return; // Heartbeat
+      const colon = line.indexOf(':');
+      const field = colon < 0 ? line : line.slice(0, colon);
+      const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '');
+      if (field === 'data') dataLines.push(value);
+      if (field === 'event') eventName = value;
+    };
 
     const readNextWithGuard = async () => {
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1285,43 +1364,21 @@ export class MultiProtocolLlmClient {
 
     try {
       while (true) {
-        if (abortSignal?.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new Error('Execution aborted');
-        }
+        if (abortSignal?.aborted) throw new Error('Execution aborted');
         const { done, value } = await readNextWithGuard();
-        if (done) {
-          buffer += decoder.decode();
-          const tail = buffer.trim();
-          if (tail.startsWith('data:')) {
-            const payload = tail.slice(5).trim();
-            if (payload) {
-              try {
-                onData(payload);
-              } catch {
-                // ignore malformed SSE tail
-              }
-            }
-          }
-          break;
-        }
-        buffer += decoder.decode(value, { stream: true });
+        if (abortSignal?.aborted) throw new Error('Execution aborted');
+        buffer += decoder.decode(value, { stream: !done });
 
-        let nlIdx = buffer.indexOf('\n');
-        while (nlIdx >= 0) {
-          const line = buffer.slice(0, nlIdx).trim();
-          buffer = buffer.slice(nlIdx + 1);
-          if (line.startsWith('data:')) {
-            const payload = line.slice(5).trim();
-            if (payload) {
-              try {
-                onData(payload);
-              } catch {
-                // ignore malformed SSE chunk
-              }
-            }
-          }
-          nlIdx = buffer.indexOf('\n');
+        // Retain a trailing CR so a CRLF split across byte chunks is a single newline.
+        const pendingCr = !done && buffer.endsWith('\r');
+        const lines = (pendingCr ? buffer.slice(0, -1) : buffer).split(/\r\n?|\n/);
+        buffer = lines.pop()! + (pendingCr ? '\r' : '');
+        for (const line of lines) consumeLine(line);
+        if (done) {
+          if (buffer) consumeLine(buffer);
+          dispatch(); // Accept a complete final event without a trailing blank line.
+          if (!completed) throw incomplete();
+          break;
         }
       }
     } catch (err) {
@@ -1425,6 +1482,17 @@ export class MultiProtocolLlmClient {
       return {};
     }
   }
+}
+
+function parseStreamObject(raw: string, message: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(message);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error(message);
+  return parsed as Record<string, unknown>;
 }
 
 function safeParseObject(raw: string): Record<string, unknown> {
