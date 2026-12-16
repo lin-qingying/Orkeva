@@ -6,6 +6,7 @@ import {
   getDownstreamChain,
   wouldCreateCycle,
   type EventBusPort,
+  type GraphNodePositionPatch,
   type GraphRepository,
   type ProjectRepository,
   type TaskRepository,
@@ -1066,27 +1067,63 @@ export class GraphService {
     return { ok: true };
   }
 
-  public updateNodePositions(
-    taskId: string,
-    positions: Array<{ nodeId: string; x: number; y: number; userPositioned?: boolean }>,
-  ): boolean {
+  public updateNodePositions(taskId: string, positions: readonly GraphNodePositionPatch[]): boolean {
+    if (!positions.length) return false;
     const graph = this.getGraph(taskId);
     if (!graph) return false;
-    let changed = false;
-    for (const item of positions) {
-      const node = graph.nodes.find((n) => n.id === item.nodeId);
-      if (!node) continue;
-      node.position = { x: Math.round(item.x), y: Math.round(item.y) };
-      if (typeof item.userPositioned === 'boolean') {
-        node.userPositioned = item.userPositioned;
+    const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+    const positionsById = new Map<string, GraphNodePositionPatch>();
+    for (const { nodeId, x, y, userPositioned } of positions) {
+      if (!nodes.has(nodeId) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+      positionsById.set(nodeId, {
+        nodeId, x: Math.round(x) || 0, y: Math.round(y) || 0,
+        userPositioned: userPositioned ?? positionsById.get(nodeId)?.userPositioned,
+      });
+    }
+    if (!positionsById.size) return false;
+    const normalized = [...positionsById.values()];
+    const updatedAt = Date.now();
+    const apply = (committed: readonly GraphNodePositionPatch[], timestamp: number) => {
+      for (const { nodeId, x, y, userPositioned } of committed) {
+        const node = nodes.get(nodeId)!;
+        if (node.position.x !== x || node.position.y !== y) node.position = { ...node.position, x, y };
+        if (node.userPositioned !== userPositioned) node.userPositioned = userPositioned;
       }
-      changed = true;
+      graph.updatedAt = timestamp;
+    };
+
+    if (this.graphRepo.updateNodePositions) {
+      const saved = this.graphRepo.updateNodePositions(graph, normalized, updatedAt);
+      if (saved) apply(saved.positions, saved.updatedAt);
+      if (!saved || saved.positions.length !== normalized.length) {
+        // A removed node (or replaced graph) must not be returned from the stale cache.
+        this.graphCache.delete(taskId);
+        this.runsCache.delete(taskId);
+      }
+      return saved?.changed ?? false;
     }
-    if (changed) {
-      graph.updatedAt = Date.now();
-      this.graphRepo.saveGraph(graph);
+
+    // Preserve compatibility with lightweight repositories without a layout writer.
+    const changes = new Map<string, GraphNodePositionPatch>();
+    for (const position of normalized) {
+      const node = nodes.get(position.nodeId)!;
+      const userPositioned = position.userPositioned ?? node.userPositioned;
+      if (node.position.x !== position.x || node.position.y !== position.y || node.userPositioned !== userPositioned) {
+        changes.set(node.id, { ...position, userPositioned });
+      }
     }
-    return changed;
+    if (!changes.size) return false;
+    this.graphRepo.saveGraph({
+      ...graph, updatedAt,
+      nodes: graph.nodes.map(node => {
+        const patch = changes.get(node.id);
+        return patch
+          ? { ...node, position: { ...node.position, x: patch.x, y: patch.y }, userPositioned: patch.userPositioned }
+          : node;
+      }),
+    });
+    apply([...changes.values()], updatedAt);
+    return true;
   }
 
   public updateNode(

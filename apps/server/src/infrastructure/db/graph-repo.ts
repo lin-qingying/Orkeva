@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { GraphRepository } from '@orkeva/core';
+import type { GraphNodePositionPatch, GraphRepository } from '@orkeva/core';
 import type { Graph, GraphEdge, GraphNode, GraphStatus, Run } from '@orkeva/shared';
 
 interface GraphRow {
@@ -96,6 +96,60 @@ export class SqliteGraphRepository implements GraphRepository {
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public updateNodePositions(
+    graph: Pick<Graph, 'id' | 'taskId' | 'createdAt'>,
+    positions: readonly GraphNodePositionPatch[],
+    updatedAt: number,
+  ): ReturnType<NonNullable<GraphRepository['updateNodePositions']>> {
+    // Take the writer lock before comparing with the stored layout. A cached node may
+    // belong to a replaced graph or have newer content written by another connection.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare(
+        'SELECT updated_at FROM graphs WHERE id = ? AND task_id = ? AND created_at = ?',
+      ).get(graph.id, graph.taskId, graph.createdAt) as { updated_at: number } | undefined;
+      if (!row) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      const read = this.db.prepare(
+        "SELECT json_extract(data_json, '$.position.x') AS x, " +
+        "json_extract(data_json, '$.position.y') AS y, json_type(data_json, '$.userPositioned') AS manual " +
+        'FROM nodes WHERE graph_id = ? AND id = ?',
+      );
+      const patch = this.db.prepare(
+        'UPDATE nodes SET data_json = json_patch(data_json, ?) WHERE graph_id = ? AND id = ?',
+      );
+      const committed: GraphNodePositionPatch[] = [];
+      let changed = false;
+      for (const position of positions) {
+        const { nodeId, x, y } = position;
+        const current = read.get(graph.id, nodeId) as { x: number; y: number; manual: string | null } | undefined;
+        if (!current) continue;
+        const storedFlag = current.manual === 'true' ? true : current.manual === 'false' ? false : undefined;
+        const userPositioned = position.userPositioned ?? storedFlag;
+        committed.push({ nodeId, x, y, userPositioned });
+        if (current.x === x && current.y === y && storedFlag === userPositioned) continue;
+        const layout = { position: { x, y }, userPositioned: position.userPositioned };
+        if (patch.run(JSON.stringify(layout), graph.id, nodeId).changes !== 1) {
+          throw new Error('Could not save node position');
+        }
+        changed = true;
+      }
+      const timestamp = changed ? Math.max(updatedAt, row.updated_at) : row.updated_at;
+      if (changed && this.db.prepare(
+        'UPDATE graphs SET updated_at = ? WHERE id = ? AND task_id = ? AND created_at = ?',
+      ).run(timestamp, graph.id, graph.taskId, graph.createdAt).changes !== 1) {
+        throw new Error('Could not save graph layout timestamp');
+      }
+      this.db.exec('COMMIT');
+      return { changed, positions: committed, updatedAt: timestamp };
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw err;
     }
   }
