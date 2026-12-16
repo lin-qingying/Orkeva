@@ -226,12 +226,12 @@ export function ProviderEditor({
       } else {
         notify(res.result.message, { kind: 'error' });
       }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Fetch models failed';
+    } catch {
+      const message = 'Fetch models failed';
       setProbeResult({
         ok: false,
         protocol: draft.primaryProtocol,
-        endpointTested: draft.endpoints[draft.primaryProtocol] || '',
+        endpointTested: '',
         latencyMs: 0,
         message,
       });

@@ -9,6 +9,7 @@ import type { EventBusPort } from '@orkeva/core';
 import type { NetworkSettings, ToolNodeConfig, ToolNodeSnapshot } from '@orkeva/shared';
 import type { LocalAssetStore } from '../assets/asset-store.js';
 import { logger } from '../logging/logger.js';
+import { diagnosticResponseHeaders, httpFailureDiagnostic, networkDiagnosticOrigin, networkErrorDiagnostic } from '../net/network-diagnostics.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 import { resolveWorkspacePath } from './path-guard.js';
 
@@ -317,9 +318,10 @@ export async function executeHttpClientToolNode(
       },
       { globalNetwork: network, timeoutMs: 20_000, keepGuardForBody: true },
     );
+    const error = response.ok ? undefined : httpFailureDiagnostic(response);
     let raw = '';
     try {
-      raw = method === 'HEAD' ? '' : await response.text();
+      if (!error && method !== 'HEAD') raw = await response.text();
     } finally {
       clearGuard();
     }
@@ -330,32 +332,30 @@ export async function executeHttpClientToolNode(
     } catch {
       // non-JSON text
     }
-    const responseHeaders: Record<string, string> = {};
-    response.headers.forEach((v, k) => {
-      responseHeaders[k] = v;
-    });
+    const responseHeaders = error ? undefined : diagnosticResponseHeaders(response.headers);
     return {
       status: response.ok ? 'ok' : 'error',
       httpStatus: response.status,
       latencyMs,
       responseHeaders,
-      responsePreview: pretty.slice(0, 20_000),
+      responsePreview: error ? undefined : pretty.slice(0, 20_000),
       ports: [],
       logTail: [],
       consoleErrors: [],
-      networkErrors: response.ok ? [] : [`HTTP ${response.status} ${response.statusText}`],
-      error: response.ok ? undefined : `HTTP ${response.status} ${response.statusText}`,
+      networkErrors: error ? [error] : [],
+      error,
       updatedAt: Date.now(),
     };
   } catch (err) {
+    const error = networkErrorDiagnostic(err);
     return {
       status: 'error',
       latencyMs: Date.now() - t0,
       ports: [],
       logTail: [],
       consoleErrors: [],
-      networkErrors: [err instanceof Error ? err.message : String(err)],
-      error: err instanceof Error ? err.message : String(err),
+      networkErrors: [error],
+      error,
       updatedAt: Date.now(),
     };
   }
@@ -599,12 +599,10 @@ async function captureHeadlessBrowserProbe(params: {
           error?: { message?: string };
         };
         if (msg.method === 'Runtime.exceptionThrown') {
-          const det = msg.params?.exceptionDetails as { text?: string; exception?: { description?: string } } | undefined;
-          consoleErrors.push((det?.exception?.description || det?.text || 'Uncaught exception').slice(0, 240));
+          consoleErrors.push('Uncaught browser exception');
         } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
-          const args = (msg.params.args as Array<{ value?: unknown; description?: string }>) ?? [];
-          const txt = args.map((a) => String(a.value ?? a.description ?? '')).join(' ').trim();
-          if (txt) consoleErrors.push(txt.slice(0, 240));
+          // Remote exception/console text can contain request data or credential-bearing URLs.
+          consoleErrors.push('Browser console.error');
         } else if (msg.method === 'Network.responseReceived') {
           const resp = msg.params?.response as { url?: string; status?: number } | undefined;
           if (resp?.status) {
@@ -612,17 +610,16 @@ async function captureHeadlessBrowserProbe(params: {
               mainStatus = resp.status;
             }
             if (resp.status >= 400) {
-              networkErrors.push(`HTTP ${resp.status} ${resp.url ?? ''}`.trim().slice(0, 240));
+              networkErrors.push(`HTTP ${resp.status} ${networkDiagnosticOrigin(resp.url ?? '')}`.trim().slice(0, 240));
             }
           }
         } else if (msg.method === 'Network.loadingFailed') {
-          const errText = String(msg.params?.errorText ?? 'Network load failed');
-          networkErrors.push(errText.slice(0, 240));
+          networkErrors.push('Browser network load failed');
         }
         if (msg.id && pending.has(msg.id)) {
           const p = pending.get(msg.id)!;
           pending.delete(msg.id);
-          if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+          if (msg.error) p.reject(new Error('CDP error'));
           else p.resolve(msg.result);
         }
       } catch {
@@ -684,7 +681,7 @@ async function captureHeadlessBrowserProbe(params: {
     }
 
     return {
-      pageTitle: evalTitle || params.url,
+      pageTitle: evalTitle || networkDiagnosticOrigin(params.url),
       httpStatus: mainStatus,
       screenshotUrl,
       consoleErrors: consoleErrors.slice(0, 20),
@@ -757,14 +754,16 @@ export async function probeBrowserToolNode(
       { method: 'GET', headers: { Accept: 'text/html,application/xhtml+xml,*/*' } },
       { globalNetwork: network, timeoutMs: 12_000, keepGuardForBody: true },
     );
+    const error = response.ok ? undefined : httpFailureDiagnostic(response);
     let html = '';
     try {
-      html = await response.text().catch(() => '');
+      if (!error) html = await response.text().catch(() => '');
     } finally {
       clearGuard();
     }
     const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(html);
-    const pageTitle = titleMatch?.[1]?.trim() || url;
+    const safeUrl = networkDiagnosticOrigin(url);
+    const pageTitle = titleMatch?.[1]?.trim() || safeUrl;
 
     return {
       status: response.ok ? 'ok' : 'error',
@@ -774,19 +773,20 @@ export async function probeBrowserToolNode(
       ports: [],
       logTail: [],
       consoleErrors: [],
-      networkErrors: response.ok ? [] : [`HTTP ${response.status} on ${url}`],
-      error: response.ok ? undefined : `HTTP ${response.status}`,
+      networkErrors: error ? [`${error} on ${safeUrl}`] : [],
+      error,
       updatedAt: Date.now(),
     };
   } catch (err) {
+    const error = networkErrorDiagnostic(err);
     return {
       status: 'error',
       latencyMs: Date.now() - t0,
       ports: [],
       logTail: [],
       consoleErrors: [],
-      networkErrors: [err instanceof Error ? err.message : String(err)],
-      error: err instanceof Error ? err.message : String(err),
+      networkErrors: [error],
+      error,
       updatedAt: Date.now(),
     };
   }
