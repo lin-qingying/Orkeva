@@ -26,7 +26,10 @@ function maskSecret(key: string): string {
 }
 
 type ProviderKeyDraft = Omit<ProviderKeyAccount, 'apiKey'> & { apiKey?: string };
-type ProviderDraft = Omit<ProviderConfig, 'keys'> & { keys?: ProviderKeyDraft[] };
+type ProviderDraft = Omit<ProviderConfig, 'keys' | 'customHeaders'> & {
+  keys?: ProviderKeyDraft[];
+  customHeaders?: ProviderConfig['customHeaders'];
+};
 export type ProviderUpdate = Omit<Partial<ProviderDraft>, 'endpoints'> & {
   endpoints?: Partial<ProviderEndpoints>;
 };
@@ -34,6 +37,12 @@ export type ProviderUpdate = Omit<Partial<ProviderDraft>, 'endpoints'> & {
 export class ProviderCredentialSourceError extends Error {
   constructor() {
     super('Re-enter the saved API keys for the new provider address, or explicitly remove them. Your saved configuration was not changed.');
+  }
+}
+
+export class ProviderCustomHeaderSourceError extends Error {
+  constructor() {
+    super('Remove the saved custom headers or enter different values before using a new provider address. Your saved configuration was not changed.');
   }
 }
 
@@ -47,7 +56,7 @@ function httpsOrHttpOrigin(endpoint: string): string | undefined {
   return undefined;
 }
 
-/** The provider shares its pool across all configured protocols, so bind to the current set of origins. */
+/** Credential pools and custom headers are shared across protocols of the configured provider. */
 function addsCredentialOrigin(current: ProviderEndpoints, destinations: readonly string[]): boolean {
   const previous = new Set(Object.values(normalizeEndpoints(current)).filter(Boolean));
   const previousOrigins = new Set([...previous].map(httpsOrHttpOrigin).filter(Boolean));
@@ -87,24 +96,46 @@ function resolveKeys(
   });
 }
 
+function assertCustomHeaderDestinations(
+  stored: ProviderConfig | null,
+  destinations: readonly string[],
+  headers: Record<string, string>,
+): void {
+  if (!stored || !addsCredentialOrigin(stored.endpoints, destinations)) return;
+  // Treat any stored header value as opaque. A prefilled value does not signal
+  // reauthorization, even if the new draft resubmits it under a different name.
+  const saved = new Set(Object.values(stored.customHeaders).map((value) => value.trim()).filter(Boolean));
+  if (Object.values(headers).some((value) => saved.has(value.trim()))) {
+    throw new ProviderCustomHeaderSourceError();
+  }
+}
+
 function prepareProvider(input: ProviderDraft, stored: ProviderConfig | null): ProviderConfig {
   const endpoints = normalizeEndpoints(input.endpoints);
+  const destinations = Object.values(endpoints);
+  const keys = resolveKeys(stored, input.keys, destinations);
+  const customHeaders = input.customHeaders ?? stored?.customHeaders ?? {};
+  assertCustomHeaderDestinations(stored, destinations, customHeaders);
   return ProviderConfigSchema.parse({
     ...input,
     name: input.name.trim(),
     endpoints,
-    keys: resolveKeys(stored, input.keys, Object.values(endpoints)),
+    keys,
+    customHeaders,
     proxyUrl: input.proxyUrl.trim(),
     lastError: storedProbeDiagnostic(input.lastError),
   });
 }
 
-function applyProviderUpdate(current: ProviderConfig, update: ProviderUpdate = {}): ProviderDraft {
+function applyProviderUpdate(
+  current: ProviderConfig, update: ProviderUpdate = {},
+): ProviderDraft & Pick<ProviderConfig, 'customHeaders'> {
   return {
     ...current,
     ...update,
     id: current.id,
     endpoints: { ...current.endpoints, ...update.endpoints },
+    customHeaders: update.customHeaders ?? current.customHeaders,
     // Keep omission distinct until the origin-aware key resolver runs.
     keys: update.keys,
   };
@@ -268,6 +299,7 @@ export class LocalProviderStore {
     }
 
     const activeKey = resolveKeys(stored, merged.keys, [baseUrl]).find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
+    assertCustomHeaderDestinations(stored, [baseUrl], merged.customHeaders);
     const listUrl = buildModelsListUrl(protocol, baseUrl, activeKey);
     const endpointTested = networkDiagnosticOrigin(listUrl);
     const startedAt = Date.now();
@@ -375,6 +407,7 @@ export class LocalProviderStore {
     }
 
     const activeKey = resolveKeys(stored, merged.keys, [baseUrl]).find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
+    assertCustomHeaderDestinations(stored, [baseUrl], merged.customHeaders);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...this.buildAuthHeaders(protocol, activeKey, merged.authHeader, merged.customHeaders),

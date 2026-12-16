@@ -4,12 +4,16 @@ import { ProviderConfigSchema, ProviderEndpointsSchema, ProviderKeyAccountSchema
 import { PROVIDER_PRESETS } from '../infrastructure/providers/presets.js';
 import {
   ProviderCredentialSourceError,
+  ProviderCustomHeaderSourceError,
   type LocalProviderStore,
   type ProviderUpdate,
 } from '../infrastructure/providers/provider-store.js';
 
 const keyDraft = ProviderKeyAccountSchema.extend({ apiKey: z.string().optional() });
-const providerCreate = ProviderConfigSchema.extend({ keys: z.array(keyDraft).optional() });
+const providerCreate = ProviderConfigSchema.extend({
+  keys: z.array(keyDraft).optional(),
+  customHeaders: ProviderConfigSchema.shape.customHeaders.removeDefault().optional(),
+});
 const providerUpdate = ProviderConfigSchema.partial().extend({
   endpoints: ProviderEndpointsSchema.partial().optional(),
   keys: z.array(keyDraft).optional(),
@@ -21,6 +25,9 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
   router.onError((err, c) => {
     if (err instanceof ProviderCredentialSourceError) {
       return c.json({ error: err.message, code: 'PROVIDER_CREDENTIAL_SOURCE_REQUIRED' }, 409);
+    }
+    if (err instanceof ProviderCustomHeaderSourceError) {
+      return c.json({ error: err.message, code: 'PROVIDER_CUSTOM_HEADER_SOURCE_REQUIRED' }, 409);
     }
     throw err;
   });
