@@ -7,7 +7,7 @@ import type {
   GraphNode,
   Run,
 } from '@orkeva/shared';
-import { projectToolSnapshotForModel } from './network-tool-diagnostics.js';
+import { isLiveToolNode, projectToolSnapshotForModel } from './network-tool-diagnostics.js';
 
 const MODE_PRIORITY: Record<EdgePayloadMode, number> = {
   error: 5,
@@ -39,18 +39,21 @@ export function extractEdgePayload(
   mode: EdgePayloadMode,
   sourceRun?: Run,
 ): ExtractedPayload {
-  // 1. Live Software Tool Nodes: feed real terminal logs, browser errors/screenshots, HTTP JSON, or SQL results!
-  if (sourceNode.nodeKind === 'tool' || sourceNode.toolConfig) {
+  // 1. Only an explicit full edge can carry tool inputs and output text.
+  if (isLiveToolNode(sourceNode)) {
     const cfg = sourceNode.toolConfig;
     const snap = projectToolSnapshotForModel(cfg, sourceNode.toolSnapshot, mode);
     const lines: string[] = [`[Tool:${cfg?.toolKind ?? 'tool'}] ${sourceNode.title}`];
+    const details = mode === 'full';
+    const diagnostics = mode === 'summary' || mode === 'error' || details;
+    if (diagnostics && snap) lines.push(`Status: ${snap.status}`);
     if (cfg?.toolKind === 'terminal') {
-      if (cfg.command) lines.push(`Command: ${cfg.command}`);
+      if (details && cfg.command) lines.push(`Command: ${cfg.command}`);
       if (snap?.ports?.length) lines.push(`Detected ports: ${snap.ports.map((p) => `:${p}`).join(', ')}`);
       if (snap?.exitCode != null) lines.push(`Exit code: ${snap.exitCode}`);
-      if (snap?.logTail?.length) lines.push('', 'Recent output:', snap.logTail.slice(-40).join('\n'));
+      if (snap?.logTail?.length) lines.push('', 'Recent output:', snap.logTail.join('\n'));
     } else if (cfg?.toolKind === 'browser' || cfg?.toolKind === 'http_client') {
-      if (mode !== 'files' && mode !== 'diff') {
+      if (diagnostics) {
         if (cfg.url) {
           const origin = networkDiagnosticOrigin(cfg.url);
           if (cfg.toolKind === 'browser') {
@@ -68,21 +71,23 @@ export function extractEdgePayload(
       if (snap?.screenshotUrl) lines.push(`Screenshot asset: ${snap.screenshotUrl}`);
       if (snap?.responsePreview) lines.push('', snap.responsePreview);
     } else if (cfg?.toolKind === 'database') {
-      if (cfg.dbPath) lines.push(`Database: ${cfg.dbPath}`);
+      if (details && cfg.dbPath) lines.push(`Database: ${cfg.dbPath}`);
       if (snap?.tables?.length) {
         lines.push('Tables:', ...snap.tables.map((t) => `- ${t.name}(${t.columns.join(', ')})`));
       }
-      if (cfg.sql) lines.push(`SQL: ${cfg.sql}`);
+      if (details && cfg.sql) lines.push(`SQL: ${cfg.sql}`);
+      if (!details && snap?.rowCount != null) lines.push(`Rows: ${snap.rowCount}`);
       if (snap?.columns?.length && snap.rows) {
         lines.push(`Rows (${snap.rowCount ?? snap.rows.length}):`);
         lines.push(snap.columns.join(' | '));
-        for (const row of snap.rows.slice(0, 25)) {
+        for (const row of snap.rows) {
           lines.push(row.map((v) => String(v ?? '')).join(' | '));
         }
       }
-    } else if (cfg?.toolKind === 'live_preview') {
-      lines.push(`Format: ${cfg.previewFormat ?? 'html'}`);
-      if (cfg.previewCode) lines.push('', cfg.previewCode.slice(0, 6000));
+    } else if (cfg?.toolKind === 'live_preview' && diagnostics) {
+      const format = cfg.previewFormat === 'svg' || cfg.previewFormat === 'mermaid' ? cfg.previewFormat : 'html';
+      lines.push(`Format: ${format}`);
+      if (details && cfg.previewCode) lines.push('', cfg.previewCode.slice(0, 6000));
     }
     if (snap?.error) lines.push('', `Error: ${snap.error}`);
     const content = lines.join('\n');

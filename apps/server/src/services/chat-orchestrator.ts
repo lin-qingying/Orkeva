@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   compileNodeContext,
+  isLiveToolNode,
   parseOrchestratorIntent,
   projectToolSnapshotForModel,
   type EventBusPort,
@@ -702,7 +703,8 @@ export class ChatOrchestratorService {
           `Nodes (${g.nodes.length}):`,
           ...g.nodes.map((n) => {
             const ctx = compileNodeContext(g, n.id, r);
-            const sum = n.artifact?.summary?.slice(0, 180) ?? n.prompt.slice(0, 120);
+            // Tool prompts can contain copies of local queries, commands or endpoint URLs.
+            const sum = isLiveToolNode(n) ? '' : n.artifact?.summary?.slice(0, 180) ?? n.prompt.slice(0, 120);
             const extras = [
               n.nodeKind ? `kind=${n.nodeKind}` : '',
               n.toolConfig ? `tool=${n.toolConfig.toolKind}` : '',
@@ -1301,7 +1303,7 @@ export class ChatOrchestratorService {
           nodeId: node.id,
           type: node.type,
           status: node.status,
-          artifact: node.artifact
+          artifact: !isLiveToolNode(node) && node.artifact
             ? {
                 summary: node.artifact.summary,
                 decisions: node.artifact.decisions,
@@ -1321,7 +1323,7 @@ export class ChatOrchestratorService {
                   : undefined,
               }
             : null,
-          artifactEntity: node.artifactEntity
+          artifactEntity: !isLiveToolNode(node) && node.artifactEntity
             ? {
                 kind: node.artifactEntity.kind,
                 activeVersion: node.artifactEntity.activeVersion,
