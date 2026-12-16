@@ -288,6 +288,11 @@ export class NodeRunner {
     node.guardRequest = undefined;
     const executionStillCurrent = () =>
       !hooks.abortSignal.aborted && (hooks.executionCurrent?.() ?? true);
+    // Keep observations tied to their own run, even if a cooperative producer replies
+    // after Stop and the same node has already started another run.
+    const ownsLiveRun = () => !hooks.abortSignal.aborted && run.status === 'running' && node.latestRunId === runId;
+    const acceptsObservations = () =>
+      ownsLiveRun() && graph.nodes.includes(node) && executionStillCurrent();
     const scope = scopeNodeTools(this.toolRegistry, graph, node, runId, executionStillCurrent);
 
     hooks.onPersist(graph, run);
@@ -343,6 +348,12 @@ export class NodeRunner {
     const markAborted = async (): Promise<'aborted'> => {
       run.status = 'stale';
       run.endedAt = Date.now();
+      for (const step of run.steps) {
+        if (step.kind === 'tool' && step.status === 'running') {
+          step.status = 'error';
+          step.preview = '本次执行已中止，未记录工具结果。';
+        }
+      }
       if (changes.size) {
         const artifact = await interruptedArtifact('执行已中止，以下文件在中止前已有修改。');
         run.artifact = artifact;
@@ -639,7 +650,7 @@ export class NodeRunner {
       const failureCounts = new Map<string, number>();
 
       for (let turn = 0; turn < maxTurns; turn++) {
-        if (!(await hooks.waitIfPaused()) || hooks.abortSignal.aborted) {
+        if (!(await hooks.waitIfPaused()) || !acceptsObservations()) {
           return markAborted();
         }
 
@@ -651,18 +662,29 @@ export class NodeRunner {
         let streamBuf = '';
         let streamKind: 'thinking' | 'text' = 'thinking';
         let lastFlush = 0;
+        let canReceiveDeltas = true;
 
-        const flushDelta = (kind: 'thinking' | 'text', delta: string, force = false) => {
-          if (streamKind !== kind && streamBuf) {
-            this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
-            streamBuf = '';
+        const emitBuffered = () => {
+          if (!streamBuf) return true;
+          // Review validation can traverse the whole graph. Check the plan before
+          // publishing a batch, not for each small provider delta.
+          const accepted = acceptsObservations();
+          if (accepted) this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
+          streamBuf = '';
+          return accepted;
+        };
+
+        const flushDelta = (kind: 'thinking' | 'text', delta: string) => {
+          if (!canReceiveDeltas || !ownsLiveRun()) return;
+          if (streamKind !== kind && !emitBuffered()) {
+            canReceiveDeltas = false;
+            return;
           }
           streamKind = kind;
           streamBuf += delta;
           const now = Date.now();
-          if (force || now - lastFlush >= 110 || streamBuf.length >= 64) {
-            this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
-            streamBuf = '';
+          if (now - lastFlush >= 110 || streamBuf.length >= 64) {
+            canReceiveDeltas = emitBuffered();
             lastFlush = now;
           }
         };
@@ -677,7 +699,7 @@ export class NodeRunner {
           onTextDelta: (d) => flushDelta('text', d),
         });
 
-        if (hooks.executionCurrent && !hooks.executionCurrent()) return markAborted();
+        if (!acceptsObservations()) return markAborted();
         if (streamBuf) {
           this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
           streamBuf = '';
@@ -704,7 +726,7 @@ export class NodeRunner {
         if (turnRes.toolCalls.length === 0) break;
 
         for (const tc of turnRes.toolCalls) {
-          if (!(await hooks.waitIfPaused()) || hooks.abortSignal.aborted) {
+          if (!(await hooks.waitIfPaused()) || !acceptsObservations()) {
             return markAborted();
           }
 
@@ -787,7 +809,7 @@ export class NodeRunner {
                 : `${tc.name}: ${argsSummary}`,
               '请确认是否允许本次写入、命令或网络操作。此授权仅对当前操作有效。',
             );
-            if (!executionStillCurrent()) return markAborted();
+            if (!acceptsObservations()) return markAborted();
             result = !approved
               ? {
                   ok: false,
@@ -812,6 +834,9 @@ export class NodeRunner {
             });
           }
 
+          // The tool wrapper has already collected any completed file changes. Keep
+          // those in the stopped run's recovery record, not the late tool observation.
+          if (!acceptsObservations()) return markAborted();
           if (result.guardRequired) {
             const outside = result.guardRequired.kind === 'outside-workspace';
             const approved = !(outside && scope.level === 'read-only') && await hooks.waitForGuard(
@@ -819,7 +844,7 @@ export class NodeRunner {
               result.guardRequired.action,
               result.guardRequired.reason,
             );
-            if (!executionStillCurrent()) return markAborted();
+            if (!acceptsObservations()) return markAborted();
             if (approved) {
               result = await executeTool(tc.name, parsedArgs, {
                 repoPath: execRepoPath,
@@ -832,6 +857,7 @@ export class NodeRunner {
                 authorizeTool: scope.allows,
                 abortSignal: hooks.abortSignal,
               });
+              if (!acceptsObservations()) return markAborted();
             } else {
               result = {
                 ok: false,
