@@ -62,6 +62,14 @@ export class ToolRegistry {
       };
     }
 
+    if (ctx.authorizeTool && !ctx.authorizeTool(tool)) {
+      return {
+        ok: false,
+        error: 'Tool not authorized for the current execution.',
+        preview: 'Tool unavailable for the current execution',
+        durationMs: Date.now() - startedAt,
+      };
+    }
     const parsed = tool.inputSchema.safeParse(rawInput ?? {});
     if (!parsed.success) {
       const msg = parsed.error.issues
@@ -95,6 +103,7 @@ export class ToolRegistry {
             preview: `Outside workspace confirmation required`,
             durationMs: Date.now() - startedAt,
             guardRequired: {
+              kind: 'outside-workspace',
               action: `${name}: ${absTarget || err.message}`,
               reason: `工作区越界访问确认：${err.message}`,
             },

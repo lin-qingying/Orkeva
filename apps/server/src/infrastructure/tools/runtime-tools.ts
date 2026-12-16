@@ -100,6 +100,7 @@ export const runShellTool: ToolDefinition<{
           ok: false,
           preview: `Blocked by guardrail (${hit})`,
           guardRequired: {
+            kind: 'protected-command',
             action: `run_shell: ${input.command}`,
             reason: `Matched protected command pattern: "${hit}"`,
           },
