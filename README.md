@@ -4,6 +4,20 @@
 
 ---
 
+## 本地开发与验证
+
+使用 Git、Node.js 22.19+（22.x）、24.x 或 26.x，以及根目录 `packageManager` 指定的 pnpm 10.15.1。服务端使用 `node:sqlite`，不以 Bun 作为等价运行环境。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm test       # 直接测试工作区源码，不需要先 build
+pnpm typecheck  # 含测试文件
+pnpm build
+pnpm dev
+```
+
+开发时打开 Vite 输出的地址（默认 `http://localhost:5173`）。前端通过 Vite 代理访问后端（默认端口 3210），勿将本地开发服务直接暴露到公网。仅启动后端不等于托管前端静态页面。
+
 ## 核心理念
 
 传统 Coding Agent 被困在线性对话瀑布流里：聊久了上下文腐烂、工具调用黑盒刷屏、无法优雅分叉试错。Orkeva 用两条核心原则重新设计编码 Agent 交互：
@@ -15,9 +29,9 @@
 
 ---
 
-## 文档导航（重构版 · 6 篇精简体系）
+## 文档导航
 
-本次文档重构从第一性原理出发，彻底精简冗余规范，全项目设计收敛为以下 **6 篇核心文档**与 **1 份总纲**：
+下列文档描述设计与路线图，未必都已实现。当前代码由 `apps/web`、`apps/server`、`packages/core` 与 `packages/shared` 组成。
 
 | 文档 | 内容摘要 |
 |---|---|
@@ -28,6 +42,7 @@
 | [docs/04-系统架构与执行引擎.md](docs/04-系统架构与执行引擎.md) | 4 模块精简架构、动态生长调度、原生 Agent Loop、WebSocket 动效事件流 |
 | [docs/05-画布交互与视觉动效设计.md](docs/05-画布交互与视觉动效设计.md) | 空间布局、五类语义节点、核心动效规范与防混乱机制 |
 | [docs/06-开发路线图与里程碑.md](docs/06-开发路线图与里程碑.md) | M0–M3 四个紧凑阶段（先做活画布手感，再通真实代码与分叉） |
+| [docs/07-总控助手与活图双层编排设计.md](docs/07-总控助手与活图双层编排设计.md) | 总控助手、实体节点与空间拓扑 |
 
 ---
 
@@ -35,15 +50,6 @@
 
 - **全栈语言**：TypeScript 5 + pnpm Workspace（4 个精简包，前后端零摩擦共享类型）
 - **画布与动效**：React + `@xyflow/react` v12 + `elkjs`（自动布局）+ Tailwind CSS v4 + Zustand + SVG 动效
-- **后端与执行引擎**：Node.js 22+（或 Bun）+ Hono + WebSocket + Vercel AI SDK（多模型统一流式 + Tool Calling）
-- **工作区与存储**：SQLite（4 张核心表）+ `git` CLI（Diff、Checkpoint、分叉 `worktree` 隔离）
+- **后端与执行引擎**：Node.js + Hono + WebSocket（多模型流式响应与工具调用）
+- **工作区与存储**：SQLite + `git` CLI（Diff、Checkpoint、分叉 `worktree` 隔离）
 - **运行形态**：本地 Web 应用优先（零桌面壳踩坑，极速迭代手感），M3 按需封装 Tauri 2 / Electron
-
----
-
-## 关于仓库中的历史文件
-
-本仓库正处于**从 V2（重型控制面原型）向 V3（图原生 Coding Agent）彻底重构**的起点：
-- `docs/archive/v2/`：归档了 V2 阶段的审计报告、ADR 与演示记录；
-- `coding_studio_agent_2_0_documents/`：保留 V2 原始 27 份设计稿（只读历史参考）；
-- 现有 `crates/` 与 `apps/` 为 V2 时期遗留实现，**不作为新架构的约束条件**——待新架构与技术栈确认后，将按 [06-开发路线图与里程碑.md](docs/06-开发路线图与里程碑.md) 干净起步。

@@ -23,6 +23,7 @@ function makeNode(overrides: Partial<GraphNode> & { id: string }): GraphNode {
     position: { x: 0, y: 0 },
     config: {
       model: '',
+      reasoningEffort: '',
       inheritGoal: true,
       toolPermissions: 'workspace-write',
       budgetTokens: 4000,
@@ -36,9 +37,9 @@ function makeNode(overrides: Partial<GraphNode> & { id: string }): GraphNode {
 
 describe('graph topology', () => {
   const edges: GraphEdge[] = [
-    { id: 'e1', source: 'n_goal', target: 'n_explore', payloadMode: 'summary', tokenEstimate: 10, enabled: true },
-    { id: 'e2', source: 'n_explore', target: 'n_code', payloadMode: 'files', tokenEstimate: 40, enabled: true },
-    { id: 'e3', source: 'n_code', target: 'n_verify', payloadMode: 'diff', tokenEstimate: 30, enabled: true },
+    { id: 'e1', source: 'n_goal', target: 'n_explore', edgeKind: 'context', payloadMode: 'summary', tokenEstimate: 10, enabled: true },
+    { id: 'e2', source: 'n_explore', target: 'n_code', edgeKind: 'context', payloadMode: 'files', tokenEstimate: 40, enabled: true },
+    { id: 'e3', source: 'n_code', target: 'n_verify', edgeKind: 'context', payloadMode: 'diff', tokenEstimate: 30, enabled: true },
   ];
 
   it('prevents self-loops and transitive cycles while permitting valid DAG edges', () => {
@@ -109,9 +110,9 @@ describe('context compiler', () => {
       status: 'running',
       nodes: [nGoal, nCode, nVerify],
       edges: [
-        { id: 'e1', source: 'n_goal', target: 'n_code', payloadMode: 'files', tokenEstimate: 0, enabled: true },
-        { id: 'e2', source: 'n_code', target: 'n_verify', payloadMode: 'diff', tokenEstimate: 0, enabled: true },
-        { id: 'e_disabled', source: 'n_goal', target: 'n_verify', payloadMode: 'summary', tokenEstimate: 0, enabled: false },
+        { id: 'e1', source: 'n_goal', target: 'n_code', edgeKind: 'context', payloadMode: 'files', tokenEstimate: 0, enabled: true },
+        { id: 'e2', source: 'n_code', target: 'n_verify', edgeKind: 'context', payloadMode: 'diff', tokenEstimate: 0, enabled: true },
+        { id: 'e_disabled', source: 'n_goal', target: 'n_verify', edgeKind: 'context', payloadMode: 'summary', tokenEstimate: 0, enabled: false },
       ],
       createdAt: 1,
       updatedAt: 1,
@@ -135,14 +136,14 @@ describe('context compiler', () => {
       id: 'n_isolated',
       type: 'verify',
       title: 'Isolated verify',
-      config: { model: '', inheritGoal: false, toolPermissions: 'workspace-write', budgetTokens: 4000 },
+      config: { ...nVerify.config, inheritGoal: false },
     });
     const isolatedGraph: Graph = {
       ...graph,
       nodes: [...graph.nodes, noGoalNode],
       edges: [
         ...graph.edges,
-        { id: 'e_iso', source: 'n_code', target: 'n_isolated', payloadMode: 'diff', tokenEstimate: 0, enabled: true },
+        { id: 'e_iso', source: 'n_code', target: 'n_isolated', edgeKind: 'context', payloadMode: 'diff', tokenEstimate: 0, enabled: true },
       ],
     };
     const isoCompiled = compileNodeContext(isolatedGraph, 'n_isolated', {});
@@ -198,6 +199,7 @@ describe('ToolRegistry', () => {
       {
         repoPath: '/repo',
         guardrails: {
+          autopilotDefault: true,
           confirmDestructiveShell: true,
           confirmOutsideWorkspace: true,
           autoGitCheckpoint: true,
