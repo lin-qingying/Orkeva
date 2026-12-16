@@ -296,6 +296,7 @@ describe('command-parser', () => {
     });
     const termOut = extractEdgePayload(termNode, 'summary').content;
     expect(termOut).toContain(':5173');
-    expect(termOut).toContain('VITE ready');
+    expect(termOut).not.toContain('VITE ready');
+    expect(extractEdgePayload(termNode, 'full').content).toContain('VITE ready');
   });
 });
