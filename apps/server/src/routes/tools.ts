@@ -39,7 +39,21 @@ export function createToolRoutes(
     }
 
     let repoPath: string | undefined;
-    if (body.repoPath) {
+    if (body.projectId !== undefined) {
+      if (typeof body.projectId !== 'string' || !body.projectId.trim()) {
+        return c.json({ error: 'Invalid projectId' }, 400);
+      }
+      const project = await projectService.getProject(body.projectId);
+      if (!project) return c.json({ error: 'Project not found' }, 404);
+      repoPath = project.repoPath;
+    }
+    if (body.repoPath !== undefined) {
+      if (typeof body.repoPath !== 'string' || !body.repoPath.trim()) {
+        return c.json({ error: 'Invalid repoPath' }, 400);
+      }
+      if (repoPath && path.relative(repoPath, path.resolve(body.repoPath)) !== '') {
+        return c.json({ error: 'Project and repoPath do not match' }, 409);
+      }
       const normalized = path.resolve(body.repoPath);
       const projects = await projectService.listProjects();
       const matched = projects.find((p) => {
@@ -52,10 +66,6 @@ export function createToolRoutes(
         return c.json({ error: 'Requested repoPath does not match any registered project' }, 403);
       }
       repoPath = matched.repoPath;
-    }
-    if (!repoPath && body.projectId) {
-      const project = await projectService.getProject(body.projectId);
-      repoPath = project?.repoPath;
     }
     if (!repoPath) {
       const def = await projectService.ensureDefaultProject();

@@ -239,7 +239,7 @@ describe('GraphService cascade rerun & project context hydration', () => {
       id: 'g_1',
       taskId: 't_1',
       title: 'Test',
-      repoPath: '/repo',
+      repoPath: process.cwd(),
       rootGoal: 'Build feature',
       status: 'completed' as const,
       nodes: [
@@ -327,7 +327,7 @@ describe('GraphService cascade rerun & project context hydration', () => {
         getById: () => ({
           id: 'p_1',
           name: 'Proj',
-          repoPath: '/repo',
+          repoPath: process.cwd(),
           description: '',
           instructions: 'Always use strict TypeScript',
           pinnedFiles: [],
