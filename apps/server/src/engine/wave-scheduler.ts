@@ -73,6 +73,7 @@ interface SchedulerSession {
  */
 export class WaveScheduler {
   private readonly sessions = new Map<string, SchedulerSession>();
+  private readonly nodeAttempts = new WeakMap<GraphNode, symbol>();
   private readonly writers = new WorkspaceWriters();
   private onWaveFrontier?: (event: WaveFrontierEvent) => void;
 
@@ -289,6 +290,9 @@ export class WaveScheduler {
         : node.meta?.worktreePath || graph.repoPath;
 
     const launchNode = (node: GraphNode) => {
+      // A new attempt owns the node even while it is waiting for its checkout.
+      const attempt = Symbol();
+      this.nodeAttempts.set(node, attempt);
       const root = writerRoot(node);
       if (root) activeWriters.add(root);
 
@@ -326,6 +330,7 @@ export class WaveScheduler {
           hooks: {
             abortSignal: session.abortSignal,
             executionCurrent,
+            ownsNodeAttempt: () => this.sessions.get(taskId) === session && this.nodeAttempts.get(node) === attempt,
             waitIfPaused,
             waitForGuard: async (nodeId, action, reason) => {
               const target = graph.nodes.find((n) => n.id === nodeId);
