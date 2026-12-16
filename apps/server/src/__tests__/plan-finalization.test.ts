@@ -184,7 +184,10 @@ describe('plan changes during asynchronous finalization', () => {
 
   it('an edited plan cannot publish an image that finishes saving afterwards', async () => {
     const db=connectDb();
-    saves(db,makeGraph([document,makeNode('image','pending','image_gen')],[['input','image']]));
+    const image = makeNode('image','pending','image_gen');
+    saves(db,makeGraph([document,{
+      ...image,config:{...image.config,model:'local/fixture-image',modelLockedByUser:true},
+    }],[['input','image']]));
     const gate=controlledPause();
     const assets=new LocalAssetStore(base);
     vi.spyOn(assets,'saveBuffer').mockImplementation(async ()=>{
@@ -192,7 +195,9 @@ describe('plan changes during asynchronous finalization', () => {
       return {assetUrl:'/fixture.png',fileName:'fixture.png',absPath:path.join(base,'fixture.png'),mimeType:'image/png'};
     });
     const fake={
-      resolveTarget:()=>target, findFirstImageModelRef:()=>undefined,
+      resolveTarget:()=>({
+        ...target,model:{...model,id:'fixture-image',modalities:{input:['text'],output:['image']}},
+      }),
       generateImage:async()=>({buffer:Buffer.from([1]),mimeType:'image/png',revisedPrompt:'obsolete-image'}),
     } as unknown as MultiProtocolLlmClient;
     const events: WsServerEvent[]=[];

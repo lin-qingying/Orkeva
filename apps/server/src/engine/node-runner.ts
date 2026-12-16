@@ -33,10 +33,13 @@ import {
   fileVersion,
   readFileImage,
 } from '../infrastructure/git/checkpoint-manager.js';
-import type {
-  LlmMessage,
-  LlmToolSpec,
-  MultiProtocolLlmClient,
+import {
+  NoConfiguredModelError,
+  supportsTextToImage,
+  type LlmMessage,
+  type LlmToolSpec,
+  type MultiProtocolLlmClient,
+  type ResolvedModelTarget,
 } from '../infrastructure/llm/llm-client.js';
 import { needsActionApproval, scopeNodeTools } from './execution-permissions.js';
 import { zodToJsonSchema } from '../infrastructure/llm/zod-schema.js';
@@ -359,15 +362,23 @@ export class NodeRunner {
 
     try {
       // 3. Resolve configured provider/model without overwriting `node.config.model`
-      const explicitOrImageModel =
-        node.config.model ||
-        (node.type === 'image_gen' ? this.llmClient.findFirstImageModelRef() : undefined) ||
-        defaultModel ||
-        undefined;
-      const target = this.llmClient.resolveTarget(
-        explicitOrImageModel,
-        mapNodeTypeToRoleKey(node.type),
-      );
+      const assignedModel = node.config.model?.trim();
+      const inheritedModel = defaultModel?.trim();
+      const locked = node.config.modelLockedByUser === true;
+      if (locked && !assignedModel) {
+        throw new NoConfiguredModelError('节点已锁定模型，但没有可用的模型引用。请重新选择模型；本次请求未发出。');
+      }
+      const role = mapNodeTypeToRoleKey(node.type);
+      const configuredRole = role ? settings.roleModels[role]?.trim() : undefined;
+      const configuredDefault = settings.roleModels.defaultModel?.trim();
+      const allowAutomatic = settings.assistantRouting?.allowAutoModelSelection === true && !locked;
+      // A legacy/unmarked assignment is fixed, even if it was not locked in the UI.
+      const automatic = allowAutomatic && (assignedModel
+        ? node.config.automaticModelRef === assignedModel
+        : !inheritedModel && !configuredRole && !configuredDefault);
+      const target = node.type === 'image_gen'
+        ? this.resolveImageNodeTarget(assignedModel, inheritedModel || configuredRole || configuredDefault, allowAutomatic)
+        : this.llmClient.resolveTarget(assignedModel || inheritedModel, role, automatic ? 'automatic' : 'fixed');
       const resolvedModelRef = `${target.provider.id}/${target.model.id}`;
       run.modelUsed = resolvedModelRef;
       node.meta = { ...node.meta, lastModelUsed: resolvedModelRef };
@@ -1103,6 +1114,36 @@ export class NodeRunner {
       });
       return 'failed';
     }
+  }
+
+  private resolveImageNodeTarget(
+    assignedModel: string | undefined,
+    inheritedModel: string | undefined,
+    allowAutomatic: boolean,
+  ): ResolvedModelTarget {
+    const preferred = assignedModel || inheritedModel;
+    let mayChooseImage = !assignedModel && allowAutomatic;
+    if (preferred) {
+      // A missing explicit reference cannot establish whether it was a text
+      // default. Keep the strict failure rather than guessing another provider.
+      const target = this.llmClient.resolveTarget(preferred);
+      if (supportsTextToImage(target.model)) return target;
+      const { input, output } = target.model.modalities;
+      // An image-output model that can't take text is an incompatible image
+      // selection, not a generic text model that can be replaced automatically.
+      mayChooseImage = mayChooseImage && input.includes('text') &&
+        output.length > 0 && output.every((kind) => kind === 'text');
+    }
+    // A generic text default or an unassigned node may select only from the
+    // user-authorized image pool, never from an implicit unrestricted fallback.
+    if (mayChooseImage) {
+      const ref = this.llmClient.findFirstImageModelRef();
+      if (ref) {
+        const target = this.llmClient.resolveTarget(ref);
+        if (supportsTextToImage(target.model)) return target;
+      }
+    }
+    throw new NoConfiguredModelError('请为图像节点选择已启用且支持文生图的模型；本次请求未发出。');
   }
 
   private compactOldToolOutputsIfNeeded(messages: LlmMessage[], contextLimit: number) {

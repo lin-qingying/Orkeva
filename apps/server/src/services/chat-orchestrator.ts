@@ -325,7 +325,7 @@ export class ChatOrchestratorService {
 
     return this.completeChatHistoryChange({
       taskId, original, start, history, prompt, repoPath, options,
-      preferredModel: options.model || task.model || '',
+      preferredModel: options.model?.trim() || task.model?.trim() || '',
       projectName: project?.name,
       projectInstructions: project?.instructions,
     });
@@ -375,7 +375,7 @@ export class ChatOrchestratorService {
       const result = await this.completeChatHistoryChange({
         taskId, original, start: editStart, history: [...original.messages.slice(0, editStart), userMessage],
         prompt: userMessage, replacementUser: userMessage, repoPath, options: input,
-        preferredModel: input.model || task.model || '',
+        preferredModel: input.model?.trim() || task.model?.trim() || '',
         projectName: project?.name,
         projectInstructions: project?.instructions,
       });
@@ -403,7 +403,7 @@ export class ChatOrchestratorService {
     const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId);
     const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments);
     const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
-    const modelUsed = input.model || task.model || '';
+    const modelUsed = input.model?.trim() || task.model?.trim() || '';
     const playback = this.playbackReply(taskId, userMessage.content, input, project?.instructions, modelUsed);
     if (playback) {
       return { userMessage, assistantMessage: this.finalizeAssistantMessage(taskId, assistantMsgId, playback, 'message') };
@@ -480,9 +480,11 @@ export class ChatOrchestratorService {
       });
       if (abortSignal.aborted) throw cancel();
       if ('outcome' in turn && turn.outcome !== 'completed') {
-        const message = turn.outcome === 'empty'
-          ? '生成没有返回有效内容，原聊天记录未更改。'
-          : '生成失败，原聊天记录未更改。';
+        const message = turn.outcome === 'model-unavailable'
+          ? `${turn.replyContent}原聊天记录未更改。`
+          : turn.outcome === 'empty'
+            ? '生成没有返回有效内容，原聊天记录未更改。'
+            : '生成失败，原聊天记录未更改。';
         throw new ChatHistoryChangeError(502, message);
       }
 
@@ -776,11 +778,11 @@ export class ChatOrchestratorService {
     modelUsed: string;
     triggeredRun: boolean;
     aborted: boolean;
-    outcome: 'completed' | 'failed' | 'cancelled' | 'empty';
+    outcome: 'completed' | 'failed' | 'cancelled' | 'empty' | 'model-unavailable';
     durationMs: number;
     usage?: ChatMessageUsage;
   }> {
-    this.graphService.requireWorkspace(params.taskId, params.repoPath);
+    const { project } = this.graphService.requireWorkspace(params.taskId, params.repoPath);
     const startedAt = Date.now();
     const settings = this.getSettings();
     const candidates = getAssistantCandidatePool(this.providerStore, settings);
@@ -795,6 +797,7 @@ export class ChatOrchestratorService {
 
     const abortSignal = params.abortSignal ?? this.beginChatTurn(params.taskId, params.isCurrent);
     let failed = false;
+    let modelUnavailable = false;
     let hasReply = false;
 
     let replyContent = '';
@@ -803,12 +806,14 @@ export class ChatOrchestratorService {
     let thinkingEnd: number | null = null;
     const toolSteps: ChatToolStep[] = [];
     const actionCards: ChatActionCard[] = [];
-    let modelUsed = params.preferredModel;
+    let modelUsed = '';
     let triggeredRun = false;
     const totalUsage: ChatMessageUsage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
 
     try {
-      const target = this.llmClient.resolveTarget(modelUsed || undefined, 'assistant');
+      const preferredModel = params.preferredModel.trim() || project?.defaultModel?.trim();
+      const automatic = !preferredModel && settings.assistantRouting?.allowAutoModelSelection === true;
+      const target = this.llmClient.resolveTarget(preferredModel || undefined, 'assistant', automatic ? 'automatic' : 'fixed');
       modelUsed = `${target.provider.id}/${target.model.id}`;
 
       const buildGraphSnapshot = () => {
@@ -1103,6 +1108,7 @@ export class ChatOrchestratorService {
           error: err instanceof Error ? err.message : String(err),
         });
         if (err instanceof NoConfiguredModelError) {
+          modelUnavailable = true;
           replyContent = err.message;
         } else {
           replyContent = `执行请求失败：${err instanceof Error ? err.message : String(err)}`;
@@ -1134,7 +1140,8 @@ export class ChatOrchestratorService {
       modelUsed,
       triggeredRun,
       aborted: abortSignal.aborted,
-      outcome: abortSignal.aborted ? 'cancelled' : failed ? 'failed' : hasReply ? 'completed' : 'empty',
+      outcome: abortSignal.aborted ? 'cancelled'
+        : modelUnavailable ? 'model-unavailable' : failed ? 'failed' : hasReply ? 'completed' : 'empty',
       durationMs: Date.now() - startedAt,
       usage: totalUsage.totalTokens > 0 ? totalUsage : undefined,
     };
@@ -1292,9 +1299,13 @@ export class ChatOrchestratorService {
               )
             : null;
 
-        // Respect user-locked model overrides
+        // A known, automatic choice may be revised; a manual or legacy
+        // assignment must not be replaced by a model tool.
+        const assignedModel = existing.config.model?.trim();
+        const fixedAssignment = existing.config.modelLockedByUser ||
+          (assignedModel && assignedModel !== existing.config.automaticModelRef);
         const modelPatch =
-          validated && !existing.config.modelLockedByUser && typeof args.model === 'string'
+          allowAutoModels && validated && !fixedAssignment && typeof args.model === 'string'
             ? validated.model
             : undefined;
         const effortPatch =
@@ -1306,6 +1317,7 @@ export class ChatOrchestratorService {
           title: typeof args.title === 'string' ? args.title : undefined,
           prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
           model: modelPatch,
+          automaticModelRef: modelPatch || undefined,
           reasoningEffort: effortPatch,
         });
         if (!updated) return { ok: false, error: 'Update failed' };

@@ -121,7 +121,7 @@ export class GraphService {
     const { task, project } = this.requireWorkspace(taskId);
     return {
       instructions: overrideInstructions ?? (project.instructions.trim() || undefined),
-      defaultModel: task.model || project.defaultModel || undefined,
+      defaultModel: task.model?.trim() || project.defaultModel?.trim() || undefined,
     };
   }
 
@@ -455,6 +455,7 @@ export class GraphService {
         spawnDepth: 0,
         config: {
           model: spec.model ?? '',
+          automaticModelRef: spec.model?.trim() || undefined,
           reasoningEffort: spec.reasoningEffort ?? '',
           inheritGoal: true,
           toolPermissions:
@@ -1097,6 +1098,7 @@ export class GraphService {
       title?: string;
       prompt?: string;
       model?: string;
+      automaticModelRef?: string;
       reasoningEffort?: string;
       modelLockedByUser?: boolean;
       budgetTokens?: number;
@@ -1120,6 +1122,7 @@ export class GraphService {
       patch.title !== undefined ||
       patch.prompt !== undefined ||
       patch.model !== undefined ||
+      patch.modelLockedByUser !== undefined ||
       patch.reasoningEffort !== undefined ||
       patch.budgetTokens !== undefined ||
       patch.toolPermissions !== undefined ||
@@ -1139,6 +1142,10 @@ export class GraphService {
     node.config = {
       ...node.config,
       model: patch.model !== undefined ? patch.model : node.config.model,
+      // Only the internal, validated assistant assignment can provide this marker.
+      automaticModelRef: patch.model === undefined
+        ? node.config.automaticModelRef
+        : patch.automaticModelRef === patch.model.trim() ? patch.automaticModelRef : undefined,
       reasoningEffort:
         patch.reasoningEffort !== undefined ? patch.reasoningEffort : node.config.reasoningEffort,
       modelLockedByUser:

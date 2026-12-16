@@ -335,6 +335,8 @@ export const NodeConfigSchema = z.object({
   model: z.string().default(''),
   reasoningEffort: z.string().default(''),
   modelLockedByUser: z.boolean().optional(),
+  /** Exact model ref assigned by the server's automatic model chooser, never a user input field. */
+  automaticModelRef: z.string().optional(),
   inheritGoal: z.boolean().default(true),
   toolPermissions: z.enum(['read-only', 'workspace-write', 'full']).default('workspace-write'),
   budgetTokens: z.number().int().positive().default(16000),
@@ -443,7 +445,8 @@ export function graphPlanInput(
     graph.taskId, graph.id, graph.repoPath, graph.rootGoal,
     graph.nodes.filter((n) => !activeIds || activeIds.has(n.id)).sort(byId).map((n) => [
       n.id, n.type, n.title, n.prompt, n.spawnedBy, n.spawnDepth, n.meta?.worktreePath,
-      n.config.model, n.config.reasoningEffort, n.config.toolPermissions, n.config.inheritGoal,
+      n.config.model, n.config.modelLockedByUser, n.config.automaticModelRef,
+      n.config.reasoningEffort, n.config.toolPermissions, n.config.inheritGoal,
       n.config.budgetTokens, n.config.lifecycleMode, n.toolConfig, n.decisionState,
       // A context preview is not execution and need not be present on the canvas.
       activeIds ? null : [n.nodeKind, n.status, n.latestRunId?.startsWith('run_preview_') ? null : n.latestRunId],
