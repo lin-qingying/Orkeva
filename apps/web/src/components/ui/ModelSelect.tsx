@@ -14,6 +14,7 @@ interface ModelGroup {
 
 export interface ModelPickerPanelProps {
   value: string;
+  options?: CatalogModelOption[];
   onSelect: (modelId: string) => void;
   allowUnset?: boolean;
   unsetLabel?: string;
@@ -26,6 +27,7 @@ export interface ModelPickerPanelProps {
  */
 export function ModelPickerPanel({
   value,
+  options: providedOptions,
   onSelect,
   allowUnset = false,
   unsetLabel,
@@ -34,7 +36,8 @@ export function ModelPickerPanel({
 }: ModelPickerPanelProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const { options } = useModelCatalog();
+  const catalog = useModelCatalog();
+  const options = providedOptions ?? catalog.options;
   const openSettings = useLayoutStore((s) => s.openSettings);
 
   const [query, setQuery] = useState('');
@@ -227,6 +230,7 @@ export function ModelPickerPanel({
 
 interface ModelSelectProps {
   value: string;
+  options?: CatalogModelOption[];
   onChange: (modelId: string) => void;
   allowUnset?: boolean;
   unsetLabel?: string;
@@ -238,6 +242,7 @@ interface ModelSelectProps {
 
 export function ModelSelect({
   value,
+  options: providedOptions,
   onChange,
   allowUnset = false,
   unsetLabel,
@@ -248,7 +253,8 @@ export function ModelSelect({
 }: ModelSelectProps) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const { options } = useModelCatalog();
+  const catalog = useModelCatalog();
+  const options = providedOptions ?? catalog.options;
 
   const popoverId = useId();
   const [open, setOpen] = useState(false);
@@ -387,6 +393,7 @@ export function ModelSelect({
             className="fixed z-[9998]"
           >
             <ModelPickerPanel
+              options={options}
               value={value}
               allowUnset={allowUnset}
               unsetLabel={unsetLabel}

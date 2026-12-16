@@ -152,6 +152,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const notify = useNotificationStore((s) => s.notify);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const activeTask = useGraphStore((s) => s.activeTask);
+  const taskModel = activeTask?.id === activeTaskId ? activeTask : null;
   const activeProject = useGraphStore((s) => s.activeProject);
   const messages = useGraphStore((s) => s.messages);
   const chatRevision = useGraphStore((s) => s.chatRevision);
@@ -681,6 +683,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
           <div className="pointer-events-auto mx-auto w-full max-w-[740px]">
             <RichComposer
               projectId={activeProject?.id ?? null}
+              taskModel={taskModel}
+              taskProject={activeProject}
               showModeSelector
               onSubmit={handleSend}
               onStop={handleStop}
@@ -698,6 +702,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         <div className="p-2.5 pt-1.5">
           <RichComposer
             projectId={activeProject?.id ?? null}
+            taskModel={taskModel}
+            taskProject={activeProject}
             showModeSelector
             onSubmit={handleSend}
             onStop={handleStop}

@@ -63,6 +63,10 @@ export const enUS: Record<TranslationKey, string> = {
   'composer.searchFiles': 'Search repository files…',
   'composer.noFilesFound': 'No matching files',
   'composer.send': 'Send',
+  'composer.loadingWorkspace': 'Opening the workspace…',
+  'composer.loadingModels': 'Loading models…',
+  'composer.noEnabledModel': 'No enabled model. Sending unavailable.',
+  'composer.taskModelUnavailable': 'Model unavailable or ambiguous. Select a model.',
   'composer.noModelConfigured': 'No model configured',
   'composer.configureModel': 'Configure providers',
 
