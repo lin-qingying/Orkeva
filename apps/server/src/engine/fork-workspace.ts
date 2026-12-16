@@ -22,7 +22,7 @@ export function forkMetadata(node: GraphNode) {
 
 function parents(graph: Graph, node: GraphNode) {
   const ids = new Set(graph.edges
-    .filter((edge) => edge.target === node.id && edge.enabled && edge.edgeKind !== 'derives')
+    .filter((edge) => edge.target === node.id && edge.enabled !== false && edge.edgeKind !== 'derives')
     .map((edge) => edge.source));
   if (node.spawnedBy) ids.add(node.spawnedBy);
   return graph.nodes.filter((candidate) => ids.has(candidate.id));

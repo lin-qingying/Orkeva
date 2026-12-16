@@ -190,6 +190,67 @@ describe('worktree integrity (real local Git, disposable files)', () => {
     expect(await manager.createWorktree(main, 'task', 'fork')).toBeNull();
   });
 
+  it.each(['main', 'fork'])('refuses adoption after %s develops a sparse index', async (side) => {
+    const wt = await create();
+    const directory = side === 'main' ? main : wt;
+    await fs.writeFile(path.join(wt, 'draft.txt'), 'must stay in the fork');
+    await git(directory, 'update-index', '--skip-worktree', 'one.txt');
+    if (side === 'fork') await fs.unlink(path.join(wt, 'one.txt'));
+    await expect(manager.applyWorktreeToMain(main, wt)).rejects.toThrow(/稀疏/);
+    expect(await fs.readFile(path.join(main, 'one.txt'), 'utf8')).toBe('first version');
+    expect(await fs.readFile(path.join(wt, 'draft.txt'), 'utf8')).toBe('must stay in the fork');
+    await expect(fs.stat(path.join(main, 'draft.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['main', 'fork'])('refuses adoption after an unresolved merge in %s', async (side) => {
+    await git(main, 'switch', '-qc', 'topic');
+    await fs.writeFile(path.join(main, 'one.txt'), 'topic');
+    await git(main, 'commit', '-qam', 'topic');
+    await git(main, 'switch', '-q', '-');
+    await fs.writeFile(path.join(main, 'one.txt'), 'ours');
+    await git(main, 'commit', '-qam', 'ours');
+    const wt = await create();
+    const directory = side === 'main' ? main : wt;
+    await expect(git(directory, 'merge', '--no-edit', 'topic')).rejects.toThrow();
+    const unresolved = await git(directory, 'ls-files', '--unmerged');
+    expect(unresolved).toContain('one.txt');
+    const mainBytes = await fs.readFile(path.join(main, 'one.txt'));
+    await fs.writeFile(path.join(wt, 'work'), 'keep this');
+    await expect(manager.applyWorktreeToMain(main, wt)).rejects.toThrow(/冲突/);
+    expect(await fs.readFile(path.join(main, 'one.txt'))).toEqual(mainBytes);
+    expect(await git(directory, 'ls-files', '--unmerged')).toEqual(unresolved);
+    expect(await fs.readFile(path.join(wt, 'work'), 'utf8')).toBe('keep this');
+    await expect(fs.stat(path.join(main, 'work'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('refuses a branch switch inside a fork even at the original commit', async () => {
+    const wt = await create();
+    await git(wt, 'switch', '-qc', 'other-branch');
+    await fs.writeFile(path.join(wt, 'one.txt'), 'other branch');
+    await expect(manager.applyWorktreeToMain(main, wt)).rejects.toThrow(/分支/);
+    expect(await fs.readFile(path.join(main, 'one.txt'), 'utf8')).toBe('first version');
+    expect(await fs.readFile(path.join(wt, 'one.txt'), 'utf8')).toBe('other branch');
+  });
+
+  it('rejects a detached fork switched to an unrelated history', async () => {
+    const wt = await create();
+    const tree = await git(wt, 'rev-parse', 'HEAD^{tree}');
+    const other = await git(wt, 'commit-tree', tree, '-m', 'unrelated root');
+    await git(wt, 'switch', '--detach', other);
+    await fs.writeFile(path.join(wt, 'one.txt'), 'different parent');
+    await expect(manager.applyWorktreeToMain(main, wt)).rejects.toThrow(/提交/);
+    expect(await fs.readFile(path.join(main, 'one.txt'), 'utf8')).toBe('first version');
+    expect(await git(wt, 'rev-parse', 'HEAD')).toBe(other);
+  });
+
+  it('allows ordinary detached commits descending from the pinned baseline', async () => {
+    const wt = await create();
+    await fs.writeFile(path.join(wt, 'one.txt'), 'committed draft');
+    await git(wt, 'commit', '-qam', 'draft');
+    expect((await manager.applyWorktreeToMain(main, wt)).appliedFiles).toEqual(['one.txt']);
+    expect(await fs.readFile(path.join(main, 'one.txt'), 'utf8')).toBe('committed draft');
+  });
+
   it('rolls back previously installed changes on an interrupted publish', async () => {
     const wt = await create();
     await fs.writeFile(path.join(wt, 'one.txt'), 'new first');

@@ -52,6 +52,16 @@ async function identity(directory: string) {
   return { root, gitDir: await fs.realpath(gitDir), commonDir: await fs.realpath(commonDir), head, branch };
 }
 
+async function assertCompleteIndex(directory: string) {
+  if (await runGit(directory, ['ls-files', '--unmerged', '-z'])) {
+    throw new Error('请先解决工作区中的合并冲突');
+  }
+  const tracked = await runGit(directory, ['ls-files', '-t', '-z']);
+  if (tracked.split('\0').some((entry) => entry.startsWith('S '))) {
+    throw new Error('请先取消稀疏检出，再使用完整工作区');
+  }
+}
+
 async function fileNames(directory: string) {
   const names = await runGit(directory, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
   return names.split('\0').filter(Boolean);
@@ -86,13 +96,7 @@ export class WorktreeManager {
     let created: string | undefined;
     try {
       const source = await identity(repoPath);
-      if (await runGit(source.root, ['ls-files', '--unmerged', '-z'])) {
-        throw new Error('请先解决源仓库中的合并冲突');
-      }
-      const tracked = await runGit(source.root, ['ls-files', '-t', '-z']);
-      if (tracked.split('\0').some((entry) => entry.startsWith('S '))) {
-        throw new Error('请先取消稀疏检出，再从完整工作区分叉');
-      }
+      await assertCompleteIndex(source.root);
       const taskDir = path.join(this.worktreesRoot, safeSegment(taskId));
       await fs.mkdir(taskDir, { recursive: true });
       if (path.dirname(await fs.realpath(taskDir)) !== await fs.realpath(this.worktreesRoot)) {
@@ -157,6 +161,19 @@ export class WorktreeManager {
         parsed.sourceHead !== source.head || parsed.sourceBranch !== source.branch) {
       throw new Error('分叉基线损坏或源仓库版本已变化，拒绝采纳或清理');
     }
+    // Partial checkouts and conflict stages are not deletions or publishable output.
+    // Both indexes may have changed long after the initial checkout was made.
+    await Promise.all([assertCompleteIndex(source.root), assertCompleteIndex(fork.root)]);
+    if (fork.branch !== 'HEAD') {
+      throw new Error('隔离工作树已切换分支，拒绝自动处理');
+    }
+    if (fork.head !== parsed.sourceHead) {
+      try {
+        await runGit(fork.root, ['merge-base', '--is-ancestor', parsed.sourceHead, fork.head]);
+      } catch (cause) {
+        throw new Error('分叉提交不再基于创建时的版本，拒绝自动处理', { cause });
+      }
+    }
     return { source, fork, parsed };
   }
 
@@ -187,6 +204,9 @@ export class WorktreeManager {
     this.applying.add(main);
     try {
       const { source, fork, changes } = await this.inspect(main, worktreePath);
+      // The file walk can be slow. Re-check identity and both indexes before publishing.
+      const current = await this.inspectBinding(main, worktreePath);
+      if (current.fork.head !== fork.head) throw new Error('采纳期间分叉提交已改变，请重新检查');
       const applied = await applyDelta(source.root, fork.root, changes);
       const result = {
         appliedFiles: applied.filter((c) => c.after !== null).map((c) => c.relative),

@@ -74,6 +74,17 @@ function fixture() {
   return { graph, service, fork, append, runWaveLoop, projects, tasks, graphs, bus };
 }
 
+function makeScheduler(
+  run: NodeRunner['executeNode'], graphs: GraphRepository, tasks: TaskRepository,
+  bus: { emit: () => void }, projects: ProjectRepository,
+) {
+  const Scheduler: new (
+    runner: NodeRunner, graphs: GraphRepository, tasks: TaskRepository, bus: { emit: () => void },
+    getSettings: typeof settings, projects: ProjectRepository,
+  ) => WaveScheduler = WaveScheduler;
+  return new Scheduler({ executeNode: run } as NodeRunner, graphs, tasks, bus, settings, projects);
+}
+
 describe('fork workspace lifecycle', () => {
   it('does not publish or schedule a fork when checkout creation fails', async () => {
     const { service, graph, runWaveLoop } = fixture();
@@ -166,14 +177,41 @@ describe('fork workspace lifecycle', () => {
       current.status = 'completed';
       return 'completed';
     };
-    const Scheduler: new (
-      runner: NodeRunner, graphs: GraphRepository, tasks: TaskRepository, bus: { emit: () => void },
-      getSettings: typeof settings, projects: ProjectRepository,
-    ) => WaveScheduler = WaveScheduler;
-    const scheduler = new Scheduler({ executeNode: run } as NodeRunner, graphs, tasks, bus, settings, projects);
+    const scheduler = makeScheduler(run, graphs, tasks, bus, projects);
     await scheduler.runWaveLoop(taskId, graph, {});
     const child = graph.nodes.find((n) => n.spawnedBy === node.id);
     expect(child?.meta).toMatchObject({ forkRootId: node.id, worktreePath: root });
+  });
+
+  it('serializes writers in a shared fork but keeps separate forks parallel', async () => {
+    const { graph, fork, append, graphs, tasks, bus, projects } = fixture();
+    const first = await fork();
+    const second = await fork();
+    first.node.status = second.node.status = 'completed';
+    await append(first.node);
+    const external = (await append(first.node))!;
+    external.type = 'external';
+    external.config.toolPermissions = 'workspace-write';
+    await append(second.node);
+    const active = new Set<string>();
+    let peak = 0;
+    let overlaps = 0;
+    const executed: string[] = [];
+    const run: NodeRunner['executeNode'] = async ({ node }) => {
+      const root = node.meta!.worktreePath!;
+      if (active.has(root)) overlaps += 1;
+      active.add(root);
+      executed.push(root);
+      peak = Math.max(peak, active.size);
+      await Promise.resolve();
+      active.delete(root);
+      node.status = 'completed';
+      return 'completed';
+    };
+    await makeScheduler(run, graphs, tasks, bus, projects).runWaveLoop(taskId, graph, {});
+    expect(executed).toHaveLength(3);
+    expect(overlaps).toBe(0);
+    expect(peak).toBe(2);
   });
 
   it('refuses incomplete legacy bindings before a runner starts a turn', async () => {
@@ -181,6 +219,8 @@ describe('fork workspace lifecycle', () => {
     const { node } = await fork();
     const child = (await append(node))!;
     child.meta = undefined;
+    const legacy = graph.edges.find((e) => e.target === child.id)!;
+    Reflect.deleteProperty(legacy, 'enabled');
     const runner = new NodeRunner({} as never, {} as never, bus, undefined, undefined, manager);
     const run = (target: GraphNode) => runner.executeNode({
       taskId, graph, node: target, settings: settings(), runs: {},
