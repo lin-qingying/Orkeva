@@ -256,6 +256,7 @@ export const ToolNodeSnapshotSchema = z.object({
   columns: z.array(z.string()).optional(),
   rows: z.array(z.array(z.unknown())).optional(),
   rowCount: z.number().int().nonnegative().optional(),
+  rowsTruncated: z.boolean().optional(),
   tables: z
     .array(
       z.object({
