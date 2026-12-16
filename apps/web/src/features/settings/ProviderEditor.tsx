@@ -42,6 +42,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { ModelBrowserDialog } from './ModelBrowserDialog';
 import { ModelConfigDialog } from './ModelConfigDialog';
+import { ProviderChatStreamingSetting } from './ProviderChatStreamingSetting';
 
 interface ProviderEditorProps {
   provider: ProviderConfig;
@@ -510,6 +511,10 @@ export function ProviderEditor({
           </div>
         </div>
 
+        {draft.keys.length > 1 && draft.keyRoutingStrategy === 'weighted' && (
+          <p className="text-[11px] text-[var(--text-muted)]">{t('provider.editor.routingWeightedHint')}</p>
+        )}
+
         {draft.keys.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border-default)] py-4 text-center text-[11.5px] text-[var(--text-muted)]">
             {preset?.noKeyRequired ? t('provider.editor.noKeyLocal') : t('provider.editor.noKeyEmpty')}
@@ -953,15 +958,11 @@ export function ProviderEditor({
               </div>
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2">
-              <span className="text-[12px] text-[var(--text-secondary)]">
-                {t('provider.editor.stream')}
-              </span>
-              <Switch
-                checked={draft.streamEnabled}
-                onChange={(streamEnabled) => setDraft((d) => ({ ...d, streamEnabled }))}
-              />
-            </div>
+            <ProviderChatStreamingSetting
+              draft={draft}
+              t={t}
+              onChange={(streamEnabled) => setDraft((d) => ({ ...d, streamEnabled }))}
+            />
 
             <div>
               <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
