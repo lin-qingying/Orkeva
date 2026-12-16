@@ -4,6 +4,8 @@ import type { McpServerConfig } from '@orkeva/shared';
 import { z } from 'zod';
 import { logger } from '../logging/logger.js';
 
+const RPC_TIMEOUT_MS = 12_000;
+
 export interface McpServerRuntimeStatus {
   id: string;
   name: string;
@@ -72,9 +74,11 @@ class StdioMcpConnection {
       stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-600);
     });
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    // Decode per stream so a chunk boundary cannot change bytes in an opaque cursor.
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
       if (this.child !== child) return;
-      this.buffer += chunk.toString('utf8');
+      this.buffer += chunk;
       this.drainBuffer();
     });
 
@@ -97,15 +101,57 @@ class StdioMcpConnection {
       });
       this.notify('notifications/initialized', {});
 
-      const listRes = (await this.request('tools/list', {})) as {
-        tools?: McpToolRemoteDef[];
-      };
+      const tools = await this.discoverTools(child);
       if (this.child !== child) throw new Error(this.error || 'MCP server disconnected during discovery');
       this.status = 'connected';
-      return Array.isArray(listRes?.tools) ? listRes.tools : [];
+      return tools;
     } catch (err) {
       if (this.child === child) this.fail(err);
       throw err;
+    }
+  }
+
+  private async discoverTools(child: ChildProcessWithoutNullStreams): Promise<McpToolRemoteDef[]> {
+    // Keep the previous single-request timeout for the whole tool discovery,
+    // even if a server keeps returning distinct cursors.
+    const deadline = performance.now() + RPC_TIMEOUT_MS;
+    const timedOut = () => new Error('MCP tools/list discovery timed out');
+    const seen = new Set<string>();
+    const tools: McpToolRemoteDef[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw timedOut();
+
+      let result: unknown;
+      try {
+        result = await this.request('tools/list', cursor === undefined ? {} : { cursor }, remaining);
+      } catch (err) {
+        if (cursor === undefined || this.child !== child) throw err;
+        if (performance.now() >= deadline) throw timedOut();
+        // A server's continuation error may echo the opaque cursor.
+        throw new Error('MCP tools/list continuation failed');
+      }
+      if (this.child !== child) throw new Error(this.error || 'MCP server disconnected during discovery');
+      if (performance.now() >= deadline) throw timedOut();
+
+      const page = result as { tools?: unknown; nextCursor?: unknown } | undefined;
+      if (!Array.isArray(page?.tools)) throw new Error('MCP tools/list returned an invalid page');
+      for (const tool of page.tools as unknown[]) {
+        if (
+          tool === null || typeof tool !== 'object' || !('name' in tool) ||
+          typeof tool.name !== 'string' || !tool.name.trim()
+        ) {
+          throw new Error('MCP tools/list returned an invalid tool descriptor');
+        }
+        tools.push(tool as McpToolRemoteDef);
+      }
+      const next = page.nextCursor;
+      if (next === undefined) return tools;
+      if (typeof next !== 'string') throw new Error('MCP tools/list returned an invalid cursor');
+      if (seen.has(next)) throw new Error('MCP tools/list returned a repeated cursor');
+      seen.add(next);
+      cursor = next;
     }
   }
 
@@ -150,7 +196,7 @@ class StdioMcpConnection {
     this.child.stdin.write(`${frame}\n`);
   }
 
-  private request(method: string, params: Record<string, unknown>, timeoutMs = 12_000): Promise<unknown> {
+  private request(method: string, params: Record<string, unknown>, timeoutMs = RPC_TIMEOUT_MS): Promise<unknown> {
     return new Promise((resolve, reject) => {
       if (!this.child?.stdin.writable) {
         reject(new Error('MCP server stdin is not writable'));

@@ -12,12 +12,15 @@ import type { ProjectService } from '../services/project-service.js';
 vi.mock('node:child_process', () => ({ spawn: vi.fn(), execFile: vi.fn() }));
 
 type RpcFrame = { id?: number; method: string; params: Record<string, unknown> };
+type RpcReply = { result: unknown } | { error: { code: number; message: string } };
 class LocalMcpProcess extends EventEmitter {
   readonly stdin = new PassThrough();
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
   readonly kill = vi.fn();
   readonly requests: RpcFrame[] = [];
+  onList?: (params: RpcFrame['params']) => RpcReply | undefined;
+  splitReplyAt?: string;
 
   constructor(
     public tools = ['lookup'],
@@ -33,13 +36,24 @@ class LocalMcpProcess extends EventEmitter {
     });
   }
 
-  reply(method: string): void {
-    const id = [...this.requests].reverse().find((it) => it.method === method)?.id;
-    if (!id) throw new Error('No matching request: ' + method);
-    const result = method === 'tools/list'
-      ? { tools: this.tools.map((name) => ({ name })) }
-      : method === 'tools/call' ? this.result : {};
-    this.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+  reply(method: string, override?: RpcReply): void {
+    const request = [...this.requests].reverse().find((it) => it.method === method);
+    if (!request?.id) throw new Error('No matching request: ' + method);
+    const payload = override ?? (method === 'tools/list' && this.onList ? this.onList(request.params) : {
+      result: method === 'tools/list'
+        ? { tools: this.tools.map((name) => ({ name })) }
+        : method === 'tools/call' ? this.result : {},
+    });
+    if (!payload) return;
+    const bytes = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...payload }) + '\n');
+    const at = this.splitReplyAt ? bytes.indexOf(this.splitReplyAt) : -1;
+    if (at < 0) {
+      this.stdout.write(bytes);
+    } else {
+      // Model a normal pipe split in the middle of a multibyte UTF-8 character.
+      this.stdout.write(bytes.subarray(0, at + 1));
+      this.stdout.write(bytes.subarray(at + 1));
+    }
   }
 }
 
@@ -69,6 +83,7 @@ function setup(...servers: McpServerConfig[]) {
 
 afterEach(() => {
   for (const manager of managers.splice(0)) manager.shutdown();
+  vi.useRealTimers();
   vi.resetAllMocks();
 });
 
@@ -221,5 +236,135 @@ describe('local MCP recovery and outcomes', () => {
     expect(await registry.execute('mcp_catalog_lookup', { id: 'fixture' }, { repoPath: '.' })).toMatchObject({
       ok: true, data: succeeded,
     });
+  });
+});
+
+function listPage(names: string[], nextCursor?: unknown): RpcReply {
+  return {
+    result: {
+      tools: names.map((name) => ({ name })),
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+    },
+  };
+}
+
+function listing(onList: NonNullable<LocalMcpProcess['onList']>) {
+  const proc = child();
+  proc.onList = onList;
+  return proc;
+}
+
+function attempts(proc: LocalMcpProcess) {
+  return proc.requests.filter((frame) => frame.method === 'tools/list').map((frame) => frame.params);
+}
+
+describe('MCP tools/list pagination over the local transport', () => {
+  it('reads variable-length/empty pages and forwards opaque cursors exactly, including an empty token', async () => {
+    const opaque = '  next/+?季🎈=' + ' ';
+    const proc = listing(({ cursor }) => {
+      if (cursor === undefined) return listPage(['first'], opaque);
+      if (cursor === opaque) return listPage([], '');
+      if (cursor === '') return listPage(['second', 'third']);
+      return { error: { code: -32602, message: 'Unexpected fixture cursor' } };
+    });
+    proc.splitReplyAt = '🎈';
+    const { registry, reload } = setup(server('catalog'));
+    expect(await reload()).toMatchObject([{ status: 'connected', toolCount: 3, tools: ['first', 'second', 'third'] }]);
+    expect(attempts(proc)).toEqual([{}, { cursor: opaque }, { cursor: '' }]);
+    expect(await registry.execute('mcp_catalog_third', { item: 'fixture' }, { repoPath: '.' })).toMatchObject({ ok: true });
+    expect(proc.requests.at(-1)).toMatchObject({ method: 'tools/call', params: { name: 'third' } });
+    await reload();
+    expect(attempts(proc)).toHaveLength(3);
+  });
+
+  it.each(['cycle', 'RPC failure', 'malformed cursor', 'malformed page'] as const)(
+    'publishes nothing on a %s and reconnects from a clean first page',
+    async (failure) => {
+      const first = 'opaque-first-fixture';
+      const second = 'opaque-second-fixture';
+      const broken = listing(({ cursor }) => {
+        if (cursor === undefined) return listPage(['incomplete'], first);
+        if (failure === 'cycle') return listPage([], cursor === first ? second : first);
+        if (failure === 'malformed cursor') return listPage(['late'], null);
+        if (failure === 'malformed page') return { result: { nextCursor: second } };
+        return { error: { code: -32602, message: 'Page unavailable: ' + first } };
+      });
+      const { registry, reload } = setup(server('catalog'));
+      const failed = await reload();
+      expect(failed).toMatchObject([{ status: 'error', toolCount: 0, tools: [] }]);
+      expect(failed[0]?.error).toContain('tools/list');
+      expect(failed[0]?.error).not.toContain(first);
+      expect(failed[0]?.error).not.toContain(second);
+      expect(attempts(broken)).toEqual(failure === 'cycle' ? [{}, { cursor: first }, { cursor: second }] : [{}, { cursor: first }]);
+      expect(registry.listDescriptors()).toEqual([]);
+
+      const recovered = listing(({ cursor }) => cursor === undefined ? listPage(['available']) : listPage(['wrong']));
+      expect(await reload()).toMatchObject([{ status: 'connected', toolCount: 1, tools: ['available'] }]);
+      expect(attempts(recovered)).toEqual([{}]);
+      expect(registry.get('mcp_catalog_incomplete')).toBeUndefined();
+      expect(registry.get('mcp_catalog_available')).toBeDefined();
+    },
+  );
+
+  it.each([
+    { label: 'missing name', descriptor: { description: 'Incomplete fixture' } },
+    { label: 'empty name', descriptor: { name: '' } },
+    { label: 'whitespace-only name', descriptor: { name: '   ' } },
+    { label: 'missing descriptor', descriptor: null },
+  ])('does not publish a partial catalog when the final page has a $label', async ({ descriptor }) => {
+    const broken = listing(({ cursor }) => cursor === undefined
+      ? listPage(['first'], 'last-page')
+      : { result: { tools: [{ name: 'valid_last' }, descriptor] } });
+    const { registry, reload } = setup(server('catalog'));
+    expect(await reload()).toMatchObject([{
+      status: 'error', toolCount: 0, tools: [], error: 'MCP tools/list returned an invalid tool descriptor',
+    }]);
+    expect(attempts(broken)).toEqual([{}, { cursor: 'last-page' }]);
+    expect(registry.listDescriptors()).toEqual([]);
+
+    const recovered = listing(() => listPage(['legacy']));
+    expect(await reload()).toMatchObject([{ status: 'connected', toolCount: 1, tools: ['legacy'] }]);
+    // Existing servers with no optional schema still receive the original default.
+    expect(registry.get('mcp_catalog_legacy')?.rawJsonSchema).toEqual({ type: 'object', properties: {} });
+    expect(attempts(recovered)).toEqual([{}]);
+  });
+
+  it('discards in-flight pages when settings replace the current discovery', async () => {
+    const old = listing(({ cursor }) => cursor === undefined ? listPage(['partial'], 'next') : undefined);
+    const config = server('catalog');
+    const { manager, registry } = setup();
+    const prior = manager.syncWithSettings([config]);
+    await vi.waitFor(() => expect(attempts(old)).toEqual([{}, { cursor: 'next' }]));
+    expect(manager.getStatuses()).toMatchObject([{ status: 'connecting', toolCount: 0 }]);
+    expect(registry.listDescriptors()).toEqual([]);
+
+    const replacement = listing(() => listPage(['new']));
+    const current = manager.syncWithSettings([{ ...config, name: 'replacement' }]);
+    old.reply('tools/list', listPage(['late'], 'false-continuation'));
+    await Promise.all([prior, current]);
+    expect(old.kill).toHaveBeenCalledOnce();
+    expect(attempts(old)).toEqual([{}, { cursor: 'next' }]);
+    expect(attempts(replacement)).toEqual([{}]);
+    expect(manager.getStatuses()).toMatchObject([{ status: 'connected', toolCount: 1, tools: ['new'] }]);
+    expect(registry.listDescriptors().map((tool) => tool.name)).toEqual(['mcp_replacement_new']);
+  });
+
+  it('applies the existing discovery deadline to all sequential pages together', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const delayed = listing(() => undefined);
+    const { manager, registry } = setup();
+    const pending = manager.syncWithSettings([server('catalog')]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts(delayed)).toEqual([{}]);
+
+    await vi.advanceTimersByTimeAsync(7_000);
+    delayed.reply('tools/list', listPage(['partial'], 'later'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(attempts(delayed)).toEqual([{}, { cursor: 'later' }]);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(manager.getStatuses()).toMatchObject([{ status: 'connecting', toolCount: 0 }]);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(await pending).toMatchObject([{ status: 'error', toolCount: 0, error: expect.stringContaining('timed out') }]);
+    expect(registry.listDescriptors()).toEqual([]);
   });
 });
