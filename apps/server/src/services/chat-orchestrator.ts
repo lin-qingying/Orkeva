@@ -38,6 +38,7 @@ import { ChatWakeups, type DecisionWakeup } from './chat-wakeups.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
   NoConfiguredModelError,
+  toAssistantLlmMessage,
   type LlmImagePart,
   type LlmMessage,
   type LlmToolSpec,
@@ -1002,12 +1003,7 @@ export class ChatOrchestratorService {
 
         if (res.text) replyContent += (replyContent ? '\n' : '') + res.text;
 
-        llmMsgs.push({
-          role: 'assistant',
-          content: res.text,
-          toolCalls: res.toolCalls.length > 0 ? res.toolCalls : undefined,
-          thinkingBlocks: res.thinkingBlocks,
-        });
+        llmMsgs.push(toAssistantLlmMessage(res));
 
         if (res.toolCalls.length === 0 || abortSignal.aborted) break;
 

@@ -36,6 +36,7 @@ import {
 import {
   NoConfiguredModelError,
   supportsTextToImage,
+  toAssistantLlmMessage,
   type LlmMessage,
   type LlmToolSpec,
   type MultiProtocolLlmClient,
@@ -697,12 +698,7 @@ export class NodeRunner {
 
         if (turnRes.text) finalAssistantText = turnRes.text;
 
-        messages.push({
-          role: 'assistant',
-          content: turnRes.text,
-          toolCalls: turnRes.toolCalls.length > 0 ? turnRes.toolCalls : undefined,
-          thinkingBlocks: turnRes.thinkingBlocks,
-        });
+        messages.push(toAssistantLlmMessage(turnRes));
 
         if (turnRes.toolCalls.length === 0) break;
 
