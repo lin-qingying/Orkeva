@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { httpFailureDiagnostic, networkDiagnosticOrigin, networkErrorDiagnostic } from '../net/network-diagnostics.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 import { resolveWorkspacePath } from './path-guard.js';
+import { ShellOutputWindow } from './shell-output.js';
 
 export const projectInfoTool: ToolDefinition<Record<string, never>> = {
   name: 'project_info',
@@ -142,10 +143,8 @@ export const runShellTool: ToolDefinition<{
         windowsHide: true,
         detached: !isWin,
       });
-      const stdoutChunks: string[] = [];
-      const stderrChunks: string[] = [];
-      let stdoutLen = 0;
-      let stderrLen = 0;
+      const stdout = new ShellOutputWindow(24_000);
+      const stderr = new ShellOutputWindow(12_000);
       let timedOut = false;
       let aborted = false;
 
@@ -163,31 +162,8 @@ export const runShellTool: ToolDefinition<{
           }, 150)
         : null;
 
-      // Keep both head & tail so final test errors/summaries are never lost
-      const capOutput = (full: string, maxChars: number) => {
-        if (full.length <= maxChars) return { text: full, truncated: false };
-        const head = full.slice(0, Math.floor(maxChars * 0.35));
-        const tail = full.slice(-Math.floor(maxChars * 0.6));
-        return {
-          text: `${head}\n\n... [${full.length - maxChars} chars omitted] ...\n\n${tail}`,
-          truncated: true,
-        };
-      };
-
-      child.stdout.on('data', (chunk: Buffer) => {
-        if (stdoutLen < 256_000) {
-          const s = chunk.toString('utf8');
-          stdoutChunks.push(s);
-          stdoutLen += s.length;
-        }
-      });
-      child.stderr.on('data', (chunk: Buffer) => {
-        if (stderrLen < 128_000) {
-          const s = chunk.toString('utf8');
-          stderrChunks.push(s);
-          stderrLen += s.length;
-        }
-      });
+      child.stdout.on('data', (chunk: Buffer) => stdout.write(chunk));
+      child.stderr.on('data', (chunk: Buffer) => stderr.write(chunk));
 
       const cleanupTimers = () => {
         clearTimeout(timer);
@@ -197,8 +173,8 @@ export const runShellTool: ToolDefinition<{
       child.on('close', (code) => {
         cleanupTimers();
         const exitCode = aborted ? 130 : timedOut ? 124 : (code ?? 1);
-        const out = capOutput(stdoutChunks.join(''), 24_000);
-        const err = capOutput(stderrChunks.join(''), 12_000);
+        const out = stdout.finish();
+        const err = stderr.finish();
         resolve({
           ok: exitCode === 0,
           data: {
