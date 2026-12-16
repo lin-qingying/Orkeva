@@ -3,6 +3,7 @@ import type {
   AppSettings,
   ArtifactEntity,
   CatalogStatus,
+  ChatHistorySnapshot,
   ChatMessage,
   CreateProjectRequest,
   CreateTaskRequest,
@@ -27,6 +28,7 @@ import type {
   ProviderConfig,
   ProviderPreset,
   ProviderProbeResult,
+  RegenerateChatMessageRequest,
   SendChatMessageRequest,
   StorageCategoryId,
   TaskDetailResponse,
@@ -118,8 +120,10 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
 
   // Conversational Orchestrator
+  getChatHistory: (taskId: string) =>
+    request<ChatHistorySnapshot>(`/api/tasks/${encodeURIComponent(taskId)}/messages`),
   sendChatMessage: (taskId: string, body: SendChatMessageRequest) =>
-    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[] }>(
+    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }>(
       `/api/tasks/${encodeURIComponent(taskId)}/messages`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
@@ -130,9 +134,9 @@ export const apiClient = {
   regenerateChatMessage: (
     taskId: string,
     messageId: string,
-    body?: { model?: string; reasoningEffort?: string; executionMode?: 'autopilot' | 'plan_first' },
+    body: RegenerateChatMessageRequest,
   ) =>
-    request<{ messages: ChatMessage[]; assistantMessage: ChatMessage }>(
+    request<{ messages: ChatMessage[]; chatRevision: number; assistantMessage: ChatMessage }>(
       `/api/tasks/${encodeURIComponent(taskId)}/messages/${encodeURIComponent(messageId)}/regenerate`,
       { method: 'POST', body: JSON.stringify(body ?? {}) },
     ),

@@ -1,6 +1,7 @@
 import type { EventBusPort, GraphRepository, TaskRepository } from '@orkeva/core';
 import type {
   CreateTaskRequest,
+  ChatHistorySnapshot,
   TaskDetailResponse,
   TaskSummary,
   UpdateTaskRequest,
@@ -32,10 +33,16 @@ export class TaskService {
     const task = this.taskRepo.getById(taskId);
     if (!task) return null;
     const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
-    const messages = this.taskRepo.listMessages(taskId);
+    const history = this.getChatHistory(taskId);
+    if (!history) return null;
     const graph = this.graphService.getGraph(taskId);
     const runs = this.graphService.getRuns(taskId);
-    return { task, project, messages, graph, runs };
+    return { task, project, messages: history.messages, chatRevision: history.revision, graph, runs };
+  }
+
+  public getChatHistory(taskId: string): ChatHistorySnapshot | null {
+    if (this.taskRepo.getChatHistory) return this.taskRepo.getChatHistory(taskId);
+    return this.taskRepo.getById(taskId) ? { revision: 0, messages: this.taskRepo.listMessages(taskId) } : null;
   }
 
   public async createTask(input: CreateTaskRequest): Promise<TaskSummary> {

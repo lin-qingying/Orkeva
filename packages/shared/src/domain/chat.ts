@@ -68,3 +68,9 @@ export const ChatMessageSchema = z.object({
   createdAt: z.number(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+export const ChatHistorySnapshotSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  messages: z.array(ChatMessageSchema),
+});
+export type ChatHistorySnapshot = z.infer<typeof ChatHistorySnapshotSchema>;

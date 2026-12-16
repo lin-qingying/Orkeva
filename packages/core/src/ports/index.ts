@@ -1,4 +1,5 @@
 import type {
+  ChatHistorySnapshot,
   ChatMessage,
   DirectoryEntry,
   Graph,
@@ -24,8 +25,14 @@ export interface TaskRepository {
   save(task: TaskSummary): void;
   delete(id: string): boolean;
   listMessages(taskId: string): ChatMessage[];
-  appendMessage(message: ChatMessage): void;
-  deleteMessagesFrom?(taskId: string, fromMessageId: string): number;
+  appendMessage(message: ChatMessage): number | void;
+  getChatHistory?(taskId: string, revision?: number): ChatHistorySnapshot | null;
+  replaceChatHistoryTail?(
+    taskId: string,
+    expectedRevision: number,
+    fromMessageId: string | null,
+    replacement: readonly ChatMessage[],
+  ): ChatHistorySnapshot | null;
 }
 
 export interface GraphRepository {

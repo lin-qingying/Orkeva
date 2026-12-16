@@ -187,12 +187,12 @@ describe('task workspace ownership', () => {
     const chat = new ChatOrchestratorService(
       tasks, graphService, {} as never, bus, undefined, {} as never, {} as never, getSettings,
     );
-    const truncate = vi.spyOn(tasks, 'deleteMessagesFrom');
+    const replaceHistory = vi.spyOn(tasks, 'replaceChatHistoryTail');
     await expect(chat.sendMessage(id, {
       content: 'new message', attachments: [], replaceFromMessageId: 'old',
     })).rejects.toMatchObject({ status: 409 });
     await expect(chat.regenerateMessage(id, 'old')).rejects.toMatchObject({ status: 409 });
-    expect(truncate).not.toHaveBeenCalled();
+    expect(replaceHistory).not.toHaveBeenCalled();
     expect(tasks.listMessages(id)).toEqual([]);
   });
 

@@ -113,6 +113,11 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
     db.exec('ALTER TABLE graphs ADD COLUMN planning_error_code TEXT NULL;');
   }
 
+  const taskCols = db.prepare('PRAGMA table_info(tasks)').all() as unknown as Array<{ name: string }>;
+  if (!taskCols.some((column) => column.name === 'chat_revision')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN chat_revision INTEGER NOT NULL DEFAULT 0;');
+  }
+
   const msgCols = db
     .prepare('PRAGMA table_info(chat_messages)')
     .all() as unknown as Array<{ name: string }>;
@@ -122,6 +127,13 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
   }
   if (!msgColSet.has('meta_json')) {
     db.exec('ALTER TABLE chat_messages ADD COLUMN meta_json TEXT NULL;');
+  }
+
+  if (!msgColSet.has('introduced_revision')) {
+    db.exec('ALTER TABLE chat_messages ADD COLUMN introduced_revision INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!msgColSet.has('retired_revision')) {
+    db.exec('ALTER TABLE chat_messages ADD COLUMN retired_revision INTEGER NULL;');
   }
 
   return { db, dbPath, dataDir };

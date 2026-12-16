@@ -64,6 +64,7 @@ interface GraphWorkspaceState {
   activeTask: TaskSummary | null;
   activeProject: Project | null;
   messages: ChatMessage[];
+  chatRevision: number;
   /** Live streaming assistant replies (text + thinking + inline toolSteps) keyed by messageId */
   streamingMessages: Record<string, StreamingChatDraft>;
   /** Allows user to open visual canvas manually even before any nodes exist */
@@ -112,7 +113,8 @@ interface GraphWorkspaceState {
   runAutoLayout: (resetUserPositions?: boolean) => Promise<void>;
   setSendingMessage: (sending: boolean) => void;
   setPlanningPending: (taskId: string | null) => void;
-  replaceMessages: (messages: ChatMessage[]) => void;
+  replaceMessages: (messages: ChatMessage[], revision?: number) => void;
+  syncChatHistory: () => Promise<void>;
   setForceCanvasTask: (taskId: string | null) => void;
   pushUndoEntry: (entry: CanvasUndoEntry) => void;
   undoCanvas: () => Promise<string | null>;
@@ -196,6 +198,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     activeTask: null,
     activeProject: null,
     messages: [],
+    chatRevision: -1,
     streamingMessages: {},
     forceCanvasTaskId: null,
     graph: null,
@@ -226,7 +229,19 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     setWsConnected: (wsConnected) => set({ wsConnected }),
     setSendingMessage: (sendingMessage) => set({ sendingMessage }),
     setPlanningPending: (planningPendingTaskId) => set({ planningPendingTaskId }),
-    replaceMessages: (messages) => set({ messages }),
+    replaceMessages: (messages, revision) => set((state) =>
+      (revision ?? -1) >= state.chatRevision ? { messages, chatRevision: revision ?? -1 } : state,
+    ),
+    syncChatHistory: async () => {
+      const taskId = get().activeTaskId;
+      if (!taskId) return;
+      try {
+        const { messages, revision } = await apiClient.getChatHistory(taskId);
+        if (get().activeTaskId === taskId) get().replaceMessages(messages, revision);
+      } catch {
+        // The next event or task details reload after reconnect can catch up.
+      }
+    },
     setForceCanvasTask: (forceCanvasTaskId) => set({ forceCanvasTaskId }),
     openNodeComposer: (nodeComposerRequest) => set({ nodeComposerRequest }),
     closeNodeComposer: () => set({ nodeComposerRequest: null }),
@@ -279,6 +294,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         activeTask: null,
         activeProject: null,
         messages: [],
+        chatRevision: -1,
         streamingMessages: {},
         sendingMessage: false,
         graph: null,
@@ -316,6 +332,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         activeTask: null,
         activeProject: null,
         messages: [],
+        chatRevision: -1,
         graph: null,
         runs: {},
         loadingTask: true,
@@ -352,7 +369,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         set({
           activeTask: detail.task,
           activeProject: detail.project,
-          messages: detail.messages,
+          ...((detail.chatRevision ?? -1) >= get().chatRevision
+            ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
+            : {}),
           graph: detail.graph,
           runs: detail.runs,
           userPositions: restoredUserPositions,
@@ -391,7 +410,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         set({
           activeTask: detail.task,
           activeProject: detail.project,
-          messages: detail.messages,
+          ...((detail.chatRevision ?? -1) >= get().chatRevision
+            ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
+            : {}),
           graph: detail.graph,
           runs: detail.runs,
           streamingMessages: {},
@@ -534,15 +555,28 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           break;
         }
 
+        case 'chat.history.changed': {
+          if (event.revision > get().chatRevision) void get().syncChatHistory();
+          break;
+        }
+
         case 'chat.message': {
+          const revision = event.revision;
+          const current = get().chatRevision;
+          if (revision !== undefined && revision > current + 1) {
+            // Another tab may have switched the active history before this append.
+            void get().syncChatHistory();
+          }
           set((s) => {
             const nextStreaming = { ...s.streamingMessages };
             delete nextStreaming[event.message.id];
-            if (s.messages.some((m) => m.id === event.message.id)) {
+            if ((revision !== undefined && revision !== current + 1) ||
+                s.messages.some((m) => m.id === event.message.id)) {
               return { streamingMessages: nextStreaming };
             }
             return {
               messages: [...s.messages, event.message],
+              chatRevision: revision ?? s.chatRevision,
               streamingMessages: nextStreaming,
             };
           });

@@ -154,6 +154,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeProject = useGraphStore((s) => s.activeProject);
   const messages = useGraphStore((s) => s.messages);
+  const chatRevision = useGraphStore((s) => s.chatRevision);
   const streamingMessages = useGraphStore((s) => s.streamingMessages);
   const sendingMessage = useGraphStore((s) => s.sendingMessage);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
@@ -169,7 +170,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const bottomRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ taskId: string; messageId: string; revision: number } | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [expandedOrch, setExpandedOrch] = useState<Record<string, boolean>>({});
 
@@ -214,7 +215,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     try {
       const res = await apiClient.sendChatMessage(targetTaskId, { ...payload, selectedNodeId });
       if (useGraphStore.getState().activeTaskId === targetTaskId && res.messages) {
-        replaceMessages(res.messages);
+        replaceMessages(res.messages, res.chatRevision);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
@@ -245,20 +246,17 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   const handleRegenerate = async (msg: ChatMessage) => {
     const targetTaskId = activeTaskId;
-    if (!targetTaskId || sendingMessage) return;
-    const prevMessages = messages;
+    if (!targetTaskId || sendingMessage || chatRevision < 0) return;
     setSendingMessage(true);
     setAtBottom(true);
-    const idx = messages.findIndex((m) => m.id === msg.id);
-    if (idx >= 0) replaceMessages(messages.slice(0, idx));
     try {
-      const res = await apiClient.regenerateChatMessage(targetTaskId, msg.id);
+      const res = await apiClient.regenerateChatMessage(targetTaskId, msg.id, { expectedChatRevision: chatRevision });
       if (useGraphStore.getState().activeTaskId === targetTaskId) {
-        replaceMessages(res.messages);
+        replaceMessages(res.messages, res.chatRevision);
       }
     } catch (err) {
       if (useGraphStore.getState().activeTaskId === targetTaskId) {
-        replaceMessages(prevMessages);
+        void useGraphStore.getState().syncChatHistory();
       }
       notify(err instanceof Error ? err.message : 'Regenerate failed', { kind: 'error' });
     } finally {
@@ -271,26 +269,25 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const handleCommitEditResend = async (origMsg: ChatMessage) => {
     const targetTaskId = activeTaskId;
     const trimmed = editDraft.trim();
-    if (!targetTaskId || !trimmed || sendingMessage) return;
-    const prevMessages = messages;
-    setEditingMsgId(null);
+    if (!targetTaskId || !trimmed || sendingMessage || !editing || editing.taskId !== targetTaskId ||
+        editing.messageId !== origMsg.id || editing.revision !== chatRevision) return;
     setSendingMessage(true);
     setAtBottom(true);
-    const idx = messages.findIndex((m) => m.id === origMsg.id);
-    if (idx >= 0) replaceMessages(messages.slice(0, idx));
     try {
       const res = await apiClient.sendChatMessage(targetTaskId, {
         content: trimmed,
         attachments: origMsg.attachments,
         selectedNodeId,
         replaceFromMessageId: origMsg.id,
+        expectedChatRevision: editing.revision,
       });
       if (useGraphStore.getState().activeTaskId === targetTaskId && res.messages) {
-        replaceMessages(res.messages);
+        replaceMessages(res.messages, res.chatRevision);
+        setEditing((current) => current === editing ? null : current);
       }
     } catch (err) {
       if (useGraphStore.getState().activeTaskId === targetTaskId) {
-        replaceMessages(prevMessages);
+        void useGraphStore.getState().syncChatHistory();
       }
       notify(err instanceof Error ? err.message : 'Resend failed', { kind: 'error' });
     } finally {
@@ -299,6 +296,45 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       }
     }
   };
+
+  const staleDraft = editing !== null && editing.revision !== chatRevision;
+  const detachedDraft = editing !== null && editing.taskId === activeTaskId &&
+    !messages.some((message) => message.id === editing.messageId);
+  const renderEditor = (message?: ChatMessage) => (
+    <div className="w-full max-w-[88%] space-y-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-composer)] p-3 shadow-xs">
+      {(!message || staleDraft) && (
+        <p role="status" className="text-[12px] text-[var(--text-muted)]">
+          {isZh ? '聊天记录已更新。草稿仍在，可以复制后重新编辑。'
+            : 'The conversation changed. Your draft is still here to copy before editing again.'}
+        </p>
+      )}
+      <textarea
+        autoFocus
+        aria-label={isZh ? '编辑草稿' : 'Edit draft'}
+        rows={3}
+        disabled={sendingMessage}
+        value={editDraft}
+        onChange={(e) => setEditDraft(e.target.value)}
+        className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--text-primary)] outline-none"
+      />
+      <div className="flex justify-end gap-1.5">
+        <Button variant="ghost" size="xs" disabled={sendingMessage} onClick={() => setEditing(null)}>
+          <X className="h-3 w-3" />
+          <span>{t('common.cancel')}</span>
+        </Button>
+        {message && (
+          <Button
+            variant="primary"
+            size="xs"
+            disabled={!editDraft.trim() || sendingMessage || staleDraft}
+            onClick={() => void handleCommitEditResend(message)}
+          >
+            <span>{isZh ? '保存并重发' : 'Save & resend'}</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
 
@@ -323,40 +359,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             <div className={standalone ? 'space-y-7' : 'space-y-5'}>
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
-                const isEditing = editingMsgId === msg.id;
+                const isEditing = editing !== null && editing.taskId === activeTaskId && editing.messageId === msg.id;
 
                 if (isUser) {
                   return (
                     <div key={msg.id} className="group flex flex-col items-end">
-                      {isEditing ? (
-                        <div className="w-full max-w-[88%] space-y-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-composer)] p-3 shadow-xs">
-                          <textarea
-                            autoFocus
-                            rows={3}
-                            value={editDraft}
-                            onChange={(e) => setEditDraft(e.target.value)}
-                            className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-[var(--text-primary)] outline-none"
-                          />
-                          <div className="flex justify-end gap-1.5">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => setEditingMsgId(null)}
-                            >
-                              <X className="h-3 w-3" />
-                              <span>{t('common.cancel')}</span>
-                            </Button>
-                            <Button
-                              variant="primary"
-                              size="xs"
-                              disabled={!editDraft.trim()}
-                              onClick={() => void handleCommitEditResend(msg)}
-                            >
-                              <span>{isZh ? '保存并重发' : 'Save & resend'}</span>
-                            </Button>
-                          </div>
-                        </div>
-                      ) : (
+                      {isEditing ? renderEditor(msg) : (
                         <>
                           <div
                             className={`max-w-[82%] rounded-[20px] rounded-br-[6px] border border-[var(--border-subtle)] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
@@ -422,9 +430,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                             <Tooltip content={isZh ? '编辑并重发' : 'Edit & resend'}>
                               <button
                                 type="button"
+                                aria-label={isZh ? '编辑并重发' : 'Edit & resend'}
+                                disabled={sendingMessage || chatRevision < 0}
                                 onClick={() => {
+                                  if (!activeTaskId || chatRevision < 0) return;
                                   setEditDraft(msg.content);
-                                  setEditingMsgId(msg.id);
+                                  setEditing({ taskId: activeTaskId, messageId: msg.id, revision: chatRevision });
                                 }}
                                 className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                               >
@@ -569,7 +580,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         <Tooltip content={isZh ? '重新生成' : 'Regenerate'}>
                           <button
                             type="button"
-                            disabled={sendingMessage}
+                            aria-label={isZh ? '重新生成' : 'Regenerate'}
+                            disabled={sendingMessage || chatRevision < 0}
                             onClick={() => void handleRegenerate(msg)}
                             className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
                           >
@@ -633,9 +645,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 </div>
               )}
 
-              <div ref={bottomRef} />
             </div>
           )}
+          {detachedDraft && !sendingMessage && (
+            <div className="mt-3 flex justify-end">{renderEditor()}</div>
+          )}
+          <div ref={bottomRef} />
         </div>
       </div>
 

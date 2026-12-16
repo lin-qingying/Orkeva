@@ -58,6 +58,7 @@ export const TaskDetailResponseSchema = z.object({
   task: TaskSummarySchema,
   project: ProjectSchema.nullable(),
   messages: z.array(ChatMessageSchema),
+  chatRevision: z.number().int().nonnegative(),
   graph: GraphSchema.nullable(),
   runs: z.record(z.string(), RunSchema),
 });
@@ -72,10 +73,20 @@ export const SendChatMessageRequestSchema = z.object({
   modeHint: z.enum(['explore', 'image_gen', 'write', 'review']).optional(),
   attachments: z.array(ChatAttachmentSchema).default([]),
   selectedNodeId: z.string().nullable().optional(),
-  /** When editing & resending an earlier user message, truncate messages starting from this ID */
+  /** Prepare a replacement from this user message without removing earlier versions. */
   replaceFromMessageId: z.string().optional(),
+  /** The history revision the user saw. Required for edits and regeneration. */
+  expectedChatRevision: z.number().int().nonnegative().optional(),
 });
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
+
+export const RegenerateChatMessageRequestSchema = SendChatMessageRequestSchema.pick({
+  model: true,
+  reasoningEffort: true,
+  executionMode: true,
+  expectedChatRevision: true,
+}).required({ expectedChatRevision: true });
+export type RegenerateChatMessageRequest = z.infer<typeof RegenerateChatMessageRequestSchema>;
 
 // Graph & Edges & Nodes
 export const UpdateEdgeRequestSchema = z.object({
