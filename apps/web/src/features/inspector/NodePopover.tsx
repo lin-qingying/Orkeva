@@ -251,6 +251,8 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
   const placement = computeSmartPlacement(nodeScreen, canvasSize, popW, popH, rightReserved);
 
   const latestRun = node.latestRunId ? runs[node.latestRunId] : undefined;
+  const executionInput = latestRun && !latestRun.id.startsWith('run_preview_')
+    ? latestRun.compiledContext : undefined;
   const isGoal = node.type === 'goal';
   const nodeCostLabel = formatCostUsd(node.costUsd ?? latestRun?.usage.costUsd);
 
@@ -666,6 +668,17 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
                 />
               </div>
             </div>
+
+            {executionInput && (
+              <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+                <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--text-primary)]">
+                  {t('inspector.executionInput')} · {formatTokens(executionInput.totalTokens)}
+                </summary>
+                <pre className="mt-2 max-h-36 overflow-auto rounded-lg bg-[var(--bg-input)] p-2 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                  {formatCompiledContextXml(executionInput)}
+                </pre>
+              </details>
+            )}
 
             {showRawXml ? (
               <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[10.5px] text-[var(--text-secondary)]">
