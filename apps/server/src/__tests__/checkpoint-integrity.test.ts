@@ -8,12 +8,14 @@ import {
   ProjectSchema,
   TaskSummarySchema,
   type Graph,
+  type Run,
 } from '@orkeva/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeRunner } from '../engine/node-runner.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
 import { CheckpointManager } from '../infrastructure/git/checkpoint-manager.js';
 import type { MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
+import { logger } from '../infrastructure/logging/logger.js';
 import { editFileTool, writeFileTool } from '../infrastructure/tools/edit-tools.js';
 import { manageFileTool } from '../infrastructure/tools/fs-tools.js';
 import { gitCheckpointTool } from '../infrastructure/tools/git-tools.js';
@@ -47,6 +49,7 @@ afterEach(async () => {
 async function run(
   calls: Array<{ name: string; args: Record<string, unknown> }>,
   approve?: () => Promise<boolean>,
+  outcome: 'completed' | 'failed' | 'aborted' = 'completed',
 ) {
   const graph = GraphSchema.parse({
     id: 'g', taskId: 't', title: 'Task', repoPath: repo, rootGoal: 'edit',
@@ -62,28 +65,34 @@ async function run(
       ...gitCheckpointTool,
       execute: async () => ({ data: { checkpointRef: 'abc123', hasDirtyChanges: false }, preview: 'ref' }),
     });
+  const abortSignal = { aborted: false };
+  const runs: Record<string, Run> = {};
   let turn = 0;
   const client = {
     resolveTarget: () => ({ provider: { id: 'test' }, model: { id: 'test', limit: {} } }),
-    streamTurn: async () => ({
-      toolCalls: turn++ ? [] : calls.map(({ name, args }, index) => ({
-        id: String(index), name, argumentsJson: JSON.stringify(args),
-      })),
-      text: 'done',
-      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-    }),
+    streamTurn: async () => {
+      if (turn && outcome === 'failed') throw new Error('stream interrupted');
+      if (turn && outcome === 'aborted') abortSignal.aborted = true;
+      return {
+        toolCalls: turn++ ? [] : calls.map(({ name, args }, index) => ({
+          id: String(index), name, argumentsJson: JSON.stringify(args),
+        })),
+        text: 'done',
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      };
+    },
   } as unknown as MultiProtocolLlmClient;
   const runner = new NodeRunner(client, tools, { emit: () => {} }, manager);
   const status = await runner.executeNode({
-    taskId: graph.taskId, graph, node, runs: {},
+    taskId: graph.taskId, graph, node, runs,
     settings: AppSettingsSchema.parse({ guardrails: { autopilotDefault: !approve } }),
     hooks: {
       waitIfPaused: async () => true, waitForGuard: approve ?? (async () => true),
-      onProposeSubnodes: () => {}, onPersist: () => {}, abortSignal: { aborted: false },
+      onProposeSubnodes: () => {}, onPersist: () => {}, abortSignal,
     },
   });
-  expect(status).toBe('completed');
-  return { graph, node, id: node.artifact?.gitCheckpoint };
+  expect(status).toBe(outcome);
+  return { graph, node, runRecord: runs[node.latestRunId!]!, id: node.artifact?.gitCheckpoint };
 }
 
 // Use the same restore route as ChangesDrawer/NodePopover, without a listening socket.
@@ -195,6 +204,38 @@ describe('node checkpoint integrity', () => {
     expect(node.completedTools[0]?.ok).toBe(false);
     expect(id).toBeUndefined();
     expect(await fs.readFile(file('folder/data'), 'utf8')).toBe('original');
+  });
+
+  it.each(['failed', 'aborted'] as const)('retains recoverable changes when a later turn is %s', async (outcome) => {
+    if (outcome === 'failed') vi.spyOn(logger, 'error').mockImplementation(() => {});
+    await fs.writeFile(file('a'), 'before');
+    const { graph, node, id, runRecord } = await run([write('a', 'edited')], undefined, outcome);
+    expect(node.status).toBe(outcome === 'failed' ? 'failed' : 'stale');
+    expect(id).toMatch(/^ck_/);
+    expect(runRecord.artifact?.gitCheckpoint).toBe(id);
+    expect(node.artifact).toMatchObject({ filesChanged: 1, files: [{ path: 'a', role: 'modified' }] });
+    expect(await fs.readFile(file('a'), 'utf8')).toBe('edited');
+    expect((await restore(graph)).status).toBe(200);
+    expect(await fs.readFile(file('a'), 'utf8')).toBe('before');
+  });
+
+  it.each([
+    { importFile: true, overwrite: true },
+    { importFile: true, overwrite: false },
+    { importFile: false, overwrite: false },
+  ])('refuses non-reversible moves between two temporary folders: %o', async ({ importFile, overwrite }) => {
+    const other = path.join(dir, 'other');
+    await fs.mkdir(other);
+    const source = path.join(importFile ? other : repo, 'source');
+    const target = path.join(importFile ? repo : other, 'target');
+    await fs.writeFile(source, 'only copy');
+    if (overwrite) await fs.writeFile(target, 'existing');
+    const { node, id } = await run([manage('move', source, target)], async () => true);
+    expect(node.completedTools[0]?.ok).toBe(false);
+    expect(id).toBeUndefined();
+    expect(await fs.readFile(source, 'utf8')).toBe('only copy');
+    if (overwrite) expect(await fs.readFile(target, 'utf8')).toBe('existing');
+    else await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('recovers moved and deleted bytes, deleting only a matching node-created file', async () => {

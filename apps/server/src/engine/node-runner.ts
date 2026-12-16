@@ -289,9 +289,62 @@ export class NodeRunner {
       run,
     });
 
-    const markAborted = (): 'aborted' => {
+    const changes = new Map<string, FileChange>();
+    let checkpointRoot: string | undefined;
+    let gitRefCheckpoint: string | undefined;
+    let saving: Promise<string> | undefined;
+    const saveChanges = () => {
+      if (!this.checkpointManager || !settings.guardrails.autoGitCheckpoint || !checkpointRoot || !changes.size) {
+        return undefined;
+      }
+      // The normal and interrupted paths can meet at an await; save only once.
+      return saving ??= this.checkpointManager.saveCheckpoint({
+        version: 2,
+        id: `ck_${crypto.randomUUID()}`,
+        taskId,
+        nodeId: node.id,
+        nodeTitle: node.title,
+        repoPath: checkpointRoot,
+        gitRef: gitRefCheckpoint,
+        createdAt: Date.now(),
+        files: Array.from(changes, ([path, { before, after }]) => ({
+          path, before, after: fileVersion(after),
+        })),
+      });
+    };
+
+    const interruptedArtifact = async (summary: string): Promise<Artifact> => {
+      let checkpointId: string | undefined;
+      try {
+        checkpointId = await saveChanges();
+      } catch (error) {
+        summary += `；保存快照失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+      // No repository-wide fallback: only successful mutations by this run belong here.
+      return this.synthesizeArtifact(
+        execRepoPath, node, summary, new Set(), changes, new Set(),
+        undefined, checkpointId, undefined, false,
+      );
+    };
+
+    const markAborted = async (): Promise<'aborted'> => {
       run.status = 'stale';
       run.endedAt = Date.now();
+      if (changes.size) {
+        const artifact = await interruptedArtifact('执行已中止，以下文件在中止前已有修改。');
+        run.artifact = artifact;
+        run.output = artifact.summary;
+        if (node.latestRunId === runId) {
+          node.artifact = artifact;
+          node.status = 'stale';
+          node.activeTools = [];
+          this.eventBus.emit({
+            type: 'artifact.ready', taskId, graphId: graph.id, nodeId: node.id,
+            timestamp: run.endedAt, runId, artifact, summary: artifact.summary,
+            filesChanged: artifact.filesChanged, insertions: artifact.insertions, deletions: artifact.deletions,
+          });
+        }
+      }
       hooks.onPersist(graph, run);
       return 'aborted';
     };
@@ -411,13 +464,10 @@ export class NodeRunner {
       }
 
       // 4. Baseline workspace state + pre-edit snapshots for accurate per-node diff & checkpoints
-      const changes = new Map<string, FileChange>();
-      let checkpointRoot: string | undefined;
       const baselineDirtySet = WRITE_NODE_TYPES.has(node.type)
         ? await listGitPorcelainPaths(execRepoPath)
         : new Set<string>();
 
-      let gitRefCheckpoint: string | undefined;
       if (WRITE_NODE_TYPES.has(node.type) && settings.guardrails.autoGitCheckpoint) {
         const ck = await this.toolRegistry.execute(
           'git_checkpoint',
@@ -455,8 +505,11 @@ export class NodeRunner {
             try {
               resolved = resolveWorkspacePath(execRepoPath, target);
             } catch (err) {
-              // Explicitly approved external paths are not part of a workspace checkpoint.
-              // A move across that boundary must still protect its in-workspace side.
+              // A one-sided move cannot be rolled back safely, even with path approval:
+              // removing the destination could destroy the only remaining copy.
+              if (err instanceof OutsideWorkspaceError && name === 'manage_file' && args.action === 'move') {
+                throw new Error('自动快照不能保护工作区外的移动操作，请改用复制');
+              }
               if (err instanceof OutsideWorkspaceError && ctx.allowOutsideWorkspace) continue;
               throw err;
             }
@@ -821,23 +874,9 @@ export class NodeRunner {
         }
       }
 
-      // 7. Save restorable pre-edit checkpoint manifest if files were mutated
-      let checkpointId: string | undefined;
-      if (this.checkpointManager && settings.guardrails.autoGitCheckpoint && checkpointRoot && changes.size) {
-        checkpointId = await this.checkpointManager.saveCheckpoint({
-          version: 2,
-          id: `ck_${crypto.randomUUID()}`,
-          taskId,
-          nodeId: node.id,
-          nodeTitle: node.title,
-          repoPath: checkpointRoot,
-          gitRef: gitRefCheckpoint,
-          createdAt: Date.now(),
-          files: Array.from(changes, ([path, { before, after }]) => ({
-            path, before, after: fileVersion(after),
-          })),
-        });
-      }
+      // 7. Save only the net changes made by successful tools.
+      const checkpointId = await saveChanges();
+      if (hooks.abortSignal.aborted) return markAborted();
 
       // 8. Objective, strictly per-node Artifact Synthesis
       const artifact = await this.synthesizeArtifact(
@@ -851,6 +890,7 @@ export class NodeRunner {
         checkpointId,
         structuredReport,
       );
+      if (hooks.abortSignal.aborted) return markAborted();
 
       const finalStatus: 'completed' | 'failed' =
         VERIFY_NODE_TYPES.has(node.type) && lastShellResult && lastShellResult.exitCode !== 0
@@ -962,13 +1002,7 @@ export class NodeRunner {
       });
       const endedAt = Date.now();
       const failArtifact: Artifact = {
-        summary: `执行失败：${errMsg}`,
-        decisions: [],
-        openQuestions: [],
-        files: [],
-        filesChanged: 0,
-        insertions: 0,
-        deletions: 0,
+        ...await interruptedArtifact(`执行失败：${errMsg}`),
         testResult: {
           command: node.title,
           exitCode: 1,
@@ -998,9 +1032,9 @@ export class NodeRunner {
         nodeId: node.id,
         runId,
         summary: failArtifact.summary,
-        filesChanged: 0,
-        insertions: 0,
-        deletions: 0,
+        filesChanged: failArtifact.filesChanged,
+        insertions: failArtifact.insertions,
+        deletions: failArtifact.deletions,
         artifact: failArtifact,
       });
       this.eventBus.emit({
@@ -1048,6 +1082,7 @@ export class NodeRunner {
     lastShellResult: TestResult | undefined,
     checkpointRef: string | undefined,
     structuredReport: StructuredReportData | undefined,
+    includeGitFallback = true,
   ): Promise<Artifact> {
     const patches: string[] = [];
     const files: ArtifactFile[] = [];
@@ -1074,7 +1109,7 @@ export class NodeRunner {
       }
     }
 
-    if (WRITE_NODE_TYPES.has(node.type)) {
+    if (includeGitFallback && WRITE_NODE_TYPES.has(node.type)) {
       const afterDirty = await listGitPorcelainPaths(repoPath);
       const newlyDirty = Array.from(afterDirty).filter(
         (p) => !processedPaths.has(p) && !baselineDirtySet.has(p),
