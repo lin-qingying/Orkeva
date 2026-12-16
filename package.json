@@ -6,7 +6,7 @@
   "type": "module",
   "packageManager": "pnpm@10.15.1",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.19.0 || ^24.0.0 || ^26.0.0"
   },
   "scripts": {
     "dev": "pnpm --filter @orkeva/shared --filter @orkeva/core build && concurrently --kill-others --names \"server,web\" --prefix-colors \"cyan,magenta\" \"pnpm --filter @orkeva/server dev\" \"pnpm --filter @orkeva/web dev\"",

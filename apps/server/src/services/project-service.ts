@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { GitPort, ProjectRepository, WorkspaceFsPort } from '@orkeva/core';
 import type { CreateProjectRequest, Project, UpdateProjectRequest } from '@orkeva/shared';
+import { WorkspaceBindingError } from './workspace-binding.js';
 
 export class ProjectService {
   constructor(
@@ -32,6 +33,12 @@ export class ProjectService {
   public async listProjects(): Promise<Project[]> {
     const projects = this.projectRepo.list();
     return Promise.all(projects.map((p) => this.hydrateGit(p)));
+  }
+
+  public requireRegisteredProject(id: string): Project {
+    const project = this.projectRepo.getById(id);
+    if (!project) throw new WorkspaceBindingError('Project not found', 404);
+    return project;
   }
 
   public async getProject(id: string): Promise<Project | null> {
@@ -99,7 +106,11 @@ export class ProjectService {
   }
 
   public deleteProject(id: string): boolean {
-    return this.projectRepo.delete(id);
+    if (this.projectRepo.delete(id)) return true;
+    if (this.projectRepo.getById(id)) {
+      throw new WorkspaceBindingError('项目仍有关联的任务图（包括归档任务），不能直接移除。');
+    }
+    return false;
   }
 
   private async hydrateGit(project: Project): Promise<Project> {

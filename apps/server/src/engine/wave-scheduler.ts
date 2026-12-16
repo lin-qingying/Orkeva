@@ -3,6 +3,7 @@ import {
   extractEdgePayload,
   type EventBusPort,
   type GraphRepository,
+  type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
 import type {
@@ -15,6 +16,7 @@ import type {
   NodeType,
   Run,
 } from '@orkeva/shared';
+import { requireTaskWorkspace } from '../services/workspace-binding.js';
 import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
 import { forkMetadata } from './fork-workspace.js';
 import { computeLocalPlacement } from './spatial-placement.js';
@@ -69,6 +71,7 @@ export class WaveScheduler {
     private readonly taskRepo: TaskRepository,
     private readonly eventBus: EventBusPort,
     private readonly getSettings: () => AppSettings,
+    private readonly projectRepo: ProjectRepository,
   ) {}
 
   public setWaveFrontierHandler(handler: (event: WaveFrontierEvent) => void): void {
@@ -237,8 +240,10 @@ export class WaveScheduler {
 
       this.refreshIncomingEdges(graph, runs, node.id);
 
-      const p = this.nodeRunner
-        .executeNode({
+      const execute = async () => {
+        // A later wave can start well after the original run request.
+        requireTaskWorkspace(this.taskRepo.getById(taskId), this.projectRepo, graph);
+        return this.nodeRunner.executeNode({
           taskId,
           graph,
           runs,
@@ -307,7 +312,9 @@ export class WaveScheduler {
               this.persistGraph(taskId, g);
             },
           },
-        })
+        });
+      };
+      const p = execute()
         .then((outcome) => {
           for (const e of graph.edges.filter((x) => x.source === node.id)) {
             this.rehydrateEdge(graph, runs, e);

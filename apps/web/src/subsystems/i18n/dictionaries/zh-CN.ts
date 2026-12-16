@@ -350,7 +350,7 @@ export const zhCN = {
   'settings.storage.cat.cache.title': '模型与执行缓存',
   'settings.storage.cat.cache.desc': '模型目录缓存与临时运行中间数据，可安全清理',
   'settings.storage.cat.checkpoints.title': '快照与工作树',
-  'settings.storage.cat.checkpoints.desc': '节点修改代码前生成的回退快照与并行分叉目录',
+  'settings.storage.cat.checkpoints.desc': '用于回退的快照和分叉工作树可能含有未提交的更改，不支持批量清理。',
   'settings.storage.cat.logs.title': '应用运行日志',
   'settings.storage.cat.logs.desc': '本地服务与诊断日志文件，可随时清理释放空间',
   'settings.storage.cat.config.title': '偏好与供应商配置',

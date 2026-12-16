@@ -26,6 +26,7 @@ import {
 } from '../infrastructure/tools/live-tool-runtime.js';
 import type { ChatOrchestratorService } from '../services/chat-orchestrator.js';
 import type { GraphService } from '../services/graph-service.js';
+import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import type { TaskService } from '../services/task-service.js';
 
 export function createTaskRoutes(
@@ -95,6 +96,7 @@ export function createTaskRoutes(
       const result = await chatService.sendMessage(c.req.param('taskId'), parsed.data);
       return c.json(result);
     } catch (err) {
+      if (err instanceof WorkspaceBindingError) throw err;
       const msg = err instanceof Error ? err.message : 'Failed to send message';
       const status = msg === 'Task not found' ? 404 : 500;
       return c.json({ error: msg }, status);
@@ -120,6 +122,7 @@ export function createTaskRoutes(
       );
       return c.json(result);
     } catch (err) {
+      if (err instanceof WorkspaceBindingError) throw err;
       return c.json({ error: err instanceof Error ? err.message : 'Failed to regenerate' }, 400);
     }
   });
@@ -229,6 +232,7 @@ export function createTaskRoutes(
       const result = await graphService.applyWorktree(c.req.param('taskId'), c.req.param('nodeId'));
       return c.json({ ok: true, ...result });
     } catch (err) {
+      if (err instanceof WorkspaceBindingError) throw err;
       return c.json({ error: err instanceof Error ? err.message : 'Failed to apply worktree' }, 400);
     }
   });
@@ -238,6 +242,7 @@ export function createTaskRoutes(
       const result = await graphService.restoreCheckpoint(c.req.param('taskId'), c.req.param('nodeId'));
       return c.json({ ok: true, ...result });
     } catch (err) {
+      if (err instanceof WorkspaceBindingError) throw err;
       return c.json({ error: err instanceof Error ? err.message : 'Failed to restore checkpoint' }, 400);
     }
   });
@@ -341,6 +346,7 @@ export function createTaskRoutes(
 
     let cfg = node.toolConfig;
     const rawBody = await c.req.json().catch(() => ({}));
+    graphService.requireWorkspace(taskId);
     if (rawBody && typeof rawBody === 'object' && Object.keys(rawBody as object).length > 0) {
       const parsedCfg = ToolNodeConfigSchema.partial().safeParse(rawBody);
       if (!parsedCfg.success) {
@@ -416,6 +422,7 @@ export function createTaskRoutes(
     if (!graph || !node) {
       return c.json({ error: 'Tool node not found' }, 404);
     }
+    graphService.requireWorkspace(taskId);
     const ok = deps.terminalManager.sendInput(taskId, nodeId, body.data);
     return c.json({ ok });
   });

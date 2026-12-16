@@ -239,7 +239,7 @@ describe('GraphService cascade rerun & project context hydration', () => {
       id: 'g_1',
       taskId: 't_1',
       title: 'Test',
-      repoPath: '/repo',
+      repoPath: process.cwd(),
       rootGoal: 'Build feature',
       status: 'completed' as const,
       nodes: [
@@ -327,7 +327,7 @@ describe('GraphService cascade rerun & project context hydration', () => {
         getById: () => ({
           id: 'p_1',
           name: 'Proj',
-          repoPath: '/repo',
+          repoPath: process.cwd(),
           description: '',
           instructions: 'Always use strict TypeScript',
           pinnedFiles: [],
@@ -466,11 +466,11 @@ describe('GraphService cascade rerun & project context hydration', () => {
     try {
       await fs.writeFile(file, 'const x = oldExpr;\n', 'utf8');
       const res = await editFileTool.execute(
-        {
+        editFileTool.inputSchema.parse({
           path: 'sample.ts',
           target: 'oldExpr',
           replacement: "str.replace(/[.*+?]/g, '\\\\$&') + '$$'",
-        },
+        }),
         { repoPath: tmpDir },
       );
       expect(res.ok).not.toBe(false);

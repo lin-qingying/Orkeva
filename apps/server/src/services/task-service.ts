@@ -7,6 +7,7 @@ import type {
 } from '@orkeva/shared';
 import type { GraphService } from './graph-service.js';
 import type { ProjectService } from './project-service.js';
+import { assertGraphRoot, WorkspaceBindingError } from './workspace-binding.js';
 
 export class TaskService {
   private beforeDeleteHook?: (taskId: string) => void;
@@ -39,20 +40,20 @@ export class TaskService {
 
   public async createTask(input: CreateTaskRequest): Promise<TaskSummary> {
     const now = Date.now();
-    const project = input.projectId
-      ? await this.projectService.getProject(input.projectId)
+    const project = input.projectId != null
+      ? this.projectService.requireRegisteredProject(input.projectId)
       : await this.projectService.ensureDefaultProject();
 
     const task: TaskSummary = {
       id: `task_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      projectId: project?.id ?? null,
+      projectId: project.id,
       title: input.title?.trim() || '新任务',
       status: 'idle',
       pinned: false,
       archived: false,
       nodeCount: 0,
       hasGraph: false,
-      model: input.model?.trim() || project?.defaultModel || '',
+      model: input.model?.trim() || project.defaultModel || '',
       createdAt: now,
       updatedAt: now,
     };
@@ -65,6 +66,17 @@ export class TaskService {
   public updateTask(taskId: string, patch: UpdateTaskRequest): TaskSummary | null {
     const existing = this.taskRepo.getById(taskId);
     if (!existing) return null;
+    if (patch.projectId !== undefined && patch.projectId !== existing.projectId) {
+      const project = patch.projectId === null
+        ? null
+        : this.projectService.requireRegisteredProject(patch.projectId);
+      const graph = this.graphService.getGraph(taskId);
+      if (graph) {
+        if (!project) throw new WorkspaceBindingError('已创建任务图，不能解除原项目绑定。');
+        // A pre-upgrade orphan or mismatch may be repaired only by restoring its original root.
+        assertGraphRoot(graph, project);
+      }
+    }
     const updated: TaskSummary = {
       ...existing,
       title: patch.title?.trim() ?? existing.title,

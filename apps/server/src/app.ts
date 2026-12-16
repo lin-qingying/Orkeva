@@ -33,6 +33,7 @@ import { ChatOrchestratorService } from './services/chat-orchestrator.js';
 import { GraphService } from './services/graph-service.js';
 import { ProjectService } from './services/project-service.js';
 import { TaskService } from './services/task-service.js';
+import { WorkspaceBindingError } from './services/workspace-binding.js';
 import { WsHub } from './ws/hub.js';
 
 export async function createServerApp() {
@@ -64,11 +65,7 @@ export async function createServerApp() {
     () => settingsStore.getSettings().network,
     catalogService,
   );
-  const storageService = new DiskStorageService(dataDir, dbPath, () => {
-    for (const proj of projectRepo.list()) {
-      void gitClient.pruneWorktrees(proj.repoPath);
-    }
-  });
+  const storageService = new DiskStorageService(dataDir, dbPath);
   const toolRegistry = createBuiltinToolRegistry();
   const mcpManager = new McpManager(toolRegistry);
   const wsHub = new WsHub();
@@ -86,6 +83,7 @@ export async function createServerApp() {
     taskRepo,
     wsHub,
     () => settingsStore.getSettings(),
+    projectRepo,
   );
 
   // Application services
@@ -105,7 +103,6 @@ export async function createServerApp() {
   const taskService = new TaskService(taskRepo, graphRepo, projectService, graphService, wsHub);
   const chatService = new ChatOrchestratorService(
     taskRepo,
-    projectService,
     graphService,
     llmClient,
     wsHub,
@@ -136,6 +133,7 @@ export async function createServerApp() {
   app.use('/api/*', cors());
 
   app.onError((err, c) => {
+    if (err instanceof WorkspaceBindingError) return c.json({ error: err.message }, err.status);
     logger.error('http', 'Unhandled server error', {
       path: c.req.path,
       error: err.message,

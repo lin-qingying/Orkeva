@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { ToolRegistry } from '@orkeva/core';
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
 import type { McpManager } from '../infrastructure/mcp/mcp-manager.js';
+import { workspaceRoot } from '../services/workspace-binding.js';
 import type { ProjectService } from '../services/project-service.js';
 
 export function createToolRoutes(
@@ -39,7 +40,21 @@ export function createToolRoutes(
     }
 
     let repoPath: string | undefined;
-    if (body.repoPath) {
+    if (body.projectId !== undefined) {
+      if (typeof body.projectId !== 'string' || !body.projectId.trim()) {
+        return c.json({ error: 'Invalid projectId' }, 400);
+      }
+      const project = await projectService.getProject(body.projectId);
+      if (!project) return c.json({ error: 'Project not found' }, 404);
+      repoPath = project.repoPath;
+    }
+    if (body.repoPath !== undefined) {
+      if (typeof body.repoPath !== 'string' || !body.repoPath.trim()) {
+        return c.json({ error: 'Invalid repoPath' }, 400);
+      }
+      if (repoPath && path.relative(repoPath, path.resolve(body.repoPath)) !== '') {
+        return c.json({ error: 'Project and repoPath do not match' }, 409);
+      }
       const normalized = path.resolve(body.repoPath);
       const projects = await projectService.listProjects();
       const matched = projects.find((p) => {
@@ -53,18 +68,15 @@ export function createToolRoutes(
       }
       repoPath = matched.repoPath;
     }
-    if (!repoPath && body.projectId) {
-      const project = await projectService.getProject(body.projectId);
-      repoPath = project?.repoPath;
-    }
     if (!repoPath) {
       const def = await projectService.ensureDefaultProject();
       repoPath = def.repoPath;
     }
 
+    const root = workspaceRoot(repoPath);
     const settings = settingsStore.getSettings();
     const result = await toolRegistry.execute(body.tool, body.input ?? {}, {
-      repoPath,
+      repoPath: root,
       guardrails: settings.guardrails,
       network: settings.network,
     });
