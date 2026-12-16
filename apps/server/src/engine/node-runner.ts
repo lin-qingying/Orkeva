@@ -25,6 +25,7 @@ import type {
   Run,
   TestResult,
 } from '@orkeva/shared';
+import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
   type CheckpointManager,
@@ -41,6 +42,7 @@ import { zodToJsonSchema } from '../infrastructure/llm/zod-schema.js';
 import { logger } from '../infrastructure/logging/logger.js';
 import { OutsideWorkspaceError, resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
 import { buildUnifiedFileDiff } from './diff-utils.js';
+import { resolveNodeWorkspace } from './fork-workspace.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -222,6 +224,7 @@ export class NodeRunner {
     private readonly eventBus: EventBusPort,
     private readonly checkpointManager?: CheckpointManager,
     private readonly assetStore?: LocalAssetStore,
+    private readonly worktreeManager?: WorktreeManager,
   ) {}
 
   public async executeNode(params: {
@@ -237,7 +240,8 @@ export class NodeRunner {
     const { taskId, graph, runs, node, settings, projectInstructions, defaultModel, hooks } = params;
     const startedAt = Date.now();
     const runId = `run_${node.id}_${crypto.randomUUID().slice(0, 8)}`;
-    const execRepoPath = node.meta?.worktreePath || graph.repoPath;
+    const execRepoPath = await resolveNodeWorkspace(graph, node, this.worktreeManager);
+    if (hooks.abortSignal.aborted) return 'aborted';
 
     // 1. Pulse all enabled incoming edges
     const incomingEdges = graph.edges.filter((e) => e.target === node.id && e.enabled !== false);

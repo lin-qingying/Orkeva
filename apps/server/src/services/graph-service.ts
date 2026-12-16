@@ -27,6 +27,7 @@ import type {
   ToolNodeConfig,
   ToolNodeSnapshot,
 } from '@orkeva/shared';
+import { bindBatchForks, forkMetadata, ForkWorkspaceError, resolveNodeWorkspace } from '../engine/fork-workspace.js';
 import { computeLocalPlacement } from '../engine/spatial-placement.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
@@ -49,7 +50,6 @@ const READ_ONLY_TYPES = new Set<NodeType>([
   'tool',
   'group',
 ]);
-const WRITE_TYPES = new Set<NodeType>(['code', 'test', 'fix', 'docs', 'merge']);
 
 function inferNodeKind(type: NodeType, explicit?: NodeKind): NodeKind {
   if (explicit) return explicit;
@@ -209,6 +209,8 @@ export class GraphService {
 
   public async cleanupTask(taskId: string): Promise<void> {
     const graph = this.getGraph(taskId);
+    const activeFork = graph?.nodes.some((node) => node.status === 'running' ||
+      node.status === 'waiting_guard' || node.toolSnapshot?.status === 'running');
     // Clear caches & stop live processes synchronously BEFORE awaiting async disk cleanup
     this.graphCache.delete(taskId);
     this.runsCache.delete(taskId);
@@ -216,7 +218,9 @@ export class GraphService {
     if (graph) {
       this.scheduler.stop(taskId, graph);
     }
-    await this.worktreeManager?.cleanupTaskWorktrees(graph?.repoPath, taskId);
+    if (!activeFork) {
+      await this.worktreeManager?.cleanupTaskWorktrees(graph?.repoPath, taskId);
+    }
     await this.checkpointManager?.cleanupTask(taskId);
     await this.assetStore?.cleanupTask(taskId);
   }
@@ -340,26 +344,33 @@ export class GraphService {
       edges?: BatchCreateEdgeSpec[];
     },
   ): { createdNodes: GraphNode[]; createdEdges: GraphEdge[] } {
-    const { graph } = this.ensureGraph(
+    const { graph: current } = this.ensureGraph(
       taskId,
       params.rootGoal || '工作流任务',
       params.repoPath,
       params.attachedFiles,
     );
+    // Stage new nodes and edges so an ambiguous branch cannot leave runnable orphans.
+    const graph = { ...current, nodes: [...current.nodes], edges: [...current.edges] };
     const runs = this.getRuns(taskId);
     const settings = this.getSettings();
 
     const idMap = new Map<string, string>();
     const createdNodes: GraphNode[] = [];
     const createdEdges: GraphEdge[] = [];
-    const suffixBase = Date.now().toString(36).slice(-4);
+    const suffixBase = crypto.randomUUID().slice(0, 8);
 
     // Pre-scan requested edges to discover anchor parents for collision-free placement
     const rawEdges = params.edges ?? [];
 
     params.nodes.forEach((spec, idx) => {
       const nodeId = `n_${spec.type}_${suffixBase}_${idx}`;
-      if (spec.tempId) idMap.set(spec.tempId, nodeId);
+      if (spec.tempId) {
+        if (idMap.has(spec.tempId) || current.nodes.some((n) => n.id === spec.tempId)) {
+          throw new ForkWorkspaceError('批量节点标识重复，请为每个新节点指定不同的临时标识。');
+        }
+        idMap.set(spec.tempId, nodeId);
+      }
 
       const nodeKind = inferNodeKind(spec.type, spec.nodeKind);
       const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
@@ -434,8 +445,9 @@ export class GraphService {
     rawEdges.forEach((es, idx) => {
       const src = idMap.get(es.source) ?? es.source;
       const dst = idMap.get(es.target) ?? es.target;
-      if (!allNodeIds.has(src) || !allNodeIds.has(dst) || src === dst) return;
-      if (wouldCreateCycle(graph.edges, src, dst)) return;
+      if (!allNodeIds.has(src) || !allNodeIds.has(dst) || src === dst || wouldCreateCycle(graph.edges, src, dst)) {
+        throw new ForkWorkspaceError('无法确认批量节点的上游工作区，请检查连线。');
+      }
       if (graph.edges.some((e) => e.source === src && e.target === dst)) return;
 
       const edge = this.makeEdge(
@@ -476,13 +488,16 @@ export class GraphService {
       }
     }
 
-    graph.updatedAt = Date.now();
-    this.persistGraphAndTask(taskId, graph);
+    bindBatchForks(graph, createdNodes);
+    current.nodes = graph.nodes;
+    current.edges = graph.edges;
+    current.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, current);
     this.eventBus.emit({
       type: 'graph.patched',
       taskId,
-      graphId: graph.id,
-      timestamp: graph.updatedAt,
+      graphId: current.id,
+      timestamp: current.updatedAt,
       upsertNodes: createdNodes,
       upsertEdges: createdEdges,
     });
@@ -942,6 +957,10 @@ export class GraphService {
     const idx = graph.nodes.findIndex((n) => n.id === nodeId);
     if (idx === -1) return { ok: false, error: 'Node not found' };
     const node = graph.nodes[idx]!;
+    if (node.meta?.worktreePath && (node.status === 'running' || node.status === 'waiting_guard' ||
+        node.toolSnapshot?.status === 'running')) {
+      return { ok: false, error: '请先停止正在使用分叉工作树的节点。' };
+    }
     if (node.type === 'goal') {
       return { ok: false, error: '顶层意图节点不可删除' };
     }
@@ -982,7 +1001,8 @@ export class GraphService {
 
     this.terminalManager?.stop(taskId, nodeId);
 
-    if (node.meta?.worktreePath && this.worktreeManager) {
+    if (node.meta?.worktreePath && this.worktreeManager &&
+        !graph.nodes.some((other) => other.meta?.worktreePath === node.meta?.worktreePath)) {
       await this.worktreeManager.removeWorktree(graph.repoPath, node.meta.worktreePath);
     }
 
@@ -1173,10 +1193,18 @@ export class GraphService {
     const forkId = `${source.id}_fork_${suffix}`;
     const forkType: NodeType = source.type === 'goal' ? 'code' : source.type;
 
-    let worktreePath: string | undefined;
-    if (WRITE_TYPES.has(forkType) && this.worktreeManager) {
-      const wt = await this.worktreeManager.createWorktree(graph.repoPath, taskId, forkId);
-      if (wt) worktreePath = wt.worktreePath;
+    if (forkMetadata(source)) {
+      throw new ForkWorkspaceError('暂不支持嵌套分叉，请基于主项目新建分叉。');
+    }
+    await resolveNodeWorkspace(graph, source, this.worktreeManager);
+    // Even a read-only fork may later acquire a writable child.
+    const wt = await this.worktreeManager?.createWorktree(graph.repoPath, taskId, forkId);
+    if (!wt?.worktreePath) {
+      throw new ForkWorkspaceError('无法建立隔离工作树，未创建或运行分叉。请检查 Git 仓库与工作区。');
+    }
+    const worktreePath = wt.worktreePath;
+    if (this.getGraph(taskId) !== graph || !graph.nodes.includes(source)) {
+      throw new ForkWorkspaceError('分叉期间原任务已改变，未调度新节点。');
     }
 
     const forkCount = graph.nodes.filter((n) => n.id.startsWith(`${source.id}_fork_`)).length;
@@ -1199,16 +1227,17 @@ export class GraphService {
       userPositioned: true,
       placementHint: 'parallel',
       config: { ...source.config },
-      meta: { branchLabel, worktreePath },
+      meta: { branchLabel, worktreePath, forkRootId: forkId },
     });
 
     const incoming = graph.edges.filter((e) => e.target === nodeId);
     const newEdges: GraphEdge[] = [
       // Always draw a crisp `derives` dashed-chevron visual link from source -> fork
       this.makeEdge(graph, runs, `e_derive_${suffix}`, nodeId, forkId, 'summary', 'derives'),
-      ...incoming.map((e, i) =>
-        this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind),
-      ),
+      ...incoming.map((e, i) => ({
+        ...this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind, e.label),
+        enabled: e.enabled,
+      })),
     ];
 
     graph.nodes.push(forkNode);
@@ -1228,6 +1257,10 @@ export class GraphService {
     return forkNode;
   }
 
+  public async getNodeWorkspace(graph: Graph, node: GraphNode): Promise<string> {
+    return resolveNodeWorkspace(graph, node, this.worktreeManager);
+  }
+
   public async applyWorktree(
     taskId: string,
     nodeId: string,
@@ -1239,12 +1272,14 @@ export class GraphService {
     if (!node || !node.meta?.worktreePath) throw new Error('该节点没有独立的分叉工作树');
     if (!this.worktreeManager) throw new Error('Worktree manager unavailable');
 
-    const res = await this.worktreeManager.applyWorktreeToMain(
-      graph.repoPath,
-      node.meta.worktreePath,
-      node.artifact?.files,
-    );
-    node.meta = { ...node.meta, worktreeApplied: true };
+    await this.getNodeWorkspace(graph, node);
+    const members = graph.nodes.filter((n) => n.meta?.worktreePath === node.meta?.worktreePath);
+    if (members.some((n) => n.status === 'pending') || graph.nodes.some((n) => n.status === 'running' || n.status === 'waiting_guard' ||
+        n.toolSnapshot?.status === 'running')) {
+      throw new ForkWorkspaceError('请先停止正在使用项目或分叉的节点，再采纳变更。');
+    }
+    const res = await this.worktreeManager.applyWorktreeToMain(graph.repoPath, node.meta.worktreePath);
+    for (const member of members) member.meta = { ...member.meta, worktreeApplied: true };
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
     this.eventBus.emit({
@@ -1252,7 +1287,7 @@ export class GraphService {
       taskId,
       graphId: graph.id,
       timestamp: graph.updatedAt,
-      upsertNodes: [node],
+      upsertNodes: members,
     });
     return res;
   }
@@ -1268,7 +1303,7 @@ export class GraphService {
     const res = await this.checkpointManager.restoreCheckpoint(
       taskId,
       node.artifact.gitCheckpoint,
-      node.meta?.worktreePath || graph.repoPath,
+      await this.getNodeWorkspace(graph, node),
       node.artifact.files.map((f) => f.path),
     );
 
@@ -1310,6 +1345,8 @@ export class GraphService {
     const runs = this.getRuns(taskId);
     const parent = graph.nodes.find((n) => n.id === parentNodeId);
     if (!parent) return null;
+    await this.getNodeWorkspace(graph, parent);
+    if (this.getGraph(taskId) !== graph || !graph.nodes.includes(parent)) return null;
 
     const nodeKind = inferNodeKind(input.type, input.nodeKind);
     const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
@@ -1323,6 +1360,7 @@ export class GraphService {
 
     const newNode = this.makeNode({
       id: nodeId,
+      meta: forkMetadata(parent),
       type: input.type,
       nodeKind,
       title: input.title,

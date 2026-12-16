@@ -18,6 +18,7 @@ import type {
 } from '@orkeva/shared';
 import { requireTaskWorkspace } from '../services/workspace-binding.js';
 import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
+import { forkMetadata } from './fork-workspace.js';
 import { computeLocalPlacement } from './spatial-placement.js';
 
 const READ_ONLY_NODE_TYPES = new Set<NodeType>([
@@ -55,7 +56,7 @@ interface SchedulerSession {
 /**
  * Wave-Based Concurrent DAG Scheduler for Orkeva's Living Graph:
  * - Dispatches ready read-only & isolated-worktree nodes concurrently (up to 3 active)
- * - Serializes main-workspace writers cleanly
+ * - Serializes writers sharing a checkout within each wave
  * - Enforces all 4 engine-level guardrails on node-spawned downstream nodes
  * - Hands wave frontier events (completion, failure, openQuestions, parallel proposals)
  *   back to the Assistant Graph Manager instead of running hardcoded fix templates!
@@ -227,11 +228,15 @@ export class WaveScheduler {
     const completedIds: string[] = [];
     const failedIds: string[] = [];
     const heldProposalIds = new Set<string>();
-    let mainWriterActive = false;
+    const activeWriters = new Set<string>();
+    const writerRoot = (node: GraphNode) =>
+      READ_ONLY_NODE_TYPES.has(node.type) && node.config.toolPermissions === 'read-only'
+        ? null
+        : node.meta?.worktreePath || graph.repoPath;
 
     const launchNode = (node: GraphNode) => {
-      const isMainWriter = !READ_ONLY_NODE_TYPES.has(node.type) && !node.meta?.worktreePath;
-      if (isMainWriter) mainWriterActive = true;
+      const root = writerRoot(node);
+      if (root) activeWriters.add(root);
 
       this.refreshIncomingEdges(graph, runs, node.id);
 
@@ -343,7 +348,7 @@ export class WaveScheduler {
           failedIds.push(node.id);
         })
         .finally(() => {
-          if (isMainWriter) mainWriterActive = false;
+          if (root) activeWriters.delete(root);
           activePromises.delete(p);
         });
 
@@ -360,9 +365,8 @@ export class WaveScheduler {
         const readyNodes = this.findReadyNodes(graph).filter((n) => !heldProposalIds.has(n.id));
         for (const candidate of readyNodes) {
           if (activePromises.size >= 3) break;
-          const isMainWriter =
-            !READ_ONLY_NODE_TYPES.has(candidate.type) && !candidate.meta?.worktreePath;
-          if (isMainWriter && mainWriterActive) continue;
+          const root = writerRoot(candidate);
+          if (root && activeWriters.has(root)) continue;
           candidate.status = 'running';
           launchNode(candidate);
         }
@@ -509,6 +513,7 @@ export class WaveScheduler {
         placementHint: p.placementHint ?? 'flow',
         spawnDepth: parentDepth + 1,
         spawnedBy: parentNodeId,
+        meta: forkMetadata(parent),
         decisionState: isDecision
           ? {
               question: p.prompt || p.title,

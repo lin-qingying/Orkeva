@@ -76,7 +76,7 @@ export async function createServerApp() {
 
   // Real LLM & Living Graph Execution Engine
   const llmClient = new MultiProtocolLlmClient(providerStore, () => settingsStore.getSettings());
-  const nodeRunner = new NodeRunner(llmClient, toolRegistry, wsHub, checkpointManager, assetStore);
+  const nodeRunner = new NodeRunner(llmClient, toolRegistry, wsHub, checkpointManager, assetStore, worktreeManager);
   const waveScheduler = new WaveScheduler(
     nodeRunner,
     graphRepo,

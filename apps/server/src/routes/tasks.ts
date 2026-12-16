@@ -15,6 +15,7 @@ import {
   UpdateNodeRequestSchema,
   UpdateTaskRequestSchema,
 } from '@orkeva/shared';
+import { ForkWorkspaceError } from '../engine/fork-workspace.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
 import {
@@ -40,6 +41,10 @@ export function createTaskRoutes(
   },
 ) {
   const router = new Hono();
+  router.onError((err, c) => {
+    if (err instanceof ForkWorkspaceError) return c.json({ error: err.message }, 409);
+    throw err;
+  });
 
   router.get('/', (c) => {
     const projectId = c.req.query('projectId');
@@ -339,6 +344,7 @@ export function createTaskRoutes(
       return c.json({ error: 'Tool node not found' }, 404);
     }
 
+    let cfg = node.toolConfig;
     const rawBody = await c.req.json().catch(() => ({}));
     graphService.requireWorkspace(taskId);
     if (rawBody && typeof rawBody === 'object' && Object.keys(rawBody as object).length > 0) {
@@ -346,16 +352,17 @@ export function createTaskRoutes(
       if (!parsedCfg.success) {
         return c.json({ error: 'Invalid tool config', issues: parsedCfg.error.issues }, 400);
       }
-      node.toolConfig = { ...node.toolConfig, ...parsedCfg.data, toolKind: node.toolConfig.toolKind };
+      cfg = { ...cfg, ...parsedCfg.data, toolKind: cfg.toolKind };
     }
-    const cfg = node.toolConfig;
+    const repoPath = await graphService.getNodeWorkspace(graph, node);
+    node.toolConfig = cfg;
 
     if (cfg.toolKind === 'terminal') {
       try {
         const snap = deps.terminalManager.start({
           taskId,
           nodeId,
-          repoPath: graph.repoPath,
+          repoPath,
           command: cfg.command,
           cwd: cfg.cwd,
           onSnapshotUpdate: (s) => {
@@ -375,7 +382,7 @@ export function createTaskRoutes(
     }
 
     if (cfg.toolKind === 'database') {
-      const snap = executeDatabaseToolNode(cfg, graph.repoPath, deps.defaultDbPath);
+      const snap = executeDatabaseToolNode(cfg, repoPath, deps.defaultDbPath);
       graphService.updateToolSnapshot(taskId, nodeId, snap);
       return c.json({ snapshot: snap });
     }
@@ -410,7 +417,9 @@ export function createTaskRoutes(
     const body = (await c.req.json().catch(() => ({}))) as { data?: string };
     if (!deps || typeof body.data !== 'string') return c.json({ error: 'Invalid input' }, 400);
     const graph = graphService.getGraph(taskId);
-    if (!graph?.nodes.some((n) => n.id === nodeId)) {
+    const node = graph?.nodes.find((n) => n.id === nodeId);
+    if (graph && node) await graphService.getNodeWorkspace(graph, node);
+    if (!graph || !node) {
       return c.json({ error: 'Tool node not found' }, 404);
     }
     graphService.requireWorkspace(taskId);
