@@ -590,6 +590,27 @@ export class NodeRunner {
 
       const touchedReadFiles = new Set<string>();
       let lastShellResult: TestResult | undefined;
+      // Keep the first failing command as evidence even when later checks pass.
+      // A command that did not start has no process exit code; -1 marks that case.
+      const requiresEvidence = VERIFY_NODE_TYPES.has(node.type);
+      const recordShell = (
+        command: string, exitCode: number, output: string, durationMs: number, error?: string,
+      ): TestResult => {
+        const previous = requiresEvidence ? lastShellResult : undefined;
+        const evidence = previous?.failed ? previous : {
+          command, exitCode, output,
+          errorSummary: exitCode === 0 ? undefined : (
+            error || output.split(/\r?\n/).filter((line) => /error|fail|assert|exception/i.test(line))
+              .slice(0, 2).join(' · ') || `Command exited with code ${exitCode}`
+          ),
+        };
+        return {
+          ...evidence,
+          passed: (previous?.passed ?? 0) + Number(exitCode === 0),
+          failed: (previous?.failed ?? 0) + Number(exitCode !== 0),
+          durationMs: (previous?.durationMs ?? 0) + durationMs,
+        };
+      };
       let structuredReport: StructuredReportData | undefined;
       let finalAssistantText = '';
       const maxTurns = 16;
@@ -811,27 +832,19 @@ export class NodeRunner {
             }
           }
 
-          if (tc.name === 'run_shell' && result.data) {
-            const sd = result.data as { exitCode?: number; stdout?: string; stderr?: string };
-            const cmd = String((parsedArgs as { command?: string }).command ?? '');
-            const combinedOut = [sd.stdout, sd.stderr].filter(Boolean).join('\n').trim();
-            const exitCode = sd.exitCode ?? (result.ok ? 0 : 1);
-            lastShellResult = {
-              command: cmd,
-              exitCode,
-              passed: exitCode === 0 ? 1 : 0,
-              failed: exitCode === 0 ? 0 : 1,
-              durationMs: result.durationMs,
-              output: combinedOut || `(exit ${exitCode})`,
-              errorSummary:
-                exitCode !== 0
-                  ? combinedOut
-                      .split(/\r?\n/)
-                      .filter((l) => /error|fail|assert|exception/i.test(l))
-                      .slice(0, 2)
-                      .join(' · ') || `Command exited with code ${exitCode}`
-                  : undefined,
-            };
+          if (tc.name === 'run_shell' && (requiresEvidence || result.data)) {
+            const data = result.data as { exitCode?: number; stdout?: string; stderr?: string } | undefined;
+            const code = data?.exitCode;
+            const output = [data?.stdout, data?.stderr].filter(Boolean).join('\n').trim();
+            // Only verify/shell require a real exit code. Preserve other roles' tool summaries.
+            const incomplete = requiresEvidence && (
+              !Number.isInteger(code) || !!result.guardRequired || (!result.ok && code === 0)
+            );
+            const exitCode = incomplete ? -1 : code ?? (result.ok ? 0 : 1);
+            const error = incomplete ? result.error || 'Command did not return a valid exit status' : undefined;
+            lastShellResult = recordShell(
+              String(parsedArgs.command ?? ''), exitCode, output || error || `(exit ${exitCode})`, result.durationMs, error,
+            );
           }
 
           node.activeTools = node.activeTools.filter((t) => t.callId !== tc.id);
@@ -897,9 +910,13 @@ export class NodeRunner {
       if (hooks.abortSignal.aborted) return markAborted();
 
       const finalStatus: 'completed' | 'failed' =
-        VERIFY_NODE_TYPES.has(node.type) && lastShellResult && lastShellResult.exitCode !== 0
-          ? 'failed'
-          : 'completed';
+        requiresEvidence && lastShellResult?.exitCode !== 0 ? 'failed' : 'completed';
+      if (finalStatus === 'failed') {
+        // A model's free-form text cannot turn missing or failed evidence green.
+        artifact.summary = lastShellResult
+          ? `验证失败：${lastShellResult.passed} 条命令通过，${lastShellResult.failed} 条命令失败。${lastShellResult.errorSummary?.slice(0, 500) ?? ''}`
+          : '验证失败：未执行任何验证命令。';
+      }
 
       const endedAt = Date.now();
       node.artifact = artifact;
