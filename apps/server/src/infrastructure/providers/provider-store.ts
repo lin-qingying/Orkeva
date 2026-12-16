@@ -7,6 +7,8 @@ import {
   type NetworkSettings,
   type OutputModality,
   type ProviderConfig,
+  type ProviderEndpoints,
+  type ProviderKeyAccount,
   type ProviderModelEntry,
   type ProviderProbeResult,
   type WireProtocol,
@@ -21,6 +23,91 @@ function maskSecret(key: string): string {
   if (!key) return '';
   if (key.length <= 8) return '••••••••';
   return `${key.slice(0, 4)}••••${key.slice(-4)}`;
+}
+
+type ProviderKeyDraft = Omit<ProviderKeyAccount, 'apiKey'> & { apiKey?: string };
+type ProviderDraft = Omit<ProviderConfig, 'keys'> & { keys?: ProviderKeyDraft[] };
+export type ProviderUpdate = Omit<Partial<ProviderDraft>, 'endpoints'> & {
+  endpoints?: Partial<ProviderEndpoints>;
+};
+
+export class ProviderCredentialSourceError extends Error {
+  constructor() {
+    super('Re-enter the saved API keys for the new provider address, or explicitly remove them. Your saved configuration was not changed.');
+  }
+}
+
+function httpsOrHttpOrigin(endpoint: string): string | undefined {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+  } catch {
+    // Legacy drafts may contain an invalid URL. An unfamiliar value cannot inherit a key.
+  }
+  return undefined;
+}
+
+/** The provider shares its pool across all configured protocols, so bind to the current set of origins. */
+function addsCredentialOrigin(current: ProviderEndpoints, destinations: readonly string[]): boolean {
+  const previous = new Set(Object.values(normalizeEndpoints(current)).filter(Boolean));
+  const previousOrigins = new Set([...previous].map(httpsOrHttpOrigin).filter(Boolean));
+  return destinations.some((endpoint) => {
+    if (!endpoint) return false;
+    const origin = httpsOrHttpOrigin(endpoint);
+    return origin ? !previousOrigins.has(origin) : !previous.has(endpoint);
+  });
+}
+
+function resolveKeys(
+  stored: ProviderConfig | null, submitted: ProviderKeyDraft[] | undefined, destinations: readonly string[],
+): ProviderKeyAccount[] {
+  const crossesOrigin = Boolean(stored && addsCredentialOrigin(stored.endpoints, destinations));
+  const previous = new Map(stored?.keys.map((key) => [key.id, key.apiKey]));
+  const requiresReentry = (savedKey: string | undefined) => {
+    if (crossesOrigin && savedKey) throw new ProviderCredentialSourceError();
+  };
+
+  if (submitted === undefined) {
+    for (const key of stored?.keys ?? []) requiresReentry(key.apiKey);
+    return stored?.keys ?? [];
+  }
+
+  return submitted.map((key) => {
+    const supplied = key.apiKey?.trim();
+    const savedKey = previous.get(key.id);
+    const masked = supplied?.includes('••••') ?? false;
+    if (supplied === undefined || masked) {
+      // A display mask is a reference to an existing key, never an input credential.
+      if (masked && !savedKey) throw new ProviderCredentialSourceError();
+      requiresReentry(savedKey);
+      return { ...key, apiKey: savedKey ?? '' };
+    }
+    // An explicit empty field is a clear operation, not the same as omission.
+    return { ...key, apiKey: supplied };
+  });
+}
+
+function prepareProvider(input: ProviderDraft, stored: ProviderConfig | null): ProviderConfig {
+  const endpoints = normalizeEndpoints(input.endpoints);
+  return ProviderConfigSchema.parse({
+    ...input,
+    name: input.name.trim(),
+    endpoints,
+    keys: resolveKeys(stored, input.keys, Object.values(endpoints)),
+    proxyUrl: input.proxyUrl.trim(),
+    lastError: storedProbeDiagnostic(input.lastError),
+  });
+}
+
+function applyProviderUpdate(current: ProviderConfig, update: ProviderUpdate = {}): ProviderDraft {
+  return {
+    ...current,
+    ...update,
+    id: current.id,
+    endpoints: { ...current.endpoints, ...update.endpoints },
+    // Keep omission distinct until the origin-aware key resolver runs.
+    keys: update.keys,
+  };
 }
 
 function parsePerMillionPrice(raw: unknown): number | undefined {
@@ -58,26 +145,11 @@ export class LocalProviderStore {
     return this.providers.find((p) => p.id === id) ?? null;
   }
 
-  public upsert(input: ProviderConfig): ProviderConfig {
-    const existing = this.providers.find((p) => p.id === input.id);
-    const mergedKeys = input.keys.map((k) => {
-      const prevKey = existing?.keys.find((x) => x.id === k.id);
-      const isMasked = k.apiKey.includes('••••');
-      return {
-        ...k,
-        apiKey: isMasked && prevKey ? prevKey.apiKey : k.apiKey.trim(),
-      };
-    });
+  public upsert(input: ProviderDraft): ProviderConfig {
+    return this.savePrepared(prepareProvider(input, this.getRaw(input.id)));
+  }
 
-    const normalized = ProviderConfigSchema.parse({
-      ...input,
-      name: input.name.trim(),
-      endpoints: normalizeEndpoints(input.endpoints),
-      keys: mergedKeys,
-      proxyUrl: input.proxyUrl.trim(),
-      lastError: storedProbeDiagnostic(input.lastError),
-    });
-
+  private savePrepared(normalized: ProviderConfig): ProviderConfig {
     const idx = this.providers.findIndex((p) => p.id === normalized.id);
     if (idx >= 0) this.providers[idx] = normalized;
     else this.providers.push(normalized);
@@ -86,17 +158,9 @@ export class LocalProviderStore {
     return this.toPublic(normalized);
   }
 
-  public patch(id: string, patch: Partial<ProviderConfig>): ProviderConfig | null {
-    const current = this.providers.find((p) => p.id === id);
-    if (!current) return null;
-    return this.upsert({
-      ...current,
-      ...patch,
-      id: current.id,
-      endpoints: patch.endpoints ? { ...current.endpoints, ...patch.endpoints } : current.endpoints,
-      keys: patch.keys ?? current.keys,
-      models: patch.models ?? current.models,
-    });
+  public patch(id: string, patch: ProviderUpdate): ProviderConfig | null {
+    const current = this.getRaw(id);
+    return current ? this.savePrepared(prepareProvider(applyProviderUpdate(current, patch), current)) : null;
   }
 
   public delete(id: string): boolean {
@@ -191,9 +255,9 @@ export class LocalProviderStore {
 
   public async fetchModels(
     providerId: string,
-    override?: Partial<ProviderConfig>,
+    override?: ProviderUpdate,
   ): Promise<{ result: ProviderProbeResult; provider?: ProviderConfig }> {
-    const merged = this.mergeForProbe(providerId, override);
+    const { draft: merged, stored } = this.mergeForProbe(providerId, override);
     const protocol = this.resolveProbeProtocol(merged);
     const baseUrl = merged.endpoints[protocol];
 
@@ -203,7 +267,7 @@ export class LocalProviderStore {
       };
     }
 
-    const activeKey = merged.keys.find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
+    const activeKey = resolveKeys(stored, merged.keys, [baseUrl]).find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
     const listUrl = buildModelsListUrl(protocol, baseUrl, activeKey);
     const endpointTested = networkDiagnosticOrigin(listUrl);
     const startedAt = Date.now();
@@ -300,9 +364,9 @@ export class LocalProviderStore {
   public async testModel(
     providerId: string,
     modelId: string,
-    override?: Partial<ProviderConfig>,
+    override?: ProviderUpdate,
   ): Promise<ProviderProbeResult> {
-    const merged = this.mergeForProbe(providerId, override);
+    const { draft: merged, stored } = this.mergeForProbe(providerId, override);
     const modelCfg = merged.models.find((m) => m.id === modelId);
     const protocol = modelCfg?.protocolOverride || this.resolveProbeProtocol(merged);
     const baseUrl = merged.endpoints[protocol] || merged.endpoints[this.resolveProbeProtocol(merged)];
@@ -310,7 +374,7 @@ export class LocalProviderStore {
       return { ok: false, protocol, endpointTested: '', latencyMs: 0, message: 'Missing endpoint URL' };
     }
 
-    const activeKey = merged.keys.find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
+    const activeKey = resolveKeys(stored, merged.keys, [baseUrl]).find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...this.buildAuthHeaders(protocol, activeKey, merged.authHeader, merged.customHeaders),
@@ -373,37 +437,19 @@ export class LocalProviderStore {
     }
   }
 
-  private mergeForProbe(providerId: string, override?: Partial<ProviderConfig>): ProviderConfig {
+  private mergeForProbe(providerId: string, override?: ProviderUpdate) {
     const stored = this.getRaw(providerId);
-    if (!stored) {
-      return ProviderConfigSchema.parse({
-        id: providerId,
-        name: override?.name || 'Untitled',
-        ...override,
-        endpoints: normalizeEndpoints(
-          override?.endpoints ?? { chat: '', responses: '', anthropic: '', gemini: '' },
-        ),
-      });
-    }
-    return {
-      ...stored,
-      ...override,
-      endpoints: override?.endpoints
-        ? normalizeEndpoints({ ...stored.endpoints, ...override.endpoints })
-        : stored.endpoints,
-      keys: override?.keys
-        ? override.keys.map((k) => {
-            const prev = stored.keys.find((x) => x.id === k.id);
-            return {
-              ...k,
-              apiKey: k.apiKey.includes('••••') && prev ? prev.apiKey : k.apiKey.trim(),
-            };
-          })
-        : stored.keys,
-    };
+    const current = stored ?? ProviderConfigSchema.parse({
+      id: providerId,
+      name: override?.name || 'Untitled',
+    });
+    const draft = applyProviderUpdate(current, override);
+    draft.endpoints = normalizeEndpoints(draft.endpoints);
+    // Checks for a probe run only once its actual endpoint (including fallback) is selected.
+    return { draft, stored };
   }
 
-  private resolveProbeProtocol(provider: ProviderConfig): WireProtocol {
+  private resolveProbeProtocol(provider: Pick<ProviderConfig, 'endpoints' | 'primaryProtocol'>): WireProtocol {
     if (provider.endpoints[provider.primaryProtocol]) return provider.primaryProtocol;
     const order: WireProtocol[] = ['chat', 'responses', 'anthropic', 'gemini'];
     for (const p of order) if (provider.endpoints[p]) return p;
