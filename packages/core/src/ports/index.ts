@@ -35,9 +35,22 @@ export interface TaskRepository {
   ): ChatHistorySnapshot | null;
 }
 
+export interface GraphNodePositionPatch {
+  nodeId: string;
+  x: number;
+  y: number;
+  userPositioned?: boolean;
+}
+
 export interface GraphRepository {
   getByTaskId(taskId: string): Graph | null;
   saveGraph(graph: Graph): void;
+  /** Apply a normalized layout batch and return committed positions for existing rows. */
+  updateNodePositions?(
+    graph: Pick<Graph, 'id' | 'taskId' | 'createdAt'>,
+    positions: readonly GraphNodePositionPatch[],
+    updatedAt: number,
+  ): { changed: boolean; positions: GraphNodePositionPatch[]; updatedAt: number } | null;
   listRuns(graphId: string): Record<string, Run>;
   saveRun(graphId: string, run: Run): void;
   deleteByTaskId(taskId: string): void;
