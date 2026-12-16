@@ -26,6 +26,7 @@ export class WsHub implements EventBusPort {
         }
       });
 
+      ws.on('error', () => ws.terminate());
       ws.on('close', () => {
         this.clients.delete(meta);
       });
@@ -37,16 +38,12 @@ export class WsHub implements EventBusPort {
   }
 
   public emit(event: WsServerEvent): void {
+    const taskId = event.type === 'task.updated' ? event.task.id : event.taskId;
     const payload = JSON.stringify(event);
     for (const client of this.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
-      if (event.type === 'task.updated') {
-        client.ws.send(payload);
-        continue;
-      }
-      if (!client.subscribedTaskId || client.subscribedTaskId === event.taskId) {
-        client.ws.send(payload);
-      }
+      if (!client.subscribedTaskId || client.subscribedTaskId !== taskId) continue;
+      client.ws.send(payload);
     }
   }
 }

@@ -1,3 +1,4 @@
+import { sessionFetch } from './local-session';
 import { WsServerEventSchema, type WsServerEvent } from '@orkeva/shared';
 
 type EventListener = (event: WsServerEvent) => void;
@@ -7,7 +8,9 @@ class OrkevaWsClient {
   private ws: WebSocket | null = null;
   private subscribedTaskId: string | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pending: AbortController | null = null;
   private disposed = false;
+  private reconnectDelay = 1500;
   private readonly listeners = new Set<EventListener>();
   private readonly statusListeners = new Set<StatusListener>();
 
@@ -19,14 +22,32 @@ class OrkevaWsClient {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
+    if (this.pending) return;
     this.disposed = false;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
-    const ws = new WebSocket(url);
-    this.ws = ws;
+    this.pending = new AbortController();
+    void this.open(this.pending.signal);
+  }
+
+  private async open(signal: AbortSignal) {
+    let ws: WebSocket;
+    try {
+      const response = await sessionFetch('/api/session/ws-ticket', { method: 'POST', signal });
+      if (!response.ok) throw new Error('Unable to obtain a socket ticket');
+      const { ticket }: { ticket: string } = await response.json();
+      if (signal.aborted) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${protocol}//${window.location.host}/ws`, ['orkeva.v1', ticket]);
+      this.ws = ws;
+    } catch {
+      if (!signal.aborted) this.reconnect();
+      return;
+    } finally {
+      if (this.pending?.signal === signal) this.pending = null;
+    }
 
     ws.onopen = () => {
       if (this.ws !== ws) return;
+      this.reconnectDelay = 1500;
       this.notifyStatus(true);
       this.sendSubscribe();
     };
@@ -45,14 +66,8 @@ class OrkevaWsClient {
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
-      this.notifyStatus(false);
       this.ws = null;
-      if (!this.disposed) {
-        this.reconnectTimer = setTimeout(() => {
-          this.reconnectTimer = null;
-          this.connect();
-        }, 1500);
-      }
+      this.reconnect();
     };
 
     ws.onerror = () => {
@@ -61,8 +76,18 @@ class OrkevaWsClient {
     };
   }
 
+  private reconnect() {
+    this.notifyStatus(false);
+    if (this.disposed) return;
+    this.reconnectTimer = setTimeout(() => this.connect(), this.reconnectDelay);
+    this.reconnectDelay = Math.min(30_000, this.reconnectDelay * 2);
+  }
+
   public disconnect() {
     this.disposed = true;
+    this.reconnectDelay = 1500;
+    this.pending?.abort();
+    this.pending = null;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

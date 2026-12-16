@@ -1,3 +1,4 @@
+import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatAttachment, Project, ToolNodeKind } from '@orkeva/shared';
@@ -1048,7 +1049,7 @@ export function RichComposer({
                     key={`${att.value}-${idx}`}
                     className="group relative h-11 w-11 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-input)]"
                   >
-                    <img src={att.assetUrl} alt={att.label} className="h-full w-full object-cover" />
+                    <AssetImage src={att.assetUrl} alt={att.label} className="h-full w-full object-cover" />
                     <button
                       type="button"
                       onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))}

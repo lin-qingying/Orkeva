@@ -12,6 +12,7 @@ import { NewProjectModal } from '../features/projects/NewProjectModal';
 import { ProjectHome } from '../features/projects/ProjectHome';
 import { SettingsView } from '../features/settings/SettingsView';
 import { apiClient } from '../services/api-client';
+import { hasLocalSession, takeResumeTask } from '../services/local-session';
 import { wsClient } from '../services/ws-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -71,6 +72,7 @@ export function DesktopShell() {
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const activeTask = useGraphStore((s) => s.activeTask);
   const graph = useGraphStore((s) => s.graph);
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
@@ -83,7 +85,28 @@ export function DesktopShell() {
   const redoCanvas = useGraphStore((s) => s.redoCanvas);
   const notify = useNotificationStore((s) => s.notify);
 
+  // WS is deliberately scoped to the active task. Keep the other sidebar
+  // summaries current via authenticated reads, not cross-task broadcasts.
   useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || !hasLocalSession()) return;
+      if (!useGraphStore.getState().wsConnected || useTaskStore.getState().loading) return;
+      void loadTasks();
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadTasks]);
+
+  useEffect(() => {
+    if (activeTask) upsertTaskFromEvent(activeTask);
+  }, [activeTask, upsertTaskFromEvent]);
+
+  useEffect(() => {
+    let cancelled = false;
     void (async () => {
       const [projects, tasks] = await Promise.all([
         loadProjects(),
@@ -92,19 +115,21 @@ export function DesktopShell() {
         loadProviders(),
       ]);
 
+      if (cancelled) return;
       const settings = useSettingsStore.getState().settings;
       if (settings) {
         setFollowActive(settings.canvas.autoFollowActive);
       }
 
-      if (
-        settings?.appearance.startupBehavior === 'last_task' &&
-        tasks[0] &&
-        useLayoutStore.getState().route.kind === 'new_task'
-      ) {
-        setRoute({ kind: 'task', taskId: tasks[0].id });
-        void openTask(tasks[0].id);
-      } else if (projects[0] && useLayoutStore.getState().route.kind === 'new_task') {
+      const resumeId = takeResumeTask();
+      if (useLayoutStore.getState().route.kind !== 'new_task') return;
+      const initial = resumeId
+        ? tasks.find((task) => task.id === resumeId)
+        : settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
+      if (initial) {
+        setRoute({ kind: 'task', taskId: initial.id });
+        void openTask(initial.id);
+      } else if (projects[0]) {
         setRoute({ kind: 'new_task', projectId: projects[0].id });
       }
     })();
@@ -132,6 +157,7 @@ export function DesktopShell() {
     });
 
     return () => {
+      cancelled = true;
       offStatus();
       offEvent();
       wsClient.disconnect();
@@ -142,6 +168,8 @@ export function DesktopShell() {
     loadProviders,
     loadSettings,
     loadTasks,
+    openTask,
+    setFollowActive,
     setRoute,
     setWsConnected,
     syncActiveTaskSilently,

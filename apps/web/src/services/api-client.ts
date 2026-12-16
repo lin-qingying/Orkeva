@@ -1,3 +1,4 @@
+import { sessionFetch } from './local-session';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -38,7 +39,7 @@ import type {
 } from '@orkeva/shared';
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await sessionFetch(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',

@@ -1,3 +1,4 @@
+import { localToolExample } from '../../services/tool-example';
 import { useEffect, useRef, useState } from 'react';
 import type { ToolNodeConfig } from '@orkeva/shared';
 import {
@@ -15,6 +16,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
+import { AssetImage } from '../../components/ui/AssetImage';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
@@ -62,8 +64,7 @@ export function ToolWorkbenchDialog() {
 
   useEffect(() => {
     if (!node || !cfg) return;
-    const initUrl =
-      cfg.url ?? (cfg.toolKind === 'browser' ? 'http://localhost:5173' : 'http://localhost:3210/api/health');
+    const initUrl = cfg.url ?? localToolExample();
     setCommand(cfg.command ?? '');
     setUrl(initUrl);
     setCommittedUrl(initUrl);
@@ -261,7 +262,7 @@ export function ToolWorkbenchDialog() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') commitBrowserUrl();
               }}
-              placeholder="http://localhost:5173"
+              placeholder={localToolExample()}
             />
           </div>
 
@@ -328,7 +329,7 @@ export function ToolWorkbenchDialog() {
           <div className="flex flex-1 items-start justify-center overflow-auto bg-[var(--bg-canvas)] p-3">
             {browserMode === 'snapshot' ? (
               snap?.screenshotUrl ? (
-                <img
+                <AssetImage
                   src={snap.screenshotUrl}
                   alt={snap.pageTitle || node.title}
                   style={{ maxWidth: frameW }}
@@ -409,7 +410,7 @@ export function ToolWorkbenchDialog() {
           className="w-28"
         />
         <div className="flex-1">
-          <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://localhost:3210/api/..." />
+          <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder={localToolExample()} />
         </div>
         <Button
           variant="primary"

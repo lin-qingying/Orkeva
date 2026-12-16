@@ -48,7 +48,7 @@ export function createAssetRoutes(assetStore: LocalAssetStore) {
       status: 200,
       headers: {
         'Content-Type': found.mimeType,
-        'Cache-Control': 'public, max-age=86400',
+        'Cache-Control': 'private, no-store',
       },
     });
   });

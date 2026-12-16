@@ -1,3 +1,4 @@
+import { localToolExample } from '../../services/tool-example';
 import { useEffect, useState } from 'react';
 import type {
   ArtifactEntityKind,
@@ -111,8 +112,7 @@ export function NodeComposerDialog() {
             command: toolKind === 'terminal' ? toolTarget.trim() || undefined : undefined,
             url:
               toolKind === 'browser' || toolKind === 'http_client'
-                ? toolTarget.trim() ||
-                  (toolKind === 'browser' ? 'http://localhost:5173' : 'http://localhost:3210/api/health')
+                ? toolTarget.trim() || localToolExample()
                 : undefined,
             dbPath: toolKind === 'database' ? toolTarget.trim() || undefined : undefined,
             previewFormat: toolKind === 'live_preview' ? ('html' as const) : undefined,
@@ -321,11 +321,9 @@ export function NodeComposerDialog() {
                   placeholder={
                     toolKind === 'terminal'
                       ? 'pnpm dev'
-                      : toolKind === 'browser'
-                        ? 'http://localhost:5173'
-                        : toolKind === 'http_client'
-                          ? 'http://localhost:3210/api/health'
-                          : ''
+                      : toolKind === 'browser' || toolKind === 'http_client'
+                        ? localToolExample()
+                        : ''
                   }
                 />
               </div>

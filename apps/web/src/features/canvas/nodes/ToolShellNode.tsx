@@ -1,3 +1,4 @@
+import { localToolExample } from '../../../services/tool-example';
 import type { GraphNode, ToolNodeKind } from '@orkeva/shared';
 import {
   AlertCircle,
@@ -10,6 +11,7 @@ import {
   Square,
   Terminal,
 } from 'lucide-react';
+import { AssetImage } from '../../../components/ui/AssetImage';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
@@ -193,7 +195,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
         {kind === 'browser' && (
           <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[10px] text-[var(--text-muted)]">
-              <span className="truncate">{cfg?.url || 'http://localhost:5173'}</span>
+              <span className="truncate">{cfg?.url || localToolExample()}</span>
               {(snap?.consoleErrors?.length ?? 0) > 0 && (
                 <span className="inline-flex shrink-0 items-center gap-1 text-rose-500">
                   <AlertCircle className="h-2.5 w-2.5" />
@@ -202,7 +204,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
               )}
             </div>
             {snap?.screenshotUrl ? (
-              <img src={snap.screenshotUrl} alt={node.title} className="max-h-[140px] w-full object-cover" />
+              <AssetImage src={snap.screenshotUrl} alt={node.title} className="max-h-[140px] w-full object-cover" />
             ) : (
               <div className="flex h-[84px] flex-col items-center justify-center gap-1 px-3 text-center">
                 <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
@@ -221,7 +223,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
             <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-[10.5px]">
               <span className="font-semibold text-violet-500">{cfg?.method ?? 'GET'}</span>
               <span className="truncate text-[var(--text-secondary)]">
-                {cfg?.url || 'http://localhost:3210/api/health'}
+                {cfg?.url || localToolExample()}
               </span>
             </div>
             {snap?.responsePreview && (
