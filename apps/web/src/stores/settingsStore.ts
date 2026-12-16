@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AppSettings } from '@orkeva/shared';
+import { applySettingsPatch, type AppSettings, type UpdateSettingsRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
 
 interface SettingsState {
@@ -8,7 +8,7 @@ interface SettingsState {
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
   loadSettings: () => Promise<void>;
   /** Optimistic instant auto-save with sequence guard — newer edits are never overwritten by stale responses */
-  patchSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  patchSettings: (patch: UpdateSettingsRequest) => Promise<void>;
   resetSettings: () => Promise<void>;
 }
 
@@ -34,18 +34,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const seq = ++patchSeq;
     const current = get().settings;
     if (current) {
-      const optimistic: AppSettings = {
-        ...current,
-        ...patch,
-        appearance: { ...current.appearance, ...(patch.appearance ?? {}) },
-        network: { ...current.network, ...(patch.network ?? {}) },
-        canvas: { ...current.canvas, ...(patch.canvas ?? {}) },
-        roleModels: { ...current.roleModels, ...(patch.roleModels ?? {}) },
-        guardrails: { ...current.guardrails, ...(patch.guardrails ?? {}) },
-        keybindings: patch.keybindings !== undefined ? patch.keybindings : current.keybindings,
-        mcpServers: patch.mcpServers !== undefined ? patch.mcpServers : current.mcpServers,
-      };
-      set({ settings: optimistic, syncStatus: 'saving' });
+      set({ settings: applySettingsPatch(current, patch), syncStatus: 'saving' });
     }
 
     try {

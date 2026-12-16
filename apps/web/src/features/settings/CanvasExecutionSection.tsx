@@ -35,9 +35,9 @@ export function CanvasExecutionSection() {
   const g = settings.guardrails;
 
   const patchCanvas = (next: Partial<typeof c>) =>
-    void patchSettings({ canvas: { ...c, ...next } });
+    void patchSettings({ canvas: next });
   const patchGuardrails = (next: Partial<typeof g>) =>
-    void patchSettings({ guardrails: { ...g, ...next } });
+    void patchSettings({ guardrails: next });
 
   const handleAddPattern = () => {
     const trimmed = newPattern.trim();

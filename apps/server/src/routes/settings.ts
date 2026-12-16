@@ -20,18 +20,14 @@ export function createSettingsRoutes(
       return c.json({ error: 'Invalid settings update', issues: parsed.error.issues }, 400);
     }
     const settings = settingsStore.update(parsed.data);
-    if (parsed.data.mcpServers && onMcpServersChanged) {
+    if (parsed.data.mcpServers !== undefined && onMcpServersChanged) {
       onMcpServersChanged(settings.mcpServers);
     }
     return c.json({ settings });
   });
 
   router.post('/reset', (c) => {
-    const settings = settingsStore.resetToDefaults();
-    if (onMcpServersChanged) {
-      onMcpServersChanged(settings.mcpServers);
-    }
-    return c.json({ settings });
+    return c.json({ settings: settingsStore.resetPreferences() });
   });
 
   router.post('/network/test', async (c) => {

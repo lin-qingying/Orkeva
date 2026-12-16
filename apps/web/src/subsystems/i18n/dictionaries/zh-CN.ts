@@ -348,7 +348,7 @@ export const zhCN = {
   'settings.storage.cleaning': '清理中…',
   'settings.storage.cleaned': '已清理 {name}（释放 {size}）',
   'settings.storage.resetPrefs': '重置应用偏好',
-  'settings.storage.resetPrefsDesc': '将外观、语言、网络与快捷键恢复默认（不影响项目、任务与供应商）',
+  'settings.storage.resetPrefsDesc': '仅将外观、语言、网络与快捷键恢复默认。保留项目、任务、供应商、角色模型、执行与权限设置，以及 MCP。',
   'settings.storage.resetBtn': '恢复默认偏好',
   'settings.storage.cat.tasks_data.title': '任务与画布数据',
   'settings.storage.cat.tasks_data.desc': '项目绑定、历史对话、流程图拓扑与运行记录',

@@ -36,6 +36,7 @@ import type {
   ToolNodeConfig,
   ToolNodeSnapshot,
   UpdateProjectRequest,
+  UpdateSettingsRequest,
   UpdateTaskRequest,
   WorkspaceGitFileChange,
 } from '@orkeva/shared';
@@ -327,7 +328,7 @@ export const apiClient = {
 
   // Settings (Instant Auto-Save)
   getSettings: () => request<{ settings: AppSettings }>('/api/settings'),
-  updateSettings: (patch: Partial<AppSettings>) =>
+  updateSettings: (patch: UpdateSettingsRequest) =>
     request<{ settings: AppSettings }>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),

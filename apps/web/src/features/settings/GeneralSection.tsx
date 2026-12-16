@@ -46,7 +46,7 @@ export function GeneralSection() {
           control={
             <SegmentedControl<ThemePreference>
               value={app.theme}
-              onChange={(theme) => void patchSettings({ appearance: { ...app, theme } })}
+              onChange={(theme) => void patchSettings({ appearance: { theme } })}
               options={[
                 { value: 'system', label: t('settings.themeSystem') },
                 { value: 'dark', label: t('settings.themeDark') },
@@ -62,7 +62,7 @@ export function GeneralSection() {
           control={
             <SegmentedControl<'comfortable' | 'compact'>
               value={app.density}
-              onChange={(density) => void patchSettings({ appearance: { ...app, density } })}
+              onChange={(density) => void patchSettings({ appearance: { density } })}
               options={[
                 { value: 'comfortable', label: t('settings.densityComfortable') },
                 { value: 'compact', label: t('settings.densityCompact') },
@@ -76,7 +76,7 @@ export function GeneralSection() {
           control={
             <SegmentedControl<'sm' | 'md' | 'lg'>
               value={app.fontScale}
-              onChange={(fontScale) => void patchSettings({ appearance: { ...app, fontScale } })}
+              onChange={(fontScale) => void patchSettings({ appearance: { fontScale } })}
               options={[
                 { value: 'sm', label: t('settings.fontSmall') },
                 { value: 'md', label: t('settings.fontMedium') },
@@ -95,7 +95,7 @@ export function GeneralSection() {
               align="right"
               value={app.monoFont}
               options={MONO_FONTS}
-              onChange={(monoFont) => void patchSettings({ appearance: { ...app, monoFont } })}
+              onChange={(monoFont) => void patchSettings({ appearance: { monoFont } })}
               className="w-[180px]"
             />
           }
@@ -107,7 +107,7 @@ export function GeneralSection() {
           control={
             <Switch
               checked={app.reduceMotion}
-              onChange={(reduceMotion) => void patchSettings({ appearance: { ...app, reduceMotion } })}
+              onChange={(reduceMotion) => void patchSettings({ appearance: { reduceMotion } })}
             />
           }
         />
@@ -121,7 +121,7 @@ export function GeneralSection() {
             <SegmentedControl<'new_task' | 'last_task'>
               value={app.startupBehavior}
               onChange={(startupBehavior) =>
-                void patchSettings({ appearance: { ...app, startupBehavior } })
+                void patchSettings({ appearance: { startupBehavior } })
               }
               options={[
                 { value: 'new_task', label: t('settings.startupNewTask') },

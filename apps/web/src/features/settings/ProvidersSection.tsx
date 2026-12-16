@@ -213,7 +213,7 @@ export function ProvidersSection() {
                       value={settings.roleModels[roleKey]}
                       onChange={(val) =>
                         void patchSettings({
-                          roleModels: { ...settings.roleModels, [roleKey]: val },
+                          roleModels: { [roleKey]: val },
                         })
                       }
                       className="w-full"
@@ -250,11 +250,7 @@ export function ProvidersSection() {
                 checked={Boolean(settings.assistantRouting?.allowAutoModelSelection)}
                 onChange={(allowAutoModelSelection) =>
                   void patchSettings({
-                    assistantRouting: {
-                      modelPoolScope: settings.assistantRouting?.modelPoolScope ?? 'all_enabled_providers',
-                      customModelPool: settings.assistantRouting?.customModelPool ?? [],
-                      allowAutoModelSelection,
-                    },
+                    assistantRouting: { allowAutoModelSelection },
                   })
                 }
               />
@@ -275,11 +271,7 @@ export function ProvidersSection() {
                     value={settings.assistantRouting.modelPoolScope ?? 'all_enabled_providers'}
                     onChange={(modelPoolScope) =>
                       void patchSettings({
-                        assistantRouting: {
-                          allowAutoModelSelection: settings.assistantRouting?.allowAutoModelSelection ?? true,
-                          customModelPool: settings.assistantRouting?.customModelPool ?? [],
-                          modelPoolScope,
-                        },
+                        assistantRouting: { modelPoolScope },
                       })
                     }
                     options={[
@@ -328,10 +320,7 @@ export function ProvidersSection() {
                                 ? cur.filter((x) => x !== opt.value)
                                 : [...cur, opt.value];
                               void patchSettings({
-                                assistantRouting: {
-                                  ...settings.assistantRouting,
-                                  customModelPool: next,
-                                },
+                                assistantRouting: { customModelPool: next },
                               });
                             }}
                             className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${

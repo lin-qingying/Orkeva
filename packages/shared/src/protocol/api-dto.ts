@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  AppSettingsSchema,
+  AppSettingsPatchSchema,
   ArtifactEntitySchema,
   ChatAttachmentSchema,
   ChatMessageSchema,
@@ -191,5 +191,5 @@ export const GuardResponseRequestSchema = z.object({
 export type GuardResponseRequest = z.infer<typeof GuardResponseRequestSchema>;
 
 // Settings
-export const UpdateSettingsRequestSchema = AppSettingsSchema.partial();
+export const UpdateSettingsRequestSchema = AppSettingsPatchSchema;
 export type UpdateSettingsRequest = z.infer<typeof UpdateSettingsRequestSchema>;

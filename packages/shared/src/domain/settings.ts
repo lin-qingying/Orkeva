@@ -291,6 +291,33 @@ export const AppSettingsSchema = z.object({
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 
+// Settings writes accept field-level edits, not defaulted settings documents.
+// Maps and lists are replaced when supplied (including {} and []).
+export const AppSettingsPatchSchema = AppSettingsSchema.omit({ dataDir: true }).partial().extend({
+  appearance: AppearanceSettingsSchema.partial().optional(),
+  network: NetworkSettingsSchema.partial().optional(),
+  canvas: CanvasSettingsSchema.partial().optional(),
+  roleModels: RoleModelMappingSchema.partial().optional(),
+  assistantRouting: AssistantRoutingSettingsSchema.partial().optional(),
+  guardrails: GuardrailSettingsSchema.partial().optional(),
+});
+export type AppSettingsPatch = z.infer<typeof AppSettingsPatchSchema>;
+
+export function applySettingsPatch(current: AppSettings, patch: AppSettingsPatch): AppSettings {
+  return {
+    ...current,
+    locale: patch.locale ?? current.locale,
+    appearance: { ...current.appearance, ...patch.appearance },
+    network: { ...current.network, ...patch.network },
+    canvas: { ...current.canvas, ...patch.canvas },
+    roleModels: { ...current.roleModels, ...patch.roleModels },
+    assistantRouting: { ...current.assistantRouting, ...patch.assistantRouting },
+    guardrails: { ...current.guardrails, ...patch.guardrails },
+    keybindings: patch.keybindings ?? current.keybindings,
+    mcpServers: patch.mcpServers ?? current.mcpServers,
+  };
+}
+
 // ============================================================================
 // Real Disk Storage Footprint & Cleanup Domain Model
 // ============================================================================
