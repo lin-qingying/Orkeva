@@ -1,10 +1,29 @@
 import { Hono } from 'hono';
-import { ProviderConfigSchema } from '@orkeva/shared';
+import { z } from 'zod';
+import { ProviderConfigSchema, ProviderEndpointsSchema, ProviderKeyAccountSchema } from '@orkeva/shared';
 import { PROVIDER_PRESETS } from '../infrastructure/providers/presets.js';
-import type { LocalProviderStore } from '../infrastructure/providers/provider-store.js';
+import {
+  ProviderCredentialSourceError,
+  type LocalProviderStore,
+  type ProviderUpdate,
+} from '../infrastructure/providers/provider-store.js';
+
+const keyDraft = ProviderKeyAccountSchema.extend({ apiKey: z.string().optional() });
+const providerCreate = ProviderConfigSchema.extend({ keys: z.array(keyDraft).optional() });
+const providerUpdate = ProviderConfigSchema.partial().extend({
+  endpoints: ProviderEndpointsSchema.partial().optional(),
+  keys: z.array(keyDraft).optional(),
+});
 
 export function createProviderRoutes(providerStore: LocalProviderStore) {
   const router = new Hono();
+
+  router.onError((err, c) => {
+    if (err instanceof ProviderCredentialSourceError) {
+      return c.json({ error: err.message, code: 'PROVIDER_CREDENTIAL_SOURCE_REQUIRED' }, 409);
+    }
+    throw err;
+  });
 
   router.get('/presets', (c) => {
     return c.json({ presets: PROVIDER_PRESETS });
@@ -16,7 +35,7 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
 
   router.post('/', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const parsed = ProviderConfigSchema.safeParse({
+    const parsed = providerCreate.safeParse({
       id: `prov_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       ...body,
     });
@@ -29,7 +48,7 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
 
   router.patch('/:id', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const parsed = ProviderConfigSchema.partial().safeParse(body);
+    const parsed = providerUpdate.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Invalid provider update', issues: parsed.error.issues }, 400);
     }
@@ -46,7 +65,7 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
 
   router.post('/:id/fetch-models', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const parsed = ProviderConfigSchema.partial().safeParse(body);
+    const parsed = providerUpdate.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Invalid provider override', issues: parsed.error.issues }, 400);
     }
@@ -60,9 +79,9 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
       override?: Record<string, unknown>;
     };
     if (!body.modelId) return c.json({ error: 'Missing modelId' }, 400);
-    let overrideParsed: Partial<ReturnType<typeof ProviderConfigSchema.parse>> | undefined;
+    let overrideParsed: ProviderUpdate | undefined;
     if (body.override) {
-      const parsed = ProviderConfigSchema.partial().safeParse(body.override);
+      const parsed = providerUpdate.safeParse(body.override);
       if (!parsed.success) {
         return c.json({ error: 'Invalid provider override', issues: parsed.error.issues }, 400);
       }
