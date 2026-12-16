@@ -64,11 +64,7 @@ export async function createServerApp() {
     () => settingsStore.getSettings().network,
     catalogService,
   );
-  const storageService = new DiskStorageService(dataDir, dbPath, () => {
-    for (const proj of projectRepo.list()) {
-      void gitClient.pruneWorktrees(proj.repoPath);
-    }
-  });
+  const storageService = new DiskStorageService(dataDir, dbPath);
   const toolRegistry = createBuiltinToolRegistry();
   const mcpManager = new McpManager(toolRegistry);
   const wsHub = new WsHub();
