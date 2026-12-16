@@ -2,14 +2,22 @@ interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
   disabled?: boolean;
+  'aria-labelledby'?: string;
+  'aria-describedby'?: string;
 }
 
-export function Switch({ checked, onChange, disabled = false }: SwitchProps) {
+export function Switch({
+  checked, onChange, disabled = false,
+  'aria-labelledby': labelledBy,
+  'aria-describedby': describedBy,
+}: SwitchProps) {
   return (
     <button
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       style={{
