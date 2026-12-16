@@ -134,8 +134,14 @@ export function createTaskRoutes(
     return c.json({ ok: true });
   });
 
-  router.post('/:taskId/graph/resume', (c) => {
-    const ok = graphService.resume(c.req.param('taskId'));
+  router.post('/:taskId/graph/resume', async (c) => {
+    const body = await c.req.json().catch(() => ({})) as { reviewedRevision?: unknown } | null;
+    const revision = typeof body?.reviewedRevision === 'string' ? body.reviewedRevision : undefined;
+    const taskId = c.req.param('taskId');
+    if (graphService.requiresFreshReview(taskId, revision)) {
+      return c.json({ error: '方案尚未确认或已变更，请刷新画布并重新审阅。' }, 409);
+    }
+    const ok = graphService.resume(taskId, undefined, revision);
     if (!ok) return c.json({ error: 'Graph not found' }, 404);
     return c.json({ ok: true });
   });
@@ -146,8 +152,14 @@ export function createTaskRoutes(
     return c.json({ ok: true });
   });
 
-  router.post('/:taskId/graph/run', (c) => {
-    const ok = graphService.runPendingOrStale(c.req.param('taskId'));
+  router.post('/:taskId/graph/run', async (c) => {
+    const body = await c.req.json().catch(() => ({})) as { reviewedRevision?: unknown } | null;
+    const revision = typeof body?.reviewedRevision === 'string' ? body.reviewedRevision : undefined;
+    const taskId = c.req.param('taskId');
+    if (graphService.requiresFreshReview(taskId, revision)) {
+      return c.json({ error: '方案尚未确认或已变更，请刷新画布并重新审阅。' }, 409);
+    }
+    const ok = graphService.runPendingOrStale(taskId, undefined, revision);
     if (!ok) return c.json({ error: 'No pending or stale nodes to run' }, 400);
     return c.json({ ok: true });
   });
@@ -283,6 +295,10 @@ export function createTaskRoutes(
     const body = await c.req.json().catch(() => ({}));
     const parsed = GuardResponseRequestSchema.safeParse(body);
     if (!parsed.success) return c.json({ error: 'Invalid guard response' }, 400);
+    const node = graphService.getGraph(c.req.param('taskId'))?.nodes.find((n) => n.id === c.req.param('nodeId'));
+    if (node?.status !== 'waiting_guard' || node.guardRequest?.requestId !== parsed.data.requestId) {
+      return c.json({ error: '审批已失效，请刷新画布。' }, 409);
+    }
     const ok = graphService.resolveGuard(
       c.req.param('taskId'),
       c.req.param('nodeId'),
@@ -340,7 +356,7 @@ export function createTaskRoutes(
     const nodeId = c.req.param('nodeId');
     const graph = graphService.getGraph(taskId);
     const node = graph?.nodes.find((n) => n.id === nodeId);
-    if (!graph || !node?.toolConfig || !deps) {
+    if (!graph || node?.type !== 'tool' || node.nodeKind !== 'tool' || !node.toolConfig || !deps) {
       return c.json({ error: 'Tool node not found' }, 404);
     }
 
@@ -415,6 +431,10 @@ export function createTaskRoutes(
     const taskId = c.req.param('taskId');
     const nodeId = c.req.param('nodeId');
     const body = (await c.req.json().catch(() => ({}))) as { data?: string };
+    const terminal = graphService.getGraph(taskId)?.nodes.find((n) => n.id === nodeId);
+    if (terminal?.type !== 'tool' || terminal.nodeKind !== 'tool' || terminal.toolConfig?.toolKind !== 'terminal') {
+      return c.json({ error: 'Terminal node not found' }, 404);
+    }
     if (!deps || typeof body.data !== 'string') return c.json({ error: 'Invalid input' }, 400);
     const graph = graphService.getGraph(taskId);
     const node = graph?.nodes.find((n) => n.id === nodeId);

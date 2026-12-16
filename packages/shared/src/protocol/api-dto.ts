@@ -174,6 +174,7 @@ export const ResolveDecisionRequestSchema = z.object({
 export type ResolveDecisionRequest = z.infer<typeof ResolveDecisionRequestSchema>;
 
 export const GuardResponseRequestSchema = z.object({
+  requestId: z.string().min(1),
   approved: z.boolean(),
 });
 export type GuardResponseRequest = z.infer<typeof GuardResponseRequestSchema>;

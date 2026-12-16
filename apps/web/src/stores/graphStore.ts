@@ -930,7 +930,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
                 ? {
                     ...n,
                     status: 'waiting_guard' as const,
-                    guardRequest: { action: event.action, reason: event.reason, requestedAt: event.timestamp },
+                    guardRequest: {
+                      requestId: event.requestId, action: event.action, reason: event.reason, requestedAt: event.timestamp,
+                    },
                   }
                 : n,
             );

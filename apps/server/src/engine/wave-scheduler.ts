@@ -20,6 +20,8 @@ import { requireTaskWorkspace } from '../services/workspace-binding.js';
 import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
 import { forkMetadata } from './fork-workspace.js';
 import { computeLocalPlacement } from './spatial-placement.js';
+import { effectivePermission } from './execution-permissions.js';
+import { needsPlanReview, type ReviewedWave } from './plan-approval.js';
 
 const READ_ONLY_NODE_TYPES = new Set<NodeType>([
   'explore',
@@ -49,6 +51,7 @@ interface SchedulerSession {
   pauseWaiters: Array<() => void>;
   abortSignal: { aborted: boolean };
   runningLoop: boolean;
+  currentReview?: () => boolean;
   guardWaiters: Map<string, (approved: boolean) => void>;
   userStopped: boolean;
 }
@@ -105,6 +108,19 @@ export class WaveScheduler {
     return { generation: session.generation, abortSignal: session.abortSignal };
   }
 
+  public hasActiveWave(taskId: string): boolean {
+    return this.sessions.get(taskId)?.runningLoop === true;
+  }
+
+  /** Wake paused work only to retire an invalidated wave, never to authorize effects. */
+  public wakeInvalidReview(taskId: string): void {
+    const s = this.sessions.get(taskId);
+    if (!s?.runningLoop || !s.currentReview || s.currentReview()) return;
+    for (const w of s.pauseWaiters.splice(0)) w();
+    for (const respond of s.guardWaiters.values()) respond(false);
+    s.guardWaiters.clear();
+  }
+
   public pause(taskId: string, graph: Graph): boolean {
     const s = this.getOrCreateSession(taskId);
     s.paused = true;
@@ -127,8 +143,10 @@ export class WaveScheduler {
     runs: Record<string, Run>,
     projectInstructions?: string,
     defaultModel?: string,
+    grant?: ReviewedWave,
   ): boolean {
     const s = this.getOrCreateSession(taskId);
+    if (grant ? !grant.current(graph) : needsPlanReview(graph, this.getSettings())) return false;
     s.paused = false;
     s.userStopped = false;
     graph.status = 'running';
@@ -143,7 +161,7 @@ export class WaveScheduler {
     });
     for (const w of s.pauseWaiters.splice(0)) w();
     if (!s.runningLoop) {
-      void this.runWaveLoop(taskId, graph, runs, projectInstructions, defaultModel);
+      void this.runWaveLoop(taskId, graph, runs, projectInstructions, defaultModel, grant);
     }
     return true;
   }
@@ -203,15 +221,31 @@ export class WaveScheduler {
     runs: Record<string, Run>,
     projectInstructions?: string,
     defaultModel?: string,
+    grant?: ReviewedWave,
   ): Promise<void> {
     const session = this.getOrCreateSession(taskId);
-    if (session.runningLoop) return;
+    if (session.runningLoop || graph.taskId !== taskId) return;
+    if (grant ? !grant.consume(graph) : needsPlanReview(graph, this.getSettings())) return;
+    let valid = true;
+    const reviewed = () => {
+      if (valid) valid = grant ? grant.current(graph) : !needsPlanReview(graph, this.getSettings());
+      return valid;
+    };
+    session.currentReview = reviewed;
     session.runningLoop = true;
     session.paused = false;
     for (const w of session.pauseWaiters.splice(0)) w();
     session.userStopped = false;
     session.abortSignal = { aborted: false };
     const gen = session.generation;
+    const executionCurrent = () =>
+      !session.abortSignal.aborted && session.generation === gen && reviewed();
+    const waitIfPaused = async () => {
+      while (session.paused && executionCurrent()) {
+        await new Promise<void>((resolve) => session.pauseWaiters.push(resolve));
+      }
+      return executionCurrent();
+    };
 
     graph.status = 'running';
     graph.updatedAt = Date.now();
@@ -253,22 +287,21 @@ export class WaveScheduler {
           defaultModel,
           hooks: {
             abortSignal: session.abortSignal,
-            waitIfPaused: async () => {
-              if (session.abortSignal.aborted || session.generation !== gen) return false;
-              while (session.paused && !session.abortSignal.aborted && session.generation === gen) {
-                await new Promise<void>((r) => session.pauseWaiters.push(r));
-              }
-              return !session.abortSignal.aborted && session.generation === gen;
-            },
+            executionCurrent,
+            waitIfPaused,
             waitForGuard: async (nodeId, action, reason) => {
               const target = graph.nodes.find((n) => n.id === nodeId);
-              if (target) {
-                target.status = 'waiting_guard';
-                target.guardRequest = { action, reason, requestedAt: Date.now() };
-                this.persistGraph(taskId, graph);
-              }
+              if (!target || !executionCurrent() || session.guardWaiters.has(nodeId)) return false;
+              const requestId = crypto.randomUUID();
+              const answer = new Promise<boolean>((resolve) => {
+                session.guardWaiters.set(nodeId, resolve);
+              });
+              target.status = 'waiting_guard';
+              target.guardRequest = { requestId, action, reason, requestedAt: Date.now() };
+              this.persistGraph(taskId, graph);
               this.eventBus.emit({
                 type: 'guard.ask',
+                requestId,
                 taskId,
                 graphId: graph.id,
                 timestamp: Date.now(),
@@ -276,17 +309,11 @@ export class WaveScheduler {
                 action,
                 reason,
               });
-              const approved = await new Promise<boolean>((resolve) => {
-                session.guardWaiters.set(nodeId, resolve);
-              });
-              if (session.abortSignal.aborted || session.generation !== gen) {
-                return false;
-              }
-              if (target) {
-                target.guardRequest = undefined;
-                target.status = 'running';
-                this.persistGraph(taskId, graph);
-              }
+              const approved = await answer;
+              if (!(await waitIfPaused()) || target.guardRequest?.requestId !== requestId) return false;
+              target.guardRequest = undefined;
+              target.status = 'running';
+              this.persistGraph(taskId, graph);
               this.eventBus.emit({
                 type: 'node.state',
                 taskId,
@@ -301,7 +328,7 @@ export class WaveScheduler {
               // Guardrail 3: if multiple branches are active in parallel OR plan_first mode is active,
               // hold newly spawned nodes for Assistant Graph Manager review at wave frontier!
               const holdForReview =
-                activePromises.size > 1 || this.getSettings().canvas.executionMode === 'plan_first';
+                activePromises.size > 1 || !!grant || needsPlanReview(graph, this.getSettings());
               const createdIds = this.growSubnodes(taskId, graph, runs, parentNodeId, proposed);
               if (holdForReview) {
                 for (const id of createdIds) heldProposalIds.add(id);
@@ -318,6 +345,14 @@ export class WaveScheduler {
         .then((outcome) => {
           for (const e of graph.edges.filter((x) => x.source === node.id)) {
             this.rehydrateEdge(graph, runs, e);
+          }
+          if (outcome === 'aborted' && !reviewed() && session.generation === gen && !session.abortSignal.aborted) {
+            node.status = 'stale';
+            node.activeTools = [];
+            node.guardRequest = undefined;
+            this.eventBus.emit({
+              type: 'graph.patched', taskId, graphId: graph.id, timestamp: Date.now(), upsertNodes: [node],
+            });
           }
           if (outcome === 'completed') completedIds.push(node.id);
           else if (outcome === 'failed') failedIds.push(node.id);
@@ -357,17 +392,21 @@ export class WaveScheduler {
 
     try {
       while (!session.abortSignal.aborted && session.generation === gen) {
-        while (session.paused && !session.abortSignal.aborted && session.generation === gen) {
+        while (session.paused && executionCurrent()) {
           await new Promise<void>((r) => session.pauseWaiters.push(r));
         }
         if (session.abortSignal.aborted || session.generation !== gen) break;
 
-        const readyNodes = this.findReadyNodes(graph).filter((n) => !heldProposalIds.has(n.id));
+        const readyNodes = reviewed()
+          ? this.findReadyNodes(graph).filter((n) => !heldProposalIds.has(n.id) && (!grant || grant.available(n.id)))
+          : [];
         for (const candidate of readyNodes) {
           if (activePromises.size >= 3) break;
           const root = writerRoot(candidate);
           if (root && activeWriters.has(root)) continue;
           candidate.status = 'running';
+          // Consume only after the writer and concurrency limits admit this node.
+          grant?.take(candidate.id);
           launchNode(candidate);
         }
 
@@ -380,7 +419,10 @@ export class WaveScheduler {
           (n) => (n.nodeKind === 'decision' || n.type === 'decision') && n.status === 'pending',
         );
         const hasFailed = failedIds.length > 0 || graph.nodes.some((n) => n.status === 'failed');
-        graph.status = hasPendingDecision ? 'paused' : hasFailed ? 'failed' : 'completed';
+        const needsReview = !reviewed() || (grant && graph.nodes.some((n) =>
+          n.status === 'pending' && !grant.available(n.id),
+        ));
+        graph.status = hasPendingDecision || needsReview ? 'paused' : hasFailed ? 'failed' : 'completed';
         graph.updatedAt = Date.now();
         this.persistGraph(taskId, graph);
         this.eventBus.emit({
@@ -394,6 +436,7 @@ export class WaveScheduler {
     } finally {
       if (this.sessions.get(taskId)?.generation === gen) {
         session.runningLoop = false;
+        session.currentReview = undefined;
       }
     }
 
@@ -406,6 +449,7 @@ export class WaveScheduler {
       !session.userStopped &&
       !session.paused &&
       !waitingDecision &&
+      reviewed() &&
       (completedIds.length > 0 || failedIds.length > 0) &&
       this.onWaveFrontier
     ) {
@@ -528,7 +572,10 @@ export class WaveScheduler {
           model: '',
           reasoningEffort: '',
           inheritGoal: true,
-          toolPermissions: READ_ONLY_NODE_TYPES.has(resolvedType) ? 'read-only' : 'workspace-write',
+          toolPermissions:
+            READ_ONLY_NODE_TYPES.has(resolvedType) || effectivePermission(graph, parent) === 'read-only'
+              ? 'read-only'
+              : 'workspace-write',
           budgetTokens: this.getSettings().canvas.defaultNodeBudgetTokens,
         },
         activeTools: [],

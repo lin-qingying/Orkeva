@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { Hono } from 'hono';
+import { isInspection } from '../engine/execution-permissions.js';
 import type { ToolRegistry } from '@orkeva/core';
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
 import type { McpManager } from '../infrastructure/mcp/mcp-manager.js';
@@ -79,8 +80,12 @@ export function createToolRoutes(
       repoPath: root,
       guardrails: settings.guardrails,
       network: settings.network,
+      authorizeTool: isInspection,
     });
 
+    if (result.denied) {
+      return c.json({ error: '此入口只支持本地只读检查。其他操作请通过已授权的节点执行。' }, 403);
+    }
     return c.json({ result });
   });
 

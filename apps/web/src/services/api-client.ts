@@ -142,17 +142,19 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/pause`, {
       method: 'POST',
     }),
-  resumeGraph: (taskId: string) =>
+  resumeGraph: (taskId: string, reviewedRevision?: string) =>
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/resume`, {
       method: 'POST',
+      body: JSON.stringify({ reviewedRevision }),
     }),
   stopGraph: (taskId: string) =>
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/stop`, {
       method: 'POST',
     }),
-  runGraph: (taskId: string) =>
+  runGraph: (taskId: string, reviewedRevision?: string) =>
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/run`, {
       method: 'POST',
+      body: JSON.stringify({ reviewedRevision }),
     }),
   updateNodePositions: (
     taskId: string,
@@ -313,10 +315,10 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(parentNodeId)}/append`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  resolveGuard: (taskId: string, nodeId: string, approved: boolean) =>
+  resolveGuard: (taskId: string, nodeId: string, requestId: string, approved: boolean) =>
     request<{ ok: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/guard`,
-      { method: 'POST', body: JSON.stringify({ approved }) },
+      { method: 'POST', body: JSON.stringify({ requestId, approved }) },
     ),
 
   // Settings (Instant Auto-Save)

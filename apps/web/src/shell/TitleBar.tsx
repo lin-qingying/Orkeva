@@ -1,3 +1,4 @@
+import { graphPlanInput, type Graph } from '@orkeva/shared';
 import { useMemo, useState } from 'react';
 import {
   FileDiff,
@@ -20,6 +21,18 @@ import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
 import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
+
+async function sendReviewedGraph(
+  taskId: string, graph: Graph | null,
+  start: (taskId: string, reviewedRevision: string) => Promise<{ ok: boolean }>,
+) {
+  if (!graph || graph.taskId !== taskId) throw new Error('画布已切换，请重新确认。');
+  // Hash exactly the graph on screen at the moment of this explicit user action.
+  const bytes = new TextEncoder().encode(graphPlanInput(graph));
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const revision = Array.from(new Uint8Array(hash), (x) => x.toString(16).padStart(2, '0')).join('');
+  return start(taskId, revision);
+}
 
 export function TitleBar() {
   const { t, locale } = useI18n();
@@ -211,8 +224,7 @@ export function TitleBar() {
             <button
               type="button"
               onClick={() =>
-                void apiClient
-                  .runGraph(activeTask.id)
+                void sendReviewedGraph(activeTask.id, graph, apiClient.runGraph)
                   .catch((err) =>
                     notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }),
                   )
@@ -232,7 +244,7 @@ export function TitleBar() {
                 onClick={() => {
                   const op = isRunning
                     ? apiClient.pauseGraph(activeTask.id)
-                    : apiClient.resumeGraph(activeTask.id);
+                    : sendReviewedGraph(activeTask.id, graph, apiClient.resumeGraph);
                   void op.catch((err) =>
                     notify(err instanceof Error ? err.message : 'Action failed', { kind: 'error' }),
                   );
