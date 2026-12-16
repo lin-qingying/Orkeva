@@ -46,7 +46,7 @@ export function StorageSection() {
   const catTitle = (id: StorageCategoryId) => t(`settings.storage.cat.${id}.title`);
   const catDesc = (id: StorageCategoryId) => t(`settings.storage.cat.${id}.desc`);
 
-  const handleClean = async (id: StorageCategoryId) => {
+  const handleClean = async (id: 'cache' | 'logs') => {
     setCleaningId(id);
     try {
       const res = await apiClient.cleanStorageCategory(id);
@@ -146,6 +146,8 @@ export function StorageSection() {
 
       <SectionCard title={t('settings.storage.breakdown')}>
         {(overview?.categories ?? []).map((cat) => {
+          // Older servers advertised checkpoints as cleanable. Never offer that action.
+          const cleanupId = cat.id === 'cache' || cat.id === 'logs' ? cat.id : null;
           const isCleaning = cleaningId === cat.id;
           return (
             <div key={cat.id} className="flex items-center justify-between gap-4 px-4 py-3.5">
@@ -171,12 +173,12 @@ export function StorageSection() {
                 <span className="tabular-nums font-mono text-[12.5px] font-medium text-[var(--text-primary)]">
                   {formatBytes(cat.bytes)}
                 </span>
-                {cat.cleanable && (
+                {cat.cleanable && cleanupId && (
                   <Button
                     variant="secondary"
                     size="xs"
-                    disabled={isCleaning || cat.bytes === 0}
-                    onClick={() => void handleClean(cat.id)}
+                    disabled={cleaningId !== null || cat.bytes === 0}
+                    onClick={() => void handleClean(cleanupId)}
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>

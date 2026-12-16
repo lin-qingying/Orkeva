@@ -15,6 +15,9 @@ export function createStorageRoutes(storageService: DiskStorageService) {
       return c.json({ error: 'Invalid storage category' }, 400);
     }
     const result = storageService.cleanCategory(parsed.data);
+    if (!result) {
+      return c.json({ error: 'This storage category is protected from bulk cleanup.' }, 403);
+    }
     return c.json(result);
   });
 
