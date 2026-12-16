@@ -13,6 +13,8 @@ const manifestName = 'orkeva-fork-v1.json';
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const baselineSchema = z.object({
   version: z.literal(1),
+  taskId: z.string(),
+  forkNodeId: z.string(),
   source: z.string(),
   sourceGitDir: z.string(),
   sourceHead: z.string(),
@@ -112,6 +114,8 @@ export class WorktreeManager {
       const paths = new Set([...await fileNames(source.root), ...await fileNames(fork.root)]);
       const baseline = {
         version: 1,
+        taskId,
+        forkNodeId,
         source: source.root,
         sourceGitDir: source.gitDir,
         sourceHead: source.head,
@@ -137,7 +141,7 @@ export class WorktreeManager {
     }
   }
 
-  private async inspect(mainRepoPath: string, worktreePath: string) {
+  private async inspectBinding(mainRepoPath: string, worktreePath: string) {
     const [source, fork] = await Promise.all([identity(mainRepoPath), identity(worktreePath)]);
     const root = await fs.realpath(this.worktreesRoot);
     if (path.dirname(path.dirname(fork.root)) !== root || source.commonDir !== fork.commonDir ||
@@ -153,6 +157,21 @@ export class WorktreeManager {
         parsed.sourceHead !== source.head || parsed.sourceBranch !== source.branch) {
       throw new Error('分叉基线损坏或源仓库版本已变化，拒绝采纳或清理');
     }
+    return { source, fork, parsed };
+  }
+
+  public async requireOwnedFork(mainRepoPath: string, taskId: string, forkNodeId: string, worktreePath: string) {
+    const expected = path.join(this.worktreesRoot, safeSegment(taskId), safeSegment(forkNodeId));
+    if (worktreePath !== expected) throw new Error('分叉目录与节点标识不符');
+    const { source, fork, parsed } = await this.inspectBinding(mainRepoPath, worktreePath);
+    if (parsed.taskId !== taskId || parsed.forkNodeId !== forkNodeId || this.applying.has(source.root)) {
+      throw new Error('分叉归属不匹配或正在采纳变更');
+    }
+    return fork.root;
+  }
+
+  private async inspect(mainRepoPath: string, worktreePath: string) {
+    const { source, fork, parsed } = await this.inspectBinding(mainRepoPath, worktreePath);
     const changes = await forkDelta(fork.root, new Map(parsed.files), await fileNames(fork.root));
     return { source, fork, changes };
   }

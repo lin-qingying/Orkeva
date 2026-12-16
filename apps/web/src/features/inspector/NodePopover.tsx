@@ -562,7 +562,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
                     <Button
                       variant={node.meta.worktreeApplied ? 'secondary' : 'primary'}
                       size="xs"
-                      disabled={applyingWorktree || node.status === 'running'}
+                      disabled={applyingWorktree || node.status === 'running' || node.meta.worktreeApplied}
                       onClick={() => void handleApplyWorktree()}
                     >
                       <GitMerge className="h-3 w-3" />

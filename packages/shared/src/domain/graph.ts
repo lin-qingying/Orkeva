@@ -401,6 +401,7 @@ export const NodeSchema = z.object({
       triggerErrorFrom: z.string().optional(),
       branchLabel: z.string().optional(),
       keyFileCount: z.number().int().nonnegative().optional(),
+      forkRootId: z.string().optional(),
       worktreePath: z.string().optional(),
       worktreeApplied: z.boolean().optional(),
       lastModelUsed: z.string().optional(),

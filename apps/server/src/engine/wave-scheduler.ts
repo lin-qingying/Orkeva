@@ -16,6 +16,7 @@ import type {
   Run,
 } from '@orkeva/shared';
 import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
+import { forkMetadata } from './fork-workspace.js';
 import { computeLocalPlacement } from './spatial-placement.js';
 
 const READ_ONLY_NODE_TYPES = new Set<NodeType>([
@@ -502,6 +503,7 @@ export class WaveScheduler {
         placementHint: p.placementHint ?? 'flow',
         spawnDepth: parentDepth + 1,
         spawnedBy: parentNodeId,
+        meta: forkMetadata(parent),
         decisionState: isDecision
           ? {
               question: p.prompt || p.title,
