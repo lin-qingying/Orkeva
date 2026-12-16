@@ -9,6 +9,7 @@ import type {
 } from '@orkeva/shared';
 import type { LocalProviderStore } from '../providers/provider-store.js';
 import { logger } from '../logging/logger.js';
+import { httpFailureDiagnostic, networkErrorDiagnostic } from '../net/network-diagnostics.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 
 export interface LlmToolSpec {
@@ -467,10 +468,7 @@ export class MultiProtocolLlmClient {
             lastError = err instanceof Error ? err : new Error(String(err));
             if (params.abortSignal?.aborted) throw lastError;
 
-            const isAuthFail = /HTTP (401|402|403)\b/i.test(lastError.message);
-            const isTransient = /HTTP (429|5\d\d)\b|timeout|ECONN|ETIMEDOUT|fetch failed|socket/i.test(
-              lastError.message,
-            );
+            const { isAuthFail, isTransient } = retryClassification(lastError);
 
             logger.warn('llm', 'LLM attempt failed', {
               provider: target.provider.id,
@@ -519,8 +517,7 @@ export class MultiProtocolLlmClient {
         } catch (err) {
           lastError = err instanceof Error ? err : new Error(String(err));
           if (params.abortSignal?.aborted) throw lastError;
-          const isFailoverable = /HTTP (401|402|403|429|5\d\d)\b/i.test(lastError.message);
-          if (!isFailoverable) throw lastError;
+          if (!retryClassification(lastError).isFailoverable) throw lastError;
         }
       }
       throw lastError ?? new Error('Image generation failed across all provider keys');
@@ -560,12 +557,11 @@ export class MultiProtocolLlmClient {
         },
       );
       if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        throw new Error(`Image generation failed (HTTP ${response.status}): ${errText.slice(0, 200)}`);
+        throw new Error(`Image generation failed (${httpFailureDiagnostic(response)})`);
       }
-      const json = (await response.json()) as {
+      const json = await readProviderJson<{
         candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { mimeType?: string; data?: string }; text?: string }> } }>;
-      };
+      }>(response);
       for (const part of json.candidates?.[0]?.content?.parts ?? []) {
         if (part.inlineData?.data) {
           return {
@@ -600,12 +596,11 @@ export class MultiProtocolLlmClient {
       },
     );
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`Image generation failed (HTTP ${response.status}): ${errText.slice(0, 200)}`);
+      throw new Error(`Image generation failed (${httpFailureDiagnostic(response)})`);
     }
-    const json = (await response.json()) as {
+    const json = await readProviderJson<{
       data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>;
-    };
+    }>(response);
     const item = json.data?.[0];
     if (item?.b64_json) {
       return {
@@ -621,7 +616,7 @@ export class MultiProtocolLlmClient {
         { globalNetwork: network, timeoutMs: 30_000, abortSignal },
       );
       if (imgRes.response.ok) {
-        const arr = await imgRes.response.arrayBuffer();
+        const arr = await readNetworkBody(imgRes.response.arrayBuffer());
         return {
           buffer: Buffer.from(arr),
           mimeType: imgRes.response.headers.get('content-type') || 'image/png',
@@ -753,8 +748,7 @@ export class MultiProtocolLlmClient {
     );
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+      throw new Error(httpFailureDiagnostic(response));
     }
 
     let text = '';
@@ -763,7 +757,7 @@ export class MultiProtocolLlmClient {
     let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
     if (!stream) {
-      const json = (await response.json()) as Record<string, unknown>;
+      const json = await readProviderJson<Record<string, unknown>>(response);
       const choices = (json.choices as Array<Record<string, unknown>>) ?? [];
       const msg = (choices[0]?.message ?? {}) as Record<string, unknown>;
       text = String(msg.content ?? '');
@@ -940,8 +934,7 @@ export class MultiProtocolLlmClient {
     );
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+      throw new Error(httpFailureDiagnostic(response));
     }
 
     let text = '';
@@ -1076,8 +1069,7 @@ export class MultiProtocolLlmClient {
     );
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+      throw new Error(httpFailureDiagnostic(response));
     }
 
     let text = '';
@@ -1232,8 +1224,7 @@ export class MultiProtocolLlmClient {
     );
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`HTTP ${response.status}: ${errText.slice(0, 240)}`);
+      throw new Error(httpFailureDiagnostic(response));
     }
 
     let text = '';
@@ -1351,7 +1342,7 @@ export class MultiProtocolLlmClient {
       let abortPoll: ReturnType<typeof setInterval> | null = null;
       try {
         return await Promise.race([
-          reader.read(),
+          readNetworkBody(reader.read()),
           new Promise<never>((_, reject) => {
             timer = setTimeout(
               () => reject(new Error(`SSE stream stalled for ${idleTimeoutMs}ms`)),
@@ -1498,6 +1489,45 @@ export class MultiProtocolLlmClient {
       return {};
     }
   }
+}
+
+function classifyRetryMessage(message: string) {
+  return {
+    isAuthFail: /HTTP (401|402|403)\b/i.test(message),
+    isTransient: /HTTP (429|5\d\d)\b|timeout|ECONN|ETIMEDOUT|fetch failed|socket/i.test(message),
+    isFailoverable: /HTTP (401|402|403|429|5\d\d)\b/i.test(message),
+  };
+}
+
+class ResponseReadDiagnosticError extends Error {
+  readonly retry: ReturnType<typeof classifyRetryMessage>;
+
+  constructor(error: unknown) {
+    super(networkErrorDiagnostic(error));
+    // Preserve only the pre-redaction decision. The safe diagnostic's wording
+    // must not introduce retries or retain the raw exception as a cause.
+    this.retry = classifyRetryMessage(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function retryClassification(error: Error) {
+  return error instanceof ResponseReadDiagnosticError ? error.retry : classifyRetryMessage(error.message);
+}
+
+async function readProviderJson<T>(response: { json(): Promise<unknown> }): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch (err) {
+    // JSON parsers can quote the upstream payload, including credentials or request data.
+    if (err instanceof SyntaxError) throw new Error('Upstream model returned invalid JSON');
+    throw new ResponseReadDiagnosticError(err);
+  }
+}
+
+function readNetworkBody<T>(body: Promise<T>): Promise<T> {
+  return body.catch((err: unknown) => {
+    throw new ResponseReadDiagnosticError(err);
+  });
 }
 
 function primaryStreamItem<T extends { index?: number }>(raw: unknown): T | undefined {

@@ -7,6 +7,7 @@ import {
 import { Response } from 'undici';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
+import { logger } from '../infrastructure/logging/logger.js';
 import { outboundFetch } from '../infrastructure/net/outbound-fetch.js';
 import type { LocalProviderStore } from '../infrastructure/providers/provider-store.js';
 
@@ -25,21 +26,26 @@ function turn(
   response: Response | string,
   options: Pick<Parameters<MultiProtocolLlmClient['streamTurn']>[0], 'onTextDelta' | 'abortSignal'> & {
     streamEnabled?: boolean;
+    maxRetries?: number;
+    apiKeys?: string[];
+    followups?: Response[];
   } = {},
 ) {
-  const { streamEnabled = true, ...callbacks } = options;
+  const { streamEnabled = true, maxRetries = 0, apiKeys = [], followups = [], ...callbacks } = options;
   const client = new MultiProtocolLlmClient({} as LocalProviderStore, () => AppSettingsSchema.parse({}));
-  vi.mocked(outboundFetch).mockResolvedValueOnce({
-    response: typeof response === 'string' ? new Response(response) : response,
-    effectiveProxy: null,
-    clearGuard: vi.fn(),
+  const provider = ProviderConfigSchema.parse({
+    id: 'fixture', name: 'Fixture', maxRetries, streamEnabled,
+    keys: apiKeys.map((apiKey, index) => ({ id: `fixture-${index}`, apiKey })),
   });
+  for (const reply of [typeof response === 'string' ? new Response(response) : response, ...followups]) {
+    vi.mocked(outboundFetch).mockResolvedValueOnce({ response: reply, effectiveProxy: null, clearGuard: vi.fn() });
+  }
   return client.streamTurn({
     target: {
-      provider: ProviderConfigSchema.parse({ id: 'fixture', name: 'Fixture', maxRetries: 0, streamEnabled }),
+      provider,
       model: ProviderModelEntrySchema.parse({ id: 'test' }),
       baseUrl: 'https://fixture.invalid',
-      keys: [],
+      keys: provider.keys,
       protocol,
     },
     messages: [{ role: 'user', content: 'test' }],
@@ -57,7 +63,133 @@ const chat = frame({ choices: [{ index: 0, delta: { content: 'hello' }, finish_r
 const anthropic = frame({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'hello' } });
 const gemini = frame({ candidates: [{ content: { parts: [{ text: 'hello' }] } }] });
 
+function brokenBody(message: string, code?: string): Response {
+  const error = Object.assign(new Error(message), { code });
+  return new Response(new ReadableStream<Uint8Array>({ start(controller) { controller.error(error); } }));
+}
+
 describe('LLM stream completion', () => {
+  it('does not retry a 4xx because the discarded provider diagnostic mentions a timeout', async () => {
+    await expect(turn('responses', new Response('fixture-private note about a timeout', { status: 400 }), {
+      maxRetries: 1,
+      apiKeys: ['fixture-key-first', 'fixture-key-second'],
+      followups: [new Response(delta + complete)],
+    })).rejects.toThrow(/^HTTP 400$/);
+    expect(outboundFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([401, 403])('still selects the next key for HTTP %s', async (status) => {
+    await expect(turn('responses', new Response('fixture-private credential note', { status }), {
+      maxRetries: 1,
+      apiKeys: ['fixture-key-first', 'fixture-key-second'],
+      followups: [new Response(delta + complete)],
+    })).resolves.toMatchObject({ text: '答案' });
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+    for (const [index, key] of ['fixture-key-first', 'fixture-key-second'].entries()) {
+      expect(outboundFetch).toHaveBeenNthCalledWith(index + 1, expect.any(String), expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${key}` }),
+      }), expect.anything());
+    }
+    expect(logger.warn).toHaveBeenCalledWith('llm', 'LLM attempt failed',
+      expect.objectContaining({ error: `HTTP ${status}` }));
+  });
+
+  it.each([429, 503])('still retries HTTP %s with the same key', async (status) => {
+    await expect(turn('responses', new Response('fixture-private provider message', { status }), {
+      maxRetries: 1,
+      apiKeys: ['fixture-key-first'],
+      followups: [new Response(delta + complete)],
+    })).resolves.toMatchObject({ text: '答案' });
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith('llm', 'LLM attempt failed',
+      expect.objectContaining({ error: `HTTP ${status}` }));
+  });
+
+  it('does not make an ordinary response-body error retryable by changing its diagnostic text', async () => {
+    const failure = turn('responses', brokenBody('ordinary body read failure with fixture-private detail'), {
+      maxRetries: 1,
+      followups: [new Response(delta + complete)],
+    });
+    await expect(failure).rejects.toThrow(/^Network fetch failed$/);
+    expect(await failure.catch((error: Error) => error.cause)).toBeUndefined();
+    expect(outboundFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps retries for a genuinely transient read and omits raw details from the warning', async () => {
+    await expect(turn('responses', brokenBody('ECONNRESET reading fixture-private detail', 'ECONNRESET'), {
+      maxRetries: 1,
+      followups: [new Response(delta + complete)],
+    })).resolves.toMatchObject({ text: '答案' });
+    expect(outboundFetch).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith('llm', 'LLM attempt failed',
+      expect.objectContaining({ error: 'Network fetch failed (ECONNRESET)' }));
+  });
+
+  it('never starts or retries a cancelled request', async () => {
+    await expect(turn('responses', delta + complete, {
+      maxRetries: 1,
+      abortSignal: { aborted: true },
+    })).rejects.toThrow(/^Execution aborted$/);
+    expect(outboundFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['chat', 'gemini'] as const)('preserves successful %s inline image decoding', async (protocol) => {
+    const buffer = Buffer.from('ordinary fixture image bytes');
+    const data = buffer.toString('base64');
+    const payload = protocol === 'gemini'
+      ? { candidates: [{ content: { parts: [{ inlineData: { data, mimeType: 'image/png' } }] } }] }
+      : { data: [{ b64_json: data }] };
+    vi.mocked(outboundFetch).mockResolvedValueOnce({
+      response: new Response(JSON.stringify(payload)), effectiveProxy: null, clearGuard: vi.fn(),
+    });
+    const client = new MultiProtocolLlmClient({} as LocalProviderStore, () => AppSettingsSchema.parse({}));
+    await expect(client.generateImage({
+      target: {
+        provider: ProviderConfigSchema.parse({ id: 'fixture', name: 'Fixture', maxRetries: 0 }),
+        model: ProviderModelEntrySchema.parse({ id: 'image-fixture' }),
+        baseUrl: 'https://fixture.invalid',
+        keys: [],
+        protocol,
+      },
+      prompt: 'fixture',
+    })).resolves.toMatchObject({ buffer, mimeType: 'image/png' });
+  });
+
+  it.each(['chat', 'responses', 'anthropic', 'gemini'] as const)(
+    'uses only an HTTP status for %s provider failures, including the logged warning',
+    async (protocol) => {
+      const response = new Response('ordinary upstream diagnostic with fixture-secret-field', {
+        status: 401, statusText: 'fixture-status-text',
+      });
+      await expect(turn(protocol, response)).rejects.toThrow(/^HTTP 401$/);
+      expect(logger.warn).toHaveBeenCalledWith('llm', 'LLM attempt failed',
+        expect.objectContaining({ error: 'HTTP 401' }));
+    },
+  );
+
+  it.each(['chat', 'gemini'] as const)('redacts a %s image provider HTTP failure', async (protocol) => {
+    const response = new Response('ordinary failed image diagnostic with fixture-secret-field', { status: 403 });
+    vi.mocked(outboundFetch).mockResolvedValueOnce({ response, effectiveProxy: null, clearGuard: vi.fn() });
+    const client = new MultiProtocolLlmClient({} as LocalProviderStore, () => AppSettingsSchema.parse({}));
+    await expect(client.generateImage({
+      target: {
+        provider: ProviderConfigSchema.parse({ id: 'fixture', name: 'Fixture', maxRetries: 0 }),
+        model: ProviderModelEntrySchema.parse({ id: 'image-fixture' }),
+        baseUrl: 'https://fixture.invalid',
+        keys: [],
+        protocol,
+      },
+      prompt: 'fixture',
+    })).rejects.toThrow(/^Image generation failed \(HTTP 403\)$/);
+  });
+
+  it('does not echo malformed non-streaming model JSON in the error or warning', async () => {
+    const response = new Response('invalid fixture-private-payload');
+    await expect(turn('chat', response, { streamEnabled: false })).rejects.toThrow(/^Upstream model returned invalid JSON$/);
+    expect(logger.warn).toHaveBeenCalledWith('llm', 'LLM attempt failed',
+      expect.objectContaining({ error: 'Upstream model returned invalid JSON' }));
+  });
+
   it('reads split UTF-8, CRLF, comments, multiline data and a final event without trailing LF', async () => {
     const body = ': ping\r\n\r\nevent: response.output_text.delta\r\n' +
       'data: {"type":"response.output_text.delta",\r\ndata: "delta":"答案"}\r\n\r\n' + complete.trim();
@@ -243,8 +375,12 @@ describe('LLM stream completion', () => {
 
   it('keeps HTTP, transport and cancellation errors distinct', async () => {
     await expect(turn('responses', new Response('unavailable', { status: 503 }))).rejects.toThrow(/HTTP 503/);
-    const errored = new ReadableStream<Uint8Array>({ start(c) { c.error(new Error('link lost')); } });
-    await expect(turn('responses', new Response(errored))).rejects.toThrow('link lost');
+    const errored = new ReadableStream<Uint8Array>({
+      start(c) { c.error(Object.assign(new Error('fixture-private-transport-detail'), { code: 'ECONNRESET' })); },
+    });
+    await expect(turn('responses', new Response(errored))).rejects.toThrow(/^Network fetch failed \(ECONNRESET\)$/);
+    expect(logger.warn).toHaveBeenCalledWith('llm', 'LLM attempt failed',
+      expect.objectContaining({ error: 'Network fetch failed (ECONNRESET)' }));
     const abortSignal = { aborted: false };
     const cancel = vi.fn();
     const source = new ReadableStream<Uint8Array>({
