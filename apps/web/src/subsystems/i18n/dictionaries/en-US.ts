@@ -350,7 +350,7 @@ export const enUS: Record<TranslationKey, string> = {
   'settings.storage.cleaning': 'Cleaning…',
   'settings.storage.cleaned': 'Cleaned {name} ({size} freed)',
   'settings.storage.resetPrefs': 'Reset preferences',
-  'settings.storage.resetPrefsDesc': 'Reset appearance, language, network, and keybindings (keeps projects, tasks, and providers)',
+  'settings.storage.resetPrefsDesc': 'Reset only appearance, language, network, and keybindings. Projects, tasks, providers, role models, execution and permissions, and MCP are kept.',
   'settings.storage.resetBtn': 'Reset preferences',
   'settings.storage.cat.tasks_data.title': 'Tasks & graphs',
   'settings.storage.cat.tasks_data.desc': 'Bound projects, conversation history, graph topology, and run records',

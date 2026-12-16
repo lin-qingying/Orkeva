@@ -1,0 +1,116 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AppSettingsSchema, type AppSettings, type UpdateSettingsRequest } from '@orkeva/shared';
+import { Hono } from 'hono';
+import { describe, expect, it, vi } from 'vitest';
+import { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
+import { createSettingsRoutes } from '../routes/settings.js';
+
+function fixture() {
+  const dataDir = mkdtempSync(join(tmpdir(), 'orkeva-settings-'));
+  const store = new LocalSettingsStore(dataDir);
+  const onMcpChanged = vi.fn();
+  const app = new Hono().route('/settings', createSettingsRoutes(store, onMcpChanged));
+  const readSettings = async (response: Response) => {
+    expect(response.status).toBe(200);
+    return (await response.json() as { settings: AppSettings }).settings;
+  };
+
+  return {
+    dataDir,
+    onMcpChanged,
+    patch: async (delta: UpdateSettingsRequest) => readSettings(await app.request('/settings', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(delta),
+    })),
+    reset: async () => readSettings(await app.request('/settings/reset', { method: 'POST' })),
+    reopen: () => new LocalSettingsStore(dataDir).getSettings(),
+    cleanup: () => rmSync(dataDir, { force: true, recursive: true }),
+  };
+}
+
+const mcpServers = [{
+  id: 'local-fixture', name: 'Fixture', command: 'not-run', enabled: false, args: [], env: {},
+}];
+
+describe('settings write semantics', () => {
+  it('changes only present leaf fields and allows intentional clearing', async () => {
+    const f = fixture();
+    try {
+      const original = await f.patch({
+        network: { proxyMode: 'manual', proxyUrl: 'http://proxy.example.invalid:3128', noProxy: 'example.invalid' },
+        roleModels: { assistant: 'fixture/a', code: 'fixture/b' },
+        assistantRouting: { allowAutoModelSelection: true, modelPoolScope: 'custom', customModelPool: ['fixture/a'] },
+        guardrails: { autopilotDefault: false, blockedCommandPatterns: ['reserved command'] },
+        keybindings: { settings: 'ctrl+alt+s' },
+        mcpServers,
+      });
+      f.onMcpChanged.mockClear();
+
+      const updated = await f.patch({ network: { maxRetries: 4 }, appearance: {}, guardrails: { maxAutoFixRounds: 2 } });
+      expect(updated).toEqual({
+        ...original,
+        network: { ...original.network, maxRetries: 4 },
+        guardrails: { ...original.guardrails, maxAutoFixRounds: 2 },
+      });
+      expect(f.onMcpChanged).not.toHaveBeenCalled();
+
+      const cleared = await f.patch({
+        network: { proxyUrl: '' },
+        roleModels: { assistant: '' },
+        assistantRouting: { customModelPool: [] },
+        keybindings: {},
+        mcpServers: [],
+      });
+      expect(cleared).toEqual({
+        ...updated,
+        network: { ...updated.network, proxyUrl: '' },
+        roleModels: { ...updated.roleModels, assistant: '' },
+        assistantRouting: { ...updated.assistantRouting, customModelPool: [] },
+        keybindings: {},
+        mcpServers: [],
+      });
+      expect(f.onMcpChanged).toHaveBeenCalledExactlyOnceWith([]);
+      expect(f.reopen()).toEqual(cleared);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it('resets exactly the four visible categories and leaves providers and MCP alone', async () => {
+    const f = fixture();
+    try {
+      const initial = await f.patch({
+        locale: 'zh-CN',
+        appearance: { theme: 'dark', density: 'compact', startupBehavior: 'last_task' },
+        network: { proxyMode: 'direct', maxRetries: 0 },
+        keybindings: { settings: 'ctrl+alt+s' },
+        canvas: { executionMode: 'plan_first', defaultNodeBudgetTokens: 9000 },
+        roleModels: { assistant: 'fixture/a', code: 'fixture/b' },
+        assistantRouting: { allowAutoModelSelection: true, modelPoolScope: 'custom', customModelPool: ['fixture/a'] },
+        guardrails: { autopilotDefault: false, autoGitCheckpoint: false, blockedCommandPatterns: ['reserved command'] },
+        mcpServers,
+      });
+      const providerFile = join(f.dataDir, 'providers.json');
+      const providers = JSON.stringify([{ id: 'fixture', name: 'Fixture', enabled: false }]);
+      writeFileSync(providerFile, providers);
+      f.onMcpChanged.mockClear();
+      const defaults = AppSettingsSchema.parse({});
+      const after = await f.reset();
+      expect(after).toEqual({
+        ...initial,
+        locale: defaults.locale,
+        appearance: defaults.appearance,
+        network: defaults.network,
+        keybindings: defaults.keybindings,
+      });
+      expect(f.onMcpChanged).not.toHaveBeenCalled();
+      expect(readFileSync(providerFile, 'utf8')).toBe(providers);
+      expect(f.reopen()).toEqual(after);
+    } finally {
+      f.cleanup();
+    }
+  });
+});

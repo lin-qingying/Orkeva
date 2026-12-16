@@ -567,7 +567,7 @@ export function RichComposer({
 
   const setExecutionMode = (next: 'autopilot' | 'plan_first') => {
     if (!settings) return;
-    void patchSettings({ canvas: { ...settings.canvas, executionMode: next } });
+    void patchSettings({ canvas: { executionMode: next } });
   };
 
   const activeModeOption =

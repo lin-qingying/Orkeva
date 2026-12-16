@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { AppSettingsSchema, type AppSettings } from '@orkeva/shared';
+import { AppSettingsSchema, applySettingsPatch, type AppSettings, type AppSettingsPatch } from '@orkeva/shared';
 import { logger } from '../logging/logger.js';
 
 function createDefaultSettings(dataDir: string): AppSettings {
@@ -20,31 +20,22 @@ export class LocalSettingsStore {
     return { ...this.cached, dataDir: this.dataDir };
   }
 
-  public update(patch: Partial<AppSettings>): AppSettings {
-    const next: AppSettings = AppSettingsSchema.parse({
-      ...this.cached,
-      ...patch,
-      appearance: { ...this.cached.appearance, ...(patch.appearance ?? {}) },
-      network: { ...this.cached.network, ...(patch.network ?? {}) },
-      canvas: { ...this.cached.canvas, ...(patch.canvas ?? {}) },
-      roleModels: { ...this.cached.roleModels, ...(patch.roleModels ?? {}) },
-      assistantRouting: { ...this.cached.assistantRouting, ...(patch.assistantRouting ?? {}) },
-      guardrails: { ...this.cached.guardrails, ...(patch.guardrails ?? {}) },
-      keybindings: patch.keybindings !== undefined ? patch.keybindings : this.cached.keybindings,
-      mcpServers: patch.mcpServers !== undefined ? patch.mcpServers : this.cached.mcpServers,
-      dataDir: this.dataDir,
-    });
-
-    this.cached = next;
+  public update(patch: AppSettingsPatch): AppSettings {
+    const next = AppSettingsSchema.parse(applySettingsPatch(this.cached, patch));
     fs.writeFileSync(this.filePath, JSON.stringify(next, null, 2), 'utf8');
+    this.cached = next;
     return this.getSettings();
   }
 
-  public resetToDefaults(): AppSettings {
+  public resetPreferences(): AppSettings {
     const defaults = createDefaultSettings(this.dataDir);
-    this.cached = defaults;
-    fs.writeFileSync(this.filePath, JSON.stringify(defaults, null, 2), 'utf8');
-    return this.getSettings();
+    // Only the sections listed in the confirmation dialog may be reset here.
+    return this.update({
+      locale: defaults.locale,
+      appearance: defaults.appearance,
+      network: defaults.network,
+      keybindings: defaults.keybindings,
+    });
   }
 
   private loadFromDisk(): AppSettings {

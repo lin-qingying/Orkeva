@@ -40,7 +40,7 @@ export function NetworkSection() {
   const net = settings.network;
 
   const patchNet = (next: Partial<typeof net>) =>
-    void patchSettings({ network: { ...net, ...next } });
+    void patchSettings({ network: next });
 
   const commitProxyUrl = () => {
     const trimmed = proxyUrlDraft.trim();
