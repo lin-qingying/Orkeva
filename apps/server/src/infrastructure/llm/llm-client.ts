@@ -90,6 +90,10 @@ export class NoConfiguredModelError extends Error {
   }
 }
 
+export function supportsTextToImage(model: ProviderModelEntry): boolean {
+  return model.modalities.input.includes('text') && model.modalities.output.includes('image');
+}
+
 export function mapReasoningEffortToAnthropicBudget(effort: string, fallbackBudget?: number): number | undefined {
   const e = effort.trim().toLowerCase();
   if (!e) return fallbackBudget;
@@ -356,13 +360,42 @@ export class MultiProtocolLlmClient {
   }
 
   public findFirstImageModelRef(): string | undefined {
-    const allProviders = this.providerStore
+    const settings = this.getSettings();
+    const routing = settings.assistantRouting;
+    if (!routing?.allowAutoModelSelection) return undefined;
+
+    const providers = this.providerStore
       .listPublic()
       .map((p) => this.providerStore.getRaw(p.id))
-      .filter((p): p is ProviderConfig => Boolean(p && p.enabled));
-    for (const p of allProviders) {
-      const imgModel = p.models.find((m) => m.picked && m.modalities.output.includes('image'));
-      if (imgModel) return `${p.id}/${imgModel.id}`;
+      .filter((p): p is ProviderConfig => p != null);
+    let allowed: Set<string> | undefined;
+    if (routing.modelPoolScope !== 'all_enabled_providers') {
+      allowed = new Set();
+      const pool = routing.modelPoolScope === 'defaults_only'
+        ? Object.values(settings.roleModels) : routing.customModelPool;
+      for (const saved of pool) {
+        const ref = saved.trim();
+        if (!ref) continue;
+        try {
+          // Reuse exact fixed-reference validation; a legacy bare ID cannot
+          // authorize two providers, even if one is currently disabled.
+          const target = this.requireSelectedTarget(providers, ref);
+          allowed.add(`${target.provider.id}/${target.model.id}`);
+        } catch (err) {
+          if (!(err instanceof NoConfiguredModelError)) throw err;
+        }
+      }
+    }
+
+    for (const provider of providers) {
+      if (!provider.enabled) continue;
+      const image = provider.models.find((model) =>
+        model.picked &&
+        supportsTextToImage(model) &&
+        (!allowed || allowed.has(`${provider.id}/${model.id}`)) &&
+        this.buildTarget(provider, model) !== null,
+      );
+      if (image) return `${provider.id}/${image.id}`;
     }
     return undefined;
   }
@@ -378,23 +411,36 @@ export class MultiProtocolLlmClient {
     this.activeByProvider.set(providerId, active);
   }
 
-  /**
-   * Resolves a model ref ("providerId/modelId" or bare "modelId") across enabled providers
-   * using strictly user-configured providers & picked models (zero hardcoded fallbacks).
-   */
-  public resolveTarget(preferredRef?: string, role?: keyof AppSettings['roleModels']): ResolvedModelTarget {
+  /** Automatic fallback must be authorized by the caller; a fixed ref never changes provider. */
+  public resolveTarget(
+    preferredRef?: string,
+    role?: keyof AppSettings['roleModels'],
+    mode: 'fixed' | 'automatic' = 'fixed',
+  ): ResolvedModelTarget {
     const settings = this.getSettings();
+    const preferred = preferredRef?.trim();
     const candidates = [
-      preferredRef,
+      preferred,
       role ? settings.roleModels[role] : undefined,
       settings.roleModels.defaultModel,
-    ].filter((x): x is string => Boolean(x && x.trim()));
+    ].map((ref) => ref?.trim()).filter((ref): ref is string => Boolean(ref));
 
-    const allProviders = this.providerStore
+    const configuredProviders = this.providerStore
       .listPublic()
       .map((p) => this.providerStore.getRaw(p.id))
-      .filter((p): p is ProviderConfig => Boolean(p && p.enabled));
+      .filter((p): p is ProviderConfig => p != null);
 
+    // Configured role/global refs are explicit choices when no automatic
+    // assignment was supplied. A blank role can inherit the configured default.
+    if (mode === 'fixed' || (!preferred && candidates.length > 0)) {
+      const ref = candidates[0];
+      if (!ref) {
+        throw new NoConfiguredModelError('未指定模型，且未允许自动选模。请选择模型或配置角色默认模型；本次请求未发出。');
+      }
+      return this.requireSelectedTarget(configuredProviders, ref);
+    }
+
+    const allProviders = configuredProviders.filter((p) => p.enabled);
     for (const ref of candidates) {
       const match = this.findByRef(allProviders, ref);
       if (match) return match;
@@ -1394,6 +1440,30 @@ export class MultiProtocolLlmClient {
     } finally {
       reader.releaseLock();
     }
+  }
+
+  private requireSelectedTarget(providers: ProviderConfig[], ref: string): ResolvedModelTarget {
+    // A slash is the provider delimiter. An unqualified legacy ID with a slash
+    // needs reselection because it cannot be distinguished from a stale qualified ref.
+    const slash = ref.indexOf('/');
+    const providerId = slash < 0 ? undefined : ref.slice(0, slash);
+    const modelId = slash < 0 ? ref : ref.slice(slash + 1);
+    const matches = providers.flatMap((provider) =>
+      providerId !== undefined && provider.id !== providerId
+        ? []
+        : provider.models.filter((model) => model.id === modelId).map((model) => ({ provider, model })),
+    );
+    if (matches.length > 1) {
+      throw new NoConfiguredModelError('指定的模型引用不唯一，请重新选择带供应商的模型；本次请求未发出。');
+    }
+    const selected = matches[0];
+    const target = selected?.provider.enabled && selected.model.picked
+      ? this.buildTarget(selected.provider, selected.model)
+      : null;
+    if (!target) {
+      throw new NoConfiguredModelError('指定的模型不可用。请检查供应商是否启用、接口地址和模型勾选状态，或从供应商列表重新选择；本次请求未发出。');
+    }
+    return target;
   }
 
   private findByRef(providers: ProviderConfig[], ref: string): ResolvedModelTarget | null {

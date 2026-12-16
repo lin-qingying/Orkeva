@@ -233,7 +233,11 @@ export function createTaskRoutes(
     if (!parsed.success) {
       return c.json({ error: 'Invalid node update', issues: parsed.error.issues }, 400);
     }
-    const node = graphService.updateNode(c.req.param('taskId'), c.req.param('nodeId'), parsed.data);
+    const { model, modelLockedByUser } = parsed.data;
+    const node = graphService.updateNode(c.req.param('taskId'), c.req.param('nodeId'), {
+      ...parsed.data,
+      modelLockedByUser: model === undefined ? modelLockedByUser : Boolean(model.trim()),
+    });
     if (!node) return c.json({ error: 'Node not found' }, 404);
     return c.json({ node });
   });
