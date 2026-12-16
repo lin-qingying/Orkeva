@@ -8,7 +8,9 @@ import {
   estimateTokens,
   formatCompiledContextXml,
   type EventBusPort,
+  type ToolExecutionContext,
   type ToolRegistry,
+  type ToolResult,
 } from '@orkeva/core';
 import type {
   AppSettings,
@@ -24,7 +26,12 @@ import type {
   TestResult,
 } from '@orkeva/shared';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
-import type { CheckpointManager } from '../infrastructure/git/checkpoint-manager.js';
+import {
+  type CheckpointManager,
+  type FileImage,
+  fileVersion,
+  readFileImage,
+} from '../infrastructure/git/checkpoint-manager.js';
 import type {
   LlmMessage,
   LlmToolSpec,
@@ -32,7 +39,7 @@ import type {
 } from '../infrastructure/llm/llm-client.js';
 import { zodToJsonSchema } from '../infrastructure/llm/zod-schema.js';
 import { logger } from '../infrastructure/logging/logger.js';
-import { resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
+import { OutsideWorkspaceError, resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
 import { buildUnifiedFileDiff } from './diff-utils.js';
 
 const execFileAsync = promisify(execFile);
@@ -154,6 +161,32 @@ async function readTextOrNull(absPath: string): Promise<string | null> {
     return buf.toString('utf8');
   } catch {
     return null;
+  }
+}
+
+type FileChange = { before: FileImage; after: FileImage };
+
+// A source that is only read by copy must never be restored or deleted.
+function mutationPaths(name: string, args: Record<string, unknown>): string[] {
+  if (typeof args.path !== 'string' || !args.path) return [];
+  if (name === 'write_file' || name === 'edit_file') return [args.path];
+  if (name !== 'manage_file') return [];
+  if (args.action === 'delete') return [args.path];
+  if (typeof args.destination !== 'string' || !args.destination) return [];
+  if (args.action === 'move') return [args.path, args.destination];
+  if (args.action === 'copy') return [args.destination];
+  return [];
+}
+
+// null is reserved for absence. Binary data has no textual diff.
+function diffText(image: FileImage): string | null | undefined {
+  if (image.kind === 'missing') return null;
+  const bytes = Buffer.from(image.bytes, 'base64');
+  if (bytes.includes(0)) return undefined;
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
   }
 }
 
@@ -378,8 +411,8 @@ export class NodeRunner {
       }
 
       // 4. Baseline workspace state + pre-edit snapshots for accurate per-node diff & checkpoints
-      const preEditSnapshots = new Map<string, string | null>();
-      const touchedWriteFiles = new Set<string>();
+      const changes = new Map<string, FileChange>();
+      let checkpointRoot: string | undefined;
       const baselineDirtySet = WRITE_NODE_TYPES.has(node.type)
         ? await listGitPorcelainPaths(execRepoPath)
         : new Set<string>();
@@ -396,20 +429,65 @@ export class NodeRunner {
         }
       }
 
-      const capturePreEditSnapshot = async (inputPath?: string) => {
-        if (!inputPath) return;
+      // Called only after manual approval; a guarded retry captures a fresh preimage.
+      const executeTool = async (
+        name: string,
+        args: Record<string, unknown>,
+        ctx: ToolExecutionContext,
+      ): Promise<ToolResult> => {
+        const targets = mutationPaths(name, args);
+        const execute = () => this.toolRegistry.execute(name, args, ctx);
+        if (!targets.length) return execute();
+
+        const pending = new Map<string, FileImage>();
         try {
-          const { absPath, relPath } = resolveWorkspacePath(execRepoPath, inputPath);
-          const cleanRel = relPath.replace(/\\/g, '/');
-          if (cleanRel === '.' || cleanRel.startsWith('..')) return;
-          if (!preEditSnapshots.has(cleanRel)) {
-            const existing = await readTextOrNull(absPath);
-            preEditSnapshots.set(cleanRel, existing);
+          const root = await fs.realpath(execRepoPath);
+          if (checkpointRoot && checkpointRoot !== root) throw new Error('工作区在执行期间发生变化');
+          checkpointRoot = root;
+          if (name === 'manage_file' && args.action === 'copy') {
+            const src = resolveWorkspacePath(execRepoPath, args.path as string, ctx.allowOutsideWorkspace);
+            if (!(await fs.lstat(src.absPath)).isFile()) {
+              throw new Error('自动快照仅支持复制普通文件');
+            }
           }
-          touchedWriteFiles.add(cleanRel);
-        } catch {
-          // outside workspace handled by tool guard
+          for (const target of targets) {
+            let resolved;
+            try {
+              resolved = resolveWorkspacePath(execRepoPath, target);
+            } catch (err) {
+              // Explicitly approved external paths are not part of a workspace checkpoint.
+              // A move across that boundary must still protect its in-workspace side.
+              if (err instanceof OutsideWorkspaceError && ctx.allowOutsideWorkspace) continue;
+              throw err;
+            }
+            const { absPath, relPath } = resolved;
+            if (path.resolve(execRepoPath, relPath) !== absPath) throw new Error('快照路径有歧义');
+            const before = await readFileImage(root, relPath);
+            const previous = changes.get(relPath);
+            if (previous && fileVersion(previous.after) !== fileVersion(before)) {
+              throw new Error(`文件已被其他操作修改：${relPath}`);
+            }
+            pending.set(relPath, previous?.before ?? before);
+          }
+        } catch (err) {
+          // Leave outside-workspace approval to the registry. Never turn a read error
+          // into "missing" or let an unprotected write bypass automatic checkpoints.
+          if (err instanceof OutsideWorkspaceError || !settings.guardrails.autoGitCheckpoint) {
+            return execute();
+          }
+          const reason = err instanceof Error ? err.message : String(err);
+          const error = `无法安全创建快照，已取消写入：${reason}`;
+          return { ok: false, error, preview: error, durationMs: 0 };
         }
+
+        const result = await execute();
+        if (!result.ok || result.guardRequired) return result;
+        for (const [rel, before] of pending) {
+          const after = await readFileImage(checkpointRoot, rel);
+          if (fileVersion(before) === fileVersion(after)) changes.delete(rel);
+          else changes.set(rel, { before, after });
+        }
+        return result;
       };
 
       // 5. Build permission-scoped tool specs (preserve raw JSON Schema for MCP tools)
@@ -585,13 +663,6 @@ export class NodeRunner {
             for (const f of list ?? []) if (f.path) touchedReadFiles.add(f.path);
           }
 
-          if (tc.name === 'write_file' || tc.name === 'edit_file') {
-            await capturePreEditSnapshot((parsedArgs as { path?: string }).path);
-          } else if (tc.name === 'manage_file') {
-            await capturePreEditSnapshot((parsedArgs as { path?: string }).path);
-            await capturePreEditSnapshot((parsedArgs as { destination?: string }).destination);
-          }
-
           const needsManualApproval =
             settings.guardrails.autopilotDefault === false &&
             def &&
@@ -612,14 +683,14 @@ export class NodeRunner {
                   preview: 'Rejected by user',
                   durationMs: 0,
                 }
-              : await this.toolRegistry.execute(tc.name, parsedArgs, {
+              : await executeTool(tc.name, parsedArgs, {
                   repoPath: execRepoPath,
                   guardrails: settings.guardrails,
                   network: settings.network,
                   abortSignal: hooks.abortSignal,
                 });
           } else {
-            result = await this.toolRegistry.execute(tc.name, parsedArgs, {
+            result = await executeTool(tc.name, parsedArgs, {
               repoPath: execRepoPath,
               guardrails: settings.guardrails,
               network: settings.network,
@@ -635,7 +706,7 @@ export class NodeRunner {
             );
             if (hooks.abortSignal.aborted) return markAborted();
             if (approved) {
-              result = await this.toolRegistry.execute(tc.name, parsedArgs, {
+              result = await executeTool(tc.name, parsedArgs, {
                 repoPath: execRepoPath,
                 guardrails: {
                   ...settings.guardrails,
@@ -751,20 +822,20 @@ export class NodeRunner {
       }
 
       // 7. Save restorable pre-edit checkpoint manifest if files were mutated
-      let checkpointId = gitRefCheckpoint;
-      if (this.checkpointManager && settings.guardrails.autoGitCheckpoint && preEditSnapshots.size > 0) {
-        const ckId = `ck_${node.id}_${Date.now().toString(36).slice(-5)}`;
-        const filesObj: Record<string, string | null> = {};
-        for (const [k, v] of preEditSnapshots.entries()) filesObj[k] = v;
+      let checkpointId: string | undefined;
+      if (this.checkpointManager && settings.guardrails.autoGitCheckpoint && checkpointRoot && changes.size) {
         checkpointId = await this.checkpointManager.saveCheckpoint({
-          id: ckId,
+          version: 2,
+          id: `ck_${crypto.randomUUID()}`,
           taskId,
           nodeId: node.id,
           nodeTitle: node.title,
-          repoPath: execRepoPath,
+          repoPath: checkpointRoot,
           gitRef: gitRefCheckpoint,
           createdAt: Date.now(),
-          files: filesObj,
+          files: Array.from(changes, ([path, { before, after }]) => ({
+            path, before, after: fileVersion(after),
+          })),
         });
       }
 
@@ -774,8 +845,7 @@ export class NodeRunner {
         node,
         finalAssistantText,
         touchedReadFiles,
-        touchedWriteFiles,
-        preEditSnapshots,
+        changes,
         baselineDirtySet,
         lastShellResult,
         checkpointId,
@@ -973,8 +1043,7 @@ export class NodeRunner {
     node: GraphNode,
     finalText: string,
     touchedReadFiles: Set<string>,
-    touchedWriteFiles: Set<string>,
-    preEditSnapshots: Map<string, string | null>,
+    changes: ReadonlyMap<string, FileChange>,
     baselineDirtySet: Set<string>,
     lastShellResult: TestResult | undefined,
     checkpointRef: string | undefined,
@@ -986,17 +1055,22 @@ export class NodeRunner {
     let deletions = 0;
     const processedPaths = new Set<string>();
 
-    for (const rel of touchedWriteFiles) {
+    for (const [rel, change] of changes) {
       processedPaths.add(rel);
-      const before = preEditSnapshots.get(rel) ?? null;
-      const absPath = path.resolve(repoPath, rel);
-      const after = await readTextOrNull(absPath);
-      const fileDiff = buildUnifiedFileDiff(rel, before, after);
+      const before = diffText(change.before);
+      const after = diffText(change.after);
+      const binary = before === undefined || after === undefined;
+      const fileDiff = binary ? null : buildUnifiedFileDiff(rel, before, after);
       if (fileDiff) {
         patches.push(fileDiff.patch);
         files.push(fileDiff.file);
         insertions += fileDiff.insertions;
         deletions += fileDiff.deletions;
+      } else {
+        const role = before === null ? 'created' : after === null ? 'deleted' : 'modified';
+        files.push({ path: rel, role, additions: 0, deletions: 0 });
+        const detail = binary ? 'Binary files differ' : 'File metadata or line endings changed';
+        patches.push(`diff --git a/${rel} b/${rel}\n${detail}`);
       }
     }
 
