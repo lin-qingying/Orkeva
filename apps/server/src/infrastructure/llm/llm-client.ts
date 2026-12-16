@@ -7,6 +7,7 @@ import type {
   ProviderModelEntry,
   WireProtocol,
 } from '@orkeva/shared';
+import { Headers } from 'undici';
 import type { LocalProviderStore } from '../providers/provider-store.js';
 import { logger } from '../logging/logger.js';
 import { httpFailureDiagnostic, networkErrorDiagnostic } from '../net/network-diagnostics.js';
@@ -34,6 +35,15 @@ export type LlmThinkingBlock =
   | { type: 'thinking'; thinking: string; signature?: string }
   | { type: 'redacted_thinking'; data: string };
 
+// Native continuation is internal to the live tool loop; never serialize it to chat or run history.
+const geminiContinuation = Symbol('gemini-continuation');
+interface GeminiContinuation {
+  readonly scope: symbol;
+  readonly signed: boolean;
+  readonly parts: readonly Record<string, unknown>[];
+  readonly callIds: ReadonlyMap<string, string>;
+}
+
 export type LlmMessage =
   | { role: 'system'; content: string }
   | { role: 'user'; content: string; images?: LlmImagePart[] }
@@ -42,6 +52,7 @@ export type LlmMessage =
       content: string;
       toolCalls?: LlmToolCall[];
       thinkingBlocks?: LlmThinkingBlock[];
+      [geminiContinuation]?: GeminiContinuation;
     }
   | { role: 'tool'; toolCallId: string; toolName: string; content: string };
 
@@ -49,6 +60,7 @@ export interface LlmTurnResult {
   text: string;
   thinking: string;
   thinkingBlocks?: LlmThinkingBlock[];
+  [geminiContinuation]?: GeminiContinuation;
   toolCalls: LlmToolCall[];
   usage: {
     promptTokens: number;
@@ -58,6 +70,17 @@ export interface LlmTurnResult {
   };
   modelUsed: string;
   providerId: string;
+}
+
+export function toAssistantLlmMessage(turn: LlmTurnResult): Extract<LlmMessage, { role: 'assistant' }> {
+  const continuation = turn[geminiContinuation];
+  return {
+    role: 'assistant',
+    content: turn.text,
+    toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
+    thinkingBlocks: turn.thinkingBlocks,
+    ...(continuation ? { [geminiContinuation]: continuation } : {}),
+  };
 }
 
 export function computeTurnCostUsd(
@@ -201,14 +224,24 @@ export function buildAnthropicMessages(
   return wireMsgs;
 }
 
+function lastGeminiUserIndex(messages: LlmMessage[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') return i;
+  }
+  return -1;
+}
+
 /**
  * Merges consecutive `tool` messages into a single Gemini `user` content with multiple
  * `functionResponse` parts, sanitizes leading/consecutive model turns, and encodes images.
  */
 export function buildGeminiContents(
   messages: LlmMessage[],
+  scope?: symbol,
 ): Array<{ role: 'user' | 'model'; parts: unknown[] }> {
   const contents: Array<{ role: 'user' | 'model'; parts: unknown[] }> = [];
+  const userIndex = lastGeminiUserIndex(messages);
+  let callIds: ReadonlyMap<string, string> | undefined;
 
   const pushUserPart = (part: unknown) => {
     const prev = contents[contents.length - 1];
@@ -229,14 +262,24 @@ export function buildGeminiContents(
     }
   };
 
-  for (const m of messages) {
+  for (const [index, m] of messages.entries()) {
     if (m.role === 'system') continue;
     if (m.role === 'user') {
+      callIds = undefined;
       pushUserPart({ text: m.content });
       for (const img of m.images ?? []) {
         pushUserPart({ inlineData: { mimeType: img.mimeType, data: img.base64 } });
       }
     } else if (m.role === 'assistant') {
+      const native = m[geminiContinuation];
+      if (index > userIndex && native && native.scope === scope) {
+        callIds = native.callIds;
+        // Gemini validates the original Part boundaries and their order, not just
+        // the opaque thoughtSignature value. Don't merge or relocate any Part.
+        pushModelParts([...native.parts]);
+        continue;
+      }
+      callIds = undefined;
       const parts: unknown[] = [];
       if (m.content) parts.push({ text: m.content });
       for (const tc of m.toolCalls ?? []) {
@@ -244,8 +287,10 @@ export function buildGeminiContents(
       }
       pushModelParts(parts);
     } else if (m.role === 'tool') {
+      const id = callIds?.get(m.toolCallId);
       pushUserPart({
         functionResponse: {
+          ...(id ? { id } : {}),
           name: m.toolName,
           response: { content: m.content },
         },
@@ -291,6 +336,7 @@ export function sanitizeSchemaForGemini(schema: Record<string, unknown>): Record
 }
 
 export class MultiProtocolLlmClient {
+  private readonly geminiScopes = new WeakMap<ResolvedModelTarget, Map<ProviderKeyAccount | null, symbol>>();
   private readonly rrCounters = new Map<string, number>();
   private readonly activeByProvider = new Map<string, number>();
   private readonly waitQueuesByProvider = new Map<string, Array<() => void>>();
@@ -469,7 +515,10 @@ export class MultiProtocolLlmClient {
     abortSignal?: { aborted: boolean };
   }): Promise<LlmTurnResult> {
     const { target } = params;
-    const orderedKeys = this.orderKeys(target.provider, target.keys);
+    const signedAccount = this.signedGeminiAccount(target, params.messages);
+    // Signed continuation can only use the account that owns the state.
+    // It doesn't advance the round-robin position for independent turns.
+    const orderedKeys = signedAccount === undefined ? this.orderKeys(target.provider, target.keys) : [signedAccount];
     const keyCandidates = orderedKeys.length > 0 ? orderedKeys : [null];
     const network = this.getSettings().network;
     const maxRetries = Math.max(0, target.provider.maxRetries ?? network.maxRetries ?? 1);
@@ -478,12 +527,14 @@ export class MultiProtocolLlmClient {
     try {
       let lastError: Error | null = null;
       for (const keyAccount of keyCandidates) {
-        const apiKey = keyAccount?.apiKey ?? '';
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
           if (params.abortSignal?.aborted) throw new Error('Execution aborted');
+          if (signedAccount !== undefined && !this.isSignedGeminiAccountCurrent(target, signedAccount)) {
+            throw unavailableGeminiContinuation();
+          }
           const t0 = Date.now();
           try {
-            const res = await this.executeSingleAttempt(target, apiKey, network, params);
+            const res = await this.executeSingleAttempt(target, keyAccount, network, params);
             if (params.abortSignal?.aborted) throw new Error('Execution aborted');
             if (target.protocol !== 'chat' || target.provider.streamEnabled !== false) {
               if (!res.text.trim() && res.toolCalls.length === 0) {
@@ -523,10 +574,13 @@ export class MultiProtocolLlmClient {
               error: lastError.message.slice(0, 200),
             });
 
-            // Auth/quota error -> immediately failover to next key in pool
+            // For a signed continuation the pool contains only the original account.
             if (isAuthFail) break;
-            // Non-retryable 4xx (e.g., 400 bad request) -> throw immediately
-            if (!isTransient) throw lastError;
+            // Ordinary non-retryable failures keep their original error.
+            if (!isTransient) {
+              if (signedAccount !== undefined) break;
+              throw lastError;
+            }
             // Transient -> exponential backoff before retrying same key
             if (attempt < maxRetries) {
               const delayMs = Math.min(4000, 450 * Math.pow(2, attempt)) + Math.floor(Math.random() * 200);
@@ -536,6 +590,7 @@ export class MultiProtocolLlmClient {
         }
       }
 
+      if (signedAccount !== undefined) throw unavailableGeminiContinuation(lastError ?? undefined);
       throw lastError ?? new Error('All provider keys failed');
     } finally {
       this.releaseSlot(target.provider.id);
@@ -675,7 +730,7 @@ export class MultiProtocolLlmClient {
 
   private async executeSingleAttempt(
     target: ResolvedModelTarget,
-    apiKey: string,
+    keyAccount: ProviderKeyAccount | null,
     network: NetworkSettings,
     params: {
       messages: LlmMessage[];
@@ -688,6 +743,7 @@ export class MultiProtocolLlmClient {
       abortSignal?: { aborted: boolean };
     },
   ): Promise<LlmTurnResult> {
+    const apiKey = keyAccount?.apiKey ?? '';
     const extraBody = this.parseExtraBody(target.provider.extraBody);
     const maxOut = params.maxTokens ?? target.model.limit.output ?? 4096;
     const allowTemp = target.model.capabilities.temperature !== false;
@@ -697,7 +753,8 @@ export class MultiProtocolLlmClient {
       return this.callAnthropic(target, apiKey, network, params, maxOut, temp, extraBody);
     }
     if (target.protocol === 'gemini') {
-      return this.callGemini(target, apiKey, network, params, maxOut, temp);
+      const scope = this.geminiScope(target, keyAccount);
+      return this.callGemini(target, apiKey, scope, network, params, maxOut, temp);
     }
     if (target.protocol === 'responses') {
       return this.callOpenAiResponses(target, apiKey, network, params, maxOut, extraBody);
@@ -1209,9 +1266,90 @@ export class MultiProtocolLlmClient {
   // ==========================================================================
   // Protocol 4: Google Gemini GenerateContent (SSE Streaming)
   // ==========================================================================
+  private geminiScope(target: ResolvedModelTarget, keyAccount: ProviderKeyAccount | null): symbol {
+    // Both tool loops resolve their target only once per turn. Equivalent new
+    // targets and rotated key accounts must not receive the original wire parts.
+    let accounts = this.geminiScopes.get(target);
+    if (!accounts) {
+      accounts = new Map();
+      this.geminiScopes.set(target, accounts);
+    }
+    let scope = accounts.get(keyAccount);
+    if (!scope) {
+      scope = Symbol();
+      accounts.set(keyAccount, scope);
+    }
+    return scope;
+  }
+
+  private signedGeminiAccount(
+    target: ResolvedModelTarget,
+    messages: LlmMessage[],
+  ): ProviderKeyAccount | null | undefined {
+    const knownScopes = this.geminiScopes.get(target);
+    if (target.protocol !== 'gemini' || !knownScopes) return undefined;
+
+    let owner: ProviderKeyAccount | null | undefined;
+    // Tool results are not fresh user turns. Each signature in the active
+    // exchange must belong to the same exact target/account.
+    const userIndex = lastGeminiUserIndex(messages);
+    for (let i = messages.length - 1; i > userIndex; i--) {
+      const message = messages[i];
+      if (message?.role !== 'assistant') continue;
+      const native = message[geminiContinuation];
+      if (!native?.signed) continue;
+      for (const [account, scope] of knownScopes) {
+        if (scope !== native.scope) continue;
+        if (owner !== undefined && owner !== account) throw unavailableGeminiContinuation();
+        owner = account;
+        break;
+      }
+    }
+    return owner;
+  }
+
+  private isSignedGeminiAccountCurrent(
+    target: ResolvedModelTarget,
+    account: ProviderKeyAccount | null,
+  ): boolean {
+    // The provider store replaces snapshots on save. Revalidate the destination
+    // and authentication before every signed attempt, including retries.
+    const current = this.providerStore.getRaw(target.provider.id);
+    if (!current?.enabled || current.authHeader !== target.provider.authHeader) return false;
+    const models = current.models.filter((model) => model.id === target.model.id);
+    const model = models[0];
+    if (models.length !== 1 || !model?.picked) return false;
+    const configured = this.buildTarget(current, model);
+    if (configured?.protocol !== 'gemini' || configured.baseUrl !== target.baseUrl) return false;
+
+    const apiKey = account?.apiKey ?? '';
+    if (account === null) {
+      if (target.keys.some((key) => key.enabled) || configured.keys.length > 0) return false;
+    } else {
+      const matches = current.keys.filter((key) => key.id === account.id);
+      if (!account.enabled || !target.keys.includes(account) || matches.length !== 1 ||
+          !matches[0]?.enabled || matches[0].apiKey !== apiKey) return false;
+    }
+
+    // Arbitrary custom headers may carry authentication or tenant identity.
+    // Compare the effective wire values without keeping or logging a copy.
+    try {
+      const headers = (provider: ProviderConfig) => Array.from(new Headers(
+        this.buildHeaders('gemini', apiKey, provider.authHeader, provider.customHeaders),
+      ).entries());
+      const original = headers(target.provider);
+      const live = headers(current);
+      return original.length === live.length && original.every(([name, value], i) =>
+        live[i]?.[0] === name && live[i]?.[1] === value);
+    } catch {
+      return false;
+    }
+  }
+
   private async callGemini(
     target: ResolvedModelTarget,
     apiKey: string,
+    scope: symbol,
     network: NetworkSettings,
     params: {
       messages: LlmMessage[];
@@ -1233,7 +1371,11 @@ export class MultiProtocolLlmClient {
       .map((m) => m.content)
       .join('\n\n');
 
-    const contents = buildGeminiContents(params.messages);
+    const replaysNativeParts = params.messages.slice(lastGeminiUserIndex(params.messages) + 1).some((message) => {
+      const state = message.role === 'assistant' ? message[geminiContinuation] : undefined;
+      return state?.signed === true && state.scope === scope;
+    });
+    const contents = buildGeminiContents(params.messages, replaysNativeParts ? scope : undefined);
 
     const body: Record<string, unknown> = {
       ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
@@ -1260,7 +1402,11 @@ export class MultiProtocolLlmClient {
     const headers = this.buildHeaders('gemini', apiKey, target.provider.authHeader, target.provider.customHeaders);
     const { response } = await outboundFetch(
       url,
-      { method: 'POST', headers, body: JSON.stringify(body) },
+      {
+        method: 'POST', headers, body: JSON.stringify(body),
+        // A replay must not forward opaque parts through an HTTP redirect.
+        ...(replaysNativeParts ? { redirect: 'error' } : {}),
+      },
       {
         globalNetwork: network,
         providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
@@ -1276,6 +1422,8 @@ export class MultiProtocolLlmClient {
     let text = '';
     let thinking = '';
     const toolCalls: LlmToolCall[] = [];
+    const nativeParts: Record<string, unknown>[] = [];
+    const nativeCallIds = new Map<string, string>();
     const usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 
     await this.readSseEvents('gemini', response.body, params.abortSignal, (chunk) => {
@@ -1296,6 +1444,7 @@ export class MultiProtocolLlmClient {
         throw new Error('gemini SSE: incomplete or blocked candidate');
       }
       for (const part of candidate?.content?.parts ?? []) {
+        nativeParts.push(part);
         if (part.thought && typeof part.text === 'string') {
           thinking += part.text;
           params.onThinkingDelta?.(part.text);
@@ -1303,10 +1452,12 @@ export class MultiProtocolLlmClient {
           text += part.text;
           params.onTextDelta?.(part.text);
         } else if (part.functionCall && typeof part.functionCall === 'object') {
-          const fc = part.functionCall as { name?: string; args?: unknown };
+          const fc = part.functionCall as { id?: string; name?: string; args?: unknown };
           if (typeof fc.name !== 'string') throw new Error('gemini SSE: malformed tool name');
+          const id = `gem_${toolCalls.length}_${Date.now()}`;
+          if (typeof fc.id === 'string' && fc.id) nativeCallIds.set(id, fc.id);
           toolCalls.push({
-            id: `gem_${toolCalls.length}_${Date.now()}`,
+            id,
             name: fc.name,
             argumentsJson: JSON.stringify(fc.args ?? {}),
           });
@@ -1315,7 +1466,16 @@ export class MultiProtocolLlmClient {
       return reason === 'STOP';
     }, (chunk) => isTrailingUsageOrOtherItems(chunk.candidates, chunk.usageMetadata));
 
-    return { text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id };
+    const signed = nativeParts.some((part) => typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0);
+    return {
+      text, thinking, toolCalls, usage, modelUsed: target.model.id, providerId: target.provider.id,
+      // Only a signed round needs native replay. Preserve ID-only followers
+      // within it, but leave an independent unsigned turn on the legacy path.
+      // A followed redirect may have produced state for a different endpoint.
+      ...(!response.redirected && toolCalls.length > 0 && (signed || replaysNativeParts)
+        ? { [geminiContinuation]: { scope, signed, parts: nativeParts, callIds: nativeCallIds } }
+        : {}),
+    };
   }
 
   // ==========================================================================
@@ -1559,6 +1719,11 @@ export class MultiProtocolLlmClient {
       return {};
     }
   }
+}
+
+function unavailableGeminiContinuation(error?: Error): Error {
+  const status = error && /^HTTP \d{3}$/.test(error.message) ? `（${error.message}）` : '';
+  return new Error(`Gemini 工具续轮未能在原账户完成${status}，未切换其他账户。请重试或检查原账户。`);
 }
 
 function classifyRetryMessage(message: string) {
