@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DiskStorageOverviewSchema } from '@orkeva/shared';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { DiskStorageService } from '../infrastructure/storage/disk-scanner.js';
 import { createStorageRoutes } from '../routes/storage.js';
 
@@ -46,7 +47,8 @@ describe('storage cleanup', () => {
   it('shows protected files in the overview without offering to delete them', async () => {
     const res = await app().request('/api/storage/overview');
     expect(res.status).toBe(200);
-    const { categories } = DiskStorageOverviewSchema.parse((await res.json()).storage);
+    const { storage } = z.object({ storage: DiskStorageOverviewSchema }).parse(await res.json());
+    const { categories } = storage;
     expect(categories.find((c) => c.id === 'checkpoints')).toMatchObject({
       cleanable: false,
       fileCount: 2,
