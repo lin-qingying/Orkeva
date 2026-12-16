@@ -29,6 +29,7 @@ import type {
 } from '@orkeva/shared';
 import { bindBatchForks, forkMetadata, ForkWorkspaceError, resolveNodeWorkspace } from '../engine/fork-workspace.js';
 import { computeLocalPlacement } from '../engine/spatial-placement.js';
+import { needsPlanReview, ReviewedWave } from '../engine/plan-approval.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import type { TerminalSessionManager } from '../infrastructure/tools/live-tool-runtime.js';
@@ -141,24 +142,54 @@ export class GraphService {
     return loaded;
   }
 
+  /** Store the review requirement with the graph, never a reusable grant. */
+  public setPlanReview(taskId: string, required: boolean): void {
+    const graph = this.getGraph(taskId);
+    if (!graph) return;
+    const anchor = graph.nodes.find((n) => n.type === 'goal') ?? graph.nodes[0];
+    if (!anchor || Boolean(anchor.meta?.planReviewRequired) === required) return;
+    // Changing a preference cannot release outstanding work for automatic execution.
+    if (!required && graph.nodes.some((n) => n.status !== 'completed')) return;
+    anchor.meta = { ...anchor.meta, planReviewRequired: required };
+    graph.updatedAt = Date.now();
+    this.persistGraphAndTask(taskId, graph);
+    this.eventBus.emit({
+      type: 'graph.patched', taskId, graphId: graph.id,
+      timestamp: graph.updatedAt, upsertNodes: [anchor],
+    });
+  }
+
   public pause(taskId: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
     return this.scheduler.pause(taskId, graph);
   }
 
-  public resume(taskId: string, projectInstructions?: string): boolean {
+  public requiresFreshReview(taskId: string, revision?: string): boolean {
     const graph = this.getGraph(taskId);
-    if (!graph) return false;
-    const ctx = this.resolveProjectContext(taskId, projectInstructions);
-    return this.scheduler.resume(taskId, graph, this.getRuns(taskId), ctx.instructions, ctx.defaultModel);
+    return !!graph && ReviewedWave.request(graph, this.getSettings(), revision) === null;
   }
 
-  public runPendingOrStale(taskId: string, projectInstructions?: string): boolean {
+  public resume(taskId: string, projectInstructions?: string, reviewedRevision?: string): boolean {
+    const graph = this.getGraph(taskId);
+    if (!graph) return false;
+    if (graph.status === 'paused' && graph.nodes.some((n) => n.status === 'stale') &&
+        !graph.nodes.some((n) => n.status === 'running' || n.status === 'waiting_guard')) {
+      return this.runPendingOrStale(taskId, projectInstructions, reviewedRevision);
+    }
+    const grant = ReviewedWave.request(graph, this.getSettings(), reviewedRevision);
+    if (grant === null) return false;
+    const ctx = this.resolveProjectContext(taskId, projectInstructions);
+    return this.scheduler.resume(taskId, graph, this.getRuns(taskId), ctx.instructions, ctx.defaultModel, grant);
+  }
+
+  public runPendingOrStale(taskId: string, projectInstructions?: string, reviewedRevision?: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
     this.requireWorkspace(taskId);
     const runs = this.getRuns(taskId);
+    const grant = ReviewedWave.request(graph, this.getSettings(), reviewedRevision);
+    if (grant === null || (grant && this.scheduler.hasActiveWave(taskId))) return false;
     const promoted: GraphNode[] = [];
     for (const node of graph.nodes) {
       if (
@@ -197,7 +228,7 @@ export class GraphService {
     });
 
     const ctx = this.resolveProjectContext(taskId, projectInstructions);
-    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel, grant);
     return true;
   }
 
@@ -340,6 +371,7 @@ export class GraphService {
       rootGoal?: string;
       repoPath?: string;
       attachedFiles?: Array<{ path: string; content: string }>;
+      requirePlanReview?: boolean;
       nodes: BatchCreateNodeSpec[];
       edges?: BatchCreateEdgeSpec[];
     },
@@ -355,6 +387,9 @@ export class GraphService {
     const runs = this.getRuns(taskId);
     const settings = this.getSettings();
 
+    if (params.requirePlanReview || settings.canvas.executionMode === 'plan_first') {
+      this.setPlanReview(taskId, true);
+    }
     const idMap = new Map<string, string>();
     const createdNodes: GraphNode[] = [];
     const createdEdges: GraphEdge[] = [];
@@ -671,6 +706,7 @@ export class GraphService {
       (n) => n.status === 'pending' && n.nodeKind !== 'decision' && n.type !== 'decision',
     );
     if (hasPending) {
+      if (needsPlanReview(graph, this.getSettings())) return node;
       const ctx = this.resolveProjectContext(taskId);
       void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
     } else {
@@ -940,7 +976,7 @@ export class GraphService {
       timestamp: graph.updatedAt,
       upsertNodes: [newNode],
     });
-    if (input.autoRun && !isStaticEntity && nodeKind !== 'decision') {
+    if (input.autoRun && !isStaticEntity && nodeKind !== 'decision' && !needsPlanReview(graph, this.getSettings())) {
       const ctx = this.resolveProjectContext(taskId);
       void this.scheduler.runWaveLoop(taskId, graph, this.getRuns(taskId), ctx.instructions, ctx.defaultModel);
     }
@@ -963,6 +999,9 @@ export class GraphService {
     }
     if (node.type === 'goal') {
       return { ok: false, error: '顶层意图节点不可删除' };
+    }
+    if (node.status === 'running' || node.status === 'waiting_guard') {
+      return { ok: false, error: '请先停止正在运行或等待审批的节点。' };
     }
 
     const runs = this.getRuns(taskId);
@@ -1133,12 +1172,18 @@ export class GraphService {
       return false;
     }
 
+    const downstream = getDownstreamChain(graph.edges, nodeId);
+    // Never orphan a guard waiter or partially reset a live subgraph.
+    if (graph.nodes.some((n) =>
+      (n.id === nodeId || downstream.nodeIds.has(n.id)) &&
+      (n.status === 'running' || n.status === 'waiting_guard')
+    )) return false;
+
     // If rerunning a morphed creative artifact (e.g. Document / Image), switch back to process briefly while regenerating
     if (node.nodeKind === 'artifact' && (node.type === 'write' || node.type === 'image_gen')) {
       node.nodeKind = 'process';
     }
 
-    const downstream = getDownstreamChain(graph.edges, nodeId);
     const cascadedNodes: GraphNode[] = [];
     for (const id of downstream.nodeIds) {
       const dn = graph.nodes.find((n) => n.id === id);
@@ -1157,7 +1202,8 @@ export class GraphService {
     }
 
     node.status = 'pending';
-    graph.status = 'running';
+    const review = needsPlanReview(graph, this.getSettings());
+    graph.status = review ? 'paused' : 'running';
     graph.updatedAt = Date.now();
     this.persistGraphAndTask(taskId, graph);
 
@@ -1166,13 +1212,15 @@ export class GraphService {
       taskId,
       graphId: graph.id,
       timestamp: graph.updatedAt,
-      graphMeta: { status: 'running' },
+      graphMeta: { status: graph.status },
       upsertNodes: [node, ...cascadedNodes],
       staleEdgeIds: Array.from(downstream.edgeIds),
     });
 
-    const ctx = this.resolveProjectContext(taskId, projectInstructions);
-    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    if (!review) {
+      const ctx = this.resolveProjectContext(taskId, projectInstructions);
+      void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    }
     return true;
   }
 
@@ -1252,8 +1300,10 @@ export class GraphService {
       upsertEdges: newEdges,
     });
 
-    const ctx = this.resolveProjectContext(taskId, projectInstructions);
-    void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    if (!needsPlanReview(graph, this.getSettings())) {
+      const ctx = this.resolveProjectContext(taskId, projectInstructions);
+      void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
+    }
     return forkNode;
   }
 
@@ -1405,7 +1455,7 @@ export class GraphService {
       upsertEdges: [newEdge],
     });
 
-    if (input.autoRun !== false && !isStaticEntity && nodeKind !== 'decision') {
+    if (input.autoRun !== false && !isStaticEntity && nodeKind !== 'decision' && !needsPlanReview(graph, this.getSettings())) {
       const ctx = this.resolveProjectContext(taskId, projectInstructions);
       void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
     }
@@ -1415,31 +1465,8 @@ export class GraphService {
   public resolveGuard(taskId: string, nodeId: string, approved: boolean): boolean {
     if (approved) this.requireWorkspace(taskId);
     if (this.scheduler.resolveGuard(taskId, nodeId, approved)) return true;
-    const graph = this.getGraph(taskId);
-    if (!graph) return false;
-    const node = graph.nodes.find((n) => n.id === nodeId);
-    if (!node) return false;
-    node.guardRequest = undefined;
-    node.status = approved ? 'pending' : 'stale';
-    this.persistGraphAndTask(taskId, graph);
-    this.eventBus.emit({
-      type: 'graph.patched',
-      taskId,
-      graphId: graph.id,
-      timestamp: Date.now(),
-      upsertNodes: [node],
-    });
-    if (approved) {
-      const ctx = this.resolveProjectContext(taskId);
-      void this.scheduler.runWaveLoop(
-        taskId,
-        graph,
-        this.getRuns(taskId),
-        ctx.instructions,
-        ctx.defaultModel,
-      );
-    }
-    return true;
+    // Never turn an unmatched approval into a fresh graph run.
+    return false;
   }
 
   // ==========================================================================
@@ -1449,6 +1476,14 @@ export class GraphService {
   private persistGraphAndTask(taskId: string, graph: Graph) {
     const task = this.taskRepo.getById(taskId);
     if (!task) return;
+    // Also pin plans composed directly in the canvas (not only via chat).
+    if (this.getSettings().canvas.executionMode === 'plan_first') {
+      const anchor = graph.nodes.find((n) => n.type === 'goal') ?? graph.nodes[0];
+      if (anchor) anchor.meta = { ...anchor.meta, planReviewRequired: true };
+    }
+    if (graph.status === 'paused' && graph.nodes.some((n) =>
+      n.status === 'running' || n.status === 'waiting_guard'
+    )) this.scheduler.wakeInvalidReview(taskId);
     this.graphRepo.saveGraph(graph);
     const updated = {
       ...task,

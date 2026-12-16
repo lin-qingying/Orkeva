@@ -28,6 +28,8 @@ import {
   validateAssistantModelChoice,
   type CandidateModelProfile,
 } from '../engine/model-routing.js';
+import { isInspection } from '../engine/execution-permissions.js';
+import { needsPlanReview } from '../engine/plan-approval.js';
 import type { WaveFrontierEvent } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
@@ -122,7 +124,7 @@ const ASSISTANT_GRAPH_MANAGER_TOOLS: LlmToolSpec[] = [
   },
   {
     name: 'update_node',
-    description: 'Update an existing node title, prompt, model override, reasoningEffort, or permissions.',
+    description: 'Update an existing node title, prompt, model override, or reasoningEffort. Tool permissions are user-controlled.',
     parameters: {
       type: 'object',
       properties: {
@@ -131,7 +133,6 @@ const ASSISTANT_GRAPH_MANAGER_TOOLS: LlmToolSpec[] = [
         prompt: { type: 'string' },
         model: { type: 'string' },
         reasoningEffort: { type: 'string' },
-        toolPermissions: { type: 'string', enum: ['read-only', 'workspace-write', 'full'] },
       },
       required: ['nodeId'],
     },
@@ -380,6 +381,10 @@ export class ChatOrchestratorService {
           targetNodeIds: [],
           targetEdgeIds: [],
         });
+      } else if (intent.kind === 'resume_graph' && (
+        input.executionMode === 'plan_first' || needsPlanReview(graph, this.getSettings())
+      )) {
+        replyContent = '请先在画布审阅当前方案，再点击「运行」或「继续」。';
       } else if (intent.kind === 'resume_graph') {
         this.graphService.resume(taskId, project?.instructions);
         replyContent = '已恢复执行图运行。';
@@ -660,7 +665,13 @@ export class ChatOrchestratorService {
     const settings = this.getSettings();
     const candidates = getAssistantCandidatePool(this.providerStore, settings);
     const allowAutoModels = Boolean(settings.assistantRouting?.allowAutoModelSelection && candidates.length > 0);
-    const executionMode = params.executionModeOverride ?? settings.canvas.executionMode ?? 'autopilot';
+    if (params.eventKind === 'message' && params.executionModeOverride === 'autopilot' &&
+        settings.canvas.executionMode === 'autopilot') {
+      this.graphService.setPlanReview(params.taskId, false);
+    }
+    const planFirst = params.executionModeOverride === 'plan_first' ||
+      needsPlanReview(this.graphService.getGraph(params.taskId), settings);
+    const executionMode = planFirst ? 'plan_first' : 'autopilot';
 
     const abortSignal = { aborted: false };
     const prevAbort = this.activeAborts.get(params.taskId);
@@ -724,7 +735,7 @@ export class ChatOrchestratorService {
         '5. **Ambiguity & Trade-offs**: When requirements are ambiguous or multiple architectural choices exist, either ask directly in chat or create an interactive `decision` node with concrete options.',
         `6. **Execution Mode**: Current mode is \`${executionMode}\`. ${
           executionMode === 'plan_first'
-            ? 'In plan_first mode, create_nodes to propose the graph and explain your plan to the user, and wait for user approval before calling run_graph (unless the user explicitly told you to run immediately).'
+            ? 'In plan_first mode, propose the graph and explain the plan. Only the user can start this revision from the canvas.'
             : 'In autopilot mode, after calling create_nodes for actionable steps, immediately call run_graph so execution begins right away.'
         }`,
         '7. **Spatial & Edge Semantics**: Use `placementHint` thoughtfully (`flow` for main progression, `satellite` for materialized artifacts/tools, `parallel` for A/B forks, `converge` for multi-source merges, `sidecar` for review/critique). Use `edgeKind`: `context` (inputs), `produces` (materialized assets), `derives` (variants), `feedback` (errors/reviews).',
@@ -789,8 +800,10 @@ export class ChatOrchestratorService {
         llmMsgs.push({ role: 'user', content: params.syntheticPrompt });
       }
 
-      const toolsToOffer =
-        target.model.capabilities.toolCall !== false ? ASSISTANT_GRAPH_MANAGER_TOOLS : undefined;
+      const toolsToOffer = target.model.capabilities.toolCall === false
+        ? undefined
+        : ASSISTANT_GRAPH_MANAGER_TOOLS.filter((tool) => !planFirst ||
+          (tool.name !== 'run_graph' && tool.name !== 'fork_node'));
 
       for (let step = 0; step < 6; step++) {
         if (abortSignal.aborted) break;
@@ -897,6 +910,7 @@ export class ChatOrchestratorService {
             taskId: params.taskId,
             toolName: tc.name,
             args,
+            planFirst,
             repoPath: params.repoPath,
             projectInstructions: params.projectInstructions,
             attachedFiles: params.attachedFiles,
@@ -1003,6 +1017,7 @@ export class ChatOrchestratorService {
     taskId: string;
     toolName: string;
     args: Record<string, unknown>;
+    planFirst: boolean;
     repoPath: string;
     projectInstructions?: string;
     attachedFiles: Array<{ path: string; content: string }>;
@@ -1010,6 +1025,14 @@ export class ChatOrchestratorService {
     allowAutoModels: boolean;
     actionCards: ChatActionCard[];
   }): Promise<Record<string, unknown>> {
+    const review = params.planFirst || needsPlanReview(this.graphService.getGraph(params.taskId), this.getSettings());
+    if (review) {
+      if (params.toolName === 'run_graph' || params.toolName === 'fork_node' ||
+          (params.toolName === 'control_graph' && String(params.args.action) === 'resume')) {
+        return { ok: false, error: 'Awaiting review. Only the user can start this plan from the canvas.' };
+      }
+    }
+
     const { taskId, toolName, args, repoPath, projectInstructions, attachedFiles, candidates, allowAutoModels, actionCards } = params;
 
     this.graphService.requireWorkspace(taskId, repoPath);
@@ -1097,6 +1120,7 @@ export class ChatOrchestratorService {
           attachedFiles,
           nodes: specs,
           edges: edgeSpecs,
+          requirePlanReview: review,
         });
 
         actionCards.push({
@@ -1122,6 +1146,10 @@ export class ChatOrchestratorService {
       }
 
       case 'update_node': {
+        if (review) this.graphService.setPlanReview(taskId, true);
+        if (args.toolPermissions !== undefined) {
+          return { ok: false, error: 'Only the user can change tool permissions on the canvas.' };
+        }
         const nodeId = String(args.nodeId ?? '');
         const existing = this.graphService.getGraph(taskId)?.nodes.find((n) => n.id === nodeId);
         if (!existing) return { ok: false, error: 'Node not found' };
@@ -1151,16 +1179,13 @@ export class ChatOrchestratorService {
           prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
           model: modelPatch,
           reasoningEffort: effortPatch,
-          toolPermissions:
-            typeof args.toolPermissions === 'string'
-              ? (args.toolPermissions as 'read-only' | 'workspace-write' | 'full')
-              : undefined,
         });
         if (!updated) return { ok: false, error: 'Update failed' };
         return { ok: true, nodeId: updated.id, title: updated.title };
       }
 
       case 'delete_node': {
+        if (review) this.graphService.setPlanReview(taskId, true);
         const nodeId = String(args.nodeId ?? '');
         const res = await this.graphService.deleteNode(taskId, nodeId, {
           rewireBypass: Boolean(args.rewireBypass),
@@ -1178,6 +1203,7 @@ export class ChatOrchestratorService {
       }
 
       case 'manage_edge': {
+        if (review) this.graphService.setPlanReview(taskId, true);
         const action = String(args.action ?? 'create');
         const graph = this.graphService.getGraph(taskId);
         if (!graph) return { ok: false, error: 'Graph not found' };
@@ -1308,8 +1334,10 @@ export class ChatOrchestratorService {
 
       case 'inspect_workspace_meta': {
         const [projInfo, dirList] = await Promise.all([
-          this.toolRegistry.execute('project_info', {}, { repoPath }),
-          this.toolRegistry.execute('list_dir', { path: '.', depth: 2, maxEntries: 70 }, { repoPath }),
+          this.toolRegistry.execute('project_info', {}, { repoPath, authorizeTool: isInspection }),
+          this.toolRegistry.execute('list_dir', { path: '.', depth: 2, maxEntries: 70 }, {
+            repoPath, authorizeTool: isInspection,
+          }),
         ]);
         return {
           ok: true,

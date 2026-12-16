@@ -361,6 +361,7 @@ export const CompletedToolSchema = z.object({
 export type CompletedTool = z.infer<typeof CompletedToolSchema>;
 
 export const GuardRequestSchema = z.object({
+  requestId: z.string().min(1),
   action: z.string(),
   reason: z.string(),
   requestedAt: z.number(),
@@ -406,6 +407,8 @@ export const NodeSchema = z.object({
       worktreeApplied: z.boolean().optional(),
       lastModelUsed: z.string().optional(),
       revisionTargetNodeId: z.string().optional(),
+      /** A pending plan stays review-only across settings changes and restarts. */
+      planReviewRequired: z.boolean().optional(),
     })
     .optional(),
 });
@@ -426,3 +429,33 @@ export const GraphSchema = z.object({
   updatedAt: z.number(),
 });
 export type Graph = z.infer<typeof GraphSchema>;
+
+/**
+ * Stable review input shared by the canvas and the scheduler. Ignore layout,
+ * streaming and telemetry. During a wave the approved set is fixed; newly
+ * proposed children are not covered by that approval.
+ */
+export function graphPlanInput(
+  graph: Graph, activeIds?: ReadonlySet<string>, reviewedArtifacts?: ReadonlySet<string>,
+): string {
+  const byId = (a: { id: string }, b: { id: string }) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return JSON.stringify([
+    graph.taskId, graph.id, graph.repoPath, graph.rootGoal,
+    graph.nodes.filter((n) => !activeIds || activeIds.has(n.id)).sort(byId).map((n) => [
+      n.id, n.type, n.title, n.prompt, n.spawnedBy, n.spawnDepth, n.meta?.worktreePath,
+      n.config.model, n.config.reasoningEffort, n.config.toolPermissions, n.config.inheritGoal,
+      n.config.budgetTokens, n.config.lifecycleMode, n.toolConfig, n.decisionState,
+      // A context preview is not execution and need not be present on the canvas.
+      activeIds ? null : [n.nodeKind, n.status, n.latestRunId?.startsWith('run_preview_') ? null : n.latestRunId],
+      // Pin inputs already reviewed, but allow a running process to produce its own new document.
+      n.artifactEntity && (!activeIds || reviewedArtifacts?.has(n.id)) ? [
+        n.artifactEntity.activeVersion,
+        n.artifactEntity.revisions.find((r) => r.version === n.artifactEntity!.activeVersion)?.id,
+        n.artifactEntity.content, n.artifactEntity.assetUrl,
+      ] : null,
+    ]),
+    graph.edges.filter((e) => !activeIds || activeIds.has(e.target)).sort(byId).map((e) => [
+      e.id, e.source, e.target, e.edgeKind, e.payloadMode, e.enabled, e.label,
+    ]),
+  ]);
+}

@@ -38,6 +38,7 @@ import type {
   LlmToolSpec,
   MultiProtocolLlmClient,
 } from '../infrastructure/llm/llm-client.js';
+import { needsActionApproval, scopeNodeTools } from './execution-permissions.js';
 import { zodToJsonSchema } from '../infrastructure/llm/zod-schema.js';
 import { logger } from '../infrastructure/logging/logger.js';
 import { OutsideWorkspaceError, resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
@@ -48,7 +49,6 @@ const execFileAsync = promisify(execFile);
 
 const WRITE_NODE_TYPES = new Set<NodeType>(['code', 'test', 'fix', 'docs', 'merge']);
 const VERIFY_NODE_TYPES = new Set<NodeType>(['verify', 'shell']);
-const SPAWN_ALLOWED_TYPES = new Set<NodeType>(['explore', 'plan', 'code', 'review', 'verify', 'write']);
 
 const ROLE_INSTRUCTIONS: Record<NodeType, string> = {
   goal: 'Clarify top-level intent.',
@@ -211,6 +211,7 @@ interface StructuredReportData {
 
 export interface NodeExecutionHooks {
   waitIfPaused: () => Promise<boolean>;
+  executionCurrent?: () => boolean;
   waitForGuard: (nodeId: string, action: string, reason: string) => Promise<boolean>;
   onProposeSubnodes: (parentNodeId: string, subnodes: ProposedSubnodeSpec[]) => void;
   onPersist: (graph: Graph, run: Run) => void;
@@ -280,6 +281,9 @@ export class NodeRunner {
     node.streamPreview = '';
     node.streamKind = 'thinking';
     node.guardRequest = undefined;
+    const executionStillCurrent = () =>
+      !hooks.abortSignal.aborted && (hooks.executionCurrent?.() ?? true);
+    const scope = scopeNodeTools(this.toolRegistry, graph, node, runId, executionStillCurrent);
 
     hooks.onPersist(graph, run);
     this.eventBus.emit({
@@ -383,7 +387,7 @@ export class NodeRunner {
           prompt: promptParts,
           abortSignal: hooks.abortSignal,
         });
-        if (hooks.abortSignal.aborted) return markAborted();
+        if (!executionStillCurrent()) return markAborted();
         const saved = this.assetStore
           ? await this.assetStore.saveBuffer({
               taskId,
@@ -393,6 +397,8 @@ export class NodeRunner {
             })
           : null;
 
+        // Saving an output can outlast the reviewed inputs. Do not publish it as current.
+        if (!executionStillCurrent()) return markAborted();
         const endedAt = Date.now();
         const revId = `rev_${endedAt.toString(36)}_${crypto.randomUUID().slice(0, 4)}`;
         const prevRevs = node.artifactEntity?.revisions ?? [];
@@ -473,12 +479,15 @@ export class NodeRunner {
         : new Set<string>();
 
       if (WRITE_NODE_TYPES.has(node.type) && settings.guardrails.autoGitCheckpoint) {
-        const ck = await this.toolRegistry.execute(
+        const ck = scope.level === 'read-only' ? undefined : await this.toolRegistry.execute(
           'git_checkpoint',
           { action: 'create' },
-          { repoPath: execRepoPath, guardrails: settings.guardrails, network: settings.network },
+          {
+            repoPath: execRepoPath, guardrails: settings.guardrails, network: settings.network,
+            authorizeTool: scope.allows,
+          },
         );
-        if (ck.ok && ck.data && typeof (ck.data as { checkpointRef?: string }).checkpointRef === 'string') {
+        if (ck?.ok && ck.data && typeof (ck.data as { checkpointRef?: string }).checkpointRef === 'string') {
           gitRefCheckpoint = (ck.data as { checkpointRef: string }).checkpointRef;
         }
       }
@@ -548,8 +557,7 @@ export class NodeRunner {
       };
 
       // 5. Build permission-scoped tool specs (preserve raw JSON Schema for MCP tools)
-      const allowedTools = this.selectToolsForNode(node);
-      const toolSpecs: LlmToolSpec[] = allowedTools.map((def) => ({
+      const toolSpecs: LlmToolSpec[] = scope.tools.map((def) => ({
         name: def.name,
         description: def.description,
         parameters: def.rawJsonSchema ?? zodToJsonSchema(def.inputSchema),
@@ -656,6 +664,7 @@ export class NodeRunner {
           onTextDelta: (d) => flushDelta('text', d),
         });
 
+        if (hooks.executionCurrent && !hooks.executionCurrent()) return markAborted();
         if (streamBuf) {
           this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
           streamBuf = '';
@@ -693,7 +702,24 @@ export class NodeRunner {
 
           const parsedArgs = safeJsonParse(tc.argumentsJson);
           const def = this.toolRegistry.get(tc.name);
-          const argsSummary = def ? safeSummarize(def.summarizeArgs, parsedArgs) : tc.name;
+          if (!def || !scope.allows(def)) {
+            // Do not inspect file arguments, request execution approval or collect
+            // snapshots for a tool outside this run's effective scope.
+            const error = 'Tool unavailable for the current execution.';
+            if (tc.name === 'run_shell') lastShellResult = recordShell(tc.name, -1, error, 0, error);
+            node.completedTools.push({
+              callId: tc.id, tool: tc.name, argsSummary: tc.name, ok: false, preview: error, durationMs: 0,
+            });
+            run.steps.push({
+              id: `step_${tc.id}`, kind: 'tool', callId: tc.id, tool: tc.name,
+              argsSummary: tc.name, status: 'error', preview: error, durationMs: 0, timestamp: Date.now(),
+            });
+            messages.push({
+              role: 'tool', toolCallId: tc.id, toolName: tc.name, content: JSON.stringify({ error }),
+            });
+            continue;
+          }
+          const argsSummary = safeSummarize(def.summarizeArgs, parsedArgs);
           const callTs = Date.now();
           const failKey = `${tc.name}:${tc.argumentsJson}`;
 
@@ -742,18 +768,18 @@ export class NodeRunner {
           }
 
           const needsManualApproval =
-            settings.guardrails.autopilotDefault === false &&
-            def &&
-            (def.permission === 'write' || def.permission === 'execute');
+            needsActionApproval(scope.level, def, settings.guardrails.autopilotDefault);
 
           let result: Awaited<ReturnType<ToolRegistry['execute']>>;
           if (needsManualApproval) {
             const approved = await hooks.waitForGuard(
               node.id,
-              `${tc.name}: ${argsSummary}`,
-              '已关闭自动执行模式：请确认是否允许此写入/命令操作。',
+              tc.name === 'run_shell' && typeof parsedArgs.command === 'string'
+                ? `run_shell: ${parsedArgs.command}`
+                : `${tc.name}: ${argsSummary}`,
+              '请确认是否允许本次写入、命令或网络操作。此授权仅对当前操作有效。',
             );
-            if (hooks.abortSignal.aborted) return markAborted();
+            if (!executionStillCurrent()) return markAborted();
             result = !approved
               ? {
                   ok: false,
@@ -765,6 +791,7 @@ export class NodeRunner {
                   repoPath: execRepoPath,
                   guardrails: settings.guardrails,
                   network: settings.network,
+                  authorizeTool: scope.allows,
                   abortSignal: hooks.abortSignal,
                 });
           } else {
@@ -772,27 +799,29 @@ export class NodeRunner {
               repoPath: execRepoPath,
               guardrails: settings.guardrails,
               network: settings.network,
+              authorizeTool: scope.allows,
               abortSignal: hooks.abortSignal,
             });
           }
 
           if (result.guardRequired) {
-            const approved = await hooks.waitForGuard(
+            const outside = result.guardRequired.kind === 'outside-workspace';
+            const approved = !(outside && scope.level === 'read-only') && await hooks.waitForGuard(
               node.id,
               result.guardRequired.action,
               result.guardRequired.reason,
             );
-            if (hooks.abortSignal.aborted) return markAborted();
+            if (!executionStillCurrent()) return markAborted();
             if (approved) {
               result = await executeTool(tc.name, parsedArgs, {
                 repoPath: execRepoPath,
                 guardrails: {
                   ...settings.guardrails,
-                  confirmDestructiveShell: false,
-                  confirmOutsideWorkspace: false,
+                  ...(result.guardRequired.kind === 'protected-command' && { confirmDestructiveShell: false }),
                 },
-                allowOutsideWorkspace: true,
+                allowOutsideWorkspace: outside,
                 network: settings.network,
+                authorizeTool: scope.allows,
                 abortSignal: hooks.abortSignal,
               });
             } else {
@@ -893,7 +922,7 @@ export class NodeRunner {
 
       // 7. Save only the net changes made by successful tools.
       const checkpointId = await saveChanges();
-      if (hooks.abortSignal.aborted) return markAborted();
+      if (!executionStillCurrent()) return markAborted();
 
       // 8. Objective, strictly per-node Artifact Synthesis
       const artifact = await this.synthesizeArtifact(
@@ -907,7 +936,7 @@ export class NodeRunner {
         checkpointId,
         structuredReport,
       );
-      if (hooks.abortSignal.aborted) return markAborted();
+      if (!executionStillCurrent()) return markAborted();
 
       const finalStatus: 'completed' | 'failed' =
         requiresEvidence && lastShellResult?.exitCode !== 0 ? 'failed' : 'completed';
@@ -1014,7 +1043,7 @@ export class NodeRunner {
 
       return finalStatus;
     } catch (err) {
-      if (hooks.abortSignal.aborted) return markAborted();
+      if (!executionStillCurrent()) return markAborted();
       const errMsg = err instanceof Error ? err.message : String(err);
       logger.error('node-runner', `Node execution failed: ${node.id}`, {
         taskId,
@@ -1033,6 +1062,7 @@ export class NodeRunner {
           errorSummary: errMsg,
         },
       };
+      if (!executionStillCurrent()) return markAborted();
 
       node.status = 'failed';
       node.artifact = failArtifact;
@@ -1208,37 +1238,6 @@ export class NodeRunner {
       testResult: lastShellResult,
       gitCheckpoint: checkpointRef,
     };
-  }
-
-  private selectToolsForNode(node: GraphNode) {
-    const all = this.toolRegistry
-      .listDescriptors()
-      .map((d) => this.toolRegistry.get(d.name)!)
-      .filter(Boolean);
-
-    const canSpawn = SPAWN_ALLOWED_TYPES.has(node.type) && (node.spawnDepth ?? 0) < 2;
-
-    if (node.type === 'write') {
-      return all.filter(
-        (t) =>
-          t.name === 'report_artifact' ||
-          (t.name === 'propose_subnodes' && canSpawn) ||
-          t.permission === 'network' ||
-          t.source === 'mcp',
-      );
-    }
-
-    if (node.config.toolPermissions === 'read-only') {
-      return all.filter(
-        (t) =>
-          t.permission === 'read' ||
-          t.permission === 'network' ||
-          t.name === 'report_artifact' ||
-          (t.name === 'propose_subnodes' && canSpawn),
-      );
-    }
-
-    return all.filter((t) => (t.name === 'propose_subnodes' ? canSpawn : true));
   }
 
   private emitStream(

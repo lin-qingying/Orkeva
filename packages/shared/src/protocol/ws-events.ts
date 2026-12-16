@@ -123,6 +123,7 @@ export type ArtifactReadyEvent = z.infer<typeof ArtifactReadyEventSchema>;
 
 export const GuardAskEventSchema = z.object({
   type: z.literal('guard.ask'),
+  requestId: z.string().min(1),
   taskId: z.string(),
   graphId: z.string(),
   timestamp: z.number(),

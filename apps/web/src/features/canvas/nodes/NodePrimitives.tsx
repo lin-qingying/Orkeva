@@ -285,7 +285,13 @@ export function ActiveToolBubble({ node }: { node: GraphNode }) {
 export function InlineGuardStrip({ node }: { node: GraphNode }) {
   const { t } = useI18n();
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const notify = useNotificationStore((s) => s.notify);
   if (node.status !== 'waiting_guard' || !node.guardRequest || !activeTaskId) return null;
+  const { requestId, action, reason } = node.guardRequest;
+  const answer = (approved: boolean) =>
+    void apiClient.resolveGuard(activeTaskId, node.id, requestId, approved).catch((error) =>
+      notify(error instanceof Error ? error.message : 'Approval expired', { kind: 'error' }),
+    );
 
   return (
     <div
@@ -293,20 +299,21 @@ export function InlineGuardStrip({ node }: { node: GraphNode }) {
       onClick={(e) => e.stopPropagation()}
     >
       <div className="mb-1 text-[10.5px] font-medium text-amber-500">{t('canvas.guardTitle')}</div>
-      <div className="mb-2 truncate font-mono text-[10px] text-[var(--text-primary)]">
-        {node.guardRequest.action}
+      <div className="mb-2 break-all font-mono text-[10px] text-[var(--text-primary)]">
+        {action}
+        <div className="text-[var(--text-secondary)]">{reason}</div>
       </div>
       <div className="flex gap-1.5">
         <button
           type="button"
-          onClick={() => void apiClient.resolveGuard(activeTaskId, node.id, true)}
+          onClick={() => answer(true)}
           className="flex-1 cursor-pointer rounded bg-emerald-500/20 px-2 py-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/30"
         >
           {t('canvas.guardAllow')}
         </button>
         <button
           type="button"
-          onClick={() => void apiClient.resolveGuard(activeTaskId, node.id, false)}
+          onClick={() => answer(false)}
           className="flex-1 cursor-pointer rounded bg-rose-500/20 px-2 py-1 text-[10.5px] font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/30"
         >
           {t('canvas.guardDeny')}
