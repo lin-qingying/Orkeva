@@ -37,6 +37,10 @@ const MAX_SPAWN_DEPTH = 2;
 const MAX_GRAPH_NODES = 28;
 
 export interface WaveFrontierEvent {
+  /** Queued evidence is invalid after stopping, pausing or replacing this generation. */
+  isCurrent?: () => boolean;
+  /** After dispatch the assistant may legitimately edit the reviewed plan itself. */
+  stillActive?: () => boolean;
   taskId: string;
   graph: Graph;
   runs: Record<string, Run>;
@@ -49,6 +53,7 @@ export interface WaveFrontierEvent {
 interface SchedulerSession {
   generation: number;
   paused: boolean;
+  lastPause?: symbol;
   pauseWaiters: Array<() => void>;
   abortSignal: { aborted: boolean };
   runningLoop: boolean;
@@ -86,6 +91,14 @@ export class WaveScheduler {
   public isUserStopped(taskId: string): boolean {
     const s = this.sessions.get(taskId);
     return Boolean(s?.userStopped || s?.paused);
+  }
+
+  /** A pause retires the previous wakeup even if the same session is resumed. */
+  public wakeupGuard(taskId: string): () => boolean {
+    const session = this.getOrCreateSession(taskId);
+    const { generation, lastPause } = session;
+    return () => this.sessions.get(taskId) === session && session.generation === generation &&
+      session.lastPause === lastPause && !session.userStopped && !session.paused;
   }
 
   public startNewGeneration(taskId: string): { generation: number; abortSignal: { aborted: boolean } } {
@@ -127,6 +140,7 @@ export class WaveScheduler {
 
   public pause(taskId: string, graph: Graph): boolean {
     const s = this.getOrCreateSession(taskId);
+    s.lastPause = Symbol();
     s.paused = true;
     graph.status = 'paused';
     graph.updatedAt = Date.now();
@@ -486,7 +500,10 @@ export class WaveScheduler {
           questions: n.artifact!.openQuestions,
         }));
 
+      const stillActive = this.wakeupGuard(taskId);
       this.onWaveFrontier({
+        isCurrent: () => stillActive() && executionCurrent(),
+        stillActive,
         taskId,
         graph,
         runs,
