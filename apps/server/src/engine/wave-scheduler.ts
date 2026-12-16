@@ -17,6 +17,7 @@ import type {
   Run,
 } from '@orkeva/shared';
 import { requireTaskWorkspace } from '../services/workspace-binding.js';
+import { WorkspaceWriters } from './workspace-writers.js';
 import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
 import { forkMetadata } from './fork-workspace.js';
 import { computeLocalPlacement } from './spatial-placement.js';
@@ -66,6 +67,7 @@ interface SchedulerSession {
  */
 export class WaveScheduler {
   private readonly sessions = new Map<string, SchedulerSession>();
+  private readonly writers = new WorkspaceWriters();
   private onWaveFrontier?: (event: WaveFrontierEvent) => void;
 
   constructor(
@@ -90,6 +92,7 @@ export class WaveScheduler {
     const prev = this.sessions.get(taskId);
     if (prev) {
       prev.abortSignal.aborted = true;
+      this.writers.cancelWaiting(taskId);
       for (const w of prev.pauseWaiters.splice(0)) w();
       for (const resolve of prev.guardWaiters.values()) resolve(false);
       prev.guardWaiters.clear();
@@ -116,6 +119,7 @@ export class WaveScheduler {
   public wakeInvalidReview(taskId: string): void {
     const s = this.sessions.get(taskId);
     if (!s?.runningLoop || !s.currentReview || s.currentReview()) return;
+    this.writers.cancelWaiting(taskId);
     for (const w of s.pauseWaiters.splice(0)) w();
     for (const respond of s.guardWaiters.values()) respond(false);
     s.guardWaiters.clear();
@@ -170,6 +174,7 @@ export class WaveScheduler {
     const prev = this.sessions.get(taskId);
     if (prev) {
       prev.abortSignal.aborted = true;
+      this.writers.cancelWaiting(taskId);
       prev.paused = false;
       prev.userStopped = true;
       prev.generation += 1;
@@ -274,9 +279,27 @@ export class WaveScheduler {
 
       this.refreshIncomingEdges(graph, runs, node.id);
 
+      const cancelled = () => session.abortSignal.aborted || session.generation !== gen;
       const execute = async () => {
-        // A later wave can start well after the original run request.
+        if (cancelled() || !graph.nodes.includes(node) || node.status !== 'running') return;
+        if (!reviewed()) return 'aborted' as const;
+        if (session.paused) {
+          // Do not hold a shared checkout while a paused task waits for the user.
+          node.status = 'pending';
+          this.persistGraph(taskId, graph);
+          this.eventBus.emit({
+            type: 'node.state', taskId, graphId: graph.id, timestamp: Date.now(),
+            nodeId: node.id, status: 'pending',
+          });
+          return;
+        }
+        // The project can be moved or unbound while this task waits for another writer.
         requireTaskWorkspace(this.taskRepo.getById(taskId), this.projectRepo, graph);
+        // A paused or cancelled waiter must not spend the user's approval.
+        if (grant && !grant.take(node.id)) {
+          valid = false;
+          return 'aborted' as const;
+        }
         return this.nodeRunner.executeNode({
           taskId,
           graph,
@@ -341,12 +364,15 @@ export class WaveScheduler {
           },
         });
       };
-      const p = execute()
+      const p = (root === null
+        ? execute()
+        : this.writers.run(taskId, () => node.meta?.worktreePath || graph.repoPath, execute))
         .then((outcome) => {
+          if (cancelled() || !graph.nodes.includes(node) || (!outcome && reviewed())) return;
           for (const e of graph.edges.filter((x) => x.source === node.id)) {
             this.rehydrateEdge(graph, runs, e);
           }
-          if (outcome === 'aborted' && !reviewed() && session.generation === gen && !session.abortSignal.aborted) {
+          if ((!outcome || outcome === 'aborted') && !reviewed()) {
             node.status = 'stale';
             node.activeTools = [];
             node.guardRequest = undefined;
@@ -358,6 +384,7 @@ export class WaveScheduler {
           else if (outcome === 'failed') failedIds.push(node.id);
         })
         .catch((err) => {
+          if (cancelled()) return;
           const msg = err instanceof Error ? err.message : String(err);
           node.status = 'failed';
           node.activeTools = [];
@@ -405,8 +432,6 @@ export class WaveScheduler {
           const root = writerRoot(candidate);
           if (root && activeWriters.has(root)) continue;
           candidate.status = 'running';
-          // Consume only after the writer and concurrency limits admit this node.
-          grant?.take(candidate.id);
           launchNode(candidate);
         }
 
