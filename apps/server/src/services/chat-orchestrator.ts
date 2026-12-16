@@ -29,6 +29,7 @@ import {
   validateAssistantModelChoice,
   type CandidateModelProfile,
 } from '../engine/model-routing.js';
+import { isInspection } from '../engine/execution-permissions.js';
 import type { WaveFrontierEvent } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
@@ -124,7 +125,7 @@ const ASSISTANT_GRAPH_MANAGER_TOOLS: LlmToolSpec[] = [
   },
   {
     name: 'update_node',
-    description: 'Update an existing node title, prompt, model override, reasoningEffort, or permissions.',
+    description: 'Update an existing node title, prompt, model override, or reasoningEffort. Tool permissions are user-controlled.',
     parameters: {
       type: 'object',
       properties: {
@@ -133,7 +134,6 @@ const ASSISTANT_GRAPH_MANAGER_TOOLS: LlmToolSpec[] = [
         prompt: { type: 'string' },
         model: { type: 'string' },
         reasoningEffort: { type: 'string' },
-        toolPermissions: { type: 'string', enum: ['read-only', 'workspace-write', 'full'] },
       },
       required: ['nodeId'],
     },
@@ -1138,6 +1138,9 @@ export class ChatOrchestratorService {
       }
 
       case 'update_node': {
+        if (args.toolPermissions !== undefined) {
+          return { ok: false, error: 'Only the user can change tool permissions on the canvas.' };
+        }
         const nodeId = String(args.nodeId ?? '');
         const existing = this.graphService.getGraph(taskId)?.nodes.find((n) => n.id === nodeId);
         if (!existing) return { ok: false, error: 'Node not found' };
@@ -1167,10 +1170,6 @@ export class ChatOrchestratorService {
           prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
           model: modelPatch,
           reasoningEffort: effortPatch,
-          toolPermissions:
-            typeof args.toolPermissions === 'string'
-              ? (args.toolPermissions as 'read-only' | 'workspace-write' | 'full')
-              : undefined,
         });
         if (!updated) return { ok: false, error: 'Update failed' };
         return { ok: true, nodeId: updated.id, title: updated.title };
@@ -1324,8 +1323,10 @@ export class ChatOrchestratorService {
 
       case 'inspect_workspace_meta': {
         const [projInfo, dirList] = await Promise.all([
-          this.toolRegistry.execute('project_info', {}, { repoPath }),
-          this.toolRegistry.execute('list_dir', { path: '.', depth: 2, maxEntries: 70 }, { repoPath }),
+          this.toolRegistry.execute('project_info', {}, { repoPath, authorizeTool: isInspection }),
+          this.toolRegistry.execute('list_dir', { path: '.', depth: 2, maxEntries: 70 }, {
+            repoPath, authorizeTool: isInspection,
+          }),
         ]);
         return {
           ok: true,

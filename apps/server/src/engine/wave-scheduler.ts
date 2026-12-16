@@ -16,6 +16,7 @@ import type {
   Run,
 } from '@orkeva/shared';
 import type { NodeRunner, ProposedSubnodeSpec } from './node-runner.js';
+import { effectivePermission } from './execution-permissions.js';
 import { computeLocalPlacement } from './spatial-placement.js';
 
 const READ_ONLY_NODE_TYPES = new Set<NodeType>([
@@ -516,7 +517,10 @@ export class WaveScheduler {
           model: '',
           reasoningEffort: '',
           inheritGoal: true,
-          toolPermissions: READ_ONLY_NODE_TYPES.has(resolvedType) ? 'read-only' : 'workspace-write',
+          toolPermissions:
+            READ_ONLY_NODE_TYPES.has(resolvedType) || effectivePermission(graph, parent) === 'read-only'
+              ? 'read-only'
+              : 'workspace-write',
           budgetTokens: this.getSettings().canvas.defaultNodeBudgetTokens,
         },
         activeTools: [],

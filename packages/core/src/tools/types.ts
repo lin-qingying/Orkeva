@@ -18,6 +18,8 @@ export interface ToolExecutionContext {
   network?: NetworkSettings;
   abortSignal?: { aborted: boolean };
   allowOutsideWorkspace?: boolean;
+  /** Re-evaluate the server's execution scope against the current registered definition. */
+  authorizeTool?: (tool: ToolDefinition) => boolean;
 }
 
 export interface ToolResult<TData = unknown> {
@@ -27,6 +29,7 @@ export interface ToolResult<TData = unknown> {
   preview: string;
   durationMs: number;
   guardRequired?: {
+    kind?: 'outside-workspace' | 'protected-command';
     action: string;
     reason: string;
   };
@@ -47,7 +50,7 @@ export interface ToolDefinition<TInput = unknown, TData = unknown> {
   execute: (
     input: TInput,
     ctx: ToolExecutionContext,
-  ) => Promise<{ data?: TData; preview: string; ok?: boolean; error?: string; guardRequired?: { action: string; reason: string } }>;
+  ) => Promise<{ data?: TData; preview: string; ok?: boolean; error?: string; guardRequired?: ToolResult['guardRequired'] }>;
 }
 
 export interface PublicToolDescriptor {
