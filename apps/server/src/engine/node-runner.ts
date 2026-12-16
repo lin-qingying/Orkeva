@@ -217,6 +217,8 @@ interface StructuredReportData {
 export interface NodeExecutionHooks {
   waitIfPaused: () => Promise<boolean>;
   executionCurrent?: () => boolean;
+  /** A stop retains recovery ownership until another attempt claims or queues this node. */
+  ownsNodeAttempt?: () => boolean;
   waitForGuard: (nodeId: string, action: string, reason: string) => Promise<boolean>;
   onProposeSubnodes: (parentNodeId: string, subnodes: ProposedSubnodeSpec[]) => void;
   onPersist: (graph: Graph, run: Run) => void;
@@ -358,7 +360,10 @@ export class NodeRunner {
         const artifact = await interruptedArtifact('执行已中止，以下文件在中止前已有修改。');
         run.artifact = artifact;
         run.output = artifact.summary;
-        if (node.latestRunId === runId) {
+        // Keep the old run's checkpoint without replacing the current node's state.
+        const ownsRecovery = node.latestRunId === runId && node.status !== 'pending' &&
+          (hooks.ownsNodeAttempt?.() ?? true);
+        if (ownsRecovery) {
           node.artifact = artifact;
           node.status = 'stale';
           node.activeTools = [];
