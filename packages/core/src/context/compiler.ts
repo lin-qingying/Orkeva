@@ -277,23 +277,27 @@ export function compileNodeContext(
     });
   }
 
+  // The existing budget covers transmitted slice contents (including markers),
+  // not the separately rendered XML tags, root goal or other prompt text.
   let totalTokens = rawSlices.reduce((acc, s) => acc + s.tokens, 0);
+  const slices: Array<ContextSlice | undefined> = [...rawSlices];
   if (totalTokens > budgetTokens) {
     const sortedIndices = rawSlices
       .map((_, idx) => idx)
       .sort((a, b) => MODE_PRIORITY[rawSlices[a]!.mode] - MODE_PRIORITY[rawSlices[b]!.mode]);
 
-    for (const idx of sortedIndices) {
-      if (totalTokens <= budgetTokens) break;
-      const slice = rawSlices[idx]!;
-      const excess = totalTokens - budgetTokens;
-      const targetTokens = Math.max(80, slice.tokens - excess);
-      if (targetTokens < slice.tokens) {
-        const keepChars = Math.max(160, Math.floor(targetTokens * 3.2));
-        const clipped = `${slice.content.slice(0, keepChars)}\n... [已按上下文预算裁剪]`;
-        const newTokens = estimateTokens(clipped);
-        totalTokens = totalTokens - slice.tokens + newTokens;
-        rawSlices[idx] = { ...slice, content: clipped, tokens: newTokens, truncated: true };
+    // Preserve the existing 80-token cushion when possible, never as a hard minimum.
+    for (const minimum of [80, 0]) {
+      for (const idx of sortedIndices) {
+        if (totalTokens <= budgetTokens) break;
+        const current = slices[idx];
+        if (!current) continue;
+        const targetTokens = Math.max(minimum, current.tokens - (totalTokens - budgetTokens));
+        if (targetTokens >= current.tokens) continue;
+        // Always cut the original, so a second pass cannot copy a prior cutoff marker.
+        const clipped = clipSliceToBudget(rawSlices[idx]!, targetTokens);
+        totalTokens += (clipped?.tokens ?? 0) - current.tokens;
+        slices[idx] = clipped;
       }
     }
   }
@@ -301,11 +305,45 @@ export function compileNodeContext(
   return {
     nodeId,
     rootGoal: targetNode?.config.inheritGoal === false ? '' : graph.rootGoal,
-    slices: rawSlices,
+    slices: slices.filter((slice): slice is ContextSlice => slice !== undefined),
     totalTokens,
     budgetTokens,
     compiledAt: Date.now(),
   };
+}
+
+const CONTEXT_CUTOFF_MARKER = '... [已按上下文预算裁剪]';
+
+function clipSliceToBudget(slice: ContextSlice, budget: number): ContextSlice | undefined {
+  let content = CONTEXT_CUTOFF_MARKER;
+  let tokens = estimateTokens(content);
+  if (tokens > budget) return;
+
+  // Binary-search actual estimates of the retained prefix plus the cutoff marker.
+  const text = slice.content;
+  const graphemes = typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)
+    : undefined;
+  let low = 1;
+  let high = text.length - 1;
+  while (low <= high) {
+    const at = Math.floor((low + high) / 2);
+    const before = text.charCodeAt(at - 1);
+    const after = text.charCodeAt(at);
+    // At least preserve surrogate pairs if the runtime does not offer Intl.Segmenter.
+    const splitsPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+    const end = graphemes?.containing(at)?.index ?? (splitsPair ? at - 1 : at);
+    const candidate = end === 0 ? CONTEXT_CUTOFF_MARKER : text.slice(0, end) + '\n' + CONTEXT_CUTOFF_MARKER;
+    const candidateTokens = estimateTokens(candidate);
+    if (candidateTokens <= budget) {
+      content = candidate;
+      tokens = candidateTokens;
+      low = at + 1;
+    } else {
+      high = at - 1;
+    }
+  }
+  return { ...slice, content, tokens, truncated: true };
 }
 
 export function formatCompiledContextXml(ctx: CompiledContext): string {
