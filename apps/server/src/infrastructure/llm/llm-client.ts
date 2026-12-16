@@ -963,8 +963,11 @@ export class MultiProtocolLlmClient {
         params.onThinkingDelta?.(ev.delta);
       } else if (evType === 'response.output_item.done') {
         const item = ev.item as Record<string, unknown> | undefined;
-        if (item?.type === 'function_call') {
-          if (item.status != null && item.status !== 'completed') throw new Error('responses SSE: incomplete tool call');
+        if (typeof item?.type !== 'string') throw new Error('responses SSE: malformed output item');
+        if (item.status != null && item.status !== 'completed') {
+          throw new Error('responses SSE: incomplete output item');
+        }
+        if (item.type === 'function_call') {
           if (typeof item.name !== 'string' || typeof item.arguments !== 'string') {
             throw new Error('responses SSE: malformed tool call');
           }

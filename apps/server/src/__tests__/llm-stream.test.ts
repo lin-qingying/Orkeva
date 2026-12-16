@@ -154,6 +154,14 @@ describe('LLM stream completion', () => {
     await expect(turn('chat', response, { streamEnabled: false })).resolves.toMatchObject({ text: 'json' });
   });
 
+  it('rejects an incomplete Responses message item despite an overall completion marker', async () => {
+    const itemDone = (status: string) => frame({ type: 'response.output_item.done', item: {
+      type: 'message', status,
+    } });
+    await expect(turn('responses', delta + itemDone('completed') + complete)).resolves.toMatchObject({ text: '答案' });
+    await expect(turn('responses', delta + itemDone('incomplete') + complete)).rejects.toThrow('incomplete output item');
+  });
+
   it('validates fragmented tool arguments only when the full call is available', async () => {
     const start = frame({ choices: [{ delta: { tool_calls: [
       { index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{"id":' } },
@@ -173,7 +181,7 @@ describe('LLM stream completion', () => {
     const damaged = frame({ type: 'response.output_item.done', item: {
       type: 'function_call', name: 'lookup', arguments: '{}', status: 'incomplete',
     } });
-    await expect(turn('responses', delta + damaged + complete)).rejects.toThrow('incomplete tool call');
+    await expect(turn('responses', delta + damaged + complete)).rejects.toThrow('incomplete output item');
     const bad = frame({ candidates: [{ finishReason: 'STOP', content: {
       parts: [{ functionCall: { name: 'lookup', args: [] } }],
     } }] });
