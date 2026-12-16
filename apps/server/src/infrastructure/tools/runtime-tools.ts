@@ -1,9 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
+import { STATUS_CODES } from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ToolDefinition } from '@orkeva/core';
 import { EdgeKindSchema, EdgePayloadModeSchema, NodeTypeSchema, PlacementHintSchema } from '@orkeva/shared';
 import { z } from 'zod';
+import { httpFailureDiagnostic, networkDiagnosticOrigin, networkErrorDiagnostic } from '../net/network-diagnostics.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 import { resolveWorkspacePath } from './path-guard.js';
 
@@ -241,7 +243,7 @@ export const httpFetchTool: ToolDefinition<{
     body: z.string().optional(),
     maxChars: z.number().int().min(200).max(60000).default(16000),
   }),
-  summarizeArgs: (a) => `${a.method} ${a.url}`,
+  summarizeArgs: (a) => `${a.method} ${networkDiagnosticOrigin(a.url)}`,
   execute: async (input, ctx) => {
     const globalNetwork = ctx.network ?? {
       proxyMode: 'system',
@@ -252,25 +254,34 @@ export const httpFetchTool: ToolDefinition<{
       tlsSkipVerify: false,
     };
 
-    const { response, effectiveProxy } = await outboundFetch(
-      input.url,
-      { method: input.method, headers: input.headers, body: input.body },
-      { globalNetwork, timeoutMs: 15000 },
-    );
+    try {
+      const { response, effectiveProxy } = await outboundFetch(
+        input.url,
+        { method: input.method, headers: input.headers, body: input.body },
+        { globalNetwork, timeoutMs: 15000 },
+      );
 
-    const text = input.method === 'HEAD' ? '' : await response.text();
-    const truncated = text.length > input.maxChars;
-    return {
-      ok: response.ok,
-      data: {
-        status: response.status,
-        statusText: response.statusText,
-        effectiveProxy,
-        body: truncated ? text.slice(0, input.maxChars) : text,
-        truncated,
-      },
-      preview: `HTTP ${response.status} (${text.length} chars)`,
-    };
+      if (!response.ok) {
+        const error = httpFailureDiagnostic(response);
+        return { ok: false, error, preview: error, data: { status: response.status, effectiveProxy } };
+      }
+      const text = input.method === 'HEAD' ? '' : await response.text();
+      const truncated = text.length > input.maxChars;
+      return {
+        ok: true,
+        data: {
+          status: response.status,
+          statusText: STATUS_CODES[response.status] ?? '',
+          effectiveProxy,
+          body: truncated ? text.slice(0, input.maxChars) : text,
+          truncated,
+        },
+        preview: `HTTP ${response.status} (${text.length} chars)`,
+      };
+    } catch (err) {
+      const error = networkErrorDiagnostic(err);
+      return { ok: false, error, preview: error };
+    }
   },
 };
 

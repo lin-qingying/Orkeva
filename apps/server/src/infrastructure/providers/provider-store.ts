@@ -13,6 +13,7 @@ import {
 } from '@orkeva/shared';
 import type { ModelsCatalogService } from '../catalog/models-dev.js';
 import { logger } from '../logging/logger.js';
+import { httpFailureDiagnostic, networkDiagnosticOrigin, networkErrorDiagnostic, storedProbeDiagnostic } from '../net/network-diagnostics.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 import { buildModelsListUrl, inferMakerLabel, normalizeEndpoints } from './url-normalizer.js';
 
@@ -74,6 +75,7 @@ export class LocalProviderStore {
       endpoints: normalizeEndpoints(input.endpoints),
       keys: mergedKeys,
       proxyUrl: input.proxyUrl.trim(),
+      lastError: storedProbeDiagnostic(input.lastError),
     });
 
     const idx = this.providers.findIndex((p) => p.id === normalized.id);
@@ -203,6 +205,7 @@ export class LocalProviderStore {
 
     const activeKey = merged.keys.find((k) => k.enabled && k.apiKey)?.apiKey ?? '';
     const listUrl = buildModelsListUrl(protocol, baseUrl, activeKey);
+    const endpointTested = networkDiagnosticOrigin(listUrl);
     const startedAt = Date.now();
 
     try {
@@ -224,11 +227,10 @@ export class LocalProviderStore {
       const latencyMs = Date.now() - startedAt;
 
       if (!response.ok) {
-        const errBody = await response.text().catch(() => '');
-        const msg = `HTTP ${response.status}${errBody ? `: ${errBody.slice(0, 140)}` : ''}`;
+        const msg = httpFailureDiagnostic(response);
         if (this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
         return {
-          result: { ok: false, protocol, endpointTested: listUrl, effectiveProxy, latencyMs, message: msg },
+          result: { ok: false, protocol, endpointTested, effectiveProxy, latencyMs, message: msg },
         };
       }
 
@@ -277,7 +279,7 @@ export class LocalProviderStore {
         result: {
           ok: true,
           protocol,
-          endpointTested: listUrl,
+          endpointTested,
           effectiveProxy,
           latencyMs,
           message: `${deduped.length}`,
@@ -287,10 +289,10 @@ export class LocalProviderStore {
       };
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
-      const msg = err instanceof Error ? err.message : 'Connection failed';
+      const msg = networkErrorDiagnostic(err);
       if (this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
       return {
-        result: { ok: false, protocol, endpointTested: listUrl, latencyMs, message: msg },
+        result: { ok: false, protocol, endpointTested, latencyMs, message: msg },
       };
     }
   }
@@ -336,6 +338,7 @@ export class LocalProviderStore {
       body = { contents: [{ parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 4 } };
     }
 
+    const endpointTested = networkDiagnosticOrigin(url);
     const startedAt = Date.now();
     try {
       const { response, effectiveProxy } = await outboundFetch(
@@ -349,24 +352,23 @@ export class LocalProviderStore {
       );
       const latencyMs = Date.now() - startedAt;
       if (!response.ok) {
-        const text = await response.text().catch(() => '');
         return {
           ok: false,
           protocol,
-          endpointTested: url,
+          endpointTested,
           effectiveProxy,
           latencyMs,
-          message: `HTTP ${response.status}${text ? `: ${text.slice(0, 140)}` : ''}`,
+          message: httpFailureDiagnostic(response),
         };
       }
-      return { ok: true, protocol, endpointTested: url, effectiveProxy, latencyMs, message: 'OK' };
+      return { ok: true, protocol, endpointTested, effectiveProxy, latencyMs, message: 'OK' };
     } catch (err) {
       return {
         ok: false,
         protocol,
-        endpointTested: url,
+        endpointTested,
         latencyMs: Date.now() - startedAt,
-        message: err instanceof Error ? err.message : 'Request failed',
+        message: networkErrorDiagnostic(err),
       };
     }
   }
@@ -636,12 +638,11 @@ export class LocalProviderStore {
           : [];
         const single = ProviderConfigSchema.safeParse({ ...p, models });
         if (single.success) {
-          recovered.push(single.data);
+          recovered.push({ ...single.data, lastError: storedProbeDiagnostic(single.data.lastError) });
         } else {
           hadInvalid = true;
           logger.warn('providers', 'Skipped invalid provider entry on load', {
-            id: p.id,
-            issues: single.error.issues.slice(0, 3),
+            issueCodes: single.error.issues.slice(0, 3).map((issue) => issue.code),
           });
         }
       }
@@ -650,11 +651,9 @@ export class LocalProviderStore {
         this.backupCorruptFile();
       }
       return recovered;
-    } catch (err) {
-      // NEVER silently wipe providers.json (which contains user API keys) — preserve backup first!
-      logger.error('providers', 'Failed to parse providers.json; backing up corrupt file', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      // JSON parser errors can quote parts of the credential-bearing file.
+      logger.error('providers', 'Failed to parse providers.json; backing up corrupt file');
       this.backupCorruptFile();
       return [];
     }
