@@ -84,6 +84,7 @@ export const GraphStatusSchema = z.enum([
   'planning',
   'running',
   'paused',
+  'blocked',
   'completed',
   'failed',
 ]);
@@ -415,6 +416,15 @@ export const NodeSchema = z.object({
     .optional(),
 });
 export type GraphNode = z.infer<typeof NodeSchema>;
+
+const PASSIVE_WORKFLOW_NODE_TYPES = new Set<NodeType>(['goal', 'decision', 'artifact', 'tool', 'group']);
+
+/** A node eligible for automatic scheduling (its status and dependencies still matter). */
+export function isWorkflowProcess(node: Pick<GraphNode, 'type' | 'nodeKind'>): boolean {
+  return !PASSIVE_WORKFLOW_NODE_TYPES.has(node.type) &&
+    node.nodeKind !== 'artifact' && node.nodeKind !== 'tool' &&
+    node.nodeKind !== 'decision' && node.nodeKind !== 'group';
+}
 
 export const GraphSchema = z.object({
   id: z.string(),

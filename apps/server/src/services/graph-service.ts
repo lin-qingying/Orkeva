@@ -10,6 +10,7 @@ import {
   type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
+import { isWorkflowProcess } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -30,6 +31,7 @@ import type {
 import { bindBatchForks, forkMetadata, ForkWorkspaceError, resolveNodeWorkspace } from '../engine/fork-workspace.js';
 import { computeLocalPlacement } from '../engine/spatial-placement.js';
 import { needsPlanReview, ReviewedWave } from '../engine/plan-approval.js';
+import { settledWorkflowStatus } from '../engine/workflow-state.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import type { TerminalSessionManager } from '../infrastructure/tools/live-tool-runtime.js';
@@ -174,7 +176,8 @@ export class GraphService {
   public resume(taskId: string, projectInstructions?: string, reviewedRevision?: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
-    if (graph.status === 'paused' && graph.nodes.some((n) => n.status === 'stale') &&
+    if ((graph.status === 'paused' || graph.status === 'blocked') &&
+        graph.nodes.some((n) => n.status === 'stale' && isWorkflowProcess(n)) &&
         !graph.nodes.some((n) => n.status === 'running' || n.status === 'waiting_guard')) {
       return this.runPendingOrStale(taskId, projectInstructions, reviewedRevision);
     }
@@ -193,27 +196,12 @@ export class GraphService {
     if (grant === null || (grant && this.scheduler.hasActiveWave(taskId))) return false;
     const promoted: GraphNode[] = [];
     for (const node of graph.nodes) {
-      if (
-        node.type !== 'goal' &&
-        node.nodeKind !== 'artifact' &&
-        node.nodeKind !== 'tool' &&
-        node.nodeKind !== 'decision' &&
-        node.nodeKind !== 'group' &&
-        node.status === 'stale'
-      ) {
+      if (node.status === 'stale' && isWorkflowProcess(node)) {
         node.status = 'pending';
         promoted.push(node);
       }
     }
-    const hasPending = graph.nodes.some(
-      (n) =>
-        n.type !== 'goal' &&
-        n.nodeKind !== 'artifact' &&
-        n.nodeKind !== 'tool' &&
-        n.nodeKind !== 'decision' &&
-        n.nodeKind !== 'group' &&
-        n.status === 'pending',
-    );
+    const hasPending = graph.nodes.some((node) => node.status === 'pending' && isWorkflowProcess(node));
     if (!hasPending) return false;
 
     graph.status = 'running';
@@ -704,9 +692,7 @@ export class GraphService {
     });
 
     // Auto-resume downstream pending nodes if any are now unblocked; otherwise wake Assistant Graph Manager!
-    const hasPending = graph.nodes.some(
-      (n) => n.status === 'pending' && n.nodeKind !== 'decision' && n.type !== 'decision',
-    );
+    const hasPending = graph.nodes.some((n) => n.status === 'pending' && isWorkflowProcess(n));
     if (hasPending) {
       if (needsPlanReview(graph, this.getSettings())) return node;
       const ctx = this.resolveProjectContext(taskId);
@@ -715,8 +701,8 @@ export class GraphService {
       const stillWaitingDecision = graph.nodes.some(
         (n) => (n.nodeKind === 'decision' || n.type === 'decision') && n.status === 'pending',
       );
-      if (!stillWaitingDecision && graph.status === 'paused') {
-        graph.status = 'completed';
+      if (!stillWaitingDecision && graph.status === 'paused' && !this.scheduler.hasActiveWave(taskId)) {
+        graph.status = settledWorkflowStatus(graph.nodes);
         graph.updatedAt = Date.now();
         this.persistGraphAndTask(taskId, graph);
         this.eventBus.emit({
@@ -724,7 +710,7 @@ export class GraphService {
           taskId,
           graphId: graph.id,
           timestamp: graph.updatedAt,
-          graphMeta: { status: 'completed' },
+          graphMeta: { status: graph.status },
         });
       }
       // Every resolution/revision replaces decisionState, even in the same millisecond.

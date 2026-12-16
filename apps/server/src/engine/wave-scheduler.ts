@@ -6,6 +6,7 @@ import {
   type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
+import { isWorkflowProcess } from '@orkeva/shared';
 import type {
   AppSettings,
   EdgeKind,
@@ -23,6 +24,7 @@ import { forkMetadata } from './fork-workspace.js';
 import { computeLocalPlacement } from './spatial-placement.js';
 import { effectivePermission } from './execution-permissions.js';
 import { needsPlanReview, type ReviewedWave } from './plan-approval.js';
+import { settledWorkflowStatus } from './workflow-state.js';
 
 const READ_ONLY_NODE_TYPES = new Set<NodeType>([
   'explore',
@@ -32,7 +34,6 @@ const READ_ONLY_NODE_TYPES = new Set<NodeType>([
   'external',
   'write',
 ]);
-const NON_LLM_NODE_TYPES = new Set<NodeType>(['goal', 'decision', 'artifact', 'tool', 'group']);
 const MAX_SPAWN_DEPTH = 2;
 const MAX_GRAPH_NODES = 28;
 
@@ -457,11 +458,12 @@ export class WaveScheduler {
         const hasPendingDecision = graph.nodes.some(
           (n) => (n.nodeKind === 'decision' || n.type === 'decision') && n.status === 'pending',
         );
-        const hasFailed = failedIds.length > 0 || graph.nodes.some((n) => n.status === 'failed');
         const needsReview = !reviewed() || (grant && graph.nodes.some((n) =>
           n.status === 'pending' && !grant.available(n.id),
         ));
-        graph.status = hasPendingDecision || needsReview ? 'paused' : hasFailed ? 'failed' : 'completed';
+        graph.status = hasPendingDecision || needsReview
+          ? 'paused'
+          : settledWorkflowStatus(graph.nodes, failedIds.length > 0);
         graph.updatedAt = Date.now();
         this.persistGraph(taskId, graph);
         this.eventBus.emit({
@@ -519,15 +521,7 @@ export class WaveScheduler {
     const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
     return graph.nodes.filter((n) => {
       if (n.status !== 'pending') return false;
-      if (
-        NON_LLM_NODE_TYPES.has(n.type) ||
-        n.nodeKind === 'artifact' ||
-        n.nodeKind === 'tool' ||
-        n.nodeKind === 'decision' ||
-        n.nodeKind === 'group'
-      ) {
-        return false;
-      }
+      if (!isWorkflowProcess(n)) return false;
       const incoming = graph.edges.filter((e) => e.target === n.id && e.enabled !== false);
       if (incoming.length === 0) return true;
       return incoming.every((e) => {

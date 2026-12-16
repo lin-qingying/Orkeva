@@ -1,4 +1,4 @@
-import { graphPlanInput, type Graph } from '@orkeva/shared';
+import { graphPlanInput, isWorkflowProcess, type Graph } from '@orkeva/shared';
 import { useMemo, useState } from 'react';
 import {
   FileDiff,
@@ -70,7 +70,7 @@ export function TitleBar() {
     for (const n of graph?.nodes ?? []) {
       totalTokens += n.tokensUsed ?? 0;
       totalCostUsd += n.costUsd ?? 0;
-      if (n.type !== 'goal' && (n.status === 'pending' || n.status === 'stale')) {
+      if (isWorkflowProcess(n) && (n.status === 'pending' || n.status === 'stale')) {
         runnableNodes++;
       }
       if (n.artifact) {
@@ -102,6 +102,7 @@ export function TitleBar() {
   const assistantShortcut = formatCombo(getEffectiveCombo('toggleAssistant', keybindings));
   const isRunning = graph?.status === 'running';
   const isPaused = graph?.status === 'paused';
+  const isBlocked = route.kind === 'task' && graph?.taskId === route.taskId && graph.status === 'blocked';
   const isPlanning = graph?.status === 'planning';
   const costLabel = formatCostUsd(taskTelemetry.totalCostUsd);
 
@@ -182,6 +183,11 @@ export function TitleBar() {
 
       {/* Right: Telemetry + Changes + Pause/Resume/Stop + Far-Right Assistant Drawer Trigger */}
       <div className="flex shrink-0 items-center gap-2">
+        {isBlocked && (
+          <span role="status" className="whitespace-nowrap text-[11px] text-amber-600 dark:text-amber-400">
+            {isZh ? '流程受阻' : 'Workflow blocked'}
+          </span>
+        )}
         {route.kind === 'task' && (taskTelemetry.totalTokens > 0 || costLabel) && (
           <div className="tabular-nums hidden items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] sm:flex">
             <span>{formatTokens(taskTelemetry.totalTokens)}</span>
@@ -232,7 +238,7 @@ export function TitleBar() {
               className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] transition hover:bg-[var(--btn-primary-hover)]"
             >
               <Play className="h-3 w-3 fill-current" />
-              <span>{t('titlebar.runRunnable', { count: taskTelemetry.runnableNodes })}</span>
+              <span>{isBlocked ? (isZh ? '重试' : 'Retry') : t('titlebar.runRunnable', { count: taskTelemetry.runnableNodes })}</span>
             </button>
           )}
 
