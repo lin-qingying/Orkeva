@@ -76,9 +76,14 @@ export function extractEdgePayload(
         lines.push('Tables:', ...snap.tables.map((t) => `- ${t.name}(${t.columns.join(', ')})`));
       }
       if (details && cfg.sql) lines.push(`SQL: ${cfg.sql}`);
-      if (!details && snap?.rowCount != null) lines.push(`Rows: ${snap.rowCount}`);
+      if (snap?.rowsTruncated) lines.push('Query result limited to a preview; total row count was not calculated.');
+      else if (!details && snap?.rowCount != null) lines.push(`Rows: ${snap.rowCount}`);
       if (snap?.columns?.length && snap.rows) {
-        lines.push(`Rows (${snap.rowCount ?? snap.rows.length}):`);
+        const shown = snap.rows.length;
+        const total = snap.rowCount ?? shown;
+        if (snap.rowsTruncated) lines.push(`Preview rows (${shown}):`);
+        else if (shown < total) lines.push(`Preview rows (${shown} of ${total}):`);
+        else lines.push(`Rows (${total}):`);
         lines.push(snap.columns.join(' | '));
         for (const row of snap.rows) {
           lines.push(row.map((v) => String(v ?? '')).join(' | '));

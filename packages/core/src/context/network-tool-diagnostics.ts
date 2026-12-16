@@ -41,8 +41,12 @@ export function projectToolSnapshotForModel(
     if (config.toolKind === 'database') {
       const rows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
       const { rowCount } = snapshot;
-      visible.rowCount = rowCount != null && Number.isSafeInteger(rowCount) && rowCount >= 0
-        ? rowCount : rows.length;
+      if (snapshot.rowsTruncated === true) {
+        visible.rowsTruncated = true;
+      } else {
+        visible.rowCount = rowCount != null && Number.isSafeInteger(rowCount) && rowCount >= 0
+          ? rowCount : rows.length;
+      }
       if (use === 'full') {
         visible.tables = snapshot.tables;
         visible.columns = snapshot.columns;

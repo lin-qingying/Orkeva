@@ -536,6 +536,13 @@ export function ToolWorkbenchDialog() {
               <div className="p-4 font-mono text-[11.5px] text-rose-500">{snap.error}</div>
             ) : snap?.columns && snap.rows ? (
               <table className="w-full text-left font-mono text-[11px]">
+                {snap.rowsTruncated && (
+                  <caption className="px-3 py-2 text-left text-[var(--text-muted)]">
+                    {snap.rows.length === 0
+                      ? (isZh ? '单行超出预览上限，未计算总行数' : 'Row exceeds preview limit; total not counted')
+                      : (isZh ? `仅预览前 ${snap.rows.length} 行，未计算总行数` : `Showing the first ${snap.rows.length} rows; total not counted`)}
+                  </caption>
+                )}
                 <thead className="sticky top-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]">
                   <tr>
                     {snap.columns.map((c) => (

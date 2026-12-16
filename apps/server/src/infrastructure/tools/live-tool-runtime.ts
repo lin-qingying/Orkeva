@@ -12,6 +12,7 @@ import { logger } from '../logging/logger.js';
 import { httpFailureDiagnostic, networkDiagnosticOrigin, networkErrorDiagnostic } from '../net/network-diagnostics.js';
 import { outboundFetch } from '../net/outbound-fetch.js';
 import { resolveWorkspacePath } from './path-guard.js';
+import { isOrdinaryReadQuery, readBoundedPreview } from './sqlite-read-preview.js';
 
 interface TerminalSession {
   key: string;
@@ -417,6 +418,20 @@ export function executeDatabaseToolNode(
     }
 
     const stmt = db.prepare(sql);
+    if (isOrdinaryReadQuery(stmt)) {
+      return {
+        status: 'ok',
+        tables,
+        ...readBoundedPreview(stmt),
+        ports: [],
+        logTail: [],
+        consoleErrors: [],
+        networkErrors: [],
+        updatedAt: Date.now(),
+      };
+    }
+
+    // Preserve the existing behavior of statements outside the bounded SELECT/VALUES subset.
     const hasWriteKeyword =
       /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|VACUUM|ATTACH|DETACH)\b/i.test(sql);
     const isReadQuery = /^\s*(SELECT|PRAGMA|EXPLAIN|WITH)\b/i.test(sql) && !hasWriteKeyword;
