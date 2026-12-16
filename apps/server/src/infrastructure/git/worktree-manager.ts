@@ -1,32 +1,70 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { z } from 'zod';
 import type { ArtifactFile } from '@orkeva/shared';
 import { logger } from '../logging/logger.js';
-import { resolveWorkspacePath } from '../tools/path-guard.js';
+import { applyDelta, copyBaseline, forkDelta } from './worktree-files.js';
 
 const execFileAsync = promisify(execFile);
+const manifestName = 'orkeva-fork-v1.json';
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+const baselineSchema = z.object({
+  version: z.literal(1),
+  source: z.string(),
+  sourceGitDir: z.string(),
+  sourceHead: z.string(),
+  sourceBranch: z.string(),
+  fork: z.string(),
+  files: z.array(z.tuple([z.string(), z.string().regex(/^[0-9a-f]{64}$/)])),
+});
 
 async function runGit(cwd: string, args: string[], timeoutMs = 15000): Promise<string> {
   const { stdout } = await execFileAsync('git', args, {
     cwd,
     timeout: timeoutMs,
     windowsHide: true,
-    maxBuffer: 8 * 1024 * 1024,
+    maxBuffer: 32 * 1024 * 1024,
+    encoding: 'buffer',
   });
-  return stdout;
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout);
+}
+
+function safeSegment(value: string) {
+  if (!value || value === '.' || value === '..') throw new Error('无效的工作树标识');
+  return value.replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
+async function identity(directory: string) {
+  const root = await fs.realpath(directory);
+  const info = await runGit(root, [
+    'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir', 'HEAD',
+  ]);
+  const [top, gitDir, commonDir, head, extra] = info.trimEnd().split(/\r?\n/);
+  if (!top || !gitDir || !commonDir || !head || extra !== undefined || (await fs.realpath(top)) !== root) {
+    throw new Error('分叉仅支持 Git 仓库根目录');
+  }
+  const branch = (await runGit(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
+  return { root, gitDir: await fs.realpath(gitDir), commonDir: await fs.realpath(commonDir), head, branch };
+}
+
+async function fileNames(directory: string) {
+  const names = await runGit(directory, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
+  return names.split('\0').filter(Boolean);
 }
 
 /**
- * Manages real isolated `git worktree` checkouts under `<dataDir>/checkpoints/worktrees/`
- * so parallel forked write nodes execute simultaneously without file collisions.
+ * Linked checkouts are managed under checkpoints/worktrees/<task>/<node>. Keep
+ * the comparison baseline outside the checkout in Git's per-worktree admin dir.
  */
 export class WorktreeManager {
   private readonly worktreesRoot: string;
+  private readonly applying = new Set<string>();
 
   constructor(dataDir: string) {
-    this.worktreesRoot = path.join(dataDir, 'checkpoints', 'worktrees');
+    this.worktreesRoot = path.resolve(dataDir, 'checkpoints', 'worktrees');
   }
 
   public async isGitRepo(repoPath: string): Promise<boolean> {
@@ -43,172 +81,127 @@ export class WorktreeManager {
     taskId: string,
     forkNodeId: string,
   ): Promise<{ worktreePath: string } | null> {
-    if (!(await this.isGitRepo(repoPath))) {
-      return null;
-    }
-
-    const safeTask = taskId.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const safeNode = forkNodeId.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const worktreePath = path.join(this.worktreesRoot, safeTask, safeNode);
-
+    let created: string | undefined;
     try {
-      await fs.mkdir(path.dirname(worktreePath), { recursive: true });
-      await fs.rm(worktreePath, { recursive: true, force: true }).catch(() => {});
-      await runGit(repoPath, ['worktree', 'prune'], 5000).catch(() => {});
-      await runGit(repoPath, ['worktree', 'add', '--detach', worktreePath, 'HEAD'], 20000);
-
-      // Carry over current working-tree uncommitted changes so the fork sees upstream node edits
-      try {
-        const statusOut = await runGit(
-          repoPath,
-          ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'],
-          5000,
-        );
-        const lines = statusOut.split(/\r?\n/).filter((l) => l.length >= 4);
-        for (const line of lines) {
-          const code = line.slice(0, 2);
-          const raw = line.slice(3).trim();
-          const arrowIdx = raw.indexOf(' -> ');
-          const oldRel = arrowIdx >= 0 ? raw.slice(0, arrowIdx).trim().replace(/^"|"$/g, '') : null;
-          const rel = (arrowIdx >= 0 ? raw.slice(arrowIdx + 4).trim() : raw).replace(/^"|"$/g, '');
-          if (oldRel) {
-            const oldDst = resolveWorkspacePath(worktreePath, oldRel).absPath;
-            await fs.rm(oldDst, { force: true }).catch(() => {});
-          }
-          if (!rel) continue;
-          const srcAbs = resolveWorkspacePath(repoPath, rel).absPath;
-          const dstAbs = resolveWorkspacePath(worktreePath, rel).absPath;
-          if (code.includes('D')) {
-            await fs.rm(dstAbs, { force: true }).catch(() => {});
-          } else {
-            const stat = await fs.stat(srcAbs).catch(() => null);
-            if (stat?.isFile()) {
-              await fs.mkdir(path.dirname(dstAbs), { recursive: true });
-              await fs.copyFile(srcAbs, dstAbs);
-            }
-          }
-        }
-      } catch {
-        // Clean HEAD worktree is still valid even if dirty overlay fails
+      const source = await identity(repoPath);
+      if (await runGit(source.root, ['ls-files', '--unmerged', '-z'])) {
+        throw new Error('请先解决源仓库中的合并冲突');
+      }
+      const tracked = await runGit(source.root, ['ls-files', '-t', '-z']);
+      if (tracked.split('\0').some((entry) => entry.startsWith('S '))) {
+        throw new Error('请先取消稀疏检出，再从完整工作区分叉');
+      }
+      const taskDir = path.join(this.worktreesRoot, safeSegment(taskId));
+      await fs.mkdir(taskDir, { recursive: true });
+      if (path.dirname(await fs.realpath(taskDir)) !== await fs.realpath(this.worktreesRoot)) {
+        throw new Error('工作树目录归属不匹配');
+      }
+      const worktreePath = path.join(taskDir, safeSegment(forkNodeId));
+      // Never remove a previous fork to make room, even if two IDs normalize alike.
+      await fs.mkdir(worktreePath);
+      created = worktreePath;
+      await runGit(source.root, ['worktree', 'add', '--detach', '--no-checkout', worktreePath, source.head], 20000);
+      await runGit(worktreePath, ['read-tree', 'HEAD']);
+      const fork = await identity(worktreePath);
+      if (fork.commonDir !== source.commonDir || fork.head !== source.head) {
+        throw new Error('工作树与源仓库不匹配');
       }
 
-      logger.info('worktree', 'Created isolated git worktree for fork', {
-        taskId,
-        forkNodeId,
-        worktreePath,
-      });
+      // Start empty and materialize the exact dirty working files, never a best-effort
+      // patch over a clean checkout. HEAD names also cover files deleted from the index.
+      const paths = new Set([...await fileNames(source.root), ...await fileNames(fork.root)]);
+      const baseline = {
+        version: 1,
+        source: source.root,
+        sourceGitDir: source.gitDir,
+        sourceHead: source.head,
+        sourceBranch: source.branch,
+        fork: fork.root,
+        files: await copyBaseline(source.root, fork.root, [...paths]),
+      };
+      await fs.writeFile(path.join(fork.gitDir, manifestName), JSON.stringify({
+        baseline, checksum: hash(JSON.stringify(baseline)),
+      }), { flag: 'wx', mode: 0o600 });
+      logger.info('worktree', 'Created isolated git worktree for fork', { taskId, forkNodeId, worktreePath });
       return { worktreePath };
     } catch (err) {
-      logger.warn('worktree', 'Failed to create git worktree, falling back to main workspace', {
-        taskId,
-        forkNodeId,
-        error: err instanceof Error ? err.message : String(err),
+      // Only the private, not-yet-published directory reserved by this call is disposable.
+      if (created) {
+        await runGit(repoPath, ['worktree', 'remove', '--force', created]).catch(() => {});
+        await fs.rmdir(created).catch(() => {});
+      }
+      logger.warn('worktree', 'Could not establish an isolated fork; execution must not continue', {
+        taskId, forkNodeId, error: err instanceof Error ? err.message : String(err),
       });
       return null;
     }
   }
 
-  /**
-   * Applies the changes produced inside a fork worktree back onto the main repository.
-   */
+  private async inspect(mainRepoPath: string, worktreePath: string) {
+    const [source, fork] = await Promise.all([identity(mainRepoPath), identity(worktreePath)]);
+    const root = await fs.realpath(this.worktreesRoot);
+    if (path.dirname(path.dirname(fork.root)) !== root || source.commonDir !== fork.commonDir ||
+        path.dirname(fork.gitDir) !== path.join(source.commonDir, 'worktrees')) {
+      throw new Error('分叉工作树不属于当前项目');
+    }
+    const record = await fs.readFile(path.join(fork.gitDir, manifestName), 'utf8').catch(() => null);
+    if (!record) throw new Error('分叉缺少可靠基线，拒绝采纳或清理，请手动比对变更');
+    const { baseline, checksum } = JSON.parse(record);
+    const parsed = baselineSchema.parse(baseline);
+    if (hash(JSON.stringify(baseline)) !== checksum || parsed.source !== source.root ||
+        parsed.sourceGitDir !== source.gitDir || parsed.fork !== fork.root ||
+        parsed.sourceHead !== source.head || parsed.sourceBranch !== source.branch) {
+      throw new Error('分叉基线损坏或源仓库版本已变化，拒绝采纳或清理');
+    }
+    const changes = await forkDelta(fork.root, new Map(parsed.files), await fileNames(fork.root));
+    return { source, fork, changes };
+  }
+
+  // Artifact lists are model reports, not a trustworthy list of file mutations.
   public async applyWorktreeToMain(
     mainRepoPath: string,
     worktreePath: string,
-    artifactFiles?: ArtifactFile[],
+    _artifactFiles?: ArtifactFile[],
   ): Promise<{ appliedFiles: string[]; deletedFiles: string[] }> {
-    const appliedFiles: string[] = [];
-    const deletedFiles: string[] = [];
-
-    const writableArtifactFiles = (artifactFiles ?? []).filter((f) => f.role !== 'read');
-    if (writableArtifactFiles.length > 0) {
-      for (const f of writableArtifactFiles) {
-        const srcAbs = resolveWorkspacePath(worktreePath, f.path).absPath;
-        const dstAbs = resolveWorkspacePath(mainRepoPath, f.path).absPath;
-        if (f.role === 'deleted') {
-          await fs.rm(dstAbs, { force: true });
-          deletedFiles.push(f.path);
-        } else {
-          const stat = await fs.stat(srcAbs).catch(() => null);
-          if (stat?.isFile()) {
-            await fs.mkdir(path.dirname(dstAbs), { recursive: true });
-            await fs.copyFile(srcAbs, dstAbs);
-            appliedFiles.push(f.path);
-          }
-        }
-      }
-    } else {
-      // Fallback: inspect git status inside worktree
-      const statusOut = await runGit(
-        worktreePath,
-        ['-c', 'core.quotepath=false', 'status', '--porcelain', '-uall'],
-        8000,
-      );
-      for (const line of statusOut.split(/\r?\n/)) {
-        if (line.length < 4) continue;
-        const code = line.slice(0, 2);
-        const raw = line.slice(3).trim();
-        const arrowIdx = raw.indexOf(' -> ');
-        const oldRel = arrowIdx >= 0 ? raw.slice(0, arrowIdx).trim().replace(/^"|"$/g, '') : null;
-        const rel = (arrowIdx >= 0 ? raw.slice(arrowIdx + 4).trim() : raw).replace(/^"|"$/g, '');
-        if (oldRel) {
-          const oldDst = resolveWorkspacePath(mainRepoPath, oldRel).absPath;
-          await fs.rm(oldDst, { force: true }).catch(() => {});
-          deletedFiles.push(oldRel);
-        }
-        if (!rel) continue;
-        const srcAbs = resolveWorkspacePath(worktreePath, rel).absPath;
-        const dstAbs = resolveWorkspacePath(mainRepoPath, rel).absPath;
-        if (code.includes('D')) {
-          await fs.rm(dstAbs, { force: true });
-          deletedFiles.push(rel);
-        } else {
-          const stat = await fs.stat(srcAbs).catch(() => null);
-          if (stat?.isFile()) {
-            await fs.mkdir(path.dirname(dstAbs), { recursive: true });
-            await fs.copyFile(srcAbs, dstAbs);
-            appliedFiles.push(rel);
-          }
-        }
-      }
+    const main = await fs.realpath(mainRepoPath);
+    if (this.applying.has(main)) throw new Error('该仓库有其他采纳操作正在进行');
+    this.applying.add(main);
+    try {
+      const { source, fork, changes } = await this.inspect(main, worktreePath);
+      const applied = await applyDelta(source.root, fork.root, changes);
+      const result = {
+        appliedFiles: applied.filter((c) => c.after !== null).map((c) => c.relative),
+        deletedFiles: applied.filter((c) => c.after === null).map((c) => c.relative),
+      };
+      logger.info('worktree', 'Applied verified fork delta', { worktreePath, ...result });
+      return result;
+    } finally {
+      this.applying.delete(main);
     }
-
-    logger.info('worktree', 'Applied fork worktree changes to main repo', {
-      mainRepoPath,
-      worktreePath,
-      appliedFiles,
-      deletedFiles,
-    });
-    return { appliedFiles, deletedFiles };
   }
 
   public async removeWorktree(mainRepoPath: string, worktreePath: string): Promise<void> {
     try {
-      await runGit(mainRepoPath, ['worktree', 'remove', '--force', worktreePath], 10000).catch(
-        () => {},
-      );
-      await fs.rm(worktreePath, { recursive: true, force: true }).catch(() => {});
-      await runGit(mainRepoPath, ['worktree', 'prune'], 5000).catch(() => {});
+      const { source, fork, changes } = await this.inspect(mainRepoPath, worktreePath);
+      if (changes.length || fork.head !== source.head || fork.branch !== 'HEAD' ||
+          this.applying.has(source.root)) return;
+      // Git can remove ignored local files even without --force.
+      if (await runGit(fork.root, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'])) return;
+      // Git is the final authority on staged or untracked work. Never force or
+      // recursively unlink an existing checkout when Git refuses to remove it.
+      await runGit(source.root, ['worktree', 'remove', fork.root], 10000);
     } catch {
-      // Non-fatal
+      logger.warn('worktree', 'Preserving fork that could not be safely removed', { worktreePath });
     }
   }
 
   public async cleanupTaskWorktrees(mainRepoPath: string | undefined, taskId: string): Promise<void> {
-    const safeTask = taskId.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const taskDir = path.join(this.worktreesRoot, safeTask);
-    try {
-      const entries = await fs.readdir(taskDir).catch(() => []);
-      for (const entry of entries) {
-        const wt = path.join(taskDir, entry);
-        if (mainRepoPath) {
-          await this.removeWorktree(mainRepoPath, wt);
-        } else {
-          await fs.rm(wt, { recursive: true, force: true }).catch(() => {});
-        }
-      }
-      await fs.rm(taskDir, { recursive: true, force: true }).catch(() => {});
-    } catch {
-      // Non-fatal
+    if (!mainRepoPath) return;
+    const taskDir = path.join(this.worktreesRoot, safeSegment(taskId));
+    const entries = await fs.readdir(taskDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isDirectory()) await this.removeWorktree(mainRepoPath, path.join(taskDir, entry.name));
     }
+    await fs.rmdir(taskDir).catch(() => {}); // Remove only an empty task directory.
   }
 }
