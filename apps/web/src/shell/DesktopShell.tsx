@@ -45,6 +45,7 @@ export function DesktopShell() {
   const route = useLayoutStore((s) => s.route);
   const setChangesDrawerOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const mainRef = useRef<HTMLElement>(null);
+  const [startupReady, setStartupReady] = useState(false);
   const [pendingDeleteNode, setPendingDeleteNode] = useState<{ taskId: string; id: string; title: string } | null>(null);
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
@@ -107,13 +108,11 @@ export function DesktopShell() {
 
   useEffect(() => {
     let cancelled = false;
+    const startupRoute = useLayoutStore.getState().route;
+    // The model catalog must not delay selecting the startup project or task.
+    void loadProviders();
     void (async () => {
-      const [projects, tasks] = await Promise.all([
-        loadProjects(),
-        loadTasks(),
-        loadSettings(),
-        loadProviders(),
-      ]);
+      const [projects, tasks] = await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
 
       if (cancelled) return;
       const settings = useSettingsStore.getState().settings;
@@ -122,16 +121,20 @@ export function DesktopShell() {
       }
 
       const resumeId = takeResumeTask();
-      if (useLayoutStore.getState().route.kind !== 'new_task') return;
-      const initial = resumeId
-        ? tasks.find((task) => task.id === resumeId)
-        : settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
-      if (initial) {
-        setRoute({ kind: 'task', taskId: initial.id });
-        void openTask(initial.id);
-      } else if (projects[0]) {
-        setRoute({ kind: 'new_task', projectId: projects[0].id });
+      // Do not replace navigation the user made while these reads were pending.
+      if (useLayoutStore.getState().route === startupRoute && startupRoute.kind === 'new_task') {
+        const initial = resumeId
+          ? tasks.find((task) => task.id === resumeId)
+          : settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
+        if (initial) {
+          setRoute({ kind: 'task', taskId: initial.id });
+          void openTask(initial.id);
+        } else if (projects[0]) {
+          setRoute({ kind: 'new_task', projectId: projects[0].id });
+        }
       }
+      // Only mount an editable new-task draft after any automatic navigation.
+      setStartupReady(true);
     })();
 
     wsClient.connect();
@@ -359,9 +362,13 @@ export function DesktopShell() {
         <TitleBar />
 
         <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
-          {route.kind === 'new_task' && (
+          {route.kind === 'new_task' && (startupReady ? (
             <NewTaskWelcome key={route.projectId ?? 'none'} initialProjectId={route.projectId} />
-          )}
+          ) : (
+            <div role="status" className="m-auto text-sm text-[var(--text-muted)]">
+              {t('composer.loadingWorkspace')}
+            </div>
+          ))}
 
           {route.kind === 'project' && <ProjectHome projectId={route.projectId} />}
 

@@ -1,7 +1,7 @@
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ChatAttachment, Project, ToolNodeKind } from '@orkeva/shared';
+import type { ChatAttachment, Project, TaskSummary, ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowUp,
   AtSign,
@@ -31,11 +31,13 @@ import { Tooltip } from '../../components/ui/Tooltip';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
+import { useProviderStore } from '../../stores/providerStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
+import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
 
 export type ComposerModeHint = 'explore' | 'image_gen' | 'write' | 'review';
@@ -233,6 +235,9 @@ export interface ComposerSubmitPayload {
 
 interface RichComposerProps {
   projectId: string | null;
+  // Undefined for new tasks; null while an existing task is loading.
+  taskModel?: Pick<TaskSummary, 'id' | 'projectId' | 'model'> | null;
+  taskProject?: Project | null;
   onProjectChange?: (projectId: string) => void;
   showProjectSelector?: boolean;
   showModeSelector?: boolean;
@@ -247,6 +252,8 @@ interface RichComposerProps {
 
 export function RichComposer({
   projectId,
+  taskModel,
+  taskProject = null,
   onProjectChange,
   showProjectSelector = false,
   showModeSelector = true,
@@ -261,12 +268,16 @@ export function RichComposer({
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
-  const { options: enabledModels } = useModelCatalog();
+  const { providers, options } = useModelCatalog();
+  const enabledModels = useMemo(() => configuredComposerModels(options, providers), [options, providers]);
+  const loadingModels = useProviderStore((s) => s.loading);
+  const openSettings = useLayoutStore((s) => s.openSettings);
 
   const projects = useProjectStore((s) => s.projects);
   const settings = useSettingsStore((s) => s.settings);
+  const loadingSettings = useSettingsStore((s) => s.loading);
+  const loadingProjects = useProjectStore((s) => s.loading);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
-  const roleModel = settings?.roleModels.assistant || settings?.roleModels.defaultModel || '';
   const executionMode = settings?.canvas.executionMode ?? 'autopilot';
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
@@ -280,7 +291,7 @@ export function RichComposer({
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId);
 
   const [value, setValue] = useState('');
-  const [model, setModel] = useState(activeProject?.defaultModel || roleModel || '');
+  const [pickedModel, setPickedModel] = useState<{ scope: string; value: string }>();
   const [reasoningEffort, setReasoningEffort] = useState('');
   const [modeHint, setModeHint] = useState<ComposerModeHint | null>(null);
 
@@ -296,7 +307,6 @@ export function RichComposer({
   const [plusQuery, setPlusQuery] = useState('');
   const [plusActiveIdx, setPlusActiveIdx] = useState(0);
 
-  const prevProjectIdRef = useRef<string | undefined>(activeProject?.id);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [fileQuery, setFileQuery] = useState('');
@@ -329,36 +339,19 @@ export function RichComposer({
     }, 20);
   }, [externalDraft?.seq]);
 
-  useEffect(() => {
-    if (prevProjectIdRef.current !== activeProject?.id) {
-      prevProjectIdRef.current = activeProject?.id;
-      setModel(activeProject?.defaultModel || roleModel || '');
-    }
-  }, [activeProject?.id, activeProject?.defaultModel, roleModel]);
-
-  useEffect(() => {
-    const validIds = new Set(enabledModels.map((o) => o.value));
-    if (model && enabledModels.length > 0 && !validIds.has(model)) {
-      const candidate = activeProject?.defaultModel || roleModel || '';
-      setModel(validIds.has(candidate) ? candidate : enabledModels[0]!.value);
-      return;
-    }
-    if (model && enabledModels.length === 0) {
-      setModel('');
-      return;
-    }
-    if (!model && (activeProject?.defaultModel || roleModel)) {
-      const candidate = activeProject?.defaultModel || roleModel;
-      if (validIds.size === 0 || validIds.has(candidate)) {
-        setModel(candidate);
-      }
-    }
-  }, [activeProject?.defaultModel, enabledModels, model, roleModel]);
-
-  const activeModelMeta = useMemo(
-    () => enabledModels.find((m) => m.value === model),
-    [enabledModels, model],
-  );
+  const modelProject = taskModel
+    ? resolveTaskProject(taskModel.projectId, taskProject, projects.find((p) => p.id === taskModel.projectId))
+    : activeProject;
+  const missingProject = Boolean(taskModel?.projectId && !modelProject);
+  const modelScope = taskModel ? `task:${taskModel.id}` : `project:${activeProject?.id ?? ''}`;
+  const loadingModelContext = loadingModels || taskModel === null || loadingProjects || loadingSettings;
+  const activeModelMeta = taskModel === null ? undefined : resolveComposerModel(enabledModels, {
+    selected: pickedModel?.scope === modelScope ? pickedModel.value : undefined,
+    task: taskModel?.model,
+    defaults: missingProject ? []
+      : [modelProject?.defaultModel, settings?.roleModels.assistant, settings?.roleModels.defaultModel],
+    defaultsReady: !loadingModelContext && !missingProject && settings !== null,
+  }, providers);
   const effortLevels = useMemo(() => {
     if (!activeModelMeta?.reasoning) return [];
     return activeModelMeta.supportedEfforts.length > 0
@@ -712,15 +705,17 @@ export function RichComposer({
     textareaRef.current?.focus();
   };
 
+  const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
+  const canSend = !sending && (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
+    if (!canSend) return;
     const trimmed = value.trim();
-    if ((!trimmed && attachments.length === 0) || sending) return;
     const prevValue = value;
     const prevAttachments = attachments;
     const prevModeHint = modeHint;
     const payload: ComposerSubmitPayload = {
       content: trimmed || (isZh ? '请结合我附带的素材进行分析。' : 'Analyze the attached items.'),
-      model,
+      model: activeModelMeta?.value ?? '',
       reasoningEffort: reasoningEffort || undefined,
       executionMode,
       modeHint: modeHint ?? undefined,
@@ -798,7 +793,6 @@ export function RichComposer({
     }
   };
 
-  const canSend = (value.trim().length > 0 || attachments.length > 0) && !sending;
   const showTopShelf = (showProjectSelector && projects.length > 0) || showModeSelector;
   const activeHintMeta = modeHint ? HINT_META[modeHint] : null;
   const ActiveHintIcon = activeHintMeta?.icon;
@@ -1144,13 +1138,38 @@ export function RichComposer({
                 />
               )}
 
-              <ModelSelect
-                value={model}
-                onChange={setModel}
-                variant="ghost"
-                align="right"
-                className="max-w-[180px]"
-              />
+              {activeModelMeta || (!loadingModelContext && enabledModels.length > 0) ? (
+                <>
+                  {!activeModelMeta && (
+                    <span role="status" className="text-[12px] text-[var(--text-muted)]">
+                      {t('composer.taskModelUnavailable')}
+                    </span>
+                  )}
+                  <ModelSelect
+                    options={enabledModels}
+                    value={activeModelMeta?.value ?? ''}
+                    onChange={(value) => setPickedModel({ scope: modelScope, value })}
+                    variant="ghost"
+                    align="right"
+                    className="max-w-[180px]"
+                  />
+                </>
+              ) : (
+                <>
+                  <span role="status" className="text-[12px] text-[var(--text-muted)]">
+                    {t(loadingModelContext ? 'composer.loadingModels' : 'composer.noEnabledModel')}
+                  </span>
+                  {!loadingModelContext && (
+                    <button
+                      type="button"
+                      onClick={() => openSettings('providers')}
+                      className="cursor-pointer rounded-full px-2 py-1 text-[12px] text-[var(--accent)] hover:bg-[var(--bg-hover)]"
+                    >
+                      {t('composer.configureModel')}
+                    </button>
+                  )}
+                </>
+              )}
 
               {sending && onStop ? (
                 <Tooltip content={isZh ? '停止生成' : 'Stop generating'}>

@@ -61,6 +61,10 @@ export const zhCN = {
   'composer.searchFiles': '搜索项目文件…',
   'composer.noFilesFound': '未找到匹配文件',
   'composer.send': '发送',
+  'composer.loadingWorkspace': '正在打开工作台…',
+  'composer.loadingModels': '正在加载模型…',
+  'composer.noEnabledModel': '没有可用模型，暂不能发送',
+  'composer.taskModelUnavailable': '已选模型不可用或不唯一，请重新选择',
   'composer.noModelConfigured': '未配置模型',
   'composer.configureModel': '前往配置供应商',
 
