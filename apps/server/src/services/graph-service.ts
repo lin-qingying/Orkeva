@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import {
   compileNodeContext,
   estimateTokens,
@@ -37,6 +36,7 @@ import type {
   RestoreCheckpointResult,
 } from '../infrastructure/git/checkpoint-manager.js';
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
+import { requireTaskWorkspace } from './workspace-binding.js';
 
 const READ_ONLY_TYPES = new Set<NodeType>([
   'goal',
@@ -109,22 +109,17 @@ export class GraphService {
     this.decisionResolvedHandler = handler;
   }
 
-  private resolveProjectContext(
-    taskId: string,
-    overrideInstructions?: string,
-    overrideModel?: string,
-  ): { instructions?: string; defaultModel?: string; repoPath: string } {
-    const task = this.taskRepo.getById(taskId);
-    const project = task?.projectId ? this.projectRepo?.getById(task.projectId) : null;
-    const existingGraph = this.graphCache.get(taskId) ?? this.graphRepo.getByTaskId(taskId);
-    const fallbackRepo =
-      existingGraph?.repoPath && fs.existsSync(existingGraph.repoPath)
-        ? existingGraph.repoPath
-        : process.cwd();
+  public requireWorkspace(taskId: string, requestedRoot?: string) {
+    return requireTaskWorkspace(
+      this.taskRepo.getById(taskId), this.projectRepo, this.getGraph(taskId), requestedRoot,
+    );
+  }
+
+  private resolveProjectContext(taskId: string, overrideInstructions?: string) {
+    const { task, project } = this.requireWorkspace(taskId);
     return {
-      instructions: overrideInstructions ?? (project?.instructions?.trim() || undefined),
-      defaultModel: overrideModel || task?.model || project?.defaultModel || undefined,
-      repoPath: project?.repoPath ?? fallbackRepo,
+      instructions: overrideInstructions ?? (project.instructions.trim() || undefined),
+      defaultModel: task.model || project.defaultModel || undefined,
     };
   }
 
@@ -162,6 +157,7 @@ export class GraphService {
   public runPendingOrStale(taskId: string, projectInstructions?: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
+    this.requireWorkspace(taskId);
     const runs = this.getRuns(taskId);
     const promoted: GraphNode[] = [];
     for (const node of graph.nodes) {
@@ -235,6 +231,7 @@ export class GraphService {
     repoPath?: string,
     attachedFiles?: Array<{ path: string; content: string }>,
   ): { graph: Graph; created: boolean } {
+    const workspace = this.requireWorkspace(taskId, repoPath);
     const existing = this.getGraph(taskId);
     if (existing) {
       if (attachedFiles?.length) {
@@ -251,7 +248,6 @@ export class GraphService {
       return { graph: existing, created: false };
     }
 
-    const ctx = this.resolveProjectContext(taskId);
     const settings = this.getSettings();
     const now = Date.now();
     const graphId = `graph_${taskId}`;
@@ -298,7 +294,7 @@ export class GraphService {
       id: graphId,
       taskId,
       title: cleanGoal.length > 32 ? `${cleanGoal.slice(0, 32)}…` : cleanGoal,
-      repoPath: repoPath || ctx.repoPath,
+      repoPath: workspace.repoPath,
       rootGoal: cleanGoal,
       status: 'idle',
       nodes: [goalNode],
@@ -610,6 +606,7 @@ export class GraphService {
   ): GraphNode | null {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
+    this.requireWorkspace(taskId);
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node?.decisionState) return null;
 
@@ -1109,6 +1106,7 @@ export class GraphService {
   public async rerunNode(taskId: string, nodeId: string, projectInstructions?: string): Promise<boolean> {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
+    this.requireWorkspace(taskId);
     const runs = this.getRuns(taskId);
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node || node.type === 'goal' || node.nodeKind === 'tool' || node.nodeKind === 'group') {
@@ -1166,6 +1164,7 @@ export class GraphService {
   ): Promise<GraphNode | null> {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
+    this.requireWorkspace(taskId);
     const runs = this.getRuns(taskId);
     const source = graph.nodes.find((n) => n.id === nodeId);
     if (!source) return null;
@@ -1235,6 +1234,7 @@ export class GraphService {
   ): Promise<{ appliedFiles: string[]; deletedFiles: string[] }> {
     const graph = this.getGraph(taskId);
     if (!graph) throw new Error('Graph not found');
+    this.requireWorkspace(taskId);
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node || !node.meta?.worktreePath) throw new Error('该节点没有独立的分叉工作树');
     if (!this.worktreeManager) throw new Error('Worktree manager unavailable');
@@ -1260,6 +1260,7 @@ export class GraphService {
   public async restoreCheckpoint(taskId: string, nodeId: string): Promise<RestoreCheckpointResult> {
     const graph = this.getGraph(taskId);
     if (!graph) throw new Error('Graph not found');
+    this.requireWorkspace(taskId);
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node?.artifact?.gitCheckpoint) throw new Error('该节点没有可回退的快照记录');
     if (!this.checkpointManager) throw new Error('Checkpoint manager unavailable');
@@ -1305,6 +1306,7 @@ export class GraphService {
   ): Promise<GraphNode | null> {
     const graph = this.getGraph(taskId);
     if (!graph) return null;
+    this.requireWorkspace(taskId);
     const runs = this.getRuns(taskId);
     const parent = graph.nodes.find((n) => n.id === parentNodeId);
     if (!parent) return null;
@@ -1373,6 +1375,7 @@ export class GraphService {
   }
 
   public resolveGuard(taskId: string, nodeId: string, approved: boolean): boolean {
+    if (approved) this.requireWorkspace(taskId);
     if (this.scheduler.resolveGuard(taskId, nodeId, approved)) return true;
     const graph = this.getGraph(taskId);
     if (!graph) return false;

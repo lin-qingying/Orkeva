@@ -83,7 +83,12 @@ export class SqliteProjectRepository implements ProjectRepository {
   }
 
   public delete(id: string): boolean {
-    const result = this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    // ON DELETE SET NULL is safe for an empty task, not for a graph with a pinned root.
+    const result = this.db.prepare(
+      `DELETE FROM projects WHERE id = ? AND NOT EXISTS (
+         SELECT 1 FROM tasks t JOIN graphs g ON g.task_id = t.id WHERE t.project_id = projects.id
+       )`,
+    ).run(id);
     return Number(result.changes) > 0;
   }
 

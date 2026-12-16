@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import {
   compileNodeContext,
   parseOrchestratorIntent,
@@ -45,7 +44,6 @@ import type {
   BatchCreateNodeSpec,
   GraphService,
 } from './graph-service.js';
-import type { ProjectService } from './project-service.js';
 
 const MAX_AUTO_WAVES_PER_USER_TURN = 8;
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -233,7 +231,6 @@ export class ChatOrchestratorService {
 
   constructor(
     private readonly taskRepo: TaskRepository,
-    private readonly projectService: ProjectService,
     private readonly graphService: GraphService,
     private readonly llmClient: MultiProtocolLlmClient,
     private readonly eventBus: EventBusPort,
@@ -263,6 +260,7 @@ export class ChatOrchestratorService {
   ): Promise<{ messages: ChatMessage[]; assistantMessage: ChatMessage }> {
     const task = this.taskRepo.getById(taskId);
     if (!task) throw new Error('Task not found');
+    const { project, repoPath } = this.graphService.requireWorkspace(taskId);
 
     const history = this.taskRepo.listMessages(taskId);
     const targetIdx = history.findIndex((m) => m.id === assistantMessageId);
@@ -286,13 +284,6 @@ export class ChatOrchestratorService {
     }
     this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0, waking: false });
 
-    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
-    const existingGraph = this.graphService.getGraph(taskId);
-    const repoPath =
-      project?.repoPath ??
-      (existingGraph?.repoPath && fs.existsSync(existingGraph.repoPath)
-        ? existingGraph.repoPath
-        : process.cwd());
     const attachedFiles = await this.readAttachedFiles(repoPath, userMsg.attachments, taskId);
     const attachedImages = await this.readAttachedImages(taskId, userMsg.attachments);
     const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
@@ -322,6 +313,7 @@ export class ChatOrchestratorService {
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[] }> {
     const task = this.taskRepo.getById(taskId);
     if (!task) throw new Error('Task not found');
+    const { project, repoPath } = this.graphService.requireWorkspace(taskId);
 
     // If editing & resending an earlier user message, truncate history from that message forward
     if (input.replaceFromMessageId) {
@@ -363,11 +355,7 @@ export class ChatOrchestratorService {
       this.eventBus.emit({ type: 'task.updated', timestamp: now, task: updated });
     }
 
-    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
     const graph = this.graphService.getGraph(taskId);
-    const repoPath =
-      project?.repoPath ??
-      (graph?.repoPath && fs.existsSync(graph.repoPath) ? graph.repoPath : process.cwd());
     const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId);
     const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments);
     const intent = parseOrchestratorIntent(userMessage.content, graph, {
@@ -521,9 +509,6 @@ export class ChatOrchestratorService {
 
     const task = this.taskRepo.getById(event.taskId);
     if (!task) return;
-    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
-    const repoPath = project?.repoPath ?? event.graph.repoPath ?? process.cwd();
-
     const completedSummaries = event.completedIds
       .map((id) => {
         const n = event.graph.nodes.find((x) => x.id === id);
@@ -569,6 +554,7 @@ export class ChatOrchestratorService {
     tracker.waking = true;
     try {
       const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
+      const { project, repoPath } = this.graphService.requireWorkspace(event.taskId, event.graph.repoPath);
       const turn = await this.runGraphManagerTurn({
         taskId: event.taskId,
         assistantMsgId,
@@ -610,13 +596,9 @@ export class ChatOrchestratorService {
   }): Promise<void> {
     const task = this.taskRepo.getById(ev.taskId);
     if (!task) return;
-    const project = task.projectId ? await this.projectService.getProject(task.projectId) : null;
-    const graph = this.graphService.getGraph(ev.taskId);
-    const repoPath =
-      project?.repoPath ??
-      (graph?.repoPath && fs.existsSync(graph.repoPath) ? graph.repoPath : process.cwd());
     const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
     try {
+      const { project, repoPath } = this.graphService.requireWorkspace(ev.taskId);
       const turn = await this.runGraphManagerTurn({
         taskId: ev.taskId,
         assistantMsgId,
@@ -673,6 +655,7 @@ export class ChatOrchestratorService {
     durationMs: number;
     usage?: ChatMessageUsage;
   }> {
+    this.graphService.requireWorkspace(params.taskId, params.repoPath);
     const startedAt = Date.now();
     const settings = this.getSettings();
     const candidates = getAssistantCandidatePool(this.providerStore, settings);
@@ -1029,6 +1012,7 @@ export class ChatOrchestratorService {
   }): Promise<Record<string, unknown>> {
     const { taskId, toolName, args, repoPath, projectInstructions, attachedFiles, candidates, allowAutoModels, actionCards } = params;
 
+    this.graphService.requireWorkspace(taskId, repoPath);
     switch (toolName) {
       case 'create_nodes': {
         const rawNodes = Array.isArray(args.nodes) ? (args.nodes as Array<Record<string, unknown>>) : [];
