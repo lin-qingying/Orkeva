@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 import { NodeRunner } from './engine/node-runner.js';
 import { WaveScheduler } from './engine/wave-scheduler.js';
 import { LocalAssetStore } from './infrastructure/assets/asset-store.js';
@@ -13,6 +12,7 @@ import { LocalWorkspaceFs } from './infrastructure/fs/workspace-fs.js';
 import { CheckpointManager } from './infrastructure/git/checkpoint-manager.js';
 import { LocalGitClient } from './infrastructure/git/git-client.js';
 import { WorktreeManager } from './infrastructure/git/worktree-manager.js';
+import type { LocalAccess } from './infrastructure/http/local-access.js';
 import { MultiProtocolLlmClient } from './infrastructure/llm/llm-client.js';
 import { logger } from './infrastructure/logging/logger.js';
 import { McpManager } from './infrastructure/mcp/mcp-manager.js';
@@ -36,7 +36,7 @@ import { TaskService } from './services/task-service.js';
 import { WorkspaceBindingError } from './services/workspace-binding.js';
 import { WsHub } from './ws/hub.js';
 
-export async function createServerApp() {
+export async function createServerApp(access: LocalAccess) {
   const { db, dbPath, dataDir } = openSqliteDatabase();
   logger.init(dataDir);
   logger.info('server', 'Starting Orkeva server', { dataDir });
@@ -130,7 +130,7 @@ export async function createServerApp() {
   await projectService.ensureDefaultProject();
 
   const app = new Hono();
-  app.use('/api/*', cors());
+  access.mount(app);
 
   app.onError((err, c) => {
     if (err instanceof WorkspaceBindingError) return c.json({ error: err.message }, err.status);

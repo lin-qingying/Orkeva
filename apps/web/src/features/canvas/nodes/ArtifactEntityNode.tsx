@@ -1,3 +1,4 @@
+import { useAssetSource } from '../../../components/ui/AssetImage';
 import { useState } from 'react';
 import type { GraphNode } from '@orkeva/shared';
 import {
@@ -49,7 +50,8 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   const activeRev =
     revisions.find((r) => r.version === activeVersion) ?? revisions[revisions.length - 1];
   const bodyText = activeRev?.content ?? entity?.content ?? node.artifact?.summary ?? node.prompt ?? '';
-  const assetUrl = activeRev?.assetUrl ?? entity?.assetUrl;
+  const media = activeRev?.assetUrl ?? entity?.assetUrl;
+  const assetUrl = useAssetSource(media);
 
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState(bodyText);
@@ -80,7 +82,7 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   };
 
   // Full-Bleed Native Image Frame
-  if (kind === 'image' && assetUrl) {
+  if (kind === 'image' && media) {
     return (
       <div
         className={`orkeva-node-grow group relative w-[292px] rounded-2xl border bg-[var(--bg-panel)] shadow-sm transition-all duration-180 ${getNodeFrameClasses(
@@ -155,7 +157,7 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   }
 
   // Native Video Frame
-  if (kind === 'video' && assetUrl) {
+  if (kind === 'video' && media) {
     return (
       <div
         className={`orkeva-node-grow group relative w-[320px] rounded-2xl border bg-[var(--bg-panel)] shadow-sm transition-all duration-180 ${getNodeFrameClasses(
@@ -187,7 +189,7 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   }
 
   // Native Audio Strip
-  if (kind === 'audio' && assetUrl) {
+  if (kind === 'audio' && media) {
     return (
       <div
         className={`orkeva-node-grow group relative w-[308px] rounded-2xl border bg-[var(--bg-panel)] p-3 shadow-xs transition-all duration-180 ${getNodeFrameClasses(

@@ -1,3 +1,4 @@
+import { AssetImage } from '../../components/ui/AssetImage';
 import { useEffect, useRef, useState } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
 import {
@@ -368,7 +369,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                               <div className="mb-2 flex flex-wrap gap-1.5">
                                 {msg.attachments.map((att, i) =>
                                   att.kind === 'image' && att.assetUrl ? (
-                                    <img
+                                    <AssetImage
                                       key={i}
                                       src={att.assetUrl}
                                       alt={att.label}

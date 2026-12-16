@@ -1,3 +1,4 @@
+import { localToolExample } from '../../services/tool-example';
 import type { ToolNodeConfig, ToolNodeKind } from '@orkeva/shared';
 import { apiClient } from '../../services/api-client';
 
@@ -15,10 +16,10 @@ export function buildDefaultToolNodePayload(
     case 'browser':
       return {
         title: isZh ? '内置浏览器' : 'Live Browser',
-        prompt: 'http://localhost:5173',
+        prompt: localToolExample(),
         toolConfig: {
           toolKind: 'browser',
-          url: 'http://localhost:5173',
+          url: localToolExample(),
           viewport: 'desktop',
         },
       };
@@ -35,11 +36,11 @@ export function buildDefaultToolNodePayload(
     case 'http_client':
       return {
         title: isZh ? 'HTTP 请求台' : 'HTTP Client',
-        prompt: 'GET http://localhost:3210/api/health',
+        prompt: `GET ${localToolExample()}`,
         toolConfig: {
           toolKind: 'http_client',
           method: 'GET',
-          url: 'http://localhost:3210/api/health',
+          url: localToolExample(),
         },
       };
     case 'live_preview':

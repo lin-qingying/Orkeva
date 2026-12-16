@@ -12,19 +12,37 @@ interface TaskState {
   upsertTaskFromEvent: (task: TaskSummary) => void;
 }
 
-export const useTaskStore = create<TaskState>((set) => ({
+const taskOrder = (a: TaskSummary, b: TaskSummary) =>
+  Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt;
+
+let listRequest = 0;
+export const useTaskStore = create<TaskState>((set, get) => ({
   tasks: [],
   loading: false,
 
   loadTasks: async () => {
+    const request = ++listRequest;
+    const before = new Map(get().tasks.map((task) => [task.id, task]));
     set({ loading: true });
     try {
       const { tasks } = await apiClient.listTasks();
-      set({ tasks, loading: false });
-      return tasks;
+      if (request !== listRequest) return get().tasks;
+      // Preserve mutations and newer socket events that raced this read.
+      const byId = new Map(tasks.map((task) => [task.id, task]));
+      for (const task of get().tasks) {
+        const incoming = byId.get(task.id);
+        if (task !== before.get(task.id) && (!incoming || task.updatedAt >= incoming.updatedAt)) {
+          byId.set(task.id, task);
+        }
+        before.delete(task.id);
+      }
+      for (const deleted of before.keys()) byId.delete(deleted);
+      const next = [...byId.values()].sort(taskOrder);
+      set({ tasks: next, loading: false });
+      return next;
     } catch {
-      set({ loading: false });
-      return [];
+      if (request === listRequest) set({ loading: false });
+      return get().tasks;
     }
   },
 
@@ -41,7 +59,7 @@ export const useTaskStore = create<TaskState>((set) => ({
     set((s) => ({
       tasks: s.tasks
         .map((t) => (t.id === taskId ? task : t))
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt),
+        .sort(taskOrder),
     }));
     return task;
   },
@@ -55,15 +73,12 @@ export const useTaskStore = create<TaskState>((set) => ({
 
   upsertTaskFromEvent: (task) => {
     set((s) => {
-      const exists = s.tasks.some((t) => t.id === task.id);
-      const next = exists
+      const existing = s.tasks.find((t) => t.id === task.id);
+      if (existing === task || (existing && existing.updatedAt > task.updatedAt)) return s;
+      const next = existing
         ? s.tasks.map((t) => (t.id === task.id ? task : t))
         : [task, ...s.tasks];
-      return {
-        tasks: next.sort(
-          (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
-        ),
-      };
+      return { tasks: next.sort(taskOrder) };
     });
   },
 }));
