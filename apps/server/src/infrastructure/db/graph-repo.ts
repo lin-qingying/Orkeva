@@ -112,12 +112,18 @@ export class SqliteGraphRepository implements GraphRepository {
   }
 
   public saveRun(graphId: string, run: Run): void {
+    // Drafts can change; persist actual execution inputs once, even during a live run.
     this.db
       .prepare(
         `INSERT INTO runs (id, graph_id, node_id, data_json, started_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           data_json = excluded.data_json`,
+           data_json = CASE
+             WHEN runs.id GLOB 'run_preview_*' THEN excluded.data_json
+             ELSE json_set(excluded.data_json, '$.compiledContext', json_extract(runs.data_json, '$.compiledContext'))
+           END
+         WHERE runs.graph_id = excluded.graph_id AND runs.node_id = excluded.node_id
+           AND (runs.id GLOB 'run_preview_*' OR json_extract(runs.data_json, '$.status') IN ('pending', 'running', 'waiting_guard'))`,
       )
       .run(run.id, graphId, run.nodeId, JSON.stringify(run), run.startedAt);
   }

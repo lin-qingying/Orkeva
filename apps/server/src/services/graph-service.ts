@@ -1534,29 +1534,22 @@ export class GraphService {
     const target = graph.nodes.find((n) => n.id === targetNodeId);
     if (!target) return [];
     const compiledContext = compileNodeContext(graph, targetNodeId, runs);
-    const existing = target.latestRunId ? runs[target.latestRunId] : undefined;
-    if (existing) {
-      existing.compiledContext = compiledContext;
-      return [existing];
-    }
-    const previewRunId = `run_preview_${targetNodeId}`;
+    const previewRunId = `run_preview_${graph.id.length}_${graph.id}_${targetNodeId}`;
+    // A draft input is not the input used for the running or past execution.
     const previewRun: Run = {
       id: previewRunId,
       nodeId: targetNodeId,
-      status: target.status,
+      status: 'pending',
       compiledContext,
       steps: [],
-      output: target.artifact?.summary ?? '',
-      artifact: target.artifact,
-      usage: {
-        promptTokens: compiledContext.totalTokens,
-        completionTokens: 0,
-        totalTokens: compiledContext.totalTokens,
-      },
-      startedAt: Date.now(),
+      output: '',
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      startedAt: runs[previewRunId]?.startedAt ?? Date.now(),
     };
     runs[previewRunId] = previewRun;
-    target.latestRunId = previewRunId;
+    if (!target.latestRunId || target.latestRunId.startsWith('run_preview_')) {
+      target.latestRunId = previewRunId;
+    }
     return [previewRun];
   }
 
