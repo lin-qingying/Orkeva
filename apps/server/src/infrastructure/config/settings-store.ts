@@ -66,10 +66,9 @@ export class LocalSettingsStore {
         guardrails: { ...defaults.guardrails, ...((raw.guardrails as object) ?? {}) },
         dataDir: this.dataDir,
       });
-    } catch (err) {
-      logger.error('settings', 'Failed to parse settings.json; backing up corrupt file', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch {
+      // Parser/validation errors can quote credentials from settings such as proxy URLs.
+      logger.error('settings', 'Failed to parse settings.json; backing up corrupt file');
       try {
         fs.copyFileSync(this.filePath, `${this.filePath}.corrupt.${Date.now()}`);
       } catch {

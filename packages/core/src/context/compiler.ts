@@ -1,3 +1,4 @@
+import { networkDiagnosticOrigin } from '@orkeva/shared';
 import type {
   CompiledContext,
   ContextSlice,
@@ -6,6 +7,7 @@ import type {
   GraphNode,
   Run,
 } from '@orkeva/shared';
+import { projectToolSnapshotForModel } from './network-tool-diagnostics.js';
 
 const MODE_PRIORITY: Record<EdgePayloadMode, number> = {
   error: 5,
@@ -40,23 +42,31 @@ export function extractEdgePayload(
   // 1. Live Software Tool Nodes: feed real terminal logs, browser errors/screenshots, HTTP JSON, or SQL results!
   if (sourceNode.nodeKind === 'tool' || sourceNode.toolConfig) {
     const cfg = sourceNode.toolConfig;
-    const snap = sourceNode.toolSnapshot;
+    const snap = projectToolSnapshotForModel(cfg, sourceNode.toolSnapshot, mode);
     const lines: string[] = [`[Tool:${cfg?.toolKind ?? 'tool'}] ${sourceNode.title}`];
     if (cfg?.toolKind === 'terminal') {
       if (cfg.command) lines.push(`Command: ${cfg.command}`);
       if (snap?.ports?.length) lines.push(`Detected ports: ${snap.ports.map((p) => `:${p}`).join(', ')}`);
       if (snap?.exitCode != null) lines.push(`Exit code: ${snap.exitCode}`);
       if (snap?.logTail?.length) lines.push('', 'Recent output:', snap.logTail.slice(-40).join('\n'));
-    } else if (cfg?.toolKind === 'browser') {
-      if (cfg.url) lines.push(`URL: ${cfg.url}`);
-      if (snap?.pageTitle) lines.push(`Title: ${snap.pageTitle}`);
+    } else if (cfg?.toolKind === 'browser' || cfg?.toolKind === 'http_client') {
+      if (mode !== 'files' && mode !== 'diff') {
+        if (cfg.url) {
+          const origin = networkDiagnosticOrigin(cfg.url);
+          if (cfg.toolKind === 'browser') {
+            lines.push(`URL: ${origin}`);
+          } else {
+            const method = cfg.method ?? 'GET';
+            const knownMethod = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(method);
+            lines.push(`Request: ${knownMethod ? method : 'HTTP'} ${origin}`);
+          }
+        }
+        if (snap?.httpStatus != null) lines.push(`HTTP ${snap.httpStatus} (${snap.latencyMs ?? 0}ms)`);
+        if (snap?.consoleErrors?.length) lines.push('', ...snap.consoleErrors);
+        if (snap?.networkErrors?.length) lines.push('', ...snap.networkErrors);
+      }
       if (snap?.screenshotUrl) lines.push(`Screenshot asset: ${snap.screenshotUrl}`);
-      if (snap?.consoleErrors?.length) lines.push('', 'Console errors:', ...snap.consoleErrors.slice(0, 15));
-      if (snap?.networkErrors?.length) lines.push('', 'Network errors:', ...snap.networkErrors.slice(0, 15));
-    } else if (cfg?.toolKind === 'http_client') {
-      lines.push(`Request: ${cfg.method ?? 'GET'} ${cfg.url ?? ''}`);
-      if (snap?.httpStatus != null) lines.push(`HTTP ${snap.httpStatus} (${snap.latencyMs ?? 0}ms)`);
-      if (snap?.responsePreview) lines.push('', snap.responsePreview.slice(0, 6000));
+      if (snap?.responsePreview) lines.push('', snap.responsePreview);
     } else if (cfg?.toolKind === 'database') {
       if (cfg.dbPath) lines.push(`Database: ${cfg.dbPath}`);
       if (snap?.tables?.length) {
@@ -206,11 +216,7 @@ export function extractEdgePayload(
       if (sourceRun && sourceRun.steps.length > 0) {
         parts.push(
           `[完整执行轨迹]\n${sourceRun.steps
-            .map((s) =>
-              s.kind === 'tool'
-                ? `[tool:${s.tool}] ${s.argsSummary} => ${s.preview ?? s.status}`
-                : `[${s.kind}] ${s.content}`,
-            )
+            .map(formatRunStepForModel)
             .join('\n')}`,
         );
       }
@@ -226,6 +232,16 @@ export function extractEdgePayload(
     preview,
     tokens: estimateTokens(content),
   };
+}
+
+function formatRunStepForModel(step: Run['steps'][number]): string {
+  if (step.kind !== 'tool') return `[${step.kind}] ${step.content}`;
+  if (step.tool === 'http_fetch') {
+    // Old runs can have the original credential-bearing URL in argsSummary or preview.
+    const state = ['running', 'ok', 'error'].includes(step.status) ? step.status : 'unknown';
+    return `[tool:http_fetch] => ${state}`;
+  }
+  return `[tool:${step.tool}] ${step.argsSummary} => ${step.preview ?? step.status}`;
 }
 
 export function compileNodeContext(

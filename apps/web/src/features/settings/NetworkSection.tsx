@@ -79,13 +79,13 @@ export function NetworkSection() {
         network: effectiveNet,
       });
       setProbeResult(result);
-    } catch (err) {
+    } catch {
       setProbeResult({
         ok: false,
-        targetUrl: probeTarget,
+        targetUrl: '',
         effectiveProxy: null,
         latencyMs: 0,
-        message: err instanceof Error ? err.message : 'Probe failed',
+        message: 'Probe failed',
       });
     } finally {
       setProbing(false);

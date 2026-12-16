@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   compileNodeContext,
   parseOrchestratorIntent,
+  projectToolSnapshotForModel,
   type EventBusPort,
   type TaskRepository,
   type ToolRegistry,
@@ -1328,7 +1329,7 @@ export class ChatOrchestratorService {
                 content: node.artifactEntity.content?.slice(0, 5000),
               }
             : null,
-          toolSnapshot: node.toolSnapshot ?? null,
+          toolSnapshot: projectToolSnapshotForModel(node.toolConfig, node.toolSnapshot, 'inspect') ?? null,
         };
       }
 

@@ -163,13 +163,13 @@ export function ModelConfigDialog({
         models: provider.models.map((m) => (m.id === draft.id ? draft : m)),
       });
       setTestResult(result);
-    } catch (err) {
+    } catch {
       setTestResult({
         ok: false,
         protocol: draft.protocolOverride || provider.primaryProtocol,
         endpointTested: '',
         latencyMs: 0,
-        message: err instanceof Error ? err.message : 'Test failed',
+        message: 'Test failed',
       });
     } finally {
       setTesting(false);

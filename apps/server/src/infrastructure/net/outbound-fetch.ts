@@ -1,5 +1,6 @@
 import type { NetworkProbeResult, NetworkSettings, ProviderProxyMode } from '@orkeva/shared';
 import { Agent, ProxyAgent, fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { NETWORK_DIAGNOSTICS, networkDiagnosticOrigin, networkErrorDiagnostic } from './network-diagnostics.js';
 
 export interface OutboundProxyOverride {
   proxyMode?: ProviderProxyMode;
@@ -13,12 +14,10 @@ const dispatcherCache = new Map<string, ProxyAgent | Agent>();
 function getCachedDispatcher(proxyUrl: string | null, tlsSkipVerify: boolean): ProxyAgent | Agent | undefined {
   if (proxyUrl) {
     if (/^socks5h?:\/\//i.test(proxyUrl)) {
-      throw new Error(
-        `当前出站代理地址为 SOCKS5 (${proxyUrl})，请改用 HTTP/HTTPS 代理端口（例如 Clash/v2ray 的混合 HTTP 端口 http://127.0.0.1:7890）。`,
-      );
+      throw new Error(NETWORK_DIAGNOSTICS.socksProxy);
     }
     if (!/^https?:\/\//i.test(proxyUrl)) {
-      throw new Error(`无效的代理协议地址：${proxyUrl}（仅支持 http:// 或 https://）`);
+      throw new Error(NETWORK_DIAGNOSTICS.invalidProxy);
     }
     const key = `proxy:${proxyUrl}|tls:${tlsSkipVerify ? 'skip' : 'verify'}`;
     let existing = dispatcherCache.get(key);
@@ -72,6 +71,7 @@ function readSystemProxyEnv(protocol: string): string {
   return candidates.find((v) => Boolean(v && v.trim()))?.trim() ?? '';
 }
 
+/** Resolve the actual connection settings. Never put this value in a diagnostic. */
 export function resolveEffectiveProxy(
   targetUrl: string,
   globalNetwork: NetworkSettings,
@@ -120,7 +120,7 @@ export async function outboundFetch(
   },
 ) {
   if (options.abortSignal?.aborted) {
-    throw new Error('Execution aborted');
+    throw new Error(NETWORK_DIAGNOSTICS.cancelled);
   }
 
   const effectiveProxy = resolveEffectiveProxy(
@@ -137,7 +137,7 @@ export async function outboundFetch(
   const abortPoll = options.abortSignal
     ? setInterval(() => {
         if (options.abortSignal?.aborted) {
-          controller.abort(new Error('Execution aborted'));
+          controller.abort(new Error(NETWORK_DIAGNOSTICS.cancelled));
         }
       }, 120)
     : null;
@@ -149,19 +149,18 @@ export async function outboundFetch(
     if (abortPoll) clearInterval(abortPoll);
   };
 
-  const dispatcher = getCachedDispatcher(effectiveProxy, Boolean(options.globalNetwork.tlsSkipVerify));
-
   try {
+    const dispatcher = getCachedDispatcher(effectiveProxy, Boolean(options.globalNetwork.tlsSkipVerify));
     const response = await undiciFetch(targetUrl, {
       ...init,
       dispatcher,
       signal: controller.signal,
     });
     if (!options.keepGuardForBody) clearGuard();
-    return { response, effectiveProxy, clearGuard };
+    return { response, effectiveProxy: effectiveProxy ? networkDiagnosticOrigin(effectiveProxy) : null, clearGuard };
   } catch (err) {
     clearGuard();
-    throw err;
+    throw new Error(networkErrorDiagnostic(controller.signal.aborted ? controller.signal.reason : err));
   }
 }
 
@@ -171,7 +170,9 @@ export async function probeOutboundNetwork(
 ): Promise<NetworkProbeResult> {
   const cleanTarget = targetUrl.trim() || 'https://api.openai.com';
   const startedAt = Date.now();
-  const effectiveProxy = resolveEffectiveProxy(cleanTarget, globalNetwork);
+  const safeTarget = networkDiagnosticOrigin(cleanTarget);
+  const proxyUrl = resolveEffectiveProxy(cleanTarget, globalNetwork);
+  const effectiveProxy = proxyUrl ? networkDiagnosticOrigin(proxyUrl) : null;
 
   try {
     const { response } = await outboundFetch(
@@ -182,7 +183,7 @@ export async function probeOutboundNetwork(
     const latencyMs = Date.now() - startedAt;
     return {
       ok: true,
-      targetUrl: cleanTarget,
+      targetUrl: safeTarget,
       effectiveProxy,
       latencyMs,
       statusCode: response.status,
@@ -191,10 +192,10 @@ export async function probeOutboundNetwork(
   } catch (err) {
     return {
       ok: false,
-      targetUrl: cleanTarget,
+      targetUrl: safeTarget,
       effectiveProxy,
       latencyMs: Date.now() - startedAt,
-      message: err instanceof Error ? err.message : 'Connection failed',
+      message: networkErrorDiagnostic(err),
     };
   }
 }
