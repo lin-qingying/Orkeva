@@ -1,4 +1,4 @@
-import type { GraphEdge, GraphNode } from '@orkeva/shared';
+import { isContextEdge, type GraphEdge, type GraphNode } from '@orkeva/shared';
 
 export interface UpstreamChain {
   directEdgeIds: Set<string>;
@@ -30,7 +30,7 @@ export function getUpstreamContextChain(
   const ancestorNodeIds = new Set<string>();
 
   for (const edge of edges) {
-    if (edge.target === nodeId && edge.enabled !== false) {
+    if (edge.target === nodeId && isContextEdge(edge)) {
       directEdgeIds.add(edge.id);
       directSourceIds.add(edge.source);
     }
@@ -42,7 +42,7 @@ export function getUpstreamContextChain(
   while (queue.length > 0) {
     const current = queue.shift()!;
     for (const edge of edges) {
-      if (edge.target === current && edge.enabled !== false) {
+      if (edge.target === current && isContextEdge(edge)) {
         ancestorEdgeIds.add(edge.id);
         if (!visited.has(edge.source)) {
           visited.add(edge.source);

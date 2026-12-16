@@ -1,4 +1,4 @@
-import { networkDiagnosticOrigin } from '@orkeva/shared';
+import { isContextEdge, networkDiagnosticOrigin } from '@orkeva/shared';
 import type {
   CompiledContext,
   ContextSlice,
@@ -258,7 +258,7 @@ export function compileNodeContext(
   const targetNode = nodeMap.get(nodeId);
   const budgetTokens = targetNode?.config.budgetTokens ?? 16000;
 
-  const incomingEdges = graph.edges.filter((e) => e.target === nodeId && e.enabled !== false);
+  const incomingEdges = graph.edges.filter((e) => e.target === nodeId && isContextEdge(e));
   const rawSlices: ContextSlice[] = [];
 
   for (const edge of incomingEdges) {

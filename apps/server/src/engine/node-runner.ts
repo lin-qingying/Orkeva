@@ -25,6 +25,7 @@ import type {
   Run,
   TestResult,
 } from '@orkeva/shared';
+import { isContextEdge } from '@orkeva/shared';
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
@@ -248,8 +249,8 @@ export class NodeRunner {
     const execRepoPath = await resolveNodeWorkspace(graph, node, this.worktreeManager);
     if (hooks.abortSignal.aborted) return 'aborted';
 
-    // 1. Pulse all enabled incoming edges
-    const incomingEdges = graph.edges.filter((e) => e.target === node.id && e.enabled !== false);
+    // 1. Pulse the incoming edges that carry execution context
+    const incomingEdges = graph.edges.filter((e) => e.target === node.id && isContextEdge(e));
     for (const edge of incomingEdges) {
       this.eventBus.emit({
         type: 'edge.pulse',

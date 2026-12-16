@@ -6,7 +6,7 @@ import {
   type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
-import { isWorkflowProcess } from '@orkeva/shared';
+import { isContextEdge, isWorkflowProcess } from '@orkeva/shared';
 import type {
   AppSettings,
   EdgeKind,
@@ -522,15 +522,12 @@ export class WaveScheduler {
     return graph.nodes.filter((n) => {
       if (n.status !== 'pending') return false;
       if (!isWorkflowProcess(n)) return false;
-      const incoming = graph.edges.filter((e) => e.target === n.id && e.enabled !== false);
+      const incoming = graph.edges.filter((e) => e.target === n.id && isContextEdge(e));
       if (incoming.length === 0) return true;
       return incoming.every((e) => {
         const src = nodeMap.get(e.source);
         if (!src) return true;
         if (src.nodeKind === 'artifact' || src.nodeKind === 'tool' || src.nodeKind === 'group') {
-          return true;
-        }
-        if (e.edgeKind === 'derives') {
           return true;
         }
         if (e.payloadMode === 'error' || e.edgeKind === 'feedback') {
@@ -647,7 +644,7 @@ export class WaveScheduler {
   }
 
   private refreshIncomingEdges(graph: Graph, runs: Record<string, Run>, nodeId: string) {
-    const incoming = graph.edges.filter((e) => e.target === nodeId && e.enabled !== false);
+    const incoming = graph.edges.filter((e) => e.target === nodeId && isContextEdge(e));
     for (const e of incoming) this.rehydrateEdge(graph, runs, e);
   }
 
@@ -674,6 +671,11 @@ export class WaveScheduler {
   }
 
   private rehydrateEdge(graph: Graph, runs: Record<string, Run>, edge: GraphEdge) {
+    if (!isContextEdge(edge)) {
+      edge.tokenEstimate = 0;
+      edge.preview = undefined;
+      return;
+    }
     const src = graph.nodes.find((n) => n.id === edge.source);
     if (!src) return;
     const srcRun = src.latestRunId ? runs[src.latestRunId] : undefined;

@@ -1,4 +1,4 @@
-import type { Graph, GraphNode } from '@orkeva/shared';
+import { isContextEdge, type Graph, type GraphNode } from '@orkeva/shared';
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 
 export class ForkWorkspaceError extends Error {}
@@ -22,7 +22,7 @@ export function forkMetadata(node: GraphNode) {
 
 function parents(graph: Graph, node: GraphNode) {
   const ids = new Set(graph.edges
-    .filter((edge) => edge.target === node.id && edge.enabled !== false && edge.edgeKind !== 'derives')
+    .filter((edge) => edge.target === node.id && isContextEdge(edge))
     .map((edge) => edge.source));
   if (node.spawnedBy) ids.add(node.spawnedBy);
   return graph.nodes.filter((candidate) => ids.has(candidate.id));

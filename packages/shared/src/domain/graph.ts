@@ -332,6 +332,11 @@ export const EdgeSchema = z.object({
 });
 export type GraphEdge = z.infer<typeof EdgeSchema>;
 
+/** Lineage is for display only. Legacy records without enabled are enabled. */
+export function isContextEdge(edge: Pick<GraphEdge, 'edgeKind'> & { enabled?: boolean }): boolean {
+  return edge.enabled !== false && edge.edgeKind !== 'derives';
+}
+
 export const NodeConfigSchema = z.object({
   model: z.string().default(''),
   reasoningEffort: z.string().default(''),
@@ -444,7 +449,7 @@ export type Graph = z.infer<typeof GraphSchema>;
 
 /**
  * Stable review input shared by the canvas and the scheduler. Ignore layout,
- * streaming and telemetry. During a wave the approved set is fixed; newly
+ * edge display labels, streaming and telemetry. During a wave the approved set is fixed; newly
  * proposed children are not covered by that approval.
  */
 export function graphPlanInput(
@@ -467,8 +472,8 @@ export function graphPlanInput(
         n.artifactEntity.content, n.artifactEntity.assetUrl,
       ] : null,
     ]),
-    graph.edges.filter((e) => !activeIds || activeIds.has(e.target)).sort(byId).map((e) => [
-      e.id, e.source, e.target, e.edgeKind, e.payloadMode, e.enabled, e.label,
+    graph.edges.filter((e) => isContextEdge(e) && (!activeIds || activeIds.has(e.target))).sort(byId).map((e) => [
+      e.id, e.source, e.target, e.edgeKind ?? 'context', e.payloadMode,
     ]),
   ]);
 }

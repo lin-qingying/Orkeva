@@ -1,3 +1,4 @@
+import { isContextEdge } from '@orkeva/shared';
 import { memo, useEffect, useRef, useState } from 'react';
 import {
   BaseEdge,
@@ -85,6 +86,7 @@ export const ContextEdge = memo(function ContextEdge({
   const pulse = data?.pulse;
   const isStaleRippling = data?.isStaleRippling ?? false;
   const isDisabled = edge?.enabled === false;
+  const carriesContext = edge ? isContextEdge(edge) : false;
 
   // Compute omnidirectional floating perimeter coordinates from real measured node bounds
   let sx = sourceX;
@@ -308,7 +310,7 @@ export const ContextEdge = memo(function ContextEdge({
         }}
       />
 
-      {(isTargetRunning || highlightState === 'direct-upstream') && !isDisabled && (
+      {(isTargetRunning || highlightState === 'direct-upstream') && carriesContext && (
         <path
           d={edgePath}
           fill="none"
@@ -333,7 +335,7 @@ export const ContextEdge = memo(function ContextEdge({
         />
       )}
 
-      {pulse && (
+      {pulse && carriesContext && (
         <g key={pulse.pulseId} className="pointer-events-none">
           <circle r={4.5} fill={strokeColor} opacity={0.45}>
             <animateMotion dur="1.0s" repeatCount="1" path={edgePath} />
@@ -376,7 +378,7 @@ export const ContextEdge = memo(function ContextEdge({
                         : EDGE_KIND_META[edgeKind].labelEn
                       : t(`edge.mode.${mode}`)}
                 </span>
-                {edge.tokenEstimate > 0 && (
+                {carriesContext && edge.tokenEstimate > 0 && (
                   <span className="text-[var(--text-muted)]">· {formatTokens(edge.tokenEstimate)}</span>
                 )}
               </button>
