@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { ToolRegistry } from '@orkeva/core';
+import type { ToolDefinition, ToolRegistry } from '@orkeva/core';
 import type { McpServerConfig } from '@orkeva/shared';
 import { z } from 'zod';
 import { logger } from '../logging/logger.js';
@@ -36,9 +36,11 @@ class StdioMcpConnection {
   private readonly pending = new Map<number, PendingRpc>();
   public status: McpServerRuntimeStatus['status'] = 'disconnected';
   public error?: string;
-  public remoteTools: McpToolRemoteDef[] = [];
 
-  constructor(public readonly config: McpServerConfig) {}
+  constructor(
+    public readonly config: McpServerConfig,
+    private readonly onUnavailable: () => void,
+  ) {}
 
   public async connect(): Promise<McpToolRemoteDef[]> {
     this.status = 'connecting';
@@ -46,41 +48,45 @@ class StdioMcpConnection {
 
     const { bin, args } = parseCommandLine(this.config.command, this.config.args);
     if (!bin) {
-      this.status = 'error';
-      this.error = 'Empty MCP server command';
-      throw new Error(this.error);
+      const error = new Error('Empty MCP server command');
+      this.fail(error);
+      throw error;
     }
 
     const isWin = process.platform === 'win32';
-    this.child = spawn(bin, args, {
-      env: { ...process.env, ...this.config.env },
-      windowsHide: true,
-      shell: isWin && /\.(cmd|bat)$|^npx$|^node$|^uvx$|^python$/i.test(bin),
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(bin, args, {
+        env: { ...process.env, ...this.config.env },
+        windowsHide: true,
+        shell: isWin && /\.(cmd|bat)$|^npx$|^node$|^uvx$|^python$/i.test(bin),
+      });
+    } catch (err) {
+      this.fail(err);
+      throw err;
+    }
+    this.child = child;
 
     let stderrBuf = '';
-    this.child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr.on('data', (chunk: Buffer) => {
       stderrBuf = (stderrBuf + chunk.toString('utf8')).slice(-600);
     });
 
-    this.child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (this.child !== child) return;
       this.buffer += chunk.toString('utf8');
       this.drainBuffer();
     });
 
-    this.child.on('error', (err) => {
-      this.status = 'error';
-      this.error = err.message;
-      this.rejectAll(err);
-    });
-
-    this.child.on('exit', (code) => {
-      if (this.status === 'connected' || this.status === 'connecting') {
-        this.status = 'error';
-        this.error = stderrBuf.trim() || `Process exited with code ${code ?? 'unknown'}`;
-      }
-      this.rejectAll(new Error(this.error || 'MCP server exited'));
+    const onError = (err: Error) => {
+      if (this.child === child) this.fail(err);
+    };
+    child.on('error', onError);
+    child.stdin.on('error', onError);
+    child.on('exit', (code) => {
+      if (this.child !== child) return;
       this.child = null;
+      this.fail(new Error(stderrBuf.trim() || `Process exited with code ${code ?? 'unknown'}`));
     });
 
     try {
@@ -94,15 +100,20 @@ class StdioMcpConnection {
       const listRes = (await this.request('tools/list', {})) as {
         tools?: McpToolRemoteDef[];
       };
-      this.remoteTools = Array.isArray(listRes?.tools) ? listRes.tools : [];
+      if (this.child !== child) throw new Error(this.error || 'MCP server disconnected during discovery');
       this.status = 'connected';
-      return this.remoteTools;
+      return Array.isArray(listRes?.tools) ? listRes.tools : [];
     } catch (err) {
-      this.status = 'error';
-      this.error = err instanceof Error ? err.message : String(err);
-      this.disconnect();
+      if (this.child === child) this.fail(err);
       throw err;
     }
+  }
+
+  private fail(err: unknown): void {
+    this.status = 'error';
+    this.error = err instanceof Error ? err.message : String(err);
+    this.disconnect();
+    this.onUnavailable();
   }
 
   public async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -113,19 +124,20 @@ class StdioMcpConnection {
   }
 
   public disconnect(): void {
-    this.rejectAll(new Error('Disconnected'));
-    if (this.child) {
-      const pid = this.child.pid;
+    const child = this.child;
+    this.child = null;
+    this.rejectAll(new Error(this.error ?? 'Disconnected'));
+    if (child) {
+      const pid = child.pid;
       try {
         if (process.platform === 'win32' && pid) {
           execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
         } else {
-          this.child.kill();
+          child.kill();
         }
       } catch {
         // ignore
       }
-      this.child = null;
     }
     if (this.status !== 'error') {
       this.status = 'disconnected';
@@ -233,101 +245,147 @@ function safeToolSlug(raw: string): string {
     .slice(0, 28);
 }
 
+interface ManagedMcpServer {
+  connection: StdioMcpConnection;
+  registeredTools: Map<string, { remoteName: string; definition: ToolDefinition }>;
+  ready?: Promise<void>;
+}
+
+function mcpToolError(result: unknown): string | undefined {
+  if (typeof result !== 'object' || result === null || !('isError' in result) || result.isError !== true) {
+    return;
+  }
+  const content: unknown[] = 'content' in result && Array.isArray(result.content) ? result.content : [];
+  const text = content.find((part): part is { type: 'text'; text: string } =>
+    typeof part === 'object' && part !== null && 'type' in part && part.type === 'text' &&
+    'text' in part && typeof part.text === 'string' && !!part.text.trim(),
+  );
+  return text?.text.trim().slice(0, 240) || 'MCP tool reported a failure';
+}
+
 /**
  * Manages live external MCP servers configured in AppSettings and dynamically
  * mounts their discovered tools into Orkeva's unified ToolRegistry.
  */
 export class McpManager {
-  private readonly connections = new Map<string, StdioMcpConnection>();
+  private readonly connections = new Map<string, ManagedMcpServer>();
   private configs: McpServerConfig[] = [];
 
   constructor(private readonly toolRegistry: ToolRegistry) {}
 
   public async syncWithSettings(servers: McpServerConfig[]): Promise<McpServerRuntimeStatus[]> {
     this.configs = servers;
-    // Disconnect and remove stale servers & tools
-    const desiredIds = new Set(servers.filter((s) => s.enabled).map((s) => s.id));
-    for (const [id, conn] of Array.from(this.connections.entries())) {
+    for (const [id, active] of this.connections) {
+      const { config, status } = active.connection;
       const nextCfg = servers.find((s) => s.id === id);
       const configChanged =
-        !nextCfg ||
-        !nextCfg.enabled ||
-        nextCfg.name !== conn.config.name ||
-        nextCfg.command !== conn.config.command ||
-        JSON.stringify(nextCfg.args) !== JSON.stringify(conn.config.args) ||
-        JSON.stringify(nextCfg.env) !== JSON.stringify(conn.config.env);
+        !nextCfg?.enabled ||
+        nextCfg.name !== config.name ||
+        nextCfg.command !== config.command ||
+        JSON.stringify(nextCfg.args) !== JSON.stringify(config.args) ||
+        JSON.stringify(nextCfg.env) !== JSON.stringify(config.env);
 
-      if (!desiredIds.has(id) || configChanged) {
-        this.toolRegistry.unregisterByPrefix(`mcp_${safeToolSlug(conn.config.name)}_`);
-        conn.disconnect();
-        this.connections.delete(id);
+      if (configChanged || status === 'error' || status === 'disconnected') {
+        this.detach(id, active);
       }
     }
 
-    // Connect newly enabled servers in parallel
-    const toConnect = servers.filter((s) => s.enabled && !this.connections.has(s.id));
-    await Promise.all(
-      toConnect.map(async (srv) => {
-        const conn = new StdioMcpConnection(srv);
-        this.connections.set(srv.id, conn);
-        try {
-          const remoteTools = await conn.connect();
-          const prefix = `mcp_${safeToolSlug(srv.name)}_`;
-          this.toolRegistry.unregisterByPrefix(prefix);
+    const pending: Promise<void>[] = [];
+    for (const srv of servers) {
+      if (!srv.enabled) continue;
+      let active = this.connections.get(srv.id);
+      if (!active) {
+        const connection = new StdioMcpConnection(srv, () => {
+          const current = this.connections.get(srv.id);
+          if (current?.connection === connection) this.unmountTools(current);
+        });
+        active = { connection, registeredTools: new Map() };
+        this.connections.set(srv.id, active);
+        active.ready = this.connect(active);
+      }
+      if (active.ready) pending.push(active.ready);
+    }
 
-          for (const rt of remoteTools) {
-            const fullName = `${prefix}${safeToolSlug(rt.name)}`;
-            this.toolRegistry.register({
-              name: fullName,
-              category: 'mcp',
-              permission: 'execute',
-              source: 'mcp',
-              serverName: srv.name,
-              description: `[MCP:${srv.name}] ${rt.description || rt.name}`,
-              descriptionZh: `[MCP:${srv.name}] ${rt.description || rt.name}`,
-              inputSchema: z.record(z.string(), z.unknown()).default({}),
-              rawJsonSchema:
-                rt.inputSchema && typeof rt.inputSchema === 'object'
-                  ? rt.inputSchema
-                  : { type: 'object', properties: {} },
-              summarizeArgs: (a) => {
-                const keys = Object.keys(a ?? {});
-                return keys.length > 0 ? `${rt.name}(${keys.slice(0, 3).join(', ')})` : rt.name;
-              },
-              execute: async (input) => {
-                const res = await conn.callTool(rt.name, input);
-                const previewStr =
-                  typeof res === 'string'
-                    ? res.slice(0, 120)
-                    : JSON.stringify(res).slice(0, 120);
-                return {
-                  data: res,
-                  preview: previewStr || `MCP ${rt.name} ok`,
-                };
-              },
-            });
-          }
-
-          logger.info('mcp', `Connected MCP server "${srv.name}"`, {
-            serverId: srv.id,
-            toolCount: remoteTools.length,
-          });
-        } catch (err) {
-          logger.warn('mcp', `Failed to connect MCP server "${srv.name}"`, {
-            serverId: srv.id,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }),
-    );
-
+    await Promise.all(pending);
     return this.getStatuses();
+  }
+
+  private async connect(active: ManagedMcpServer): Promise<void> {
+    const { connection } = active;
+    const srv = connection.config;
+    try {
+      const remoteTools = await connection.connect();
+      if (this.connections.get(srv.id) !== active || connection.status !== 'connected') return;
+      this.mountTools(active, remoteTools);
+      logger.info('mcp', `Connected MCP server "${srv.name}"`, {
+        serverId: srv.id,
+        toolCount: active.registeredTools.size,
+      });
+    } catch (err) {
+      if (this.connections.get(srv.id) !== active) return;
+      logger.warn('mcp', `Failed to connect MCP server "${srv.name}"`, {
+        serverId: srv.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  private mountTools(active: ManagedMcpServer, remoteTools: McpToolRemoteDef[]): void {
+    const { connection } = active;
+    const srv = connection.config;
+    for (const rt of remoteTools) {
+      if (!rt || typeof rt.name !== 'string' || !rt.name) continue;
+      const fullName = `mcp_${safeToolSlug(srv.name)}_${safeToolSlug(rt.name)}`;
+      // Keep legacy tool names without overwriting another connection's registration.
+      if (this.toolRegistry.get(fullName)) continue;
+      const label = `[MCP:${srv.name}] ${rt.description || rt.name}`;
+      this.toolRegistry.register({
+        name: fullName,
+        category: 'mcp',
+        permission: 'execute',
+        source: 'mcp',
+        serverName: srv.name,
+        description: label,
+        descriptionZh: label,
+        inputSchema: z.record(z.string(), z.unknown()).default({}),
+        rawJsonSchema:
+          rt.inputSchema && typeof rt.inputSchema === 'object'
+            ? rt.inputSchema
+            : { type: 'object', properties: {} },
+        summarizeArgs: (a) => {
+          const keys = Object.keys(a ?? {});
+          return keys.length > 0 ? `${rt.name}(${keys.slice(0, 3).join(', ')})` : rt.name;
+        },
+        execute: async (input) => {
+          const res = await connection.callTool(rt.name, input);
+          const error = mcpToolError(res);
+          if (error) return { ok: false, error, data: res, preview: error.slice(0, 120) };
+          const previewStr = (typeof res === 'string' ? res : JSON.stringify(res)).slice(0, 120);
+          return { data: res, preview: previewStr || `MCP ${rt.name} ok` };
+        },
+      });
+      const definition = this.toolRegistry.get(fullName);
+      if (definition) active.registeredTools.set(fullName, { remoteName: rt.name, definition });
+    }
+  }
+
+  private unmountTools(active: ManagedMcpServer): void {
+    for (const [name, { definition }] of active.registeredTools) {
+      if (this.toolRegistry.get(name) === definition) this.toolRegistry.unregister(name);
+    }
+    active.registeredTools.clear();
+  }
+
+  private detach(id: string, active: ManagedMcpServer): void {
+    this.connections.delete(id);
+    this.unmountTools(active);
+    active.connection.disconnect();
   }
 
   public getStatuses(): McpServerRuntimeStatus[] {
     return this.configs.map((cfg) => {
-      const conn = this.connections.get(cfg.id);
-      if (!cfg.enabled || !conn) {
+      const active = this.connections.get(cfg.id);
+      if (!cfg.enabled || !active) {
         return {
           id: cfg.id,
           name: cfg.name,
@@ -337,22 +395,20 @@ export class McpManager {
           tools: [],
         };
       }
+      const tools = Array.from(active.registeredTools.values(), (tool) => tool.remoteName);
       return {
         id: cfg.id,
         name: cfg.name,
         enabled: cfg.enabled,
-        status: conn.status,
-        toolCount: conn.remoteTools.length,
-        tools: conn.remoteTools.map((t) => t.name),
-        error: conn.error,
+        status: active.connection.status,
+        toolCount: tools.length,
+        tools,
+        error: active.connection.error,
       };
     });
   }
 
   public shutdown(): void {
-    for (const conn of this.connections.values()) {
-      conn.disconnect();
-    }
-    this.connections.clear();
+    for (const [id, active] of this.connections) this.detach(id, active);
   }
 }
