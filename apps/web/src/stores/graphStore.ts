@@ -37,6 +37,7 @@ interface PendingStreamDelta {
   kind: 'thinking' | 'text';
   delta: string;
   timestamp: number;
+  observed: number;
 }
 
 export type NodeComposerRequest =
@@ -135,6 +136,18 @@ let pendingStreamDeltas: PendingStreamDelta[] = [];
 let streamRafId: number | null = null;
 
 export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
+  let taskVisit = 0;
+  let loadedVisit = -1;
+  let detailOrder = 0;
+  // Local ordering for an already loaded workspace, not service timestamps.
+  const latest = { graph: 0, runs: 0, drafts: 0 };
+  const observeNodeChange = (nodeId: string, runId?: string, run?: Run) => {
+    const { graph, runs } = get();
+    if (!graph) return;
+    if (graph.nodes.some(node => node.id === nodeId)) latest.graph = ++detailOrder;
+    if (run || (runId && runs[runId])) latest.runs = ++detailOrder;
+  };
+
   const flushStreamDeltas = () => {
     streamRafId = null;
     if (pendingStreamDeltas.length === 0) return;
@@ -150,6 +163,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       for (const item of batch) {
         const prevNode = nodeMap.get(item.nodeId);
         if (prevNode) {
+          latest.graph = Math.max(latest.graph, item.observed);
           const prev = prevNode.streamKind === item.kind ? (prevNode.streamPreview ?? '') : '';
           nodeMap.set(item.nodeId, {
             ...prevNode,
@@ -159,6 +173,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           changed = true;
         }
         if (item.runId && runs[item.runId]) {
+          latest.runs = Math.max(latest.runs, item.observed);
           const run = runs[item.runId]!;
           const steps = [...run.steps];
           const last = steps[steps.length - 1];
@@ -279,6 +294,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     },
 
     clearActiveTask: () => {
+      taskVisit++;
       // Persist any pending dragged node positions before leaving the task
       get().flushPersistedPositions();
       if (streamRafId !== null) {
@@ -315,6 +331,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     },
 
     openTask: async (taskId) => {
+      const visit = ++taskVisit;
       // Flush dragged node positions for the previous task before switching
       if (get().activeTaskId && get().activeTaskId !== taskId) {
         get().flushPersistedPositions();
@@ -366,6 +383,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           }
         }
 
+        if (taskVisit === visit) loadedVisit = visit;
         set({
           activeTask: detail.task,
           activeProject: detail.project,
@@ -397,27 +415,47 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     },
 
     syncActiveTaskSilently: async () => {
-      const taskId = get().activeTaskId;
+      const { activeTaskId: taskId, activeTask, loadingTask } = get();
       if (!taskId) return;
+      // A cold open may only contain fragments. Leave its hydration and layout
+      // behavior alone; domain-level preservation assumes a loaded workspace.
+      const visit = taskVisit;
+      const loaded = loadedVisit === visit && !loadingTask && activeTask?.id === taskId;
+      const request = loaded ? ++detailOrder : 0;
       try {
         const detail = await apiClient.getTaskDetail(taskId);
-        if (get().activeTaskId !== taskId) return;
-        const prevGraph = get().graph;
-        const topologyChanged =
-          (prevGraph?.nodes.length ?? 0) !== (detail.graph?.nodes.length ?? 0) ||
-          (prevGraph?.edges.length ?? 0) !== (detail.graph?.edges.length ?? 0);
+        const state = get();
+        if (state.activeTaskId !== taskId || (loaded && taskVisit !== visit)) return;
+
+        // Deltas already observed but not yet rendered also belong to the live state.
+        const queued = loaded ? pendingStreamDeltas.filter(item => item.observed > request) : [];
+        const liveNodes = queued.length ? new Set(state.graph?.nodes.map(node => node.id)) : null;
+        const hasQueuedGraph = queued.some(item => liveNodes?.has(item.nodeId));
+        const hasQueuedRun = queued.some(item => item.runId && state.runs[item.runId]);
+        const take = (domain: keyof typeof latest) => {
+          if (!loaded) return true;
+          if (latest[domain] > request) return false;
+          latest[domain] = request;
+          return true;
+        };
+        const takeGraph = !hasQueuedGraph && take('graph');
+        const topologyChanged = takeGraph && (
+          (state.graph?.nodes.length ?? 0) !== (detail.graph?.nodes.length ?? 0) ||
+          (state.graph?.edges.length ?? 0) !== (detail.graph?.edges.length ?? 0)
+        );
 
         set({
           activeTask: detail.task,
           activeProject: detail.project,
-          ...((detail.chatRevision ?? -1) >= get().chatRevision
+          ...((detail.chatRevision ?? -1) >= state.chatRevision
             ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
             : {}),
-          graph: detail.graph,
-          runs: detail.runs,
-          streamingMessages: {},
+          ...(takeGraph ? { graph: detail.graph } : {}),
+          ...(!hasQueuedRun && take('runs') ? { runs: detail.runs } : {}),
+          ...(take('drafts') ? { streamingMessages: {} } : {}),
         });
 
+        if (taskVisit === visit && !state.loadingTask) loadedVisit = visit;
         if (topologyChanged && detail.graph && detail.graph.nodes.length > 0) {
           void get().runAutoLayout(false);
         }
@@ -519,6 +557,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
 
       switch (event.type) {
         case 'chat.delta': {
+          if (!event.done || get().streamingMessages[event.messageId]) latest.drafts = ++detailOrder;
           set((s) => {
             if (event.done) {
               const next = { ...s.streamingMessages };
@@ -561,6 +600,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'chat.message': {
+          if (get().streamingMessages[event.message.id]) latest.drafts = ++detailOrder;
           const revision = event.revision;
           const current = get().chatRevision;
           if (revision !== undefined && revision > current + 1) {
@@ -584,6 +624,11 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'graph.patched': {
+          if (event.reset || !get().graph || event.graphMeta || event.upsertNodes?.length ||
+              event.removeNodeIds?.length || event.upsertEdges?.length || event.removeEdgeIds?.length) {
+            latest.graph = ++detailOrder;
+          }
+          if (event.reset || event.upsertRuns?.length) latest.runs = ++detailOrder;
           let topologyChanged = false;
           let newestNodeId: string | null = null;
 
@@ -732,6 +777,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'node.state': {
+          observeNodeChange(event.nodeId, event.runId, event.run);
           set((state) => {
             if (!state.graph) return state;
             const nodes = state.graph.nodes.map((n) =>
@@ -802,6 +848,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
 
         case 'node.stream': {
           pendingStreamDeltas.push({
+            observed: ++detailOrder,
             nodeId: event.nodeId,
             runId: event.runId,
             kind: event.kind,
@@ -815,6 +862,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'tool.call': {
+          observeNodeChange(event.nodeId, event.runId);
           set((state) => {
             if (!state.graph) return state;
             const nodes = state.graph.nodes.map((n) =>
@@ -860,6 +908,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'tool.result': {
+          observeNodeChange(event.nodeId, event.runId);
           set((state) => {
             if (!state.graph) return state;
             const nodes = state.graph.nodes.map((n) => {
@@ -899,6 +948,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'artifact.ready': {
+          observeNodeChange(event.nodeId, event.runId);
           set((state) => {
             if (!state.graph) return state;
             const nodes = state.graph.nodes.map((n) =>
@@ -914,6 +964,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'terminal.output': {
+          observeNodeChange(event.nodeId);
           set((state) => {
             if (!state.graph) return state;
             const nodes = state.graph.nodes.map((n) => {
@@ -957,6 +1008,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'guard.ask': {
+          observeNodeChange(event.nodeId);
           set((state) => {
             if (!state.graph) return state;
             const nodes = state.graph.nodes.map((n) =>
