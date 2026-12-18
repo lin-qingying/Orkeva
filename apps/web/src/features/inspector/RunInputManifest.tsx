@@ -136,8 +136,36 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, onSelec
                 return (
                   <li className="break-all" key={entry.stepIndex}>
                     {step?.kind === 'tool' && step.id === entry.stepId ? step.tool : entry.stepId}
-                    {' · '}{entry.result === 'ok' ? local('成功结果', 'Success result') : local('错误消息', 'Error message')}
-                    {entry.truncatedBeforeAppend && <> · {local('已裁剪', 'Clipped')}</>}
+                    {' · '}{entry.result !== 'ok' ? local('错误消息', 'Error message')
+                      : entry.readFile ? local('工具已返回响应', 'Tool returned a response') : local('成功结果', 'Success result')}
+                    {entry.truncatedBeforeAppend && <> · {local('工作消息已裁剪', 'Working message clipped')}</>}
+                    {entry.readFile && (
+                      <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
+                        <p>{local('内置文件读取 · 路径和资源版本未另存', 'Built-in file read · Paths and resource versions not recorded here')}</p>
+                        {entry.readFile.outcome === 'no-confirmed-result' && (
+                          <p>{local('记录了读取请求，没有已确认的结果。', 'A read was requested; no result is confirmed.')}</p>
+                        )}
+                        {entry.truncatedBeforeAppend && (
+                          <p>{local('以下是裁剪前的工具返回，不能确认各项保留在工作消息中。',
+                            'These tool results precede clipping; individual retention in the working message is unverified.')}</p>
+                        )}
+                        <ul>
+                          {entry.readFile.items.map((item) => (
+                            <li key={item.item}>
+                              {local('第', 'Item ')}{item.item}{local('项', '')} · {
+                                item.outcome === 'text' ? local('读到文本', 'Text returned')
+                                  : item.outcome === 'binary-omitted' ? local('二进制，未返回文件正文', 'Binary; no file body returned')
+                                    : item.outcome === 'error' ? local('读取失败', 'Read failed')
+                                      : item.outcome === 'empty-range' ? local('该范围无内容', 'No content in this range')
+                                        : local('未确认读取结果', 'Read result unknown')
+                              }
+                              {item.range && <> · {local('行', 'Lines ')}{item.range.startLine}–{item.range.endLine}
+                                {item.range.partial && <> ({local('部分', 'partial')})</>}</>}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </li>
                 );
               })}

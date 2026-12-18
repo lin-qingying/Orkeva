@@ -24,6 +24,23 @@ const includedCharacters = z.object({
   coverage: z.enum(['complete', 'prefix', 'omitted']),
 });
 
+const readFileReceipt = z.object({
+  // Position is the response order in this tool call, never a copied path.
+  outcome: z.enum(['returned-items', 'no-confirmed-result']),
+  resourceVersion: z.literal('not-recorded'),
+  items: z.array(z.object({
+    item: z.number().int().positive(),
+    outcome: z.enum(['text', 'binary-omitted', 'error', 'empty-range', 'unknown']),
+    range: z.object({
+      startLine: z.number().int().positive(),
+      endLine: z.number().int().positive(),
+      partial: z.boolean(),
+    }).optional(),
+  })).max(12),
+});
+
+export type ReadFileReceipt = z.infer<typeof readFileReceipt>;
+
 export const NodeInputManifestSchema = z.object({
   version: z.literal(1),
   declared: z.object({
@@ -58,6 +75,7 @@ export const NodeInputManifestSchema = z.object({
     recordedAfterTurn: z.number().int().positive(),
     result: z.enum(['ok', 'error']),
     truncatedBeforeAppend: z.boolean(),
+    readFile: readFileReceipt.optional(),
   })),
   unlistedObservationCount: z.number().int().nonnegative(),
 });
