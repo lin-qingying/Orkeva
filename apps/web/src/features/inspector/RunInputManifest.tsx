@@ -1,6 +1,7 @@
 import { useEffect, useId } from 'react';
 import { formatCompiledContextXml } from '@orkeva/core';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
   return Object.values(runs)
@@ -27,6 +28,7 @@ type Props = {
   attempts: Run[];
   latestRunId?: string;
   selectedRunId?: string;
+  evidencePanelScope?: string;
   onSelectRun: (id: string) => void;
   isZh: boolean;
 };
@@ -36,7 +38,7 @@ export function selectRecordedAttempt(attempts: Run[], selectedRunId?: string, l
   return attempts.find((item) => item.id === latestRunId) ?? attempts[0];
 }
 
-export function RunInputManifest({ attempts, latestRunId, selectedRunId, onSelectRun, isZh }: Props) {
+export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidencePanelScope, onSelectRun, isZh }: Props) {
   const id = useId();
   const run = selectRecordedAttempt(attempts, selectedRunId, latestRunId);
   const initialId = selectedRunId === undefined ? run?.id : undefined;
@@ -173,6 +175,14 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, onSelec
             {m.unlistedObservationCount > 0 && <p>{local('未逐条记录', 'Not individually listed')}: {m.unlistedObservationCount}</p>}
           </details>
         </>
+      )}
+      {run && selectedRunId === run.id && evidencePanelScope && (
+        <RecordedEvidenceScope
+          key={JSON.stringify([evidencePanelScope, run.id, run.startedAt, run.endedAt,
+            run.compiledContext.compiledAt, run.inputManifest?.version])}
+          run={run}
+          isZh={isZh}
+        />
       )}
       {run && (
         <details>

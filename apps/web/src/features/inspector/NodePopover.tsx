@@ -650,7 +650,9 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
         {activeTab === 'context' && compiledContext && (
           <div className="space-y-3">
             <RunInputManifest attempts={attempts} latestRunId={node.latestRunId}
-              selectedRunId={inputRunByScope[inputScope]} onSelectRun={selectInputRun} isZh={isZh} />
+              selectedRunId={inputRunByScope[inputScope]}
+              evidencePanelScope={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
+              onSelectRun={selectInputRun} isZh={isZh} />
 
             <section aria-label={isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview'} className="space-y-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
