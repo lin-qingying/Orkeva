@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { savedInputProvenance } from '../inspector/saved-input-provenance';
 import { ArchivedInputExcerpts } from './ArchivedInputExcerpts';
 
 const projectionNames: Record<NodeInputManifest['resolved'][number]['projection'], [string, string]> = {
@@ -23,33 +24,74 @@ function uniqueByEdge<T extends { edgeId: string }>(rows: readonly T[]): Map<str
   return index;
 }
 
-export function recordedEvidenceRows(run: Run) {
+type EvidenceRow = {
+  edgeId: string;
+  label: string;
+  projection: NodeInputManifest['resolved'][number]['projection'];
+  characters: number;
+  clipped: boolean;
+  selectedVersion?: number;
+  mixesUnversionedValues: boolean;
+};
+
+export function recordedEvidenceView(run: Run) {
   const manifest = run.inputManifest;
+  const view = { rows: [] as EvidenceRow[], conflicting: 0, missingProvenance: 0 };
   if (run.id.startsWith('run_preview_') || run.compiledContext.nodeId !== run.nodeId || manifest?.version !== 1
     || typeof run.endedAt !== 'number' || !Number.isFinite(run.endedAt)
-    || !['completed', 'failed', 'stale'].includes(run.status)) return [];
-  const declared = uniqueByEdge(manifest.declared.edges);
-  const resolved = uniqueByEdge(manifest.resolved);
-  const rows = [];
+    || !['completed', 'failed', 'stale'].includes(run.status)) return view;
+
+  const provenance = new Map(savedInputProvenance(run).map((row) => [row.edgeId, row]));
+  // Keep compiler slice order. Only count/display a slice after corroborating
+  // its metadata with the same proof used in the saved declaration list.
   for (const [edgeId, slice] of uniqueByEdge(run.compiledContext.slices)) {
-    const edge = declared.get(edgeId);
-    const source = resolved.get(edgeId);
-    if (!slice || !edge?.enabled || !edge.consideredByCompiler || !source
-      || edge.sourceNodeId !== slice.sourceNodeId || edge.requestedMode !== slice.mode
-      || source.compiler === 'budget-omitted' || source.projection === 'awaiting-artifact' || !slice.content) continue;
+    const proof = provenance.get(edgeId);
+    if (!slice || proof?.state === 'unverifiable') {
+      view.conflicting++;
+      continue;
+    }
+    if (proof?.state !== 'recorded') {
+      view.missingProvenance++;
+      continue;
+    }
+    const source = proof.resolved;
+    if (source.compiler === 'budget-omitted' || source.projection === 'awaiting-artifact' || !slice.content) continue;
+
     let characters = 0;
     for (const _ of slice.content) characters++;
-    rows.push({
+    view.rows.push({
       edgeId,
-      label: slice.sourceTitle || slice.sourceNodeId,
+      label: proof.sourceTitle || proof.declared.sourceNodeId,
       projection: source.projection,
       characters,
-      clipped: slice.truncated || source.compiler === 'budget-truncated' || source.entityProjectionClipped === true,
+      clipped: slice.truncated || source.entityProjectionClipped === true,
       selectedVersion: source.entityRevisionId ? source.entityRevisionVersion : undefined,
       mixesUnversionedValues: source.entityUsesUnversionedValue === true,
     });
   }
-  return rows;
+  return view;
+}
+
+export function recordedEvidenceRows(run: Run) {
+  return recordedEvidenceView(run).rows;
+}
+
+/** Explain why the archived scope does not list every stored fragment. */
+export function recordedEvidenceNotices(view: ReturnType<typeof recordedEvidenceView>, isZh: boolean) {
+  const { rows, conflicting, missingProvenance } = view;
+  const notices: { kind: 'conflicting' | 'missing' | 'empty'; text: string }[] = [];
+  if (conflicting > 0) notices.push({ kind: 'conflicting', text: isZh
+    ? '有些已存片段的来源或投影与声明不一致，或者无法唯一核对，未列入证据列表。'
+    : 'Some saved fragments have conflicting or ambiguous source or projection records. They are not listed as evidence.',
+  });
+  if (missingProvenance > 0) notices.push({ kind: 'missing', text: isZh
+    ? '有些已存片段缺少可核对的来源信息，未列入证据列表。'
+    : 'Some saved fragments lack enough source information to verify them. They are not listed as evidence.',
+  });
+  if (rows.length === 0) notices.push({ kind: 'empty', text: isZh
+    ? '这次执行当前没有可核对的材料。' : 'This run has no currently verifiable evidence.',
+  });
+  return notices;
 }
 
 /**
@@ -61,13 +103,15 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
   const id = useId();
   const [expanded, setExpanded] = useState(false);
   const [visited, setVisited] = useState(false);
-  const rows = useMemo(() => recordedEvidenceRows(run), [run]);
+  const view = useMemo(() => recordedEvidenceView(run), [run]);
+  const { rows, conflicting, missingProvenance } = view;
   // Keep the explicit disclosure and its focus boundary if its same-run
   // material disappears. A different historical identity is keyed by parent.
-  if (rows.length === 0 && !visited) return null;
+  if (rows.length === 0 && conflicting === 0 && missingProvenance === 0 && !visited) return null;
 
   return (
-    <div data-recorded-attempt={run.id} className="rounded-md border border-[var(--border-subtle)] p-2">
+    <div data-recorded-attempt={run.id} data-canvas-read-only-preview
+      className="nokey rounded-md border border-[var(--border-subtle)] p-2">
       <button type="button" onClick={() => { setVisited(true); setExpanded((open) => !open); }}
         aria-expanded={expanded} aria-controls={expanded ? id : undefined}
         className="cursor-pointer break-all text-left font-medium underline underline-offset-2">
@@ -77,10 +121,10 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
       {expanded && <section id={id} aria-label={isZh ? '此执行的证据范围' : 'Evidence scope for this run'}>
         <p className="mt-1">
           {isZh
-            ? '列表只显示本次保存的入边材料，不确认最终发给模型的内容。仅查看列表不会发送消息或启动节点。'
-            : 'This list shows saved incoming-edge evidence, not what the model received. Viewing it does not send a message or start a run.'}
+            ? '这里只列出本次保存且来源可核对的材料，不代表模型实际收到了什么。查看不会发送消息或启动执行。'
+            : 'This list shows saved evidence with matching source records, not what the model received. Viewing it does not send a message or start a run.'}
         </p>
-        {rows.length === 0 && <p>{isZh ? '这次执行当前没有可核对的材料。' : 'This run has no currently verifiable evidence.'}</p>}
+        {recordedEvidenceNotices(view, isZh).map(({ kind, text }) => <p key={kind}>{text}</p>)}
         {rows.length > 0 && <ul className="mt-1 space-y-1">
           {rows.map((row) => (
             <li key={row.edgeId} className="break-words rounded border border-[var(--border-subtle)] p-1.5">
