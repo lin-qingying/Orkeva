@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { GraphNodePositionPatch, GraphRepository } from '@orkeva/core';
+import type { GraphNodePositionPatch, GraphRepository, ReviewDocumentBindingWrite } from '@orkeva/core';
 import type { Graph, GraphEdge, GraphNode, GraphStatus, Run } from '@orkeva/shared';
 
 interface GraphRow {
@@ -96,6 +96,62 @@ export class SqliteGraphRepository implements GraphRepository {
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public updateReviewDocumentBinding(
+    scope: Pick<Graph, 'id' | 'taskId' | 'createdAt'>, patch: ReviewDocumentBindingWrite,
+  ): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const stored = this.getByTaskId(scope.taskId);
+      const target = stored?.nodes.find((node) => node.id === patch.nodeId);
+      if (!stored || stored.id !== scope.id || stored.createdAt !== scope.createdAt || !target ||
+          !Number.isSafeInteger(patch.expectedRevision + 1) ||
+          (target.reviewDocumentBindingRevision ?? 0) !== patch.expectedRevision ||
+          target.status === 'running' || target.status === 'waiting_guard' ||
+          (patch.unchanged && target.reviewDocumentInput?.materialIdentity !== patch.input?.materialIdentity) ||
+          !patch.verifyStoredMaterial(stored)) {
+        this.db.exec('ROLLBACK');
+        return false;
+      }
+
+      if (patch.unchanged) {
+        this.db.exec('COMMIT');
+        return true;
+      }
+
+      const writeNode = this.db.prepare('UPDATE nodes SET data_json = ? WHERE graph_id = ? AND id = ?');
+      if (patch.input) target.reviewDocumentInput = patch.input;
+      else delete target.reviewDocumentInput;
+      target.reviewDocumentBindingRevision = patch.expectedRevision + 1;
+      delete target.reviewDocumentStartBlock;
+      const stale = new Set(patch.staleNodeIds);
+      for (const node of stored.nodes) {
+        const markStale = stale.has(node.id) && node.nodeKind !== 'tool' && node.nodeKind !== 'group' &&
+          (node.status === 'completed' || node.status === 'failed');
+        if (markStale) node.status = 'stale';
+        if (node === target || markStale) {
+          writeNode.run(JSON.stringify(node), stored.id, node.id);
+        }
+      }
+
+      const writeEdge = this.db.prepare('UPDATE edges SET data_json = ? WHERE graph_id = ? AND id = ?');
+      for (const preview of patch.edgePreviews) {
+        const edge = stored.edges.find((candidate) => candidate.id === preview.id &&
+          candidate.source === preview.source && candidate.target === preview.target);
+        if (!edge) continue;
+        edge.preview = preview.preview;
+        edge.tokenEstimate = preview.tokenEstimate;
+        writeEdge.run(JSON.stringify(edge), stored.id, edge.id);
+      }
+      this.db.prepare('UPDATE graphs SET updated_at = ? WHERE id = ? AND task_id = ? AND created_at = ?')
+        .run(Math.max(stored.updatedAt, patch.updatedAt), stored.id, stored.taskId, stored.createdAt);
+      this.db.exec('COMMIT');
+      return true;
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw err;
     }
   }

@@ -24,17 +24,18 @@ function frame(data: unknown): string {
 function turn(
   protocol: WireProtocol,
   response: Response | string,
-  options: Pick<Parameters<MultiProtocolLlmClient['streamTurn']>[0], 'onTextDelta' | 'abortSignal'> & {
+  options: Pick<Parameters<MultiProtocolLlmClient['streamTurn']>[0], 'onTextDelta' | 'abortSignal' | 'preserveFixedReviewInput'> & {
     streamEnabled?: boolean;
+    extraBody?: string;
     maxRetries?: number;
     apiKeys?: string[];
     followups?: Response[];
   } = {},
 ) {
-  const { streamEnabled = true, maxRetries = 0, apiKeys = [], followups = [], ...callbacks } = options;
+  const { streamEnabled = true, maxRetries = 0, apiKeys = [], followups = [], extraBody, ...callbacks } = options;
   const client = new MultiProtocolLlmClient({} as LocalProviderStore, () => AppSettingsSchema.parse({}));
   const provider = ProviderConfigSchema.parse({
-    id: 'fixture', name: 'Fixture', maxRetries, streamEnabled,
+    id: 'fixture', name: 'Fixture', maxRetries, streamEnabled, extraBody,
     keys: apiKeys.map((apiKey, index) => ({ id: `fixture-${index}`, apiKey })),
   });
   for (const reply of [typeof response === 'string' ? new Response(response) : response, ...followups]) {
@@ -419,4 +420,17 @@ describe('LLM stream completion', () => {
   ] as const)('fails instead of completing a %s turn with a non-success reason', async (protocol, body) => {
     await expect(turn(protocol, body)).rejects.toThrow(/error|incomplete|blocked/i);
   });
+});
+
+
+describe('fixed Review request input protection', () => {
+  it.each([['chat', 'messages'], ['responses', 'input'], ['anthropic', 'messages']] as const)(
+    'rejects a configured %s %s replacement before any request', async (protocol, field) => {
+      await expect(turn(protocol, new Response('unused'), {
+        extraBody: JSON.stringify({ [field]: 'separately configured provider input' }),
+        preserveFixedReviewInput: true,
+      })).rejects.toThrow('provider overrides the request input');
+      expect(outboundFetch).not.toHaveBeenCalled();
+    },
+  );
 });

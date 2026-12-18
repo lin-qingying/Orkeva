@@ -30,6 +30,7 @@ import type {
   ProviderProbeResult,
   RegenerateChatMessageRequest,
   SendChatMessageRequest,
+  SetReviewDocumentInputRequest,
   StorageCategoryId,
   TaskDetailResponse,
   TaskSummary,
@@ -161,6 +162,11 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify({ reviewedRevision }),
     }),
+  setReviewDocumentInput: (taskId: string, nodeId: string, change: SetReviewDocumentInputRequest) =>
+    request<{ node: GraphNode }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/review-document-input`,
+      { method: 'PUT', body: JSON.stringify(change) },
+    ),
   updateNodePositions: (
     taskId: string,
     positions: Array<{ nodeId: string; x: number; y: number; userPositioned?: boolean }>,

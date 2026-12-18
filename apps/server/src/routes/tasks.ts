@@ -9,6 +9,7 @@ import {
   ResolveDecisionRequestSchema,
   RegenerateChatMessageRequestSchema,
   SendChatMessageRequestSchema,
+  SetReviewDocumentInputRequestSchema,
   SwitchArtifactRevisionRequestSchema,
   ToolNodeConfigSchema,
   UpdateEdgeRequestSchema,
@@ -17,6 +18,7 @@ import {
   UpdateTaskRequestSchema,
 } from '@orkeva/shared';
 import { ForkWorkspaceError } from '../engine/fork-workspace.js';
+import { ReviewDocumentInputError } from '../engine/review-document-input.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import type { LocalSettingsStore } from '../infrastructure/config/settings-store.js';
 import {
@@ -43,6 +45,9 @@ export function createTaskRoutes(
 ) {
   const router = new Hono();
   router.onError((err, c) => {
+    if (err instanceof ReviewDocumentInputError) {
+      return c.json({ code: err.code, reason: err.reason, nodeId: err.nodeId, error: err.message }, 409);
+    }
     if (err instanceof ForkWorkspaceError) return c.json({ error: err.message }, 409);
     throw err;
   });
@@ -315,6 +320,15 @@ export function createTaskRoutes(
     );
     if (!ok) return c.json({ error: 'Node not found' }, 404);
     return c.json({ ok: true });
+  });
+
+  router.put('/:taskId/nodes/:nodeId/review-document-input', async (c) => {
+    const parsed = SetReviewDocumentInputRequestSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: 'Invalid fixed review document selection' }, 400);
+    const result = graphService.setReviewDocumentInput(c.req.param('taskId'), c.req.param('nodeId'), parsed.data);
+    if (result.status === 'not-found') return c.json({ error: 'Review node not found' }, 404);
+    if (result.status === 'conflict') return c.json({ error: 'The Review or graph changed, or a run is still active. Wait for it to finish or stop it, then reopen and select the revision again.' }, 409);
+    return c.json({ node: result.node });
   });
 
   // First-Class Artifact Direct Editing & Revision Switching

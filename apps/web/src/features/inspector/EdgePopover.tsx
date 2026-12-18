@@ -56,7 +56,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const contextNotice = carriesContext ? null : t(isContextEdge({ edgeKind: edge.edgeKind, enabled: true })
     ? 'inspector.edgeDisabledContext'
     : 'inspector.edgeLineageOnly');
-  const extracted = src && carriesContext ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
+  const fixed = dst?.reviewDocumentInput?.edgeId === edge.id ? dst.reviewDocumentInput : undefined;
+  const extracted = src && carriesContext && !fixed ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
 
   const srcPos = src ? layoutPositions[src.id] ?? src.position : { x: 100, y: 100 };
   const dstPos = dst ? layoutPositions[dst.id] ?? dst.position : { x: 400, y: 100 };
@@ -221,6 +222,11 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           <VerifyReviewShadow key={JSON.stringify([activeTaskId, graph.id, graph.createdAt, edge.id, edge.source, edge.target])}
             graph={graph} edgeId={edge.id} isZh={isZh} />
         )}
+
+        {fixed && <p className="text-[11px] text-[var(--text-secondary)]">
+          {isZh ? `此审查固定使用文档 V${fixed.revisionVersion}，不显示活动版本的正文。到审查卡的上下文页管理。`
+            : `Review is locked to document V${fixed.revisionVersion}, not the active version. Manage it in Review Context.`}
+        </p>}
 
         {extracted && (
           <div>

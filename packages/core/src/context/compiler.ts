@@ -6,8 +6,10 @@ import type {
   Graph,
   GraphNode,
   InputEdgeResolution,
+  ReviewDocumentIssue,
   Run,
 } from '@orkeva/shared';
+import { resolveReviewDocumentInput, type MaterialIdentifier } from './review-document-input.js';
 import { isLiveToolNode, projectToolSnapshotForModel } from './network-tool-diagnostics.js';
 
 const MODE_PRIORITY: Record<EdgePayloadMode, number> = {
@@ -280,16 +282,36 @@ export function compileNodeContext(
   nodeId: string,
   runsById: Record<string, Run> = {},
   recordResolution?: (resolution: InputEdgeResolution) => void,
+  identifyRequiredDocument?: MaterialIdentifier,
 ): CompiledContext {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const targetNode = nodeMap.get(nodeId);
   const budgetTokens = targetNode?.config.budgetTokens ?? 16000;
+  const blocked = (reviewDocumentIssue: ReviewDocumentIssue): CompiledContext => ({
+    nodeId, rootGoal: '', slices: [], totalTokens: 0, budgetTokens, compiledAt: Date.now(), reviewDocumentIssue,
+  });
+  const binding = targetNode?.reviewDocumentInput;
+  const required = targetNode && binding
+    ? resolveReviewDocumentInput(graph, targetNode, binding, identifyRequiredDocument) : undefined;
+  if (required && 'issue' in required) return blocked(required.issue);
+  const requiredTokens = required ? estimateTokens(required.body) : 0;
+  if (requiredTokens > budgetTokens) return blocked('budget-insufficient');
+
 
   const incomingEdges = graph.edges.filter((e) => e.target === nodeId && isContextEdge(e));
   const rawSlices: ContextSlice[] = [];
   const projections: Projection[] = [];
 
   for (const edge of incomingEdges) {
+    if (required && binding && edge.id === required.edge.id) {
+      // Entire saved document text only: no active revision metadata, unversioned
+      // content or asset fallback, and no legacy truncated text projection.
+      rawSlices.push({ edgeId: edge.id, sourceNodeId: required.source.id, sourceTitle: required.source.title,
+        mode: 'full', content: required.body, tokens: requiredTokens, truncated: false });
+      if (recordResolution) projections.push({ projection: 'entity-detail', entityRevisionId: binding.revisionId,
+        entityRevisionVersion: binding.revisionVersion, fixedDocumentPort: binding.port, entityUsesUnversionedValue: false });
+      continue;
+    }
     const sourceNode = nodeMap.get(edge.source);
     if (!sourceNode) continue;
     const sourceRun = sourceNode.latestRunId ? runsById[sourceNode.latestRunId] : undefined;
@@ -313,6 +335,7 @@ export function compileNodeContext(
   if (totalTokens > budgetTokens) {
     const sortedIndices = rawSlices
       .map((_, idx) => idx)
+      .filter((idx) => rawSlices[idx]!.edgeId !== required?.edge.id)
       .sort((a, b) => MODE_PRIORITY[rawSlices[a]!.mode] - MODE_PRIORITY[rawSlices[b]!.mode]);
 
     // Preserve the existing 80-token cushion when possible, never as a hard minimum.

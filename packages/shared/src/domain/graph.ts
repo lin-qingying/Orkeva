@@ -108,6 +108,24 @@ export const ContextSliceSchema = z.object({
 });
 export type ContextSlice = z.infer<typeof ContextSliceSchema>;
 
+export const ReviewDocumentInputSchema = z.object({
+  contract: z.literal('review-document-revision-v1'),
+  port: z.literal('required-document'),
+  edgeId: z.string().min(1),
+  sourceNodeId: z.string().min(1),
+  revisionId: z.string().min(1),
+  revisionVersion: z.number().int().positive(),
+  // Server-derived from the exact revision body and scoped locator, not the active document.
+  materialIdentity: z.string().regex(/^[0-9a-f]{64}$/u),
+}).strict();
+export type ReviewDocumentInput = z.infer<typeof ReviewDocumentInputSchema>;
+
+export const ReviewDocumentIssueSchema = z.enum([
+  'unsupported-target', 'connection-changed', 'source-unavailable', 'revision-unavailable',
+  'body-unrecorded', 'material-changed', 'verification-unavailable', 'budget-insufficient', 'adapter-input-overridden', 'model-unavailable',
+]);
+export type ReviewDocumentIssue = z.infer<typeof ReviewDocumentIssueSchema>;
+
 export const CompiledContextSchema = z.object({
   nodeId: z.string(),
   rootGoal: z.string(),
@@ -115,6 +133,7 @@ export const CompiledContextSchema = z.object({
   totalTokens: z.number().int().nonnegative(),
   budgetTokens: z.number().int().positive(),
   compiledAt: z.number(),
+  reviewDocumentIssue: ReviewDocumentIssueSchema.optional(),
 });
 export type CompiledContext = z.infer<typeof CompiledContextSchema>;
 
@@ -396,6 +415,10 @@ export const NodeSchema = z.object({
   latestRunId: z.string().optional(),
   artifact: ArtifactSchema.optional(),
   artifactEntity: ArtifactEntitySchema.optional(),
+  // On the target, not the edge: losing the edge/source never removes a required input.
+  reviewDocumentInput: ReviewDocumentInputSchema.optional(),
+  reviewDocumentBindingRevision: z.number().int().nonnegative().optional(),
+  reviewDocumentStartBlock: ReviewDocumentIssueSchema.optional(),
   toolConfig: ToolNodeConfigSchema.optional(),
   toolSnapshot: ToolNodeSnapshotSchema.optional(),
   decisionState: DecisionStateSchema.optional(),
@@ -459,6 +482,13 @@ export function graphPlanInput(
   graph: Graph, activeIds?: ReadonlySet<string>, reviewedArtifacts?: ReadonlySet<string>,
 ): string {
   const byId = (a: { id: string }, b: { id: string }) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  const reviewInputs = graph.nodes.filter((n) => (n.reviewDocumentInput || n.reviewDocumentBindingRevision != null) &&
+    (!activeIds || activeIds.has(n.id))).sort(byId).map((n) => {
+      const input = n.reviewDocumentInput;
+      return [n.id, n.reviewDocumentBindingRevision ?? 0,
+        ...(input ? [input.contract, input.port, input.edgeId, input.sourceNodeId, input.revisionId,
+          input.revisionVersion, input.materialIdentity] : [])];
+    });
   return JSON.stringify([
     graph.taskId, graph.id, graph.repoPath, graph.rootGoal,
     graph.nodes.filter((n) => !activeIds || activeIds.has(n.id)).sort(byId).map((n) => [
@@ -478,5 +508,7 @@ export function graphPlanInput(
     graph.edges.filter((e) => isContextEdge(e) && (!activeIds || activeIds.has(e.target))).sort(byId).map((e) => [
       e.id, e.source, e.target, e.edgeKind ?? 'context', e.payloadMode,
     ]),
+    // Keep the old digest byte-for-byte for tasks with no explicit revision input.
+    ...(reviewInputs.length ? [['review-document-inputs-v1', graph.createdAt, reviewInputs]] : []),
   ]);
 }

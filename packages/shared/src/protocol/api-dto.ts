@@ -89,6 +89,20 @@ export const RegenerateChatMessageRequestSchema = SendChatMessageRequestSchema.p
 export type RegenerateChatMessageRequest = z.infer<typeof RegenerateChatMessageRequestSchema>;
 
 // Graph & Edges & Nodes
+export const SetReviewDocumentInputRequestSchema = z.object({
+  graphId: z.string().min(1),
+  graphCreatedAt: z.number(),
+  expectedBindingRevision: z.number().int().nonnegative(),
+  binding: z.object({
+    edgeId: z.string().min(1),
+    sourceNodeId: z.string().min(1),
+    revisionId: z.string().min(1),
+    revisionVersion: z.number().int().positive(),
+    materialIdentity: z.string().regex(/^[0-9a-f]{64}$/u),
+  }).strict().nullable(),
+}).strict();
+export type SetReviewDocumentInputRequest = z.infer<typeof SetReviewDocumentInputRequestSchema>;
+
 export const UpdateEdgeRequestSchema = z.object({
   edgeKind: EdgeKindSchema.optional(),
   payloadMode: EdgePayloadModeSchema.optional(),

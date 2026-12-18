@@ -1,3 +1,4 @@
+import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
@@ -235,10 +236,13 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
     };
   }, [appendMenuOpen, appendPopoverId, updateAppendMenuPos]);
 
-  const compiledContext = useMemo(() => {
+  const contextPreview = useMemo(() => {
     if (!graph || !node) return null;
-    return compileNodeContext(graph, node.id, runs);
+    const strict = compileNodeContext(graph, node.id, runs);
+    return { context: node.reviewDocumentInput ? previewOtherReviewInputs(graph, node, runs) : strict,
+      fixedIssue: strict.reviewDocumentIssue };
   }, [graph, node, runs]);
+  const compiledContext = contextPreview?.context;
 
   const inputScope = node && activeTaskId ? JSON.stringify([activeTaskId, node.id]) : '';
   const inputNodeId = node?.id;
@@ -694,11 +698,23 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
               evidencePanelScope={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
               onSelectRun={selectInputRun} isZh={isZh} allowLocalStepEscape={!inFocusModal} />
 
-            <section aria-label={isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview'} className="space-y-3">
+            <ReviewDocumentInput key={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
+              graph={graph} node={node} isZh={isZh} />
+            <ReviewDocumentStartNotice node={node} isZh={isZh} />
+            {contextPreview?.fixedIssue && (
+              <p className="rounded-xl border border-[var(--border-subtle)] p-3 text-[11.5px] text-[var(--text-secondary)]">
+                {labelReviewDocumentIssue(contextPreview.fixedIssue, isZh)}
+              </p>
+            )}
+            <section aria-label={node.reviewDocumentInput
+                ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
+                : (isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview')} className="space-y-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
               <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
                 <span className="font-medium text-[var(--text-primary)]">
-                  {isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview'} · {formatTokens(compiledContext.totalTokens)}
+                  {node.reviewDocumentInput
+                ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
+                : (isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview')} · {formatTokens(compiledContext.totalTokens)}
                 </span>
                 <button
                   type="button"
