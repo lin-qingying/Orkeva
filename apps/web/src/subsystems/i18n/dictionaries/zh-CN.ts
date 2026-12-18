@@ -1,4 +1,9 @@
 export const zhCN = {
+  'canvas.recoveredDraft': '已找回节点草稿',
+  'canvas.recoveredDraftHint': '如仍需要，可将文字复制到新节点。没有提交任何内容。',
+  'canvas.recoveredDraftTitle': '找回的节点标题',
+  'canvas.recoveredDraftPrompt': '找回的节点说明',
+  'canvas.discardRecoveredDraft': '丢弃草稿',
   'canvas.gestureCanceled': '画布已更新，本次拖动或缩放未保存。',
   'canvas.syncPending': '正在确认画布，仍可使用聊天。',
   'canvas.syncUnavailable': '暂时无法确认画布，已暂停编辑。',

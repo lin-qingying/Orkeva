@@ -970,7 +970,7 @@ export function LiveCanvas() {
   return (
     <ReactFlowProvider>
       <InnerLiveCanvas />
-      {versioned && <><NodeComposerDialog /><ToolWorkbenchDialog /></>}
+      {versioned && <ToolWorkbenchDialog />}
     </ReactFlowProvider>
   );
 }

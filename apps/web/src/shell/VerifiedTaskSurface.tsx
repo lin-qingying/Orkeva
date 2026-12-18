@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from 'react';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
+import { NodeComposerDialog } from '../features/canvas/NodeComposerDialog';
 import { AssistantDrawerHeader } from '../features/chat/AssistantDrawer';
 import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -37,6 +38,7 @@ export function VerifiedTaskSurface({ showCanvas, canvas, status }: {
         {showCanvas && <AssistantDrawerHeader />}
         <div className="min-h-0 flex-1 overflow-hidden"><ConversationFeed standalone={!showCanvas} stableComposer composerVisible={!showCanvas || open} /></div>
       </section>
+      <NodeComposerDialog recoverOnDisconnect />
     </div>
   );
 }

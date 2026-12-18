@@ -14,6 +14,7 @@ import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
 import { editorCurrent, requireEditor, useEditorOrigin } from './editorOrigin';
 import { beginNewMemberOnce } from './newMemberOnce';
+import { detachNodeDraft, retainDetachedDraft, type DetachedNodeDraft } from './disconnectedNodeDraft';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore, type NodeComposerRequest } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -28,7 +29,7 @@ import {
   NODE_TYPE_META,
 } from './theme';
 
-export function NodeComposerDialog() {
+export function NodeComposerDialog({ recoverOnDisconnect = false }: { recoverOnDisconnect?: boolean } = {}) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -59,12 +60,45 @@ export function NodeComposerDialog() {
   const verified = phase !== undefined;
   const inFlight = useRef<{ req: NodeComposerRequest; cancel: () => void } | null>(null);
 
+  // This component is mounted for the entire verified task visit, including
+  // when the actual canvas and its controls are removed during a disconnect.
+  const entered = useRef<{ request: NodeComposerRequest; title: string; prompt: string; edited: boolean } | null>(null);
+  const sent = useRef<NodeComposerRequest | null>(null);
+  const detached = useRef<DetachedNodeDraft | null>(null);
+  const [recovered, setRecovered] = useState<DetachedNodeDraft | null>(null);
+  const discardRecovered = () => {
+    detached.current = null;
+    setRecovered(null);
+  };
+
+  useLayoutEffect(() => {
+    if (!recoverOnDisconnect) return;
+    return useGraphStore.subscribe((state, before) => {
+      const update = state.canvasSync;
+      const oldRequest = before.nodeComposerRequest;
+      const text = entered.current;
+      if (update?.phase === 'pending' && update.stage === 'connection' && oldRequest &&
+          text?.request === oldRequest && text.edited && sent.current !== oldRequest &&
+          lostParentRef.current !== oldRequest) {
+        detached.current = detachNodeDraft(update, oldRequest, text);
+      }
+      // Once a trusted snapshot retires the origin, no later read revives it.
+      detached.current = update ? retainDetachedDraft(detached.current, update) : null;
+      setRecovered(update?.phase === 'trusted' ? detached.current : null);
+    });
+  }, [recoverOnDisconnect]);
+
   useEffect(() => {
-    if (!req) return;
+    if (!req) {
+      entered.current = null;
+      return;
+    }
     setNodeType(req.defaultType);
     const meta = NODE_TYPE_META[req.defaultType];
-    setTitle(isZh ? meta.labelZh : meta.labelEn);
+    const seedTitle = isZh ? meta.labelZh : meta.labelEn;
+    setTitle(seedTitle);
     setPrompt('');
+    if (recoverOnDisconnect) entered.current = { request: req, title: seedTitle, prompt: '', edited: false };
     setEdgeKind(req.defaultType === 'artifact' ? 'produces' : 'context');
     setPayloadMode(req.mode === 'append' ? req.defaultPayloadMode : 'summary');
     setToolKind('terminal');
@@ -72,7 +106,7 @@ export function NodeComposerDialog() {
     setArtifactKind('document');
     setDecisionOptionsRaw(isZh ? '方案 A\n方案 B' : 'Option A\nOption B');
     setAutoRun(false);
-  }, [req, isZh]);
+  }, [req, isZh, recoverOnDisconnect]);
 
   useLayoutEffect(() => {
     if (!verified || req?.mode !== 'append') return;
@@ -89,7 +123,23 @@ export function NodeComposerDialog() {
     return off;
   }, [req, verified]);
 
-  if (!req || !activeTaskId) return null;
+  if (!req || !activeTaskId) {
+    return recovered && phase === 'trusted' ? (
+      <aside data-recovered-node-draft aria-label={t('canvas.recoveredDraft')} className="absolute bottom-16 left-3 z-30 w-80 max-w-[calc(100%-24px)] space-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 shadow-[var(--shadow-popover)]">
+        <h2 className="text-sm font-semibold">{t('canvas.recoveredDraft')}</h2>
+        <p className="text-xs text-[var(--text-secondary)]">{t('canvas.recoveredDraftHint')}</p>
+        <Input readOnly aria-label={t('canvas.recoveredDraftTitle')} value={recovered.title} />
+        <Textarea readOnly aria-label={t('canvas.recoveredDraftPrompt')} value={recovered.prompt} rows={3} />
+        <Button type="button" variant="ghost" size="sm" onClick={discardRecovered}>{t('canvas.discardRecoveredDraft')}</Button>
+      </aside>
+    ) : null;
+  }
+
+  const rememberField = (key: 'title' | 'prompt', value: string, edited = true) => {
+    if (entered.current?.request !== req) return;
+    entered.current[key] = value;
+    entered.current.edited ||= edited;
+  };
 
   const parentNode =
     req.mode === 'append' ? graph?.nodes.find((n) => n.id === req.parentNodeId) : undefined;
@@ -112,7 +162,9 @@ export function NodeComposerDialog() {
     const nextMeta = NODE_TYPE_META[next];
     const defaultPrev = isZh ? prevMeta.labelZh : prevMeta.labelEn;
     if (!title.trim() || title.trim() === defaultPrev) {
-      setTitle(isZh ? nextMeta.labelZh : nextMeta.labelEn);
+      const nextTitle = isZh ? nextMeta.labelZh : nextMeta.labelEn;
+      rememberField('title', nextTitle, false);
+      setTitle(nextTitle);
     }
     setNodeType(next);
     if (next === 'artifact') setEdgeKind('produces');
@@ -183,6 +235,7 @@ export function NodeComposerDialog() {
     if (!ticket) return;
     const submission = { req, cancel: ticket.cancel };
     inFlight.current = submission;
+    if (recoverOnDisconnect) sent.current = req;
     setSubmittingRequest(req);
     try {
       const input = {
@@ -299,7 +352,7 @@ export function NodeComposerDialog() {
           <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
             {isZh ? '节点标题' : 'Title'}
           </label>
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+          <Input value={title} onChange={(e) => { rememberField('title', e.target.value); setTitle(e.target.value); }} />
         </div>
 
         {/* Tool-Specific Config */}
@@ -406,7 +459,7 @@ export function NodeComposerDialog() {
               autoFocus
               rows={4}
               value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
+              onChange={(e) => { rememberField('prompt', e.target.value); setPrompt(e.target.value); }}
               placeholder={
                 isArtifact
                   ? isZh

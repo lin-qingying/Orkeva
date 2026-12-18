@@ -1,6 +1,11 @@
 import type { TranslationKey } from './zh-CN';
 
 export const enUS: Record<TranslationKey, string> = {
+  'canvas.recoveredDraft': 'Recovered node draft',
+  'canvas.recoveredDraftHint': 'Copy this text into a new node if you still need it. Nothing was submitted.',
+  'canvas.recoveredDraftTitle': 'Recovered node title',
+  'canvas.recoveredDraftPrompt': 'Recovered node prompt',
+  'canvas.discardRecoveredDraft': 'Discard draft',
   'canvas.gestureCanceled': 'The canvas changed. This move or resize wasn’t saved.',
   'canvas.syncPending': 'Checking the canvas. Chat remains available.',
   'canvas.syncUnavailable': 'The canvas could not be confirmed. Editing is paused.',
