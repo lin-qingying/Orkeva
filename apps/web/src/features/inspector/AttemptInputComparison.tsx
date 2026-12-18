@@ -10,6 +10,7 @@ const warnings: Record<Extract<AttemptInputComparisonResult, { state: 'unavailab
   'same-run': ['请选择另一条执行记录。', 'Choose a different run.'],
   unfinished: ['执行未结束或不是正式历史记录。', 'The execution did not end or is not a recorded run.'],
   'not-recorded': ['至少一条历史执行没有单独保存输入清单；不能推断它的输入。', 'At least one run did not save a separate input manifest; its inputs cannot be inferred.'],
+  'unverifiable-fixed-port': ['至少一条执行的固定文档端口记录无法核对，不能比较。', 'At least one run has a fixed document port record that cannot be verified.'],
   'ambiguous-record': ['至少一条历史记录的来源或轮次不唯一，不能安全比较。', 'At least one run has ambiguous sources or turn positions and cannot be compared.'],
 };
 
@@ -26,7 +27,7 @@ type Comparison = Extract<AttemptInputComparisonResult, { state: 'compared' }>;
 type Edge = Comparison['edges'][number]['baseline'];
 type Handoff = Comparison['changedHandoffs'][number]['baseline'];
 
-function EdgeEvidence({ record, isZh }: { record: Edge; isZh: boolean }) {
+function EdgeEvidence({ record, isZh, showFixedPort }: { record: Edge; isZh: boolean; showFixedPort: boolean }) {
   const t = (zh: string, en: string) => isZh ? zh : en;
   if (!record) return <span>{t('这次未声明此连线', 'This edge was not declared')}</span>;
   const { declared, resolved } = record;
@@ -39,6 +40,11 @@ function EdgeEvidence({ record, isZh }: { record: Edge; isZh: boolean }) {
       {resolved?.compiler === 'budget-omitted' && <> · {t('未纳入预算', 'Budget omitted')}</>}
       {resolved?.entityProjectionClipped && <> · {t('实体视图已裁剪', 'Entity view clipped')}</>}
     </span>
+    {showFixedPort && <span className="block">
+      {resolved?.fixedDocumentPort === 'required-document'
+        ? t('已记录通过固定文档端口解析', 'Resolved through the fixed document port')
+        : t('未记录固定文档端口', 'No fixed document port recorded')}
+    </span>}
     {resolved && <span className="block">
       {resolved.entityRevisionId ? <>{t('实体修订', 'Entity revision')}: {resolved.entityRevisionVersion ? 'v' + resolved.entityRevisionVersion + ' · ' : ''}{resolved.entityRevisionId}</>
         : t('实体修订未记录', 'No entity revision recorded')}
@@ -121,13 +127,14 @@ export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline:
         {result.inheritGoal && <p>{t('声明继承目标', 'Goal inheritance requested')}: {
           [result.inheritGoal.baseline, result.inheritGoal.comparison].map((value) => value ? t('是', 'Yes') : t('否', 'No')).join(' → ')
         }</p>}
-        {result.edges.map(({ id: edgeId, baseline: a, comparison: b }) => (
-          <section key={edgeId} className="break-all rounded border border-[var(--border-subtle)] p-1.5">
+        {result.edges.map(({ id: edgeId, baseline: a, comparison: b }) => {
+          const showFixedPort = a?.resolved?.fixedDocumentPort !== undefined || b?.resolved?.fixedDocumentPort !== undefined;
+          return <section key={edgeId} className="break-all rounded border border-[var(--border-subtle)] p-1.5">
             <h6 className="font-medium">{t('已保存的连线 ID', 'Saved edge ID')}: {edgeId}</h6>
-            <div><strong>{left}: </strong><EdgeEvidence record={a} isZh={isZh} /></div>
-            <div><strong>{right}: </strong><EdgeEvidence record={b} isZh={isZh} /></div>
-          </section>
-        ))}
+            <div><strong>{left}: </strong><EdgeEvidence record={a} isZh={isZh} showFixedPort={showFixedPort} /></div>
+            <div><strong>{right}: </strong><EdgeEvidence record={b} isZh={isZh} showFixedPort={showFixedPort} /></div>
+          </section>;
+        })}
         {result.changedHandoffs.length > 0 && <section>
           <h6 className="font-medium">{t('本地适配记录差异', 'Changed local adapter records')}</h6>
           {result.changedHandoffs.map(({ turn, baseline: a, comparison: b }) => (

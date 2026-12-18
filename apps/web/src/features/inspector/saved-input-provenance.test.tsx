@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { RunInputManifest } from './RunInputManifest';
-import { savedInputProvenance } from './saved-input-provenance';
+import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
 
 type Edge = NodeInputManifest['declared']['edges'][number];
 type Resolved = NodeInputManifest['resolved'][number];
@@ -175,5 +175,129 @@ describe('single historical input declaration provenance', () => {
     const old = { ...run, inputManifest: undefined };
     expect(savedInputProvenance(old)).toEqual([]);
     expect(declarationMarkup(old)).toContain('This older run saved a compiled packet without separate resolution or delivery evidence.');
+  });
+});
+
+
+function archivedDocument(port = true): { declared: Edge; resolved: Resolved; packet: Slice } {
+  return {
+    declared: edge('document', { requestedMode: 'full' }),
+    resolved: resolution('document', {
+      projection: 'entity-detail', entityRevisionId: 'captured-v1', entityRevisionVersion: 1,
+      entityUsesUnversionedValue: false, ...(port && { fixedDocumentPort: 'required-document' }),
+    }),
+    packet: slice('document', { mode: 'full' }),
+  };
+}
+
+describe('recorded fixed document port', () => {
+  it.each([true, false])('shows corroborated fixed resolution and does not infer a missing port, zh=%s', (isZh) => {
+    const { declared, resolved, packet } = archivedDocument();
+    const locked = saved([declared], [resolved], [packet]);
+    const old = archivedDocument(false);
+    const ordinary = saved([old.declared], [old.resolved], [old.packet]);
+    expect(savedFixedDocumentPortStatus(locked)).toBe('recorded');
+    expect(savedFixedDocumentPortStatus(ordinary)).toBe('not-recorded');
+    const a = declarationMarkup(locked, isZh);
+    const b = declarationMarkup(ordinary, isZh);
+    const confirmed = isZh ? '已记录通过固定文档端口解析' : 'Resolved through the fixed document port';
+    const absent = isZh ? '未记录固定文档端口' : 'No fixed document port recorded';
+    expect(a).toContain(confirmed);
+    expect(a).not.toContain(absent);
+    expect(b).toContain(absent);
+    expect(b).not.toContain(confirmed);
+    expect(a).toContain('captured-v1');
+    expect(b).toContain('captured-v1');
+    expect(a + b).not.toContain('synthetic opaque material');
+  });
+
+  it.each([
+    ['wrong kind', { kind: 'produces' }, {}, {}],
+    ['disabled', { enabled: false, consideredByCompiler: false }, {}, {}],
+    ['summary', { requestedMode: 'summary' }, { projection: 'entity-summary' }, { mode: 'summary' }],
+    ['budget omitted', {}, { compiler: 'budget-omitted' }, null],
+    ['unversioned fallback', {}, { entityUsesUnversionedValue: true }, {}],
+    ['unrecorded provenance', {}, { entityUsesUnversionedValue: undefined }, {}],
+    ['missing version', {}, { entityRevisionVersion: undefined }, {}],
+    ['empty revision identifier', {}, { entityRevisionId: '' }, {}],
+    ['missing packet', {}, {}, null],
+    ['truncated packet', {}, {}, { truncated: true }],
+    ['different source in packet', {}, {}, { sourceNodeId: 'wrong-source' }],
+  ] as const)('declines a marked but unverified %s record', (_name, declaration, detail, compiled) => {
+    const { declared, resolved, packet } = archivedDocument();
+    const run = saved([{ ...declared, ...declaration }], [{ ...resolved, ...detail }],
+      compiled ? [{ ...packet, ...compiled }] : []);
+    expect(savedFixedDocumentPortStatus(run)).toBe('unverifiable');
+    expect(declarationMarkup(run)).toContain('The fixed document port record for this run cannot be verified');
+    expect(declarationMarkup(run)).not.toContain('Resolved through the fixed document port');
+  });
+
+  it.each(['context', 'produces', 'feedback'] as const)(
+    'rejects a second enabled %s from the same archived source even without a second slice', (kind) => {
+      const { declared, resolved, packet } = archivedDocument();
+      const other = edge('second', { sourceNodeId: declared.sourceNodeId, kind });
+      const run = saved([declared, other], [resolved], [packet]);
+      expect(savedFixedDocumentPortStatus(run)).toBe('unverifiable');
+      expect(declarationMarkup(run)).not.toContain('Resolved through the fixed document port');
+    },
+  );
+
+  it('allows disabled or lineage-only connections without slices and a valid edge from a different source', () => {
+    const { declared, resolved, packet } = archivedDocument();
+    const others = [
+      edge('muted', { sourceNodeId: declared.sourceNodeId, enabled: false, consideredByCompiler: false }),
+      edge('lineage', { sourceNodeId: declared.sourceNodeId, kind: 'derives', consideredByCompiler: false }),
+      edge('different', { kind: 'feedback' }),
+    ];
+    const run = saved([declared, ...others], [resolved, resolution('different')], [packet, slice('different')]);
+    expect(savedFixedDocumentPortStatus(run)).toBe('recorded');
+    expect(declarationMarkup(run)).toContain('Resolved through the fixed document port');
+    expect(savedInputProvenance(run).map((row) => row.state)).toEqual(['recorded', 'disabled', 'lineage', 'recorded']);
+  });
+
+  it.each(['orphan', 'disabled', 'derives'] as const)(
+    'rejects a contradictory same-source compiled slice on an %s edge', (type) => {
+      const { declared, resolved, packet } = archivedDocument();
+      const other = type === 'orphan' ? [] : [edge('unexpected', {
+        sourceNodeId: declared.sourceNodeId, consideredByCompiler: false,
+        enabled: type !== 'disabled', kind: type === 'derives' ? 'derives' : 'context',
+      })];
+      const run = saved([declared, ...other], [resolved], [packet,
+        slice('unexpected', { sourceNodeId: declared.sourceNodeId })]);
+      expect(savedFixedDocumentPortStatus(run)).toBe('unverifiable');
+      expect(declarationMarkup(run)).not.toContain('Resolved through the fixed document port');
+    },
+  );
+
+  it.each(['edge', 'source', 'target'] as const)('does not attach verified fixed provenance to an empty %s ID', (empty) => {
+    const { declared, resolved, packet } = archivedDocument();
+    if (empty === 'edge') {
+      declared.edgeId = ' ';
+      resolved.edgeId = declared.edgeId;
+      packet.edgeId = declared.edgeId;
+    }
+    if (empty === 'source') {
+      declared.sourceNodeId = ' ';
+      packet.sourceNodeId = declared.sourceNodeId;
+    }
+    const run = saved([declared], [resolved], [packet]);
+    if (empty === 'target') {
+      run.nodeId = ' ';
+      run.compiledContext.nodeId = run.nodeId;
+    }
+    expect(savedFixedDocumentPortStatus(run)).toBe('unverifiable');
+  });
+
+  it('does not pick a winner if there are duplicate or orphan fixed document markers', () => {
+    const { declared, resolved, packet } = archivedDocument();
+    const twice = saved([declared, edge('second', { requestedMode: 'full' })],
+      [resolved, { ...resolved, edgeId: 'second' }], [packet, slice('second', { mode: 'full' })]);
+    const orphan = saved([], [resolved], []);
+    for (const run of [twice, orphan]) {
+      expect(savedFixedDocumentPortStatus(run)).toBe('unverifiable');
+      const markup = declarationMarkup(run, true);
+      expect(markup).toContain('此执行的固定文档端口记录无法核对');
+      expect(markup).not.toContain('已记录通过固定文档端口解析');
+    }
   });
 });
