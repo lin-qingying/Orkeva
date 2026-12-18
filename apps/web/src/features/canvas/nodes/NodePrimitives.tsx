@@ -154,7 +154,7 @@ export function ToolVectorIcon({ tool, className = 'h-3 w-3' }: { tool: string; 
 }
 
 export function getNodeFrameClasses(
-  node: GraphNode,
+  node: Pick<GraphNode, 'status'>,
   highlightState: NodeHighlightState,
   isShaking: boolean,
 ): string {
@@ -167,25 +167,29 @@ export function getNodeFrameClasses(
   if (isFailed) border = 'border-rose-500/75';
   else if (isStale) border = 'border-amber-500/65';
   else if (isWaitingGuard) border = 'border-amber-500/80';
-  else if (highlightState === 'selected') {
-    border = 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]';
-  } else if (highlightState === 'direct-upstream') {
+  else if (highlightState === 'direct-upstream') {
     border = 'border-sky-500/75 ring-1 ring-sky-500/25';
   }
 
   const opacity = highlightState === 'dimmed' ? 'opacity-35 saturate-50' : 'opacity-100';
-  return `${border} ${opacity} ${isRunning ? 'orkeva-breathe' : ''} ${isShaking ? 'orkeva-shake' : ''}`;
+  const selection = highlightState === 'selected' ? 'orkeva-node-selected' : '';
+  // Status owns the inner border; selection and keyboard focus have separate outlines.
+  return `${border} ${opacity} ${selection} ${isRunning ? 'orkeva-breathe' : ''} ${isShaking ? 'orkeva-shake' : ''}`;
 }
 
 export function NodeStatusIndicator({ node }: { node: GraphNode }) {
+  const { t } = useI18n();
   return (
     <div className="flex shrink-0 items-center gap-1.5">
+      <span className="sr-only">{t(`node.status.${node.status}`)}</span>
       {node.durationMs != null && node.status !== 'running' && (
         <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
           {formatDuration(node.durationMs)}
         </span>
       )}
-      {node.status === 'running' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />}
+      {node.status === 'running' && (
+        <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin text-[var(--accent)]" />
+      )}
       {node.status === 'completed' && (
         <span className="flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-500">
           <Check className="h-2.5 w-2.5 stroke-[2.5]" />
@@ -211,12 +215,14 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
 
   if (!activeTaskId) return null;
 
+  // XYFlow's nokey boundary keeps native button keys out of canvas selection and movement.
   return (
-    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-140 group-hover:opacity-100">
+    <div className="nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-140 group-hover:opacity-100 group-focus-within:opacity-100">
       {node.type !== 'goal' && (
         <Tooltip content={t('canvas.rerun')}>
           <button
             type="button"
+            aria-label={t('canvas.rerun')}
             onClick={(e) => {
               e.stopPropagation();
               void apiClient.rerunNode(activeTaskId, node.id);
@@ -231,6 +237,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
       <Tooltip content={t('canvas.fork')}>
         <button
           type="button"
+          aria-label={t('canvas.fork')}
           onClick={(e) => {
             e.stopPropagation();
             void apiClient.forkNode(activeTaskId, node.id);
@@ -244,6 +251,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
       <Tooltip content={t('canvas.append')}>
         <button
           type="button"
+          aria-label={t('canvas.append')}
           onClick={(e) => {
             e.stopPropagation();
             openNodeComposer({
