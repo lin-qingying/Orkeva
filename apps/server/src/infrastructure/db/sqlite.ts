@@ -136,5 +136,35 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
     db.exec('ALTER TABLE chat_messages ADD COLUMN retired_revision INTEGER NULL;');
   }
 
+  // The watermark outlives task and graph rows, including their FK cascades.
+  // Existing payloads start at revision 0; do not reset a watermark on reopen.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS graph_watermarks (
+      task_id TEXT NOT NULL PRIMARY KEY,
+      revision INTEGER NOT NULL CHECK (revision BETWEEN 0 AND 9007199254740991),
+      generation INTEGER NOT NULL CHECK (generation BETWEEN 0 AND 9007199254740991)
+    );
+    INSERT OR IGNORE INTO graph_watermarks (task_id, revision, generation)
+    SELECT tasks.id, 0, CASE WHEN graphs.id IS NULL THEN 0 ELSE 1 END
+    FROM tasks LEFT JOIN graphs ON graphs.task_id = tasks.id;`);
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
+
   return { db, dbPath, dataDir };
+}
+
+/** Advance a durable graph watermark inside the transaction that mutated the graph. */
+export function advanceGraphWatermark(db: DatabaseSync, taskId: string, newGeneration = false): void {
+  if (!db.isTransaction) throw new Error('Graph watermark requires a SQLite transaction');
+  db.prepare(
+    `INSERT INTO graph_watermarks (task_id, revision, generation) VALUES (?, 1, ?)
+     ON CONFLICT(task_id) DO UPDATE SET
+       revision = graph_watermarks.revision + 1,
+       generation = graph_watermarks.generation + excluded.generation`,
+  ).run(taskId, newGeneration ? 1 : 0);
 }

@@ -10,6 +10,7 @@ import type {
   GraphStatus,
   TaskSummary,
 } from '@orkeva/shared';
+import { advanceGraphWatermark } from './sqlite.js';
 
 interface TaskRow {
   id: string;
@@ -108,8 +109,19 @@ export class SqliteTaskRepository implements TaskRepository {
   }
 
   public delete(id: string): boolean {
-    const res = this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
-    return Number(res.changes) > 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // A task deletion can cascade without a preceding graph deletion.
+      const hadGraph = Boolean(this.db.prepare('SELECT 1 FROM graphs WHERE task_id = ?').get(id));
+      const res = this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+      const deleted = Number(res.changes) > 0;
+      if (deleted && hadGraph) advanceGraphWatermark(this.db, id);
+      this.db.exec('COMMIT');
+      return deleted;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   public listMessages(taskId: string): ChatMessage[] {

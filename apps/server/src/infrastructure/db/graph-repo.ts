@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { GraphNodePositionPatch, GraphRepository } from '@orkeva/core';
 import type { Graph, GraphEdge, GraphNode, GraphStatus, Run } from '@orkeva/shared';
+import { advanceGraphWatermark } from './sqlite.js';
 
 interface GraphRow {
   id: string;
@@ -13,6 +14,13 @@ interface GraphRow {
   planning_error_code: string | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface SqliteGraphSnapshot {
+  taskExists: boolean;
+  graph: Graph | null;
+  revision: number;
+  generation: number;
 }
 
 export class SqliteGraphRepository implements GraphRepository {
@@ -47,9 +55,49 @@ export class SqliteGraphRepository implements GraphRepository {
     };
   }
 
-  public saveGraph(graph: Graph): void {
+  /** The version and the persisted graph are read from a single SQLite snapshot. */
+  public getGraphSnapshot(taskId: string): SqliteGraphSnapshot {
     this.db.exec('BEGIN');
     try {
+      const taskExists = Boolean(this.db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(taskId));
+      const watermark = this.db.prepare(
+        'SELECT revision, generation FROM graph_watermarks WHERE task_id = ?',
+      ).get(taskId) as { revision: number; generation: number } | undefined;
+      const graph = this.getByTaskId(taskId);
+      // Edges are keyed by ID, not ordered; make the internal snapshot deterministic.
+      graph?.edges.sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+      const result = { taskExists, graph, revision: watermark?.revision ?? 0, generation: watermark?.generation ?? 0 };
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  public saveGraph(graph: Graph): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = this.db.prepare('SELECT * FROM graphs WHERE task_id = ?')
+        .get(graph.taskId) as unknown as GraphRow | undefined;
+      const nodeJson = graph.nodes.map((node) => [node.id, JSON.stringify(node)] as const);
+      const edgeJson = graph.edges.map((edge) => [edge.id, JSON.stringify(edge)] as const);
+      let changed = !previous || previous.id !== graph.id || previous.title !== graph.title ||
+        previous.repo_path !== graph.repoPath || previous.root_goal !== graph.rootGoal ||
+        previous.status !== graph.status || previous.planning_error !== (graph.planningError ?? null) ||
+        previous.planning_error_code !== (graph.planningErrorCode ?? null) || previous.updated_at !== graph.updatedAt;
+      // Compare the exact stored JSON. A reorder of otherwise identical edges
+      // is not a durable graph change; node order is part of the projection.
+      if (!changed) {
+        const nodes = this.db.prepare('SELECT id, data_json FROM nodes WHERE graph_id = ? ORDER BY sort_order ASC')
+          .all(graph.id) as unknown as Array<{ id: string; data_json: string }>;
+        const edges = this.db.prepare('SELECT id, data_json FROM edges WHERE graph_id = ?')
+          .all(graph.id) as unknown as Array<{ id: string; data_json: string }>;
+        const edgesById = new Map(edges.map((edge) => [edge.id, edge.data_json]));
+        changed = nodes.length !== nodeJson.length || edgesById.size !== edgeJson.length ||
+          nodeJson.some(([id, json], index) => nodes[index]?.id !== id || nodes[index]?.data_json !== json) ||
+          edgeJson.some(([id, json]) => edgesById.get(id) !== json);
+      }
       this.db
         .prepare(
           `INSERT INTO graphs (id, task_id, title, repo_path, root_goal, status, planning_error, planning_error_code, created_at, updated_at)
@@ -81,17 +129,18 @@ export class SqliteGraphRepository implements GraphRepository {
       const insertNode = this.db.prepare(
         'INSERT INTO nodes (id, graph_id, sort_order, data_json) VALUES (?, ?, ?, ?)',
       );
-      graph.nodes.forEach((node, idx) => {
-        insertNode.run(node.id, graph.id, idx, JSON.stringify(node));
+      nodeJson.forEach(([id, json], idx) => {
+        insertNode.run(id, graph.id, idx, json);
       });
 
       this.db.prepare('DELETE FROM edges WHERE graph_id = ?').run(graph.id);
       const insertEdge = this.db.prepare(
         'INSERT INTO edges (id, graph_id, data_json) VALUES (?, ?, ?)',
       );
-      for (const edge of graph.edges) {
-        insertEdge.run(edge.id, graph.id, JSON.stringify(edge));
+      for (const [id, json] of edgeJson) {
+        insertEdge.run(id, graph.id, json);
       }
+      if (changed) advanceGraphWatermark(this.db, graph.taskId, !previous || previous.id !== graph.id);
 
       this.db.exec('COMMIT');
     } catch (err) {
@@ -146,6 +195,7 @@ export class SqliteGraphRepository implements GraphRepository {
       ).run(timestamp, graph.id, graph.taskId, graph.createdAt).changes !== 1) {
         throw new Error('Could not save graph layout timestamp');
       }
+      if (changed) advanceGraphWatermark(this.db, graph.taskId);
       this.db.exec('COMMIT');
       return { changed, positions: committed, updatedAt: timestamp };
     } catch (err) {
@@ -183,7 +233,15 @@ export class SqliteGraphRepository implements GraphRepository {
   }
 
   public deleteByTaskId(taskId: string): void {
-    this.db.prepare('DELETE FROM graphs WHERE task_id = ?').run(taskId);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.db.prepare('DELETE FROM graphs WHERE task_id = ?').run(taskId);
+      if (Number(result.changes) > 0) advanceGraphWatermark(this.db, taskId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   /**
@@ -193,14 +251,14 @@ export class SqliteGraphRepository implements GraphRepository {
    */
   public recoverInterruptedGraphs(): number {
     const now = Date.now();
-    const stuckGraphs = this.db
-      .prepare(`SELECT * FROM graphs WHERE status IN ('running', 'planning')`)
-      .all() as unknown as GraphRow[];
-
     let recoveredCount = 0;
 
-    this.db.exec('BEGIN');
+    this.db.exec('BEGIN IMMEDIATE');
     try {
+      const changedTaskIds = new Set<string>();
+      const stuckGraphs = this.db
+        .prepare(`SELECT * FROM graphs WHERE status IN ('running', 'planning')`)
+        .all() as unknown as GraphRow[];
       // 1. Recover any graphs stuck in running/planning
       for (const row of stuckGraphs) {
         const nextStatus: GraphStatus = row.status === 'planning' ? 'failed' : 'paused';
@@ -216,6 +274,7 @@ export class SqliteGraphRepository implements GraphRepository {
         this.db
           .prepare(`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`)
           .run(nextStatus, now, row.task_id);
+        changedTaskIds.add(row.task_id);
         recoveredCount++;
       }
 
@@ -228,23 +287,25 @@ export class SqliteGraphRepository implements GraphRepository {
 
       // 3. Recover any nodes left in running / waiting_guard
       const allNodes = this.db
-        .prepare('SELECT id, graph_id, data_json FROM nodes')
-        .all() as unknown as Array<{ id: string; graph_id: string; data_json: string }>;
+        .prepare('SELECT nodes.id, nodes.graph_id, nodes.data_json, graphs.task_id FROM nodes JOIN graphs ON graphs.id = nodes.graph_id')
+        .all() as unknown as Array<{ id: string; graph_id: string; data_json: string; task_id: string }>;
       const updateNode = this.db.prepare(
         'UPDATE nodes SET data_json = ? WHERE graph_id = ? AND id = ?',
       );
       for (const nr of allNodes) {
+        let parsed: GraphNode | null;
         try {
-          const parsed = JSON.parse(nr.data_json) as GraphNode;
-          if (parsed.status === 'running' || parsed.status === 'waiting_guard') {
-            parsed.status = 'stale';
-            parsed.activeTools = [];
-            parsed.guardRequest = undefined;
-            updateNode.run(JSON.stringify(parsed), nr.graph_id, nr.id);
-            recoveredCount++;
-          }
+          parsed = JSON.parse(nr.data_json) as GraphNode | null;
         } catch {
-          // skip corrupt row
+          continue; // skip corrupt JSON, not failed updates
+        }
+        if (parsed?.status === 'running' || parsed?.status === 'waiting_guard') {
+          parsed.status = 'stale';
+          parsed.activeTools = [];
+          parsed.guardRequest = undefined;
+          updateNode.run(JSON.stringify(parsed), nr.graph_id, nr.id);
+          changedTaskIds.add(nr.task_id);
+          recoveredCount++;
         }
       }
 
@@ -266,9 +327,10 @@ export class SqliteGraphRepository implements GraphRepository {
         }
       }
 
+      for (const taskId of changedTaskIds) advanceGraphWatermark(this.db, taskId);
       this.db.exec('COMMIT');
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw err;
     }
 
