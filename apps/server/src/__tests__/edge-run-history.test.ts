@@ -9,6 +9,7 @@ import {
   type Graph, type GraphNode, type Run, type WsServerEvent,
 } from '@orkeva/shared';
 import { NodeRunner } from '../engine/node-runner.js';
+import { readFileTool } from '../infrastructure/tools/read-search-tools.js';
 import { reviewedRevision } from '../engine/plan-approval.js';
 import { WaveScheduler } from '../engine/wave-scheduler.js';
 import { SqliteGraphRepository } from '../infrastructure/db/graph-repo.js';
@@ -166,6 +167,66 @@ describe('immutable recorded run inputs', () => {
       imageTextCoverage: [{ edgeId: 'source-link', coverage: 'prefix' }],
     }]);
     expect(attempt.inputManifest?.sent).toBe('not-instrumented');
+  });
+
+  it('records actual built-in batch results with no duplicate paths or body', async () => {
+    const conn = open();
+    seed(conn);
+    fs.writeFileSync(path.join(repoPath, 'menu.txt'), 'Soup\nSynthetic fixture salad\nTea');
+    fs.writeFileSync(path.join(repoPath, 'opaque.dat'), Buffer.from([0, 2, 3]));
+    const tools = new ToolRegistry();
+    tools.register(readFileTool);
+    const app = appFor(conn, { tools, firstTool: {
+      id: 'read-items', name: 'read_file', argumentsJson: JSON.stringify({
+        files: [
+          { path: 'menu.txt', startLine: 2, endLine: 2 },
+          { path: 'opaque.dat' },
+          { path: 'not-present.txt' },
+        ],
+      }),
+    } });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const attempt = detail.runs[detail.graph!.nodes[1]!.latestRunId!]!;
+    const receipt = attempt.inputManifest?.observations[0]?.readFile;
+    expect(receipt).toEqual({
+      outcome: 'returned-items',
+      resourceVersion: 'not-recorded',
+      items: [
+        { item: 1, outcome: 'text', range: { startLine: 2, endLine: 2, partial: true } },
+        { item: 2, outcome: 'binary-omitted' },
+        { item: 3, outcome: 'error' },
+      ],
+    });
+    expect(JSON.stringify(attempt.inputManifest)).not.toMatch(/menu[.]txt|opaque[.]dat|not-present[.]txt|Synthetic fixture salad/);
+    expect(app.turns.mock.calls[1]?.[0].messages.find((message) => message.role === 'tool')?.content)
+      .toContain('Synthetic fixture salad');
+    expect(attempt.inputManifest?.sent).toBe('not-instrumented');
+  });
+
+  it('does not treat a returned file batch as successes when each read failed', async () => {
+    const conn = open();
+    seed(conn);
+    const tools = new ToolRegistry();
+    tools.register(readFileTool);
+    const app = appFor(conn, { tools, firstTool: {
+      id: 'all-missing', name: 'read_file', argumentsJson: JSON.stringify({
+        files: [{ path: 'empty-menu.txt' }, { path: 'empty-drinks.txt' }],
+      }),
+    } });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const attempt = detail.runs[detail.graph!.nodes[1]!.latestRunId!]!;
+    expect(attempt.inputManifest?.observations).toMatchObject([{
+      result: 'ok',
+      readFile: {
+        outcome: 'returned-items',
+        items: [{ item: 1, outcome: 'error' }, { item: 2, outcome: 'error' }],
+      },
+    }]);
+    expect(JSON.stringify(attempt.inputManifest)).not.toMatch(/empty-menu|empty-drinks/);
   });
 
   it('records a real fixture tool message by step identity, not by copying arguments or result', async () => {

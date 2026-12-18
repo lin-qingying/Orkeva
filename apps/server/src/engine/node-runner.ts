@@ -49,6 +49,8 @@ import { logger } from '../infrastructure/logging/logger.js';
 import { OutsideWorkspaceError, resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
 import { buildUnifiedFileDiff } from './diff-utils.js';
 import { resolveNodeWorkspace } from './fork-workspace.js';
+import { readFileTool } from '../infrastructure/tools/read-search-tools.js';
+import { readFileReceipt } from './read-file-receipt.js';
 import { createInputManifest, imageTextCoverage, IMAGE_CONTEXT_PREFIX_LENGTH, recordInputObservation } from './input-manifest.js';
 
 const execFileAsync = promisify(execFile);
@@ -992,6 +994,7 @@ export class NodeRunner {
             recordedAfterTurn: turn + 1,
             result: result.ok ? 'ok' : 'error',
             truncatedBeforeAppend: toolContent.length > 24_000,
+            ...(Object.is(def, readFileTool) ? { readFile: readFileReceipt(result) } : {}),
           });
         }
       }
