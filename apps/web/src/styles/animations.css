@@ -1,12 +1,11 @@
 /* Hardware-accelerated canvas & desktop micro-animations */
 
+/* Opacity belongs to path highlighting, not to the entrance animation. */
 @keyframes orkeva-node-grow {
   0% {
-    opacity: 0;
     transform: scale(0.93) translateX(-8px);
   }
   100% {
-    opacity: 1;
     transform: scale(1) translateX(0);
   }
 }
@@ -97,6 +96,41 @@
 }
 .react-flow__node.dragging {
   transition: none !important;
+}
+
+.orkeva-node-selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.react-flow__node.selectable:focus-visible,
+.react-flow__node:focus-visible {
+  outline: 2px dashed var(--text-primary);
+  outline-offset: 6px;
+}
+
+.react-flow__node:focus-within > .orkeva-node-grow {
+  opacity: 1;
+  filter: none;
+}
+
+.react-flow__node:focus-visible .orkeva-node-hover-actions,
+.orkeva-node-hover-actions:focus-within {
+  opacity: 1;
+}
+
+.orkeva-node-hover-actions button:focus-visible {
+  outline: 2px dashed var(--text-primary);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node, .orkeva-node-grow, .orkeva-node-hover-actions {
+    transition: none;
+  }
+  .orkeva-node-grow, .orkeva-node-grow .animate-pulse {
+    animation: none;
+  }
 }
 
 .react-flow__background {
