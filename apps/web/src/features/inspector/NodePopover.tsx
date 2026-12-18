@@ -13,6 +13,7 @@ import {
   GitMerge,
   History,
   Maximize2,
+  PanelRight,
   Play,
   Plus,
   Terminal,
@@ -37,6 +38,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
+import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import {
   EDGE_MODE_META,
   EDGE_MODES,
@@ -54,6 +56,8 @@ type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 interface NodePopoverProps {
   canvasSize: { width: number; height: number };
   focusTargetRef?: Ref<HTMLDivElement>;
+  placement?: InspectorPlacement;
+  onTogglePlacement?: () => void;
 }
 
 function defaultTabForNode(type: NodeType): PopoverTab {
@@ -121,7 +125,7 @@ function computeSmartPlacement(
   return { left: Math.round(left), top: Math.round(top) };
 }
 
-export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
+export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPlacement = 'anchored', onTogglePlacement }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -176,23 +180,29 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
     setPromptDraft(node?.prompt ?? '');
   }, [node?.id, node?.title, node?.prompt]);
 
+  const updateAppendMenuPos = useCallback(() => {
+    const rect = appendBtnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const menuW = 304;
+    const gap = 6;
+    const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
+    const openUp = spaceBelow < 240 && rect.top > spaceBelow;
+    const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
+    setAppendMenuPos(
+      openUp
+        ? { left, bottom: window.innerHeight - rect.top + gap }
+        : { left, top: rect.bottom + gap },
+    );
+  }, []);
+
+  // The popup is a body portal; the same trigger can move without remounting
+  // when docking or when its actual canvas changes size.
+  useLayoutEffect(() => {
+    if (appendMenuOpen) updateAppendMenuPos();
+  }, [appendMenuOpen, inspectorPlacement, canvasSize.width, canvasSize.height, updateAppendMenuPos]);
+
   useLayoutEffect(() => {
     if (!appendMenuOpen) return;
-    const updatePos = () => {
-      const rect = appendBtnRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const menuW = 304;
-      const gap = 6;
-      const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
-      const openUp = spaceBelow < 240 && rect.top > spaceBelow;
-      const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
-      setAppendMenuPos(
-        openUp
-          ? { left, bottom: window.innerHeight - rect.top + gap }
-          : { left, top: rect.bottom + gap },
-      );
-    };
-    updatePos();
     pushPopoverLayer(appendPopoverId);
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -214,16 +224,16 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
     };
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', updatePos);
-    window.addEventListener('scroll', updatePos, true);
+    window.addEventListener('resize', updateAppendMenuPos);
+    window.addEventListener('scroll', updateAppendMenuPos, true);
     return () => {
       popPopoverLayer(appendPopoverId);
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('resize', updatePos);
-      window.removeEventListener('scroll', updatePos, true);
+      window.removeEventListener('resize', updateAppendMenuPos);
+      window.removeEventListener('scroll', updateAppendMenuPos, true);
     };
-  }, [appendMenuOpen, appendPopoverId]);
+  }, [appendMenuOpen, appendPopoverId, updateAppendMenuPos]);
 
   const compiledContext = useMemo(() => {
     if (!graph || !node) return null;
@@ -352,6 +362,28 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {!inFocusModal && onTogglePlacement && (
+            <button
+              type="button"
+              title={inspectorPlacement === 'docked'
+                ? (isZh ? '移回节点旁' : 'Return to floating node details')
+                : (isZh ? '固定详情窗格' : 'Dock node details')}
+              aria-label={isZh ? '固定节点详情' : 'Dock node details'}
+              aria-pressed={inspectorPlacement === 'docked'}
+              onMouseDown={(event) => {
+                if (event.button !== 0) return;
+                const editor = event.currentTarget.ownerDocument.activeElement;
+                const surface = event.currentTarget.closest<HTMLElement>('[data-node-inspector-region]');
+                if (editor instanceof HTMLElement && keepInspectorEditorFocus(editor, surface, event.currentTarget)) {
+                  event.preventDefault();
+                }
+              }}
+              onClick={onTogglePlacement}
+              className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)] aria-pressed:text-[var(--accent)]"
+            >
+              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
           {!inFocusModal && (
             <Tooltip content={isZh ? '放大查看完整内容' : 'Expand focus view'}>
               <button
@@ -411,6 +443,7 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
           <button
             ref={appendBtnRef}
             type="button"
+            aria-expanded={appendMenuOpen}
             onClick={() => setAppendMenuOpen((v) => !v)}
             className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -453,6 +486,7 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
           createPortal(
             <div
               ref={appendMenuRef}
+              data-node-append-picker
               style={{
                 left: appendMenuPos.left,
                 top: appendMenuPos.top,
@@ -1039,9 +1073,12 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
           role={focusTargetRef ? 'region' : undefined}
           aria-label={focusTargetRef ? (isZh ? '节点详情' : 'Node details') : undefined}
           tabIndex={focusTargetRef ? -1 : undefined}
-          style={{ left: placement.left, top: placement.top, width: popW, height: popH }}
+          data-node-inspector-region
+          style={inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: popW, height: popH } : undefined}
           onClick={(e) => e.stopPropagation()}
-          className="orkeva-dialog-in absolute z-30 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
+          className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${inspectorPlacement === 'anchored'
+            ? 'absolute z-30 rounded-2xl shadow-[var(--shadow-popover)]'
+            : 'relative h-full w-full rounded-xl'}`}
         >
           {renderContent(false)}
         </div>

@@ -37,6 +37,8 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgePopover } from '../inspector/EdgePopover';
+import { CanvasWorkspace } from './CanvasWorkspace';
+import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
 import { NodeComposerDialog } from './NodeComposerDialog';
@@ -86,7 +88,9 @@ function saveViewport(taskId: string | null, vp: Viewport): void {
   }
 }
 
-function InnerLiveCanvas() {
+type LiveCanvasProps = { floatingAssistant?: import('react').ReactNode };
+
+function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -126,6 +130,12 @@ function InnerLiveCanvas() {
   const selectNode = useGraphStore((s) => s.selectNode);
   const selectEdge = useGraphStore((s) => s.selectEdge);
 
+  const placementScope = inspectorPlacementScope(activeTaskId, graph,
+    selectedNodeId && graph?.nodes.some((item) => item.id === selectedNodeId) ? selectedNodeId : null, loadingTask);
+  const [dockedScope, setDockedScope] = useState<string | null>(null);
+  const inspectorDocked = placementScope !== null && dockedScope === placementScope;
+  const inspectorPlacement = inspectorDocked ? 'docked' : 'anchored';
+
   useLayoutEffect(() => {
     const request = keyboardInspection.current;
     if (!request) return;
@@ -141,6 +151,9 @@ function InnerLiveCanvas() {
   useLayoutEffect(() => {
     // openTask publishes its loading reset even when it reopens the same task ID.
     const unsubscribe = useGraphStore.subscribe((state, previous) => {
+      const selectedRemoved = state.selectedNodeId !== null && state.graph?.nodes !== previous.graph?.nodes
+        && !state.graph?.nodes.some((item) => item.id === state.selectedNodeId);
+      if (didInspectorVisitChange(state, previous) || selectedRemoved) setDockedScope(null);
       const request = keyboardInspection.current;
       if (!request) return;
       // A reset can recreate the same graph and node IDs without reopening the task.
@@ -519,9 +532,10 @@ function InnerLiveCanvas() {
   };
 
   if (!graph || graph.nodes.length === 0) {
-    return (
+    const canvas = (
       <div
         ref={containerRef}
+        data-canvas-workspace-surface
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) e.preventDefault();
         }}
@@ -595,11 +609,80 @@ function InnerLiveCanvas() {
         )}
       </div>
     );
+    return <CanvasWorkspace floatingAssistant={floatingAssistant}>{canvas}</CanvasWorkspace>;
   }
 
-  return (
+  const inspector = (
+    <div
+      className="h-full"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        const behavior = followInspectorFileDrop(inspectorPlacement,
+          event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length > 0);
+        if (behavior === 'canvas') void handleDropFiles(event, false);
+        else if (behavior === 'block-file') event.preventDefault();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        const request = keyboardInspection.current;
+        if (!request || request.returningFocus || request.nodeId !== selectedNodeId || request.taskId !== activeTaskId ||
+            !isSameNodeInspectionGraph(graph, request.graphIdentity) || !(event.target instanceof Node) ||
+            !nodeInspectionRef.current?.contains(event.target)) return;
+        request.returningFocus = true;
+        const focusedInInspector = document.activeElement;
+        const returnStartedAt = performance.now();
+        // The shell still owns dismissal. Selection briefly hides React Flow nodes while
+        // their dimensions are re-measured; only return focus to a visible original node.
+        const restoreFocus = () => {
+          if (keyboardInspection.current !== request) return;
+          const current = useGraphStore.getState();
+          const currentFocus = document.activeElement;
+          if (current.selectedNodeId) {
+            request.returningFocus = false;
+            return;
+          }
+          if (
+            current.loadingTask || current.activeTaskId !== request.taskId || !document.hasFocus() ||
+            !isSameNodeInspectionGraph(current.graph, request.graphIdentity) || document.visibilityState !== 'visible' ||
+            !request.origin.isConnected || request.origin.dataset.id !== request.nodeId ||
+            (currentFocus !== focusedInInspector && currentFocus !== document.body)
+          ) {
+            keyboardInspection.current = null;
+            return;
+          }
+          const rect = request.origin.getBoundingClientRect();
+          const isReady = getComputedStyle(request.origin).visibility === 'visible' && rect.width > 0 && rect.height > 0;
+          const step = getNodeInspectionFocusStep(performance.now() - returnStartedAt, isReady);
+          if (step === 'wait') {
+            requestAnimationFrame(restoreFocus);
+            return;
+          }
+          keyboardInspection.current = null;
+          if (step === 'expire') return;
+          const canvas = containerRef.current?.getBoundingClientRect();
+          if (!canvas || rect.right <= canvas.left || rect.left >= canvas.right ||
+              rect.bottom <= canvas.top || rect.top >= canvas.bottom) return;
+          request.origin.focus({ preventScroll: true });
+        };
+        requestAnimationFrame(restoreFocus);
+      }}
+    >
+      <NodePopover
+        canvasSize={canvasSize}
+        focusTargetRef={nodeInspectionRef}
+        placement={inspectorPlacement}
+        onTogglePlacement={placementScope ? () => setDockedScope((current) =>
+          current === placementScope ? null : placementScope) : undefined}
+      />
+    </div>
+  );
+
+  const canvas = (
     <div
       ref={containerRef}
+      data-canvas-workspace-surface
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
@@ -882,55 +965,6 @@ function InnerLiveCanvas() {
         </button>
       </div>
 
-      {/* 4-Direction Smart-Avoidance Contextual Popovers & Interactive Tool Workbench */}
-      <div
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
-          const request = keyboardInspection.current;
-          if (!request || request.returningFocus || request.nodeId !== selectedNodeId || request.taskId !== activeTaskId ||
-              !isSameNodeInspectionGraph(graph, request.graphIdentity) || !(event.target instanceof Node) ||
-              !nodeInspectionRef.current?.contains(event.target)) return;
-          request.returningFocus = true;
-          const focusedInInspector = document.activeElement;
-          const returnStartedAt = performance.now();
-          // The shell still owns dismissal. Selection briefly hides React Flow nodes while
-          // their dimensions are re-measured; only return focus to a visible original node.
-          const restoreFocus = () => {
-            if (keyboardInspection.current !== request) return;
-            const current = useGraphStore.getState();
-            const currentFocus = document.activeElement;
-            if (current.selectedNodeId) {
-              request.returningFocus = false;
-              return;
-            }
-            if (
-              current.loadingTask || current.activeTaskId !== request.taskId || !document.hasFocus() ||
-              !isSameNodeInspectionGraph(current.graph, request.graphIdentity) || document.visibilityState !== 'visible' ||
-              !request.origin.isConnected || request.origin.dataset.id !== request.nodeId ||
-              (currentFocus !== focusedInInspector && currentFocus !== document.body)
-            ) {
-              keyboardInspection.current = null;
-              return;
-            }
-            const rect = request.origin.getBoundingClientRect();
-            const isReady = getComputedStyle(request.origin).visibility === 'visible' && rect.width > 0 && rect.height > 0;
-            const step = getNodeInspectionFocusStep(performance.now() - returnStartedAt, isReady);
-            if (step === 'wait') {
-              requestAnimationFrame(restoreFocus);
-              return;
-            }
-            keyboardInspection.current = null;
-            if (step === 'expire') return;
-            const canvas = containerRef.current?.getBoundingClientRect();
-            if (!canvas || rect.right <= canvas.left || rect.left >= canvas.right ||
-                rect.bottom <= canvas.top || rect.top >= canvas.bottom) return;
-            request.origin.focus({ preventScroll: true });
-          };
-          requestAnimationFrame(restoreFocus);
-        }}
-      >
-        <NodePopover canvasSize={canvasSize} focusTargetRef={nodeInspectionRef} />
-      </div>
       <EdgePopover canvasSize={canvasSize} />
       <NodeComposerDialog />
       <ToolWorkbenchDialog />
@@ -971,12 +1005,18 @@ function InnerLiveCanvas() {
       />
     </div>
   );
+
+  return (
+    <CanvasWorkspace floatingAssistant={floatingAssistant} inspector={inspector} placement={inspectorPlacement}>
+      {canvas}
+    </CanvasWorkspace>
+  );
 }
 
-export function LiveCanvas() {
+export function LiveCanvas({ floatingAssistant }: LiveCanvasProps = {}) {
   return (
     <ReactFlowProvider>
-      <InnerLiveCanvas />
+      <InnerLiveCanvas floatingAssistant={floatingAssistant} />
     </ReactFlowProvider>
   );
 }

@@ -385,12 +385,11 @@ export function DesktopShell() {
             ) : (
               <>
                 <div className="relative min-w-0 flex-1 overflow-hidden">
-                  <LiveCanvas />
-                  {assistantOpen && !assistantDocked && (
+                  <LiveCanvas floatingAssistant={assistantOpen && !assistantDocked ? (
                     <div className="orkeva-panel-in absolute top-3 right-0 bottom-[58px] z-30 w-[364px] max-w-[calc(100%-16px)] overflow-hidden rounded-l-2xl border-y border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]">
                       <AssistantDrawer />
                     </div>
-                  )}
+                  ) : undefined} />
                 </div>
 
                 {assistantOpen && assistantDocked && (
