@@ -49,6 +49,7 @@ import { logger } from '../infrastructure/logging/logger.js';
 import { OutsideWorkspaceError, resolveWorkspacePath } from '../infrastructure/tools/path-guard.js';
 import { buildUnifiedFileDiff } from './diff-utils.js';
 import { resolveNodeWorkspace } from './fork-workspace.js';
+import { createInputManifest, imageTextCoverage, IMAGE_CONTEXT_PREFIX_LENGTH, recordInputObservation } from './input-manifest.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -266,7 +267,10 @@ export class NodeRunner {
     }
 
     // 2. Compile deterministic Graph-as-Context input packet
-    const compiledContext = compileNodeContext(graph, node.id, runs);
+    const inputManifest = createInputManifest(graph, node);
+    const compiledContext = compileNodeContext(graph, node.id, runs, (resolution) => {
+      inputManifest.resolved.push(resolution);
+    });
     const contextXml = formatCompiledContextXml(compiledContext);
 
     const run: Run = {
@@ -274,6 +278,7 @@ export class NodeRunner {
       nodeId: node.id,
       status: 'running',
       compiledContext,
+      inputManifest,
       steps: [],
       output: '',
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 },
@@ -406,16 +411,28 @@ export class NodeRunner {
         const promptParts = [
           node.prompt,
           compiledContext.slices.length > 0
-            ? `\nContext:\n${compiledContext.slices.map((s) => s.content).join('\n').slice(0, 1200)}`
+            ? `\nContext:\n${compiledContext.slices.map((s) => s.content).join('\n').slice(0, IMAGE_CONTEXT_PREFIX_LENGTH)}`
             : '',
         ]
           .filter(Boolean)
           .join('\n');
+        const handoff = {
+          turn: 1,
+          adapter: 'image' as const,
+          adapterReturned: false,
+          roleInstruction: false,
+          projectInstructions: false,
+          taskGoal: false,
+          edgeFormat: '1200-character-prefix' as const,
+          imageTextCoverage: imageTextCoverage(compiledContext.slices),
+        };
+        inputManifest.handoffs.push(handoff);
         const img = await this.llmClient.generateImage({
           target,
           prompt: promptParts,
           abortSignal: hooks.abortSignal,
         });
+        handoff.adapterReturned = true;
         if (!executionStillCurrent()) return markAborted();
         const saved = this.assetStore
           ? await this.assetStore.saveBuffer({
@@ -612,8 +629,9 @@ export class NodeRunner {
         .filter(Boolean)
         .join('\n\n');
 
+      const includeTaskGoal = Boolean(node.config.inheritGoal && graph.rootGoal);
       const userContent = [
-        node.config.inheritGoal && graph.rootGoal ? `<root_goal>${graph.rootGoal}</root_goal>` : '',
+        includeTaskGoal ? `<root_goal>${graph.rootGoal}</root_goal>` : '',
         contextXml,
         `<node_task type="${node.type}" title="${node.title}">\n${node.prompt}\n</node_task>`,
       ]
@@ -694,6 +712,16 @@ export class NodeRunner {
           }
         };
 
+        const handoff = {
+          turn: turn + 1,
+          adapter: 'text' as const,
+          adapterReturned: false,
+          roleInstruction: true,
+          projectInstructions: Boolean(projectInstructions?.trim()) && !isCreativeWrite,
+          taskGoal: includeTaskGoal || Boolean(compiledContext.rootGoal),
+          edgeFormat: 'xml' as const,
+        };
+        inputManifest.handoffs.push(handoff);
         const turnRes = await this.llmClient.streamTurn({
           target,
           messages,
@@ -704,6 +732,7 @@ export class NodeRunner {
           onTextDelta: (d) => flushDelta('text', d),
         });
 
+        handoff.adapterReturned = true;
         if (!acceptsObservations()) return markAborted();
         if (streamBuf) {
           this.emitStream(taskId, graph.id, node, run, streamKind, streamBuf);
@@ -774,6 +803,7 @@ export class NodeRunner {
             ...node.activeTools,
             { callId: tc.id, tool: tc.name, argsSummary, startedAt: callTs },
           ];
+          const toolStepIndex = run.steps.length;
           run.steps.push({
             id: `step_${tc.id}`,
             kind: 'tool',
@@ -955,6 +985,13 @@ export class NodeRunner {
             toolCallId: tc.id,
             toolName: tc.name,
             content: toolContent.length > 24_000 ? `${toolContent.slice(0, 24_000)}... [truncated]` : toolContent,
+          });
+          recordInputObservation(inputManifest, {
+            stepId: `step_${tc.id}`,
+            stepIndex: toolStepIndex,
+            recordedAfterTurn: turn + 1,
+            result: result.ok ? 'ok' : 'error',
+            truncatedBeforeAppend: toolContent.length > 24_000,
           });
         }
       }

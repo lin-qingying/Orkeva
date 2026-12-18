@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { NodeInputManifestSchema } from './input-manifest.js';
 
 export const NodeTypeSchema = z.enum([
   'goal',
@@ -311,6 +312,7 @@ export const RunSchema = z.object({
   status: NodeStatusSchema,
   modelUsed: z.string().optional(),
   compiledContext: CompiledContextSchema,
+  inputManifest: NodeInputManifestSchema.optional(),
   steps: z.array(RunStepSchema),
   output: z.string(),
   artifact: ArtifactSchema.optional(),
