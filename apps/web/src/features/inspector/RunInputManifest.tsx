@@ -3,6 +3,7 @@ import { formatCompiledContextXml } from '@orkeva/core';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
 import { AttemptInputComparison } from './AttemptInputComparison';
+import { ToolObservationTiming } from './ToolObservationTiming';
 import { savedInputProvenance } from './saved-input-provenance';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
@@ -152,6 +153,7 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidenc
                     {' · '}{entry.result !== 'ok' ? local('错误消息', 'Error message')
                       : entry.readFile ? local('工具已返回响应', 'Tool returned a response') : local('成功结果', 'Success result')}
                     {entry.truncatedBeforeAppend && <> · {local('工作消息已裁剪', 'Working message clipped')}</>}
+                    <ToolObservationTiming recordedAfterTurn={entry.recordedAfterTurn} handoffs={m.handoffs} isZh={isZh} />
                     {entry.readFile && (
                       <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
                         <p>{local('内置文件读取 · 路径和资源版本未另存', 'Built-in file read · Paths and resource versions not recorded here')}</p>
