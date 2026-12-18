@@ -138,6 +138,8 @@ export const enUS: Record<TranslationKey, string> = {
   'inspector.diff': 'Unified diff',
   'inspector.edgeTitle': 'Context edge',
   'inspector.edgePayload': 'Transferred payload',
+  'inspector.edgeEndpoints': 'Connection endpoints',
+  'inspector.viewSource': 'Open source node',
   'inspector.viewTarget': 'Open target node',
 
   'project.newTitle': 'Add local project',
