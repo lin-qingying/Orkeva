@@ -5,6 +5,7 @@ import type {
   EdgePayloadMode,
   Graph,
   GraphNode,
+  InputEdgeResolution,
   Run,
 } from '@orkeva/shared';
 import { isLiveToolNode, projectToolSnapshotForModel } from './network-tool-diagnostics.js';
@@ -34,13 +35,17 @@ export interface ExtractedPayload {
   tokens: number;
 }
 
+type Projection = Omit<InputEdgeResolution, 'edgeId' | 'compiler'>;
+
 export function extractEdgePayload(
   sourceNode: GraphNode,
   mode: EdgePayloadMode,
   sourceRun?: Run,
+  recordProjection?: (projection: Projection) => void,
 ): ExtractedPayload {
   // 1. Only an explicit full edge can carry tool inputs and output text.
   if (isLiveToolNode(sourceNode)) {
+    recordProjection?.({ projection: 'tool-snapshot' });
     const cfg = sourceNode.toolConfig;
     const snap = projectToolSnapshotForModel(cfg, sourceNode.toolSnapshot, mode);
     const lines: string[] = [`[Tool:${cfg?.toolKind ?? 'tool'}] ${sourceNode.title}`];
@@ -106,6 +111,7 @@ export function extractEdgePayload(
 
   // 2. Interactive Decision Nodes: feed the user's selected choice cleanly downstream!
   if (sourceNode.decisionState) {
+    recordProjection?.({ projection: 'decision' });
     const ds = sourceNode.decisionState;
     const picked = ds.options.find((o) => o.id === ds.selectedOptionId);
     const lines = [`[Decision] ${ds.question}`];
@@ -129,10 +135,18 @@ export function extractEdgePayload(
       ent.revisions[ent.revisions.length - 1];
     const bodyText = activeRev?.content ?? ent.content ?? sourceNode.artifact?.summary ?? '';
     const assetUrl = activeRev?.assetUrl ?? ent.assetUrl;
+    const clipBody = mode === 'summary' && bodyText.length > 1200;
+    recordProjection?.({
+      projection: mode === 'summary' ? 'entity-summary' : 'entity-detail',
+      ...(clipBody && { entityProjectionClipped: true }),
+      ...(activeRev && { entityRevisionId: activeRev.id, entityRevisionVersion: activeRev.version }),
+      entityUsesUnversionedValue: (activeRev?.content == null && !!bodyText)
+        || (activeRev?.assetUrl == null && !!assetUrl) || (!!assetUrl && !!ent.mimeType),
+    });
     const lines: string[] = [`[Artifact:${ent.kind} v${ent.activeVersion}] ${sourceNode.title}`];
     if (assetUrl) lines.push(`Asset URL: ${assetUrl}${ent.mimeType ? ` (${ent.mimeType})` : ''}`);
     if (bodyText) {
-      lines.push('', mode === 'summary' && bodyText.length > 1200 ? `${bodyText.slice(0, 1200)}…` : bodyText);
+      lines.push('', clipBody ? `${bodyText.slice(0, 1200)}…` : bodyText);
     }
     const content = lines.join('\n');
     const single = content.replace(/\s+/g, ' ').trim();
@@ -146,6 +160,7 @@ export function extractEdgePayload(
   const artifact = sourceNode.artifact;
 
   if (!artifact) {
+    recordProjection?.({ projection: sourceNode.type === 'goal' ? 'goal' : 'awaiting-artifact' });
     const fallback =
       sourceNode.type === 'goal'
         ? `目标需求：${sourceNode.prompt}`
@@ -157,6 +172,7 @@ export function extractEdgePayload(
     };
   }
 
+  let projection: Projection = { projection: mode };
   let content = '';
   switch (mode) {
     case 'summary': {
@@ -176,6 +192,7 @@ export function extractEdgePayload(
       if (artifact.diff && artifact.diff.trim().length > 0) {
         content = `变更统计：+${artifact.insertions} -${artifact.deletions} · ${artifact.filesChanged} files\n\n${artifact.diff}`;
       } else {
+        projection = { projection: 'summary-fallback' };
         content = `（该节点未产生代码 Diff）\n摘要：${artifact.summary}`;
       }
       break;
@@ -191,6 +208,7 @@ export function extractEdgePayload(
           })
           .join('\n\n');
       } else {
+        projection = { projection: 'summary-fallback' };
         content = `关联文件列表为空。\n摘要：${artifact.summary}`;
       }
       break;
@@ -208,6 +226,7 @@ export function extractEdgePayload(
           .filter(Boolean)
           .join('\n');
       } else {
+        projection = { projection: 'summary-fallback' };
         content = `无错误输出。\n摘要：${artifact.summary}`;
       }
       break;
@@ -224,6 +243,7 @@ export function extractEdgePayload(
       if (artifact.diff) parts.push(`[Git Diff]\n${artifact.diff}`);
       if (artifact.testResult) parts.push(`[验证输出]\n${artifact.testResult.output}`);
       if (sourceRun && sourceRun.steps.length > 0) {
+        projection = { projection: 'full', traceRunId: sourceRun.id };
         parts.push(
           `[完整执行轨迹]\n${sourceRun.steps
             .map(formatRunStepForModel)
@@ -235,6 +255,7 @@ export function extractEdgePayload(
     }
   }
 
+  recordProjection?.(projection);
   const singleLine = content.replace(/\s+/g, ' ').trim();
   const preview = singleLine.length > 140 ? `${singleLine.slice(0, 140)}…` : singleLine;
   return {
@@ -258,6 +279,7 @@ export function compileNodeContext(
   graph: Graph,
   nodeId: string,
   runsById: Record<string, Run> = {},
+  recordResolution?: (resolution: InputEdgeResolution) => void,
 ): CompiledContext {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const targetNode = nodeMap.get(nodeId);
@@ -265,12 +287,14 @@ export function compileNodeContext(
 
   const incomingEdges = graph.edges.filter((e) => e.target === nodeId && isContextEdge(e));
   const rawSlices: ContextSlice[] = [];
+  const projections: Projection[] = [];
 
   for (const edge of incomingEdges) {
     const sourceNode = nodeMap.get(edge.source);
     if (!sourceNode) continue;
     const sourceRun = sourceNode.latestRunId ? runsById[sourceNode.latestRunId] : undefined;
-    const extracted = extractEdgePayload(sourceNode, edge.payloadMode, sourceRun);
+    const extracted = extractEdgePayload(sourceNode, edge.payloadMode, sourceRun,
+      recordResolution ? (p) => { projections.push(p); } : undefined);
     rawSlices.push({
       edgeId: edge.id,
       sourceNodeId: sourceNode.id,
@@ -305,6 +329,15 @@ export function compileNodeContext(
         slices[idx] = clipped;
       }
     }
+  }
+
+  if (recordResolution) {
+    rawSlices.forEach((slice, index) => recordResolution({
+      ...projections[index]!,
+      edgeId: slice.edgeId,
+      compiler: !slices[index] ? 'budget-omitted'
+        : slices[index]!.truncated ? 'budget-truncated' : 'included',
+    }));
   }
 
   return {
