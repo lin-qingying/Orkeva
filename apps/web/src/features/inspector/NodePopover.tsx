@@ -271,6 +271,7 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
   const placement = computeSmartPlacement(nodeScreen, canvasSize, popW, popH, rightReserved);
 
   const latestRun = node.latestRunId ? runs[node.latestRunId] : undefined;
+  const latestExecution = latestRun?.id.startsWith('run_preview_') ? undefined : latestRun;
   const isGoal = node.type === 'goal';
   const nodeCostLabel = formatCostUsd(node.costUsd ?? latestRun?.usage.costUsd);
 
@@ -279,7 +280,7 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
     : [
         { id: 'primary', label: primaryTabLabel(node.type, isZh), count: node.artifact?.filesChanged },
         { id: 'context', label: t('inspector.context'), count: compiledContext?.slices.length ?? 0 },
-        { id: 'execution', label: t('inspector.execution'), count: latestRun?.steps.length ?? 0 },
+        { id: 'execution', label: t('inspector.execution'), count: latestExecution?.steps.length ?? 0 },
         { id: 'config', label: isZh ? '设置' : 'Config' },
       ];
 
@@ -691,7 +692,7 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
             <RunInputManifest attempts={attempts} latestRunId={node.latestRunId}
               selectedRunId={inputRunByScope[inputScope]}
               evidencePanelScope={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
-              onSelectRun={selectInputRun} isZh={isZh} />
+              onSelectRun={selectInputRun} isZh={isZh} allowLocalStepEscape={!inFocusModal} />
 
             <section aria-label={isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview'} className="space-y-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
@@ -824,13 +825,18 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
 
         {/* EXECUTION TAB */}
         {activeTab === 'execution' && (
-          <div className="space-y-2">
-            {!latestRun || latestRun.steps.length === 0 ? (
+          <section className="space-y-2" aria-label={isZh ? '最新执行' : 'Latest run'}>
+            <p className="break-all text-[11px] text-[var(--text-muted)]">
+              {isZh ? '最新执行' : 'Latest run'}
+              {latestExecution && <> · <code>{latestExecution.id}</code></>}
+              {latestRun && !latestExecution && (isZh ? ' · 输入预览不是执行记录' : ' · Input preview is not a run record')}
+            </p>
+            {!latestExecution || latestExecution.steps.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-[12px] text-[var(--text-muted)]">
                 {t('inspector.noSteps')}
               </div>
             ) : (
-              latestRun.steps.map((step) => {
+              latestExecution.steps.map((step) => {
                 if (step.kind === 'thinking' || step.kind === 'text') {
                   return (
                     <div
@@ -877,7 +883,7 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
                 );
               })
             )}
-          </div>
+          </section>
         )}
 
         {/* NODE CONFIG TAB (Real per-node editing: title, prompt, model, budget, permissions) */}
