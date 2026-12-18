@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
@@ -52,6 +52,7 @@ type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 
 interface NodePopoverProps {
   canvasSize: { width: number; height: number };
+  focusTargetRef?: Ref<HTMLDivElement>;
 }
 
 function defaultTabForNode(type: NodeType): PopoverTab {
@@ -119,7 +120,7 @@ function computeSmartPlacement(
   return { left: Math.round(left), top: Math.round(top) };
 }
 
-export function NodePopover({ canvasSize }: NodePopoverProps) {
+export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -348,6 +349,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
             <Tooltip content={isZh ? '放大查看完整内容' : 'Expand focus view'}>
               <button
                 type="button"
+                aria-label={isZh ? '放大查看完整内容' : 'Expand focus view'}
                 onClick={() => setExpandedFocus(true)}
                 className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
@@ -357,6 +359,9 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
           )}
           <button
             type="button"
+            aria-label={inFocusModal
+              ? (isZh ? '关闭放大视图' : 'Close focus view')
+              : (isZh ? '关闭节点详情' : 'Close node details')}
             onClick={() => (inFocusModal ? setExpandedFocus(false) : selectNode(null))}
             className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -1027,9 +1032,13 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
     <>
       {!expandedFocus && (
         <div
+          ref={focusTargetRef}
+          role={focusTargetRef ? 'region' : undefined}
+          aria-label={focusTargetRef ? (isZh ? '节点详情' : 'Node details') : undefined}
+          tabIndex={focusTargetRef ? -1 : undefined}
           style={{ left: placement.left, top: placement.top, width: popW, height: popH }}
           onClick={(e) => e.stopPropagation()}
-          className="orkeva-dialog-in absolute z-30 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]"
+          className="orkeva-dialog-in absolute z-30 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)]"
         >
           {renderContent(false)}
         </div>
