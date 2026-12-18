@@ -10,6 +10,8 @@ import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { EdgeBindingPreview } from './EdgeBindingPreview';
+import { VerifyReviewShadow } from './VerifyReviewShadow';
+import { supportsVerifyReviewShadow } from './verify-review-shadow';
 import {
   EDGE_KIND_META,
   EDGE_KINDS,
@@ -194,6 +196,11 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
         )}
 
         {src && dst && <EdgeBindingPreview key={JSON.stringify([activeTaskId, edge.id, src.id, dst.id])} source={src} target={dst} isZh={isZh} />}
+
+        {supportsVerifyReviewShadow(graph, edge.id) && (
+          <VerifyReviewShadow key={JSON.stringify([activeTaskId, graph.id, graph.createdAt, edge.id, edge.source, edge.target])}
+            graph={graph} edgeId={edge.id} isZh={isZh} />
+        )}
 
         {extracted && (
           <div>
