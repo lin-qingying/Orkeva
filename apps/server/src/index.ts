@@ -1,36 +1,51 @@
-import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { serve } from '@hono/node-server';
+import { createAdaptorServer } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { localPorts } from '@orkeva/shared';
+import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { createServerApp } from './app.js';
 import { LocalAccess } from './infrastructure/http/local-access.js';
+import { requirePreviewPort, requirePreviewProfile } from './preview-profile.js';
 
 async function main() {
-  const dev = process.argv.includes('--dev');
-  const ports = localPorts(process.env, dev);
-  const access = new LocalAccess(ports);
-  process.once('exit', () => access.dispose());
-  const { app, wsHub, db, dbPath, mcpManager, terminalManager } = await createServerApp(access);
-
-  if (!dev) {
-    const root = fileURLToPath(new URL('../../web/dist/', import.meta.url));
-    if (existsSync(root + 'index.html')) {
-      app.get('/', serveStatic({ root, path: 'index.html' }));
-      app.get('/example.json', serveStatic({ root, path: 'example.json' }));
-      app.get('/assets/*', serveStatic({ root }));
-    } else {
-      console.warn('[orkeva:server] Web UI not built. Run pnpm build from the repository root.');
-    }
-  }
-
+  const root = fileURLToPath(new URL('../../web/dist/', import.meta.url));
+  const dataDir = requirePreviewProfile(root, process.argv.slice(2), process.env);
+  const port = requirePreviewPort(process.env);
   const hostname = '127.0.0.1';
-  const server = serve({ fetch: app.fetch, hostname, port: ports.api }, () => {
-    console.log(`[orkeva:server] workbench: http://${hostname}:${ports.web}/`);
-    console.log(`[orkeva:server] pairing code file: ${access.pairingPath}`);
-    console.log(`[orkeva:server] sqlite database: ${dbPath}`);
+  let activeFetch: Parameters<typeof createAdaptorServer>[0]['fetch'] | undefined;
+  const server = createAdaptorServer({
+    fetch: (request, env) => activeFetch?.(request, env) ?? new Response('Preview is starting.', { status: 503 }),
   });
+  // Bind the actual serving socket before starting SQLite or storing a pairing
+  // code. A separate availability probe would have a race on an occupied port.
+  await new Promise<void>((resolve, reject) => {
+    const failed = (error: NodeJS.ErrnoException) =>
+      reject(error.code === 'EADDRINUSE' ? new Error(`Preview port ${port} is already in use.`) : error);
+    server.once('error', failed);
+    server.listen({ host: hostname, port, exclusive: true }, () => {
+      server.off('error', failed);
+      resolve();
+    });
+  });
+
+  // Internal reuse only. The ordinary environment setting was rejected above.
+  let access: LocalAccess;
+  let application: Awaited<ReturnType<typeof createServerApp>>;
+  try {
+    process.chdir(join(dataDir, 'workspace'));
+    process.env.ORKEVA_DATA_DIR = dataDir;
+    access = new LocalAccess({ api: port, web: port });
+    process.once('exit', () => access.dispose());
+    application = await createServerApp(access);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  const { app, wsHub, db, dbPath, mcpManager, terminalManager } = application;
+
+  app.get('/', serveStatic({ root, path: 'index.html' }));
+  app.get('/example.json', serveStatic({ root, path: 'example.json' }));
+  app.get('/assets/*', serveStatic({ root }));
 
   const wss = new WebSocketServer({
     noServer: true,
@@ -41,6 +56,11 @@ async function main() {
   server.on('upgrade', (request, socket, head) => {
     access.upgrade(wss, request, socket, head);
   });
+
+  activeFetch = app.fetch;
+  console.log(`[orkeva:server] workbench: http://${hostname}:${port}/`);
+  console.log(`[orkeva:server] pairing code file: ${access.pairingPath}`);
+  console.log(`[orkeva:server] sqlite database: ${dbPath}`);
 
   let shuttingDown = false;
   const shutdown = () => {
@@ -61,4 +81,7 @@ async function main() {
   process.on('SIGTERM', shutdown);
 }
 
-void main();
+void main().catch((error: unknown) => {
+  console.error('[orkeva:preview]', error instanceof Error ? error.message : 'Preview startup failed.');
+  process.exitCode = 1;
+});
