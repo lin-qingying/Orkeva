@@ -1,0 +1,68 @@
+.orkeva-canvas-workspace {
+  container: orkeva-canvas / inline-size;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.orkeva-canvas-workspace-grid {
+  position: relative;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template: "canvas" minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.orkeva-canvas-workspace-grid > [data-canvas-workspace-surface] {
+  grid-area: canvas;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Anchor bounds share the workspace origin. A dock is a real grid cell
+   instead of an overlay. Changing modes does not move any DOM node. */
+.orkeva-canvas-inspector-slot {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  min-width: 0;
+  min-height: 0;
+}
+
+.orkeva-canvas-inspector-slot [data-node-inspector-region] {
+  pointer-events: auto;
+}
+
+/* The floating assistant belongs to the canvas bounds, not to the dock.
+   It remains a sibling of the interactive drop/pan surface. */
+.orkeva-canvas-floating-assistant {
+  position: absolute;
+  grid-area: canvas;
+  inset: 0;
+  pointer-events: none;
+}
+
+.orkeva-canvas-floating-assistant > * {
+  pointer-events: auto;
+}
+
+.orkeva-canvas-workspace-grid[data-inspector-placement="docked"] {
+  grid-template: "canvas inspector" minmax(0, 1fr) / minmax(0, 1fr) clamp(300px, 35%, 390px);
+  gap: 8px;
+}
+
+.orkeva-canvas-workspace-grid[data-inspector-placement="docked"] > .orkeva-canvas-inspector-slot {
+  position: relative;
+  inset: auto;
+  grid-area: inspector;
+}
+
+@container orkeva-canvas (max-width: 760px) {
+  .orkeva-canvas-workspace-grid[data-inspector-placement="docked"] {
+    grid-template: "canvas" minmax(100px, 1fr) "inspector" minmax(220px, 53%) / minmax(0, 1fr);
+    gap: 6px;
+  }
+}
