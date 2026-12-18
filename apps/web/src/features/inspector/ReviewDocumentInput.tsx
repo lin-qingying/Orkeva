@@ -1,8 +1,10 @@
-import { useId, useLayoutEffect, useState } from 'react';
+import { useId, useLayoutEffect, useState, type MouseEvent } from 'react';
 import { compileNodeContext, reviewDocumentMaterialKey, type DocumentLocation } from '@orkeva/core';
 import type { Graph, GraphNode, ReviewDocumentIssue, Run } from '@orkeva/shared';
 import { Button } from '../../components/ui/Button';
 import { apiClient } from '../../services/api-client';
+import { isReviewModelStartBlock } from './review-input-inspection-scope';
+import { preserveInspectorDraftOnActivation, type ReadInspectorDraft } from './review-model-settings-navigation';
 
 const issueText: Record<ReviewDocumentIssue, { zh: string; en: string }> = {
   'unsupported-target': { zh: '当前卡片不能使用固定文档。', en: 'This node cannot use a fixed review document.' },
@@ -56,12 +58,54 @@ export function previewOtherReviewInputs(graph: Graph, node: GraphNode, runs: Re
   return compileNodeContext(model, node.id, runs);
 }
 
-export function ReviewDocumentStartNotice({ node, isZh }: { node: GraphNode; isZh: boolean }) {
-  if (!node.reviewDocumentStartBlock) return null;
+type ReviewModelRepairAction = { reviewLabel: string; readDraft: ReadInspectorDraft; open: () => void };
+
+function ReviewModelSettingsAction({ action, isZh }: { action: ReviewModelRepairAction; isZh: boolean }) {
+  const [blockedByDraft, setBlockedByDraft] = useState(false);
+  const protectDraft = (event: Pick<Event, 'preventDefault'>) => {
+    const blocked = preserveInspectorDraftOnActivation(action.readDraft, event);
+    if (blocked) setBlockedByDraft(true);
+    return blocked;
+  };
+  const protectPointer = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.button === 0) protectDraft(event);
+  };
   return (
-    <div role="status" className="rounded-xl border border-amber-500/40 bg-[var(--bg-panel)] p-3 text-[12px] shadow-[var(--shadow-popover)]">
-      <p className="font-semibold text-[var(--text-primary)]">{isZh ? '审查未启动' : 'Review did not start'} · {node.title}</p>
-      <p className="mt-1 text-[var(--text-secondary)]">{labelReviewDocumentIssue(node.reviewDocumentStartBlock, isZh)}</p>
+    <div data-canvas-read-only-preview className="nokey mt-2">
+      <Button type="button" size="xs" variant="secondary" data-review-model-settings-action
+        onPointerDown={protectPointer} onMouseDown={protectPointer} onClick={(event) => {
+          if (!protectDraft(event)) {
+            setBlockedByDraft(false);
+            action.open();
+          }
+        }}>
+        {isZh ? '查看此审查的模型设置' : "View this Review's model settings"}
+      </Button>
+      {blockedByDraft && (
+        <p role="status" className="mt-1 text-[var(--text-secondary)]">
+          {isZh ? '请先完成当前节点的编辑，或撤销未保存的改动。' : 'Finish editing the current node or undo its unsaved changes first.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function ReviewDocumentStartNotice({ node, isZh, modelRepair }: {
+  node: GraphNode;
+  isZh: boolean;
+  modelRepair?: ReviewModelRepairAction;
+}) {
+  if (!node.reviewDocumentStartBlock) return null;
+  const action = isReviewModelStartBlock(node.reviewDocumentStartBlock) ? modelRepair : undefined;
+  return (
+    <div className="rounded-xl border border-amber-500/40 bg-[var(--bg-panel)] p-3 text-[12px] shadow-[var(--shadow-popover)]">
+      <div role="status">
+        <p className="font-semibold text-[var(--text-primary)]">
+          {isZh ? '审查未启动' : 'Review did not start'} · {action?.reviewLabel ?? node.title}
+        </p>
+        <p className="mt-1 text-[var(--text-secondary)]">{labelReviewDocumentIssue(node.reviewDocumentStartBlock, isZh)}</p>
+      </div>
+      {action && <ReviewModelSettingsAction key={`${node.id}:${node.reviewDocumentStartBlock}`} action={action} isZh={isZh} />}
     </div>
   );
 }

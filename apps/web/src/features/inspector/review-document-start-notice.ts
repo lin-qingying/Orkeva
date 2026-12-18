@@ -6,7 +6,7 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { labelReviewDocumentIssue } from './ReviewDocumentInput';
 import {
-  captureReviewStartScope, exactReviewForInspection, reviewInputInspectionFor, sameReviewGraphVisit, type ReviewStartScope,
+  captureReviewStartScope, exactReviewForInspection, reviewInputInspectionFor, reviewInspectionTitle, sameReviewGraphVisit, type ReviewStartScope,
 } from './review-input-inspection-scope';
 
 export function captureReviewStartAttempt(taskId: string, graph: Graph | null) {
@@ -49,15 +49,11 @@ export function reportReviewDocumentStartError(error: unknown, scope: ReviewStar
     notify(`${headline} · ${unconfirmed}`, presentation);
     return true;
   }
-  const namesakes = state.graph?.nodes.filter((other) => other.type === 'review' && other.title === node.title) ?? [];
-  const occurrence = namesakes.indexOf(node) + 1;
-  const qualifier = namesakes.length > 1
-    ? (isZh ? `（同名审查 ${occurrence}/${namesakes.length}）` : ` (same-name Review ${occurrence}/${namesakes.length})`)
-    : '';
+  const reviewTitle = reviewInspectionTitle(state.graph, node, isZh);
   const reason = issueForFailedStart(error.reason, isZh);
   // The server identifies the rejected node and reason, not the pin revision
   // it checked. The captured browser pin is only a navigation guard.
-  notify(`${headline} · ${node.title}${qualifier} · ${reason}`, {
+  notify(`${headline} · ${reviewTitle} · ${reason}`, {
     ...presentation,
     actionLabel: isZh ? '查看固定文档输入' : 'View fixed document input',
     onAction: () => {

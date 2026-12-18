@@ -1,4 +1,4 @@
-import type { Graph, GraphNode, ReviewDocumentInput } from '@orkeva/shared';
+import type { Graph, GraphNode, ReviewDocumentInput, ReviewDocumentIssue } from '@orkeva/shared';
 
 type Locator = Pick<ReviewDocumentInput, 'edgeId' | 'sourceNodeId' | 'revisionId' | 'revisionVersion'>;
 type ReviewInputPin = Locator & { bindingRevision: number };
@@ -10,7 +10,18 @@ type ReviewGraphVisit = {
   taskVisit: number;
 };
 export type ReviewStartScope = ReviewGraphVisit & { pins: ReadonlyMap<string, ReviewInputPin> };
-export type ReviewInputInspection = ReviewGraphVisit & { nodeId: string; pin: ReviewInputPin };
+type ReviewInputScope = ReviewGraphVisit & { nodeId: string; pin: ReviewInputPin };
+export type ReviewModelStartBlock = 'model-unavailable' | 'adapter-input-overridden';
+export type BlockedReviewModelInspection = ReviewInputScope & {
+  destination: 'config';
+  reason: ReviewModelStartBlock;
+  observedGraphUpdate: number;
+};
+export type ReviewInputInspection = (ReviewInputScope & { destination: 'context' }) | BlockedReviewModelInspection;
+
+export function isReviewModelStartBlock(reason: ReviewDocumentIssue | undefined): reason is ReviewModelStartBlock {
+  return reason === 'model-unavailable' || reason === 'adapter-input-overridden';
+}
 
 function inspectionPin(node: GraphNode): ReviewInputPin | undefined {
   const pin = node.reviewDocumentInput;
@@ -44,7 +55,26 @@ export function reviewInputInspectionFor(scope: ReviewStartScope, nodeId: string
   const pin = scope.pins.get(nodeId);
   if (!pin) return;
   return { taskId: scope.taskId, graphId: scope.graphId, graphCreatedAt: scope.graphCreatedAt,
-    taskVisit: scope.taskVisit, nodeId, pin };
+    taskVisit: scope.taskVisit, nodeId, pin, destination: 'context' };
+}
+
+/** Use only the exact node named by the existing visible, dedicated wave banner. */
+export function captureBlockedReviewModelInspection(
+  graph: Graph, node: GraphNode, taskId: string | null, taskVisit: number,
+): BlockedReviewModelInspection | undefined {
+  const reason = node.reviewDocumentStartBlock;
+  const pin = inspectionPin(node);
+  if (graph.taskId !== taskId || !pin || !isReviewModelStartBlock(reason)) return;
+  const request: BlockedReviewModelInspection = { taskId, graphId: graph.id, graphCreatedAt: graph.createdAt,
+    taskVisit, nodeId: node.id, pin, destination: 'config', reason, observedGraphUpdate: graph.updatedAt };
+  return exactReviewForInspection(request, graph, taskId, taskVisit) === node ? request : undefined;
+}
+
+export function reviewInspectionTitle(graph: Graph | null, node: GraphNode, isZh: boolean): string {
+  const namesakes = graph?.nodes.filter((other) => other.type === 'review' && other.title === node.title) ?? [];
+  if (namesakes.length < 2) return node.title;
+  const number = namesakes.indexOf(node) + 1;
+  return node.title + (isZh ? `（同名审查 ${number}/${namesakes.length}）` : ` (same-name Review ${number}/${namesakes.length})`);
 }
 
 export function sameReviewGraphVisit(scope: ReviewGraphVisit, graph: Graph | null, taskId: string | null, visit: number) {
@@ -59,6 +89,10 @@ export function exactReviewForInspection(
   const candidates = graph.nodes.filter((node) => node.id === scope.nodeId);
   const node = candidates[0];
   if (!node || candidates.length !== 1) return;
+  if (scope.destination === 'config' &&
+      (graph.status !== 'blocked' || graph.planningError || graph.updatedAt !== scope.observedGraphUpdate ||
+        !isReviewModelStartBlock(scope.reason) || node.reviewDocumentStartBlock !== scope.reason ||
+        graph.nodes.find((candidate) => candidate.reviewDocumentStartBlock) !== node)) return;
   const pin = inspectionPin(node);
   if (!pin || pin.bindingRevision !== scope.pin.bindingRevision || pin.edgeId !== scope.pin.edgeId ||
       pin.sourceNodeId !== scope.pin.sourceNodeId || pin.revisionId !== scope.pin.revisionId ||

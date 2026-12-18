@@ -1,7 +1,8 @@
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from './review-document-start-notice';
 import { exactReviewForInspection } from './review-input-inspection-scope';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { hasInspectorFieldDraft, isReviewModelSettingsFocusTarget, type ReadInspectorDraft } from './review-model-settings-navigation';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
@@ -59,6 +60,7 @@ type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 interface NodePopoverProps {
   canvasSize: { width: number; height: number };
   focusTargetRef?: Ref<HTMLDivElement>;
+  modelRepairDraftReader?: RefObject<ReadInspectorDraft | null>;
   placement?: InspectorPlacement;
   onTogglePlacement?: () => void;
 }
@@ -128,7 +130,8 @@ function computeSmartPlacement(
   return { left: Math.round(left), top: Math.round(top) };
 }
 
-export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPlacement = 'anchored', onTogglePlacement }: NodePopoverProps) {
+export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader,
+  placement: inspectorPlacement = 'anchored', onTogglePlacement }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -165,6 +168,8 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
   const { options: catalogModels } = useModelCatalog();
   const appendBtnRef = useRef<HTMLButtonElement>(null);
   const appendMenuRef = useRef<HTMLDivElement>(null);
+  const budgetEditorRef = useRef<HTMLDivElement>(null);
+  const editedBudgetField = useRef<HTMLInputElement | null>(null);
   const appendPopoverId = useId();
 
   // Reset modal focus & append menu whenever node selection changes or clears
@@ -179,11 +184,26 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
   );
 
   useLayoutEffect(() => {
+    if (!modelRepairDraftReader || !node) return;
+    const readDraft = () => {
+      const budget = budgetEditorRef.current?.querySelector('input');
+      return hasInspectorFieldDraft(
+        { title: node.type === 'goal' ? undefined : node.title, prompt: node.prompt, budget: node.config.budgetTokens },
+        { title: titleDraft, prompt: promptDraft, budget: budget && budget === editedBudgetField.current ? budget.value : undefined },
+      );
+    };
+    modelRepairDraftReader.current = readDraft;
+    return () => {
+      if (modelRepairDraftReader.current === readDraft) modelRepairDraftReader.current = null;
+    };
+  }, [modelRepairDraftReader, node, titleDraft, promptDraft]);
+
+  useLayoutEffect(() => {
     if (!reviewInputInspection) return;
     const state = useGraphStore.getState();
     if (!state.loadingTask && state.selectedNodeId === reviewInputInspection.nodeId &&
         exactReviewForInspection(reviewInputInspection, state.graph, state.activeTaskId, state.getTaskVisit())) {
-      setTabByNode((prev) => ({ ...prev, [reviewInputInspection.nodeId]: 'context' }));
+      setTabByNode((prev) => ({ ...prev, [reviewInputInspection.nodeId]: reviewInputInspection.destination }));
     }
     state.consumeReviewInputInspection(reviewInputInspection);
   }, [reviewInputInspection]);
@@ -928,7 +948,9 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
                       e.currentTarget.blur();
                     }
                   }}
-                  onBlur={() => void flushNodeDrafts()}
+                  onBlur={(e) => {
+                    if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
+                  }}
                 />
               </div>
             )}
@@ -941,7 +963,9 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
                 rows={3}
                 value={promptDraft}
                 onChange={(e) => setPromptDraft(e.target.value)}
-                onBlur={() => void flushNodeDrafts()}
+                onBlur={(e) => {
+                  if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
+                }}
               />
             </div>
 
@@ -1032,7 +1056,7 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
                   <span className="text-[12px] text-[var(--text-secondary)]">
                     {isZh ? '上下文预算 (tokens)' : 'Context budget'}
                   </span>
-                  <div className="w-24">
+                  <div ref={budgetEditorRef} className="w-24">
                     <Input
                       mono
                       type="number"
@@ -1040,7 +1064,9 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
                       max={200000}
                       defaultValue={node.config.budgetTokens}
                       key={`${node.id}-budget`}
+                      onInput={(e) => { editedBudgetField.current = e.currentTarget; }}
                       onBlur={(e) => {
+                        if (isReviewModelSettingsFocusTarget(e.relatedTarget)) return;
                         const raw = Number(e.target.value);
                         if (!Number.isFinite(raw)) {
                           e.target.value = String(node.config.budgetTokens);
