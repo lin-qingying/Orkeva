@@ -48,4 +48,46 @@ describe('execution evidence selection', () => {
     expect(html).toContain('not every internal notice or tool attempt');
     expect(html).toContain('provider receipt of any content is unverified');
   });
+
+  it('renders individual read outcomes separately from clipped working messages', () => {
+    const selected: Run = {
+      ...run('read', 'target', 1),
+      inputManifest: {
+        version: 1,
+        declared: { nodeInstruction: true, inheritGoal: false, edges: [] },
+        resolved: [], handoffs: [], sent: 'not-instrumented', unlistedObservationCount: 0,
+        observations: [{
+          stepId: 'step-read', stepIndex: 0, recordedAfterTurn: 1, result: 'ok', truncatedBeforeAppend: true,
+          readFile: {
+            outcome: 'returned-items', resourceVersion: 'not-recorded',
+            items: [
+              { item: 1, outcome: 'text', range: { startLine: 2, endLine: 5, partial: true } },
+              { item: 2, outcome: 'binary-omitted' },
+              { item: 3, outcome: 'error' },
+            ],
+          },
+        }],
+      },
+    };
+    const html = renderToStaticMarkup(createElement(RunInputManifest, {
+      attempts: [selected], selectedRunId: selected.id, onSelectRun: () => {}, isZh: false,
+    }));
+    expect(html).toContain('Paths and resource versions not recorded here');
+    expect(html).toContain('individual retention in the working message is unverified');
+    expect(html).toContain('Text returned');
+    expect(html).toContain('2–5');
+    expect(html).toContain('Binary; no file body returned');
+    expect(html).toContain('Read failed');
+    expect(html).toContain('Tool returned a response');
+    expect(html).not.toContain('Success result');
+
+    const receipt = selected.inputManifest!.observations[0]!.readFile!;
+    receipt.items = [{ item: 1, outcome: 'error' }, { item: 2, outcome: 'error' }];
+    const failedBatchHtml = renderToStaticMarkup(createElement(RunInputManifest, {
+      attempts: [selected], selectedRunId: selected.id, onSelectRun: () => {}, isZh: false,
+    }));
+    expect(failedBatchHtml).toContain('Tool returned a response');
+    expect(failedBatchHtml.match(/Read failed/g)).toHaveLength(2);
+    expect(failedBatchHtml).not.toContain('Success result');
+  });
 });
