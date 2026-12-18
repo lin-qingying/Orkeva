@@ -208,6 +208,24 @@ export const WsClientFrameSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('subscribe'),
     taskId: z.string().nullable(),
+    // Supplying a correlation ID opts this subscription into graph-version frames.
+    requestId: z.string().min(1).max(128).optional(),
   }),
 ]);
 export type WsClientFrame = z.infer<typeof WsClientFrameSchema>;
+
+
+export const GraphSubscriptionFrameSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('task.subscription.ready'),
+    taskId: z.string(),
+    requestId: z.string(),
+  }),
+  z.object({
+    type: z.literal('graph.version.changed'),
+    taskId: z.string(),
+    revision: z.number().int().nonnegative(),
+    generation: z.number().int().nonnegative(),
+  }),
+]);
+export type GraphSubscriptionFrame = z.infer<typeof GraphSubscriptionFrameSchema>;

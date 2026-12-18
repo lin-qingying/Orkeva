@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { logger } from '../logging/logger.js';
 
 export function resolveDataDir(): string {
   const custom = process.env.ORKEVA_DATA_DIR;
@@ -158,13 +159,34 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
   return { db, dbPath, dataDir };
 }
 
-/** Advance a durable graph watermark inside the transaction that mutated the graph. */
-export function advanceGraphWatermark(db: DatabaseSync, taskId: string, newGeneration = false): void {
+export interface GraphWatermark {
+  taskId: string;
+  revision: number;
+  generation: number;
+}
+
+export type GraphCommitListener = (watermark: GraphWatermark) => void;
+
+/** Read the new watermark from the same statement and transaction as the mutation. */
+export function advanceGraphWatermark(db: DatabaseSync, taskId: string, newGeneration = false): GraphWatermark {
   if (!db.isTransaction) throw new Error('Graph watermark requires a SQLite transaction');
-  db.prepare(
+  const watermark = db.prepare(
     `INSERT INTO graph_watermarks (task_id, revision, generation) VALUES (?, 1, ?)
      ON CONFLICT(task_id) DO UPDATE SET
        revision = graph_watermarks.revision + 1,
-       generation = graph_watermarks.generation + excluded.generation`,
-  ).run(taskId, newGeneration ? 1 : 0);
+       generation = graph_watermarks.generation + excluded.generation
+     RETURNING revision, generation`,
+  ).get(taskId, newGeneration ? 1 : 0) as { revision: number; generation: number } | undefined;
+  if (!watermark) throw new Error('Could not advance graph watermark');
+  return { taskId, ...watermark };
+}
+
+/** A transport failure cannot roll back a graph that is already committed. */
+export function publishCommittedGraph(listener: GraphCommitListener | undefined, watermark: GraphWatermark | undefined): void {
+  if (!listener || !watermark) return;
+  try {
+    listener(watermark);
+  } catch {
+    logger.warn('graph', 'Unable to deliver a committed graph version notification');
+  }
 }

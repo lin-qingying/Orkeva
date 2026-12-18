@@ -15,6 +15,7 @@ import {
   UpdateNodePositionsRequestSchema,
   UpdateNodeRequestSchema,
   UpdateTaskRequestSchema,
+  type TaskGraphSnapshotResponse,
 } from '@orkeva/shared';
 import { ForkWorkspaceError } from '../engine/fork-workspace.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
@@ -39,6 +40,7 @@ export function createTaskRoutes(
     settingsStore: LocalSettingsStore;
     assetStore: LocalAssetStore;
     defaultDbPath: string;
+    readGraphSnapshot?: (taskId: string) => TaskGraphSnapshotResponse & { taskExists: boolean };
   },
 ) {
   const router = new Hono();
@@ -68,6 +70,15 @@ export function createTaskRoutes(
     if (!detail) return c.json({ error: 'Task not found' }, 404);
     return c.json(detail);
   });
+
+  const readGraphSnapshot = deps?.readGraphSnapshot;
+  if (readGraphSnapshot) {
+    router.get('/:taskId/graph-snapshot', (c) => {
+      const { taskExists, graph, revision, generation } = readGraphSnapshot(c.req.param('taskId'));
+      if (!taskExists) return c.json({ error: 'Task not found' }, 404);
+      return c.json({ graph, revision, generation } satisfies TaskGraphSnapshotResponse);
+    });
+  }
 
   router.patch('/:taskId', async (c) => {
     const body = await c.req.json().catch(() => ({}));

@@ -6,7 +6,7 @@ import { ModelsCatalogService } from './infrastructure/catalog/models-dev.js';
 import { LocalSettingsStore } from './infrastructure/config/settings-store.js';
 import { SqliteGraphRepository } from './infrastructure/db/graph-repo.js';
 import { SqliteProjectRepository } from './infrastructure/db/project-repo.js';
-import { openSqliteDatabase } from './infrastructure/db/sqlite.js';
+import { openSqliteDatabase, type GraphWatermark } from './infrastructure/db/sqlite.js';
 import { SqliteTaskRepository } from './infrastructure/db/task-repo.js';
 import { LocalWorkspaceFs } from './infrastructure/fs/workspace-fs.js';
 import { CheckpointManager } from './infrastructure/git/checkpoint-manager.js';
@@ -42,9 +42,11 @@ export async function createServerApp(access: LocalAccess) {
   logger.info('server', 'Starting Orkeva server', { dataDir });
 
   // Infrastructure layer
+  const wsHub = new WsHub();
+  const publishGraphVersion = (watermark: GraphWatermark) => wsHub.publishGraphVersion(watermark);
   const projectRepo = new SqliteProjectRepository(db);
-  const taskRepo = new SqliteTaskRepository(db);
-  const graphRepo = new SqliteGraphRepository(db);
+  const taskRepo = new SqliteTaskRepository(db, publishGraphVersion);
+  const graphRepo = new SqliteGraphRepository(db, publishGraphVersion);
 
   // Crash recovery: transition any graphs/nodes/runs stuck in running/planning from prior exit
   const recovered = graphRepo.recoverInterruptedGraphs();
@@ -68,7 +70,6 @@ export async function createServerApp(access: LocalAccess) {
   const storageService = new DiskStorageService(dataDir, dbPath);
   const toolRegistry = createBuiltinToolRegistry();
   const mcpManager = new McpManager(toolRegistry);
-  const wsHub = new WsHub();
   const terminalManager = new TerminalSessionManager(wsHub);
 
   // Connect enabled external MCP servers asynchronously on startup
@@ -159,6 +160,7 @@ export async function createServerApp(access: LocalAccess) {
       settingsStore,
       assetStore,
       defaultDbPath: dbPath,
+      readGraphSnapshot: (taskId) => graphRepo.getGraphSnapshot(taskId),
     }),
   );
   app.route('/api/assets', createAssetRoutes(assetStore));

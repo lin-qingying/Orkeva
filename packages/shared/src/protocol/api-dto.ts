@@ -64,6 +64,14 @@ export const TaskDetailResponseSchema = z.object({
 });
 export type TaskDetailResponse = z.infer<typeof TaskDetailResponseSchema>;
 
+/** A graph-only SQLite snapshot, not a version of runs, chat or task metadata. */
+export const TaskGraphSnapshotResponseSchema = z.object({
+  graph: GraphSchema.nullable(),
+  revision: z.number().int().nonnegative(),
+  generation: z.number().int().nonnegative(),
+});
+export type TaskGraphSnapshotResponse = z.infer<typeof TaskGraphSnapshotResponseSchema>;
+
 // Conversational Orchestrator
 export const SendChatMessageRequestSchema = z.object({
   content: z.string().trim().min(1),

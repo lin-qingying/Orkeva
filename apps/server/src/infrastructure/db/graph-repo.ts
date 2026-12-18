@@ -1,7 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { GraphNodePositionPatch, GraphRepository } from '@orkeva/core';
 import type { Graph, GraphEdge, GraphNode, GraphStatus, Run } from '@orkeva/shared';
-import { advanceGraphWatermark } from './sqlite.js';
+import {
+  advanceGraphWatermark,
+  publishCommittedGraph,
+  type GraphCommitListener,
+  type GraphWatermark,
+} from './sqlite.js';
 
 interface GraphRow {
   id: string;
@@ -24,7 +29,7 @@ export interface SqliteGraphSnapshot {
 }
 
 export class SqliteGraphRepository implements GraphRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync, private readonly onCommit?: GraphCommitListener) {}
 
   public getByTaskId(taskId: string): Graph | null {
     const row = this.db
@@ -76,6 +81,7 @@ export class SqliteGraphRepository implements GraphRepository {
   }
 
   public saveGraph(graph: Graph): void {
+    let watermark: GraphWatermark | undefined;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const previous = this.db.prepare('SELECT * FROM graphs WHERE task_id = ?')
@@ -140,13 +146,14 @@ export class SqliteGraphRepository implements GraphRepository {
       for (const [id, json] of edgeJson) {
         insertEdge.run(id, graph.id, json);
       }
-      if (changed) advanceGraphWatermark(this.db, graph.taskId, !previous || previous.id !== graph.id);
+      if (changed) watermark = advanceGraphWatermark(this.db, graph.taskId, !previous || previous.id !== graph.id);
 
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
+    publishCommittedGraph(this.onCommit, watermark);
   }
 
   public updateNodePositions(
@@ -154,6 +161,8 @@ export class SqliteGraphRepository implements GraphRepository {
     positions: readonly GraphNodePositionPatch[],
     updatedAt: number,
   ): ReturnType<NonNullable<GraphRepository['updateNodePositions']>> {
+    let watermark: GraphWatermark | undefined;
+    let result: ReturnType<NonNullable<GraphRepository['updateNodePositions']>>;
     // Take the writer lock before comparing with the stored layout. A cached node may
     // belong to a replaced graph or have newer content written by another connection.
     this.db.exec('BEGIN IMMEDIATE');
@@ -195,13 +204,15 @@ export class SqliteGraphRepository implements GraphRepository {
       ).run(timestamp, graph.id, graph.taskId, graph.createdAt).changes !== 1) {
         throw new Error('Could not save graph layout timestamp');
       }
-      if (changed) advanceGraphWatermark(this.db, graph.taskId);
+      if (changed) watermark = advanceGraphWatermark(this.db, graph.taskId);
       this.db.exec('COMMIT');
-      return { changed, positions: committed, updatedAt: timestamp };
+      result = { changed, positions: committed, updatedAt: timestamp };
     } catch (err) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw err;
     }
+    publishCommittedGraph(this.onCommit, watermark);
+    return result;
   }
 
   public listRuns(graphId: string): Record<string, Run> {
@@ -233,15 +244,17 @@ export class SqliteGraphRepository implements GraphRepository {
   }
 
   public deleteByTaskId(taskId: string): void {
+    let watermark: GraphWatermark | undefined;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const result = this.db.prepare('DELETE FROM graphs WHERE task_id = ?').run(taskId);
-      if (Number(result.changes) > 0) advanceGraphWatermark(this.db, taskId);
+      if (Number(result.changes) > 0) watermark = advanceGraphWatermark(this.db, taskId);
       this.db.exec('COMMIT');
     } catch (error) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
+    publishCommittedGraph(this.onCommit, watermark);
   }
 
   /**
@@ -252,6 +265,7 @@ export class SqliteGraphRepository implements GraphRepository {
   public recoverInterruptedGraphs(): number {
     const now = Date.now();
     let recoveredCount = 0;
+    const watermarks: GraphWatermark[] = [];
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -327,13 +341,14 @@ export class SqliteGraphRepository implements GraphRepository {
         }
       }
 
-      for (const taskId of changedTaskIds) advanceGraphWatermark(this.db, taskId);
+      for (const taskId of changedTaskIds) watermarks.push(advanceGraphWatermark(this.db, taskId));
       this.db.exec('COMMIT');
     } catch (err) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw err;
     }
 
+    for (const watermark of watermarks) publishCommittedGraph(this.onCommit, watermark);
     return recoveredCount;
   }
 }
