@@ -188,9 +188,12 @@ export function DesktopShell() {
         target?.isContentEditable;
 
       const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || useLayoutStore.getState().changesDrawerOpen;
+      // Controls in a read-only canvas preview own focus, not the real graph.
+      // Keep other shortcuts (in particular Escape) and native keys available.
+      const previewOwnsFocus = target instanceof Element && target.closest('[data-canvas-read-only-preview]') !== null;
 
       // Canvas Undo / Redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y)
-      if (!isTyping && !modalBlocked && useLayoutStore.getState().route.kind === 'task') {
+      if (!isTyping && !modalBlocked && !previewOwnsFocus && useLayoutStore.getState().route.kind === 'task') {
         const mod = e.ctrlKey || e.metaKey;
         const keyLower = e.key.toLowerCase();
         if (mod && keyLower === 'z' && !e.shiftKey) {
@@ -254,6 +257,7 @@ export function DesktopShell() {
             else openSettings();
             return;
           case 'autoLayout':
+            if (previewOwnsFocus) continue;
             if (modalBlocked) return;
             if (useLayoutStore.getState().route.kind === 'task') {
               e.preventDefault();
@@ -261,6 +265,7 @@ export function DesktopShell() {
             }
             return;
           case 'deleteEdge':
+            if (previewOwnsFocus) continue;
             if (modalBlocked || useLayoutStore.getState().route.kind !== 'task') return;
             if (selectedEdgeId && activeTaskId) {
               e.preventDefault();
