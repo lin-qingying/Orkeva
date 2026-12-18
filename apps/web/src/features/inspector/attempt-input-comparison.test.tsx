@@ -148,3 +148,74 @@ describe('historical input metadata foil', () => {
     expect(markup).not.toContain('&lt;raw');
   });
 });
+
+
+function capturedDocumentRun(id: string, fixed: boolean) {
+  const m = manifest();
+  m.declared.edges[0]!.requestedMode = 'full';
+  m.resolved[0] = { ...m.resolved[0]!, projection: 'entity-detail', entityUsesUnversionedValue: false,
+    ...(fixed && { fixedDocumentPort: 'required-document' }) };
+  const attempt = run(id, m);
+  attempt.compiledContext.slices = [{
+    edgeId: 'document', sourceNodeId: 'source-document', sourceTitle: 'Saved document',
+    mode: 'full', tokens: 2, truncated: false,
+    get content(): string { throw new Error('Comparison must not read compiled text'); },
+  }];
+  return attempt;
+}
+
+describe('fixed port metadata in the historical comparison', () => {
+  it('compares the explicit saved port even when both runs resolved the same V1', () => {
+    const unmarked = capturedDocumentRun('older', false);
+    const fixed = capturedDocumentRun('locked', true);
+    const result = compareAttemptInputs(unmarked, fixed);
+    expect(result).toMatchObject({
+      state: 'compared', unchangedEdges: 0, changedHandoffs: [],
+      edges: [{ id: 'document',
+        baseline: { resolved: { entityRevisionId: 'captured-v1' } },
+        comparison: { resolved: { entityRevisionId: 'captured-v1', fixedDocumentPort: 'required-document' } },
+      }],
+    });
+    expect(compareAttemptInputs(unmarked, capturedDocumentRun('other-old', false))).toEqual({
+      state: 'compared', unchangedEdges: 1, edges: [], changedHandoffs: [],
+    });
+  });
+
+  it('leaves historical no-marker comparison alone, but does not promote or keep a marked competing input', () => {
+    const addOtherRoute = (attempt: Run) => attempt.inputManifest!.declared.edges.push({
+      ...edge('alternate'), sourceNodeId: 'source-document', kind: 'produces',
+    });
+    const earlier = capturedDocumentRun('earlier', false);
+    const latest = capturedDocumentRun('latest', false);
+    addOtherRoute(earlier);
+    addOtherRoute(latest);
+    expect(compareAttemptInputs(earlier, latest)).toMatchObject({ state: 'compared', unchangedEdges: 2 });
+    const pinned = capturedDocumentRun('pinned', true);
+    const approved = prepareAttemptPair(earlier, pinned)!;
+    const conflicting = capturedDocumentRun('pinned', true);
+    conflicting.compiledContext.slices.push({
+      edgeId: 'undeclared-same-source', sourceNodeId: 'source-document', sourceTitle: 'Other saved view',
+      mode: 'summary', tokens: 1, truncated: false,
+      get content(): string { throw new Error('Comparison must not read any slice contents'); },
+    });
+    expect(retireMissingAttemptPair({ stage: 'confirmed', pair: approved }, earlier, conflicting)).toEqual({ stage: 'retired' });
+    expect(compareAttemptInputs(earlier, conflicting)).toEqual({ state: 'unavailable', reason: 'unverifiable-fixed-port' });
+    addOtherRoute(pinned);
+    expect(compareAttemptInputs(earlier, pinned)).toEqual({ state: 'unavailable', reason: 'unverifiable-fixed-port' });
+  });
+
+  it('retires an already-confirmed pair if only fixed-port evidence is added, removed or no longer corroborated', () => {
+    const baseline = capturedDocumentRun('one', false);
+    const peer = capturedDocumentRun('two', false);
+    const pair = prepareAttemptPair(baseline, peer)!;
+    const updated = capturedDocumentRun('two', true);
+    expect(retireMissingAttemptPair({ stage: 'confirmed', pair }, baseline, updated)).toEqual({ stage: 'retired' });
+    const withLock = prepareAttemptPair(baseline, updated)!;
+    expect(attemptPairStillCurrent(withLock, baseline, peer)).toBe(false);
+    const changedPacket = capturedDocumentRun('two', true);
+    changedPacket.compiledContext.slices[0]!.sourceNodeId = 'different-source';
+    expect(attemptPairStillCurrent(withLock, baseline, changedPacket)).toBe(false);
+    expect(compareAttemptInputs(baseline, changedPacket))
+      .toEqual({ state: 'unavailable', reason: 'unverifiable-fixed-port' });
+  });
+});

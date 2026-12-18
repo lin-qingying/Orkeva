@@ -5,7 +5,7 @@ import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
 import { ArchivedAttemptSteps } from './ArchivedAttemptSteps';
 import { AttemptInputComparison } from './AttemptInputComparison';
 import { ToolObservationTiming } from './ToolObservationTiming';
-import { savedInputProvenance } from './saved-input-provenance';
+import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
   return Object.values(runs)
@@ -89,6 +89,9 @@ export function RunInputManifest({
           <details open>
             <summary className="cursor-pointer font-medium">{local('声明与解析', 'Declared and resolved')}</summary>
             <p>{local('包括节点指令', 'Includes the declared node instruction')} · {m.declared.inheritGoal ? local('声明继承目标', 'Inherit goal requested') : local('未声明继承目标', 'No goal inheritance requested')}</p>
+            {run && savedFixedDocumentPortStatus(run, provenance) === 'unverifiable' && (
+              <p>{local('此执行的固定文档端口记录无法核对。', 'The fixed document port record for this run cannot be verified.')}</p>
+            )}
             {m.declared.edges.length === 0 && <p>{local('未声明入边。', 'No declared incoming edges.')}</p>}
             <ul className="mt-1 space-y-1">
               {provenance.map((row) => {
@@ -110,6 +113,12 @@ export function RunInputManifest({
                           : row.state === 'not-recorded' ? local('没有已保存的解析记录', 'No saved resolution record')
                             : row.state === 'lineage' ? local('仅谱系', 'Lineage only')
                               : local('已停用', 'Disabled')}
+                      {resolved?.fixedDocumentPort === 'required-document' ? (
+                        <> · {local('已记录通过固定文档端口解析', 'Resolved through the fixed document port')}</>
+                      ) : resolved?.projection === 'entity-detail' && declared?.kind === 'context' &&
+                        declared.requestedMode === 'full' ? (
+                        <> · {local('未记录固定文档端口', 'No fixed document port recorded')}</>
+                      ) : null}
                       {resolved?.entityRevisionId && <> · v{resolved.entityRevisionVersion} ({resolved.entityRevisionId})</>}
                       {resolved?.entityUsesUnversionedValue && <> · {local('部分取自未分版字段', 'Includes unversioned fields')}</>}
                       {resolved?.traceRunId && <> · {local('轨迹来源', 'Trace from')}: {resolved.traceRunId}</>}

@@ -41,12 +41,23 @@ function matchesProjection(mode: DeclaredEdge['requestedMode'], resolution: Reso
   }
 }
 
+function matchesFixedDocument(declared: DeclaredEdge, resolved: Resolution): boolean {
+  const version = resolved.entityRevisionVersion;
+  return resolved.fixedDocumentPort === 'required-document' &&
+    declared.kind === 'context' && declared.enabled && declared.requestedMode === 'full' &&
+    resolved.projection === 'entity-detail' && resolved.compiler === 'included' &&
+    resolved.entityUsesUnversionedValue === false && resolved.entityProjectionClipped !== true &&
+    Boolean(resolved.entityRevisionId?.trim()) && typeof version === 'number' &&
+    Number.isSafeInteger(version) && version > 0;
+}
+
 /** Associate a declaration with only the metadata in its own saved attempt. */
 export function savedInputProvenance(run: Run): Row[] {
   const manifest = run.inputManifest;
   if (manifest?.version !== 1) return [];
   const resolutions = indexUnique(manifest.resolved);
   const slices = indexUnique(run.compiledContext.slices);
+  const markedCount = manifest.resolved.filter((entry) => entry.fixedDocumentPort !== undefined).length;
   return [...indexUnique(manifest.declared.edges)].map(([edgeId, declared]): Row => {
     if (!declared) return { edgeId, state: 'unverifiable' };
     const resolved = resolutions.get(edgeId);
@@ -64,6 +75,20 @@ export function savedInputProvenance(run: Run): Row[] {
     }
     if (!resolved) return { edgeId, state: 'not-recorded', declared };
     if (!matchesProjection(declared.requestedMode, resolved)) return unverifiable;
+    if (resolved.fixedDocumentPort !== undefined) {
+      // The owning Review has only one fixed input. Its compiler rejects another
+      // active context-bearing route from this source to this target. Every
+      // declaration/slice here belongs to this same archived target, never the live graph.
+      const sharedSource = (other: { edgeId: string; sourceNodeId: string }) =>
+        other.edgeId !== edgeId && other.sourceNodeId === declared.sourceNodeId;
+      if (!edgeId.trim() || !declared.sourceNodeId.trim() || !run.nodeId.trim() ||
+        markedCount !== 1 || !matchesFixedDocument(declared, resolved) ||
+        manifest.declared.edges.some((other) => sharedSource(other) &&
+          isContextEdge({ edgeKind: other.kind, enabled: other.enabled })) ||
+        run.compiledContext.slices.some(sharedSource)) {
+        return unverifiable;
+      }
+    }
     // An omitted input has a saved resolution, not a compiled slice.
     if (resolved.compiler === 'budget-omitted') {
       if (slice) return unverifiable;
@@ -72,4 +97,15 @@ export function savedInputProvenance(run: Run): Row[] {
     if (!slice || slice.truncated !== (resolved.compiler === 'budget-truncated')) return unverifiable;
     return { edgeId, state: 'recorded', declared, resolved, sourceTitle: slice.sourceTitle || undefined };
   });
+}
+
+/** Missing historical metadata never proves what the live graph or adapter did. */
+export function savedFixedDocumentPortStatus(run: Run, provenance?: readonly Row[]) {
+  const manifest = run.inputManifest;
+  const markers = manifest?.version === 1
+    ? manifest.resolved.filter((entry) => entry.fixedDocumentPort !== undefined) : [];
+  if (markers.length === 0) return 'not-recorded';
+  if (markers.length === 1 && (provenance ?? savedInputProvenance(run)).some((row) =>
+    row.state === 'recorded' && row.resolved === markers[0])) return 'recorded';
+  return 'unverifiable';
 }
