@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { GraphNode } from '@orkeva/shared';
+import { getNodeDisplayRole } from '../node-display-role';
 import { ArtifactEntityNode } from './ArtifactEntityNode';
 import { CodeChangeNode } from './CodeChangeNode';
 import { DecisionNode } from './DecisionNode';
@@ -27,17 +28,17 @@ export const OrkevaNodeRouter = memo(function OrkevaNodeRouter({
 }: NodeProps<SemanticFlowNode>) {
   const { node, highlightState, isShaking } = data;
 
-  // First-class Ontology Routing (Artifact Entity / Live Tool / Interactive Decision / Spatial Group)
-  if (node.nodeKind === 'group' || node.type === 'group') {
+  const role = getNodeDisplayRole(node);
+  if (role === 'group') {
     return <GroupNode node={node} highlightState={highlightState} />;
   }
-  if (node.nodeKind === 'tool' || node.type === 'tool' || node.toolConfig) {
+  if (role === 'tool') {
     return <ToolShellNode node={node} highlightState={highlightState} isShaking={isShaking} />;
   }
-  if (node.nodeKind === 'decision' || node.type === 'decision' || node.decisionState) {
+  if (role === 'decision') {
     return <DecisionNode node={node} highlightState={highlightState} isShaking={isShaking} />;
   }
-  if (node.nodeKind === 'artifact' || node.type === 'artifact' || node.artifactEntity) {
+  if (role === 'artifact') {
     return <ArtifactEntityNode node={node} highlightState={highlightState} isShaking={isShaking} />;
   }
 

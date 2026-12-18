@@ -23,19 +23,17 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
 import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
+import { filterPaletteItems, nodePaletteText, type PaletteSearchItem } from './command-palette-search';
 
-interface PaletteItem {
+interface PaletteItem extends PaletteSearchItem {
   id: string;
-  group: string;
-  label: string;
-  sublabel?: string;
   shortcut?: string;
   icon: typeof Search;
   action: () => void;
 }
 
 export function CommandPalette() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
 
   const open = useLayoutStore((s) => s.commandPaletteOpen);
@@ -188,7 +186,7 @@ export function CommandPalette() {
         id: `node-${n.id}`,
         group: t('cmd.group.nodes'),
         label: n.title,
-        sublabel: `${n.type.toUpperCase()} · ${n.status}`,
+        ...nodePaletteText(n, locale),
         icon: Layers,
         action: () => {
           if (activeTaskId) {
@@ -206,6 +204,7 @@ export function CommandPalette() {
     clearActiveTask,
     graph,
     keybindings,
+    locale,
     openSettings,
     openTask,
     projects,
@@ -223,18 +222,7 @@ export function CommandPalette() {
     undoCount,
   ]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 14);
-    return allItems
-      .filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          (item.sublabel?.toLowerCase().includes(q) ?? false) ||
-          item.group.toLowerCase().includes(q),
-      )
-      .slice(0, 16);
-  }, [allItems, query]);
+  const filtered = useMemo(() => filterPaletteItems(allItems, query), [allItems, query]);
 
   useEffect(() => {
     setActiveIndex(0);
