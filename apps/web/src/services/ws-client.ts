@@ -1,8 +1,16 @@
 import { sessionFetch } from './local-session';
-import { WsServerEventSchema, type WsServerEvent } from '@orkeva/shared';
+import {
+  GraphSubscriptionFrameSchema, WsServerEventSchema, type GraphSubscriptionFrame, type WsClientFrame, type WsServerEvent,
+} from '@orkeva/shared';
 
 type EventListener = (event: WsServerEvent) => void;
 type StatusListener = (connected: boolean) => void;
+type GraphSubscribe = WsClientFrame & { taskId: string; requestId: string };
+type GraphSocketOwner = {
+  opened(socket: WebSocket): void;
+  closed(socket: WebSocket): void;
+  frame(socket: WebSocket, frame: GraphSubscriptionFrame): void;
+};
 
 class OrkevaWsClient {
   private ws: WebSocket | null = null;
@@ -13,6 +21,8 @@ class OrkevaWsClient {
   private reconnectDelay = 1500;
   private readonly listeners = new Set<EventListener>();
   private readonly statusListeners = new Set<StatusListener>();
+
+  constructor(private readonly graphOwner?: GraphSocketOwner) {}
 
   public connect() {
     if (this.reconnectTimer) {
@@ -49,15 +59,25 @@ class OrkevaWsClient {
       if (this.ws !== ws) return;
       this.reconnectDelay = 1500;
       this.notifyStatus(true);
-      this.sendSubscribe();
+      // One subscription owner for the lifetime of this client. A bare legacy
+      // subscribe sent after the opt-in frame would undo server registration.
+      if (this.graphOwner) {
+        if (this.ws === ws) this.graphOwner.opened(ws);
+      } else {
+        this.sendSubscribe();
+      }
     };
 
     ws.onmessage = (msg) => {
       if (this.ws !== ws) return;
       try {
-        const parsed = WsServerEventSchema.safeParse(JSON.parse(String(msg.data)));
+        const frame: unknown = JSON.parse(String(msg.data));
+        const parsed = WsServerEventSchema.safeParse(frame);
         if (parsed.success) {
           for (const listener of this.listeners) listener(parsed.data);
+        } else if (this.graphOwner) {
+          const graph = GraphSubscriptionFrameSchema.safeParse(frame);
+          if (graph.success) this.graphOwner.frame(ws, graph.data);
         }
       } catch {
         // ignore invalid event
@@ -67,6 +87,7 @@ class OrkevaWsClient {
     ws.onclose = () => {
       if (this.ws !== ws) return;
       this.ws = null;
+      this.graphOwner?.closed(ws);
       this.reconnect();
     };
 
@@ -100,10 +121,29 @@ class OrkevaWsClient {
       prev.onclose = null;
       prev.onerror = null;
       prev.close();
+      this.graphOwner?.closed(prev);
+    }
+  }
+
+  public subscribeGraph(socket: WebSocket, frame: GraphSubscribe) {
+    if (!this.graphOwner || this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+      throw new Error('Graph subscription socket is no longer open');
+    }
+    socket.send(JSON.stringify(frame));
+  }
+
+  public clearGraphSubscription(socket: WebSocket) {
+    if (!this.graphOwner || this.ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(JSON.stringify({ type: 'subscribe', taskId: null }));
+    } catch {
+      // Do not leave the previous task selected on a connection we cannot update.
+      socket.close();
     }
   }
 
   public subscribeTask(taskId: string | null) {
+    if (this.graphOwner) throw new Error('This socket uses graph subscriptions');
     this.subscribedTaskId = taskId;
     this.sendSubscribe();
   }
@@ -129,4 +169,12 @@ class OrkevaWsClient {
   }
 }
 
-export const wsClient = new OrkevaWsClient();
+type SocketLifecycle = Pick<OrkevaWsClient, 'connect' | 'disconnect' | 'onEvent' | 'onStatus'>;
+
+export const wsClient: SocketLifecycle & Pick<OrkevaWsClient, 'subscribeTask'> = new OrkevaWsClient();
+
+/** No default caller; preserves one WS client but selects a different subscription owner. */
+export function createGraphOwnedWsClient(owner: GraphSocketOwner):
+  SocketLifecycle & Pick<OrkevaWsClient, 'subscribeGraph' | 'clearGraphSubscription'> {
+  return new OrkevaWsClient(owner);
+}

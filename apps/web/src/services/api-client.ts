@@ -1,4 +1,5 @@
 import { sessionFetch } from './local-session';
+import { TaskGraphSnapshotResponseSchema } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -112,6 +113,12 @@ export const apiClient = {
     }),
   getTaskDetail: (taskId: string) =>
     request<TaskDetailResponse>(`/api/tasks/${encodeURIComponent(taskId)}`),
+  getTaskGraphSnapshot: async (taskId: string, signal: AbortSignal) => {
+    const res = await sessionFetch(`/api/tasks/${encodeURIComponent(taskId)}/graph-snapshot`, { method: 'GET', signal });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Graph snapshot request failed (${res.status})`);
+    return TaskGraphSnapshotResponseSchema.parse(await res.json());
+  },
   updateTask: (taskId: string, body: UpdateTaskRequest) =>
     request<{ task: TaskSummary }>(`/api/tasks/${encodeURIComponent(taskId)}`, {
       method: 'PATCH',
