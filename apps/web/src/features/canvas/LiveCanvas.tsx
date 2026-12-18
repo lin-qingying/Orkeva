@@ -1,4 +1,6 @@
 import { ReviewDocumentStartNotice } from '../inspector/ReviewDocumentInput';
+import { captureBlockedReviewModelInspection, reviewInspectionTitle } from '../inspector/review-input-inspection-scope';
+import { inspectBlockedReviewModelSettings, type ReadInspectorDraft } from '../inspector/review-model-settings-navigation';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
@@ -105,6 +107,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const nodeInspectionRef = useRef<HTMLDivElement>(null);
+  const modelRepairDraftReader = useRef<ReadInspectorDraft | null>(null);
   const keyboardInspection = useRef<{
     taskId: string;
     graphIdentity: NodeInspectionGraphIdentity;
@@ -682,6 +685,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       <NodePopover
         canvasSize={canvasSize}
         focusTargetRef={nodeInspectionRef}
+        modelRepairDraftReader={modelRepairDraftReader}
         placement={inspectorPlacement}
         onTogglePlacement={placementScope ? () => setDockedScope((current) =>
           current === placementScope ? null : placementScope) : undefined}
@@ -812,11 +816,18 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
       {!isPlanning && !graph.planningError && graph.status === 'blocked' && (() => {
         const blockedReview = graph.nodes.find((node) => node.reviewDocumentStartBlock);
-        return blockedReview ? (
+        if (!blockedReview) return null;
+        const request = captureBlockedReviewModelInspection(graph, blockedReview, activeTaskId, useGraphStore.getState().getTaskVisit());
+        const readDraft = () => modelRepairDraftReader.current?.() ?? false;
+        return (
           <div className="absolute top-4 left-1/2 z-20 w-[520px] max-w-[calc(100%-32px)] -translate-x-1/2">
-            <ReviewDocumentStartNotice node={blockedReview} isZh={isZh} />
+            <ReviewDocumentStartNotice node={blockedReview} isZh={isZh} modelRepair={request && {
+              reviewLabel: reviewInspectionTitle(graph, blockedReview, isZh),
+              readDraft,
+              open: () => { inspectBlockedReviewModelSettings(request, graph, readDraft); },
+            }} />
           </div>
-        ) : null;
+        );
       })()}
 
       {/* High-Visibility Canvas Planning Error Banner (Never hidden in closed chat!) */}
