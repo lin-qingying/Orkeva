@@ -146,6 +146,87 @@ describe('silent refresh of a loaded task', () => {
     expect([state().graph?.title, state().runs.r?.output]).toEqual(['latest', 'latest']);
   });
 
+  it('keeps the second A visit when the first cold A detail finishes late', async () => {
+    const old = pendingDetail();
+    const newest = detail('current visit');
+    newest.graph!.nodes[0]!.position = { x: 233, y: 88 };
+    vi.spyOn(apiClient, 'getTaskDetail')
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(detail('other task', 'b'))
+      .mockResolvedValueOnce(newest);
+
+    const first = state().openTask('a');
+    await state().openTask('b');
+    await state().openTask('a');
+    old.resolve(detail('obsolete visit'));
+    await first;
+
+    expect(state().activeTask?.title).toBe('current visit');
+    expect(state().graph?.title).toBe('current visit');
+    expect(state().runs.r?.output).toBe('current visit');
+    expect(state().userPositions).toEqual({ n: { x: 233, y: 88 } });
+    expect(state().layoutPositions).toEqual({ n: { x: 233, y: 88 } });
+  });
+
+  it('ignores a failed first A read while the second A visit is still loading', async () => {
+    const old = pendingDetail();
+    const current = pendingDetail();
+    vi.spyOn(apiClient, 'getTaskDetail')
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(detail('other task', 'b'))
+      .mockReturnValueOnce(current.promise);
+
+    const first = state().openTask('a');
+    await state().openTask('b');
+    const second = state().openTask('a');
+    old.reject(new Error('obsolete visit failed'));
+    await first;
+    const stillLoading = state().loadingTask;
+    current.resolve(detail('current visit'));
+    await second;
+
+    expect(stillLoading).toBe(true);
+    expect(state().loadingTask).toBe(false);
+    expect(state().graph?.title).toBe('current visit');
+  });
+
+  it('ignores a reconnect detail started before the obsolete cold A visit loaded', async () => {
+    const opening = pendingDetail();
+    const recovery = pendingDetail();
+    vi.spyOn(apiClient, 'getTaskDetail')
+      .mockReturnValueOnce(opening.promise)
+      .mockReturnValueOnce(recovery.promise)
+      .mockResolvedValueOnce(detail('other task', 'b'))
+      .mockResolvedValueOnce(detail('current visit'));
+
+    const first = state().openTask('a');
+    const refreshing = state().syncActiveTaskSilently();
+    opening.resolve(detail('first visit'));
+    await first;
+    await state().openTask('b');
+    await state().openTask('a');
+    recovery.resolve(detail('obsolete reconnect'));
+    await refreshing;
+
+    expect(state().activeTask?.title).toBe('current visit');
+    expect(state().graph?.title).toBe('current visit');
+    expect(state().runs.r?.output).toBe('current visit');
+  });
+
+  it('still clears loading on a current failure and opens the same task on retry', async () => {
+    vi.spyOn(apiClient, 'getTaskDetail')
+      .mockRejectedValueOnce(new Error('current visit failed'))
+      .mockResolvedValueOnce(detail('retry'));
+
+    await state().openTask('a');
+    expect(state().loadingTask).toBe(false);
+    expect(state().graph).toBeNull();
+    await state().openTask('a');
+    expect(state().loadingTask).toBe(false);
+    expect(state().graph?.title).toBe('retry');
+    expect(state().runs.r?.output).toBe('retry');
+  });
+
   it.each([true, false])('leaves explicit cold-open layout intact (layout resolves first = %s)', async layoutFirst => {
     const opening = pendingDetail(), recovery = pendingDetail();
     vi.spyOn(apiClient, 'getTaskDetail').mockReturnValueOnce(opening.promise).mockReturnValueOnce(recovery.promise);
