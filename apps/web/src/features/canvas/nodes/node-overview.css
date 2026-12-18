@@ -1,0 +1,103 @@
+/* An absolutely positioned sibling leaves the measured card and real handles untouched. */
+.orkeva-node-overview {
+  --overview-title-size: 24px;
+  --overview-icon-size: 21px;
+  position: absolute;
+  z-index: 2;
+  inset: 4px 8px;
+  display: none;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  color: var(--text-primary);
+  pointer-events: none;
+}
+
+.orkeva-node-overview * {
+  pointer-events: none;
+}
+
+.react-flow__node:not(.selected):not(:focus-within):has(> .orkeva-node-overview) > .orkeva-node-overview {
+  display: flex;
+}
+
+.react-flow__node:not(.selected):not(:focus-within):has(> .orkeva-node-overview) >
+.orkeva-node-grow > :not(.react-flow__handle) {
+  /* Keep the same layout, accessible content and tab stops. Focus reveals the real card. */
+  opacity: 0;
+}
+
+.react-flow__node:not(.selected):not(:focus-within):has(> .orkeva-node-overview) >
+.orkeva-node-grow > :not(.react-flow__handle),
+.react-flow__node:not(.selected):not(:focus-within):has(> .orkeva-node-overview) >
+.orkeva-node-grow > :not(.react-flow__handle) * {
+  pointer-events: none;
+}
+
+.orkeva-overview-row,
+.orkeva-overview-changes {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.orkeva-overview-row {
+  min-width: 0;
+}
+
+.orkeva-overview-title,
+.orkeva-overview-meta > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.orkeva-overview-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--overview-title-size);
+  line-height: 1.15;
+}
+
+.orkeva-overview-icon {
+  flex: none;
+  width: var(--overview-icon-size);
+  height: var(--overview-icon-size);
+}
+
+.orkeva-overview-status {
+  color: var(--accent);
+}
+
+.orkeva-overview-meta,
+.orkeva-overview-changes {
+  font-size: 20px;
+  line-height: 1.15;
+  color: var(--text-secondary);
+}
+
+.orkeva-overview-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.orkeva-overview-changes {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.orkeva-node-overview[data-overview-density='far'] {
+  --overview-title-size: 42px;
+  --overview-icon-size: 34px;
+  inset-inline: 5px;
+}
+
+.orkeva-node-overview[data-overview-density='far'] .orkeva-overview-meta {
+  display: none;
+}
+
+.orkeva-node-overview[data-overview-density='far'] .orkeva-overview-changes {
+  font-size: 36px;
+}

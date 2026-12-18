@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
@@ -47,6 +47,7 @@ import {
   NODE_TYPE_META,
 } from '../canvas/theme';
 import { DiffViewer } from './DiffViewer';
+import { recordedAttempts, RunInputManifest } from './RunInputManifest';
 
 type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 
@@ -141,6 +142,7 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
 
   const [tabByNode, setTabByNode] = useState<Record<string, PopoverTab>>({});
+  const [inputRunByScope, setInputRunByScope] = useState<Record<string, string>>({});
   const [expandedFocus, setExpandedFocus] = useState(false);
   const [appendMenuOpen, setAppendMenuOpen] = useState(false);
   const [appendMenuPos, setAppendMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
@@ -228,6 +230,13 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
     return compileNodeContext(graph, node.id, runs);
   }, [graph, node, runs]);
 
+  const inputScope = node && activeTaskId ? JSON.stringify([activeTaskId, node.id]) : '';
+  const inputNodeId = node?.id;
+  const attempts = useMemo(() => inputNodeId ? recordedAttempts(runs, inputNodeId) : [], [inputNodeId, runs]);
+  const selectInputRun = useCallback((runId: string) => {
+    if (inputScope) setInputRunByScope((prev) => ({ ...prev, [inputScope]: runId }));
+  }, [inputScope]);
+
   if (!graph || !activeTaskId || !node) return null;
 
   const meta = NODE_TYPE_META[node.type];
@@ -252,8 +261,6 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
   const placement = computeSmartPlacement(nodeScreen, canvasSize, popW, popH, rightReserved);
 
   const latestRun = node.latestRunId ? runs[node.latestRunId] : undefined;
-  const executionInput = latestRun && !latestRun.id.startsWith('run_preview_')
-    ? latestRun.compiledContext : undefined;
   const isGoal = node.type === 'goal';
   const nodeCostLabel = formatCostUsd(node.costUsd ?? latestRun?.usage.costUsd);
 
@@ -647,10 +654,16 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
         {/* CONTEXT IN TAB */}
         {activeTab === 'context' && compiledContext && (
           <div className="space-y-3">
+            <RunInputManifest attempts={attempts} latestRunId={node.latestRunId}
+              selectedRunId={inputRunByScope[inputScope]}
+              evidencePanelScope={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
+              onSelectRun={selectInputRun} isZh={isZh} />
+
+            <section aria-label={isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview'} className="space-y-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
               <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
                 <span className="font-medium text-[var(--text-primary)]">
-                  {t('inspector.compiledInput')} · {formatTokens(compiledContext.totalTokens)}
+                  {isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview'} · {formatTokens(compiledContext.totalTokens)}
                 </span>
                 <button
                   type="button"
@@ -673,17 +686,6 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
                 />
               </div>
             </div>
-
-            {executionInput && (
-              <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                <summary className="cursor-pointer text-[11.5px] font-medium text-[var(--text-primary)]">
-                  {t('inspector.executionInput')} · {formatTokens(executionInput.totalTokens)}
-                </summary>
-                <pre className="mt-2 max-h-36 overflow-auto rounded-lg bg-[var(--bg-input)] p-2 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                  {formatCompiledContextXml(executionInput)}
-                </pre>
-              </details>
-            )}
 
             {showRawXml ? (
               <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[10.5px] text-[var(--text-secondary)]">
@@ -782,6 +784,7 @@ export function NodePopover({ canvasSize, focusTargetRef }: NodePopoverProps) {
                   })}
               </div>
             )}
+            </section>
           </div>
         )}
 

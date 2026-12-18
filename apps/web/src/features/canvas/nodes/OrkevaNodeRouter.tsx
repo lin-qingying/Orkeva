@@ -7,10 +7,12 @@ import { DecisionNode } from './DecisionNode';
 import { DiscoveryNode } from './DiscoveryNode';
 import { GoalNode } from './GoalNode';
 import { GroupNode } from './GroupNode';
+import { NodeOverview } from './NodeOverview';
 import type { NodeHighlightState } from './NodePrimitives';
 import { SpecializedNode } from './SpecializedNode';
 import { TerminalNode } from './TerminalNode';
 import { ToolShellNode } from './ToolShellNode';
+import { canShowNodeOverview } from './node-overview-state';
 
 export interface SemanticFlowNodeData extends Record<string, unknown> {
   node: GraphNode;
@@ -39,7 +41,15 @@ export const OrkevaNodeRouter = memo(function OrkevaNodeRouter({
     return <ArtifactEntityNode node={node} highlightState={highlightState} isShaking={isShaking} />;
   }
 
-  // Flagship Coding Process Nodes (100% preserved & enhanced!)
+  return (
+    <>
+      {renderWorkflowCard(node, highlightState, isShaking)}
+      {canShowNodeOverview(node) && <NodeOverview node={node} highlightState={highlightState} />}
+    </>
+  );
+});
+
+function renderWorkflowCard(node: GraphNode, highlightState: NodeHighlightState, isShaking: boolean) {
   switch (node.type) {
     case 'goal':
       return <GoalNode node={node} highlightState={highlightState} isShaking={isShaking} />;
@@ -56,4 +66,4 @@ export const OrkevaNodeRouter = memo(function OrkevaNodeRouter({
     default:
       return <SpecializedNode node={node} highlightState={highlightState} isShaking={isShaking} />;
   }
-});
+}
