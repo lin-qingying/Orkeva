@@ -136,6 +136,8 @@ export const zhCN = {
   'inspector.diff': '代码变更',
   'inspector.edgeTitle': '上下文连线',
   'inspector.edgePayload': '传递内容',
+  'inspector.edgeEndpoints': '连线两端',
+  'inspector.viewSource': '查看来源节点',
   'inspector.viewTarget': '查看目标节点',
 
   'project.newTitle': '添加本地项目',

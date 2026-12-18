@@ -10,6 +10,7 @@ import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { EdgeBindingPreview } from './EdgeBindingPreview';
+import { EdgeEndpointNavigation } from './EdgeEndpointNavigation';
 import { VerifyReviewShadow } from './VerifyReviewShadow';
 import { supportsVerifyReviewShadow } from './verify-review-shadow';
 import {
@@ -215,10 +216,13 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
         )}
       </div>
 
-      <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2">
-        <Button variant="ghost" size="xs" onClick={() => dst && selectNode(dst.id)}>
-          {t('inspector.viewTarget')}
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
+        <EdgeEndpointNavigation
+          sourceId={src?.id}
+          targetId={dst?.id}
+          labels={{ group: t('inspector.edgeEndpoints'), source: t('inspector.viewSource'), target: t('inspector.viewTarget') }}
+          selectNode={selectNode}
+        />
         <Button variant="danger" size="xs" onClick={handleDelete}>
           <Trash2 className="h-3 w-3" />
           <span>{t('canvas.cutEdge')}</span>
