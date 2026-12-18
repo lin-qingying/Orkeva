@@ -9,6 +9,7 @@ import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
+import { EdgeBindingPreview } from './EdgeBindingPreview';
 import {
   EDGE_KIND_META,
   EDGE_KINDS,
@@ -191,6 +192,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
             {isZh ? '这条连线不传递上下文。' : 'This connection does not pass context.'}
           </p>
         )}
+
+        {src && dst && <EdgeBindingPreview key={JSON.stringify([activeTaskId, edge.id, src.id, dst.id])} source={src} target={dst} isZh={isZh} />}
 
         {extracted && (
           <div>
