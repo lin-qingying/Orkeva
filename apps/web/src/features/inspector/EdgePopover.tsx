@@ -1,4 +1,5 @@
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from '../canvas/review-document-edge-presentation';
+import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
 import { useId, useMemo } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
@@ -10,6 +11,7 @@ import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
+import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgeBindingPreview } from './EdgeBindingPreview';
 import { EdgeEndpointNavigation } from './EdgeEndpointNavigation';
 import { VerifyReviewShadow } from './VerifyReviewShadow';
@@ -26,6 +28,7 @@ import {
 export function EdgePopover({ canvasSize }: { canvasSize: { width: number; height: number } }) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const notify = useNotificationStore((s) => s.notify);
   const viewport = useViewport();
   const enableLabelId = useId();
   const contextNoticeId = useId();
@@ -116,25 +119,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const handleDelete = () => {
     const snap = { ...edge };
     selectEdge(null);
-    void apiClient.deleteEdge(activeTaskId, snap.id).then(() => {
-      let recreatedId: string | null = null;
-      pushUndoEntry({
-        label: t('canvas.cutEdge'),
-        undo: async () => {
-          const res = await apiClient.createEdge(
-            activeTaskId,
-            snap.source,
-            snap.target,
-            snap.payloadMode,
-            snap.edgeKind,
-          );
-          recreatedId = res.edge.id;
-        },
-        redo: async () => {
-          if (recreatedId) await apiClient.deleteEdge(activeTaskId, recreatedId);
-        },
-      });
-    });
+    void cutEdgeWithUndo(activeTaskId, snap.id, snap, t('canvas.cutEdge'), isZh)
+      .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }));
   };
 
   return (

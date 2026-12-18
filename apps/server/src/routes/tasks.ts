@@ -6,6 +6,7 @@ import {
   CreateTaskRequestSchema,
   EditArtifactContentRequestSchema,
   GuardResponseRequestSchema,
+  LockedReviewEdgeUndoRequestSchema,
   ResolveDecisionRequestSchema,
   RegenerateChatMessageRequestSchema,
   SendChatMessageRequestSchema,
@@ -215,9 +216,26 @@ export function createTaskRoutes(
   });
 
   router.delete('/:taskId/edges/:edgeId', (c) => {
-    const removed = graphService.deleteEdge(c.req.param('taskId'), c.req.param('edgeId'));
-    if (!removed) return c.json({ error: 'Edge not found' }, 404);
-    return c.json({ ok: true });
+    const history = c.req.query('history') === 'unlocked'
+      ? { graphId: c.req.query('graphId'), graphCreatedAt: Number(c.req.query('graphCreatedAt')) } : undefined;
+    const cut = graphService.cutCanvasEdge(c.req.param('taskId'), c.req.param('edgeId'), history);
+    if (cut.status === 'not-found') return c.json({ error: 'Edge not found' }, 404);
+    if (cut.status !== 'ok') return c.json({
+      code: 'locked-review-edge-changed',
+      error: 'The fixed Review edge changed. Nothing was cut. Refresh the canvas and try again.',
+    }, 409);
+    return c.json({ ok: true, lockedReviewUndo: cut.lockedReviewUndo });
+  });
+
+  router.post('/:taskId/edges/locked-review-undo', async (c) => {
+    const parsed = LockedReviewEdgeUndoRequestSchema.safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json({ error: 'Invalid fixed Review edge undo request' }, 400);
+    const token = graphService.applyLockedReviewEdgeUndo(c.req.param('taskId'), parsed.data.token);
+    if (!token) return c.json({
+      code: 'locked-review-edge-changed',
+      error: 'This fixed Review edge can no longer be changed by Undo or Redo. No graph changes were made.',
+    }, 409);
+    return c.json({ ok: true, token });
   });
 
   // Node Mutations

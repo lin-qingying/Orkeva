@@ -120,6 +120,8 @@ export const CreateEdgeRequestSchema = z.object({
 });
 export type CreateEdgeRequest = z.infer<typeof CreateEdgeRequestSchema>;
 
+export const LockedReviewEdgeUndoRequestSchema = z.object({ token: z.string().uuid() }).strict();
+
 export const AppendNodeRequestSchema = z.object({
   title: z.string().min(1),
   prompt: z.string().default(''),

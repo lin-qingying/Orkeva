@@ -43,6 +43,7 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
+import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
 import {
   EDGE_MODE_META,
   EDGE_MODES,
@@ -809,7 +810,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                             />
                             <button
                               type="button"
-                              onClick={() => void apiClient.deleteEdge(activeTaskId, edge.id)}
+                              onClick={() => void cutEdgeWithUndo(activeTaskId, edge.id, { ...edge }, t('canvas.cutEdge'), isZh, false)
+                                .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }))}
                               className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
                             >
                               <Trash2 className="h-3 w-3" />

@@ -15,6 +15,7 @@ import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { computeFloatingEdgeParams } from './floating-edge-math';
+import { cutEdgeWithUndo } from './cut-edge-with-undo';
 import { ReviewDocumentEdgeBadge, ReviewDocumentEdgeRail } from './ReviewDocumentEdgeBadge';
 import type { ReviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { EDGE_KIND_META, EDGE_MODE_META, EDGE_MODES, formatTokens, NODE_TYPE_META } from './theme';
@@ -220,29 +221,10 @@ export const ContextEdge = memo(function ContextEdge({
     setModeMenuOpen(false);
     if (!activeTaskId) return;
     const snap = edge ? { ...edge } : null;
-    void apiClient.deleteEdge(activeTaskId, id).then(() => {
-      if (snap) {
-        let recreatedId: string | null = null;
-        pushUndoEntry({
-          label: t('canvas.cutEdge'),
-          undo: async () => {
-            const res = await apiClient.createEdge(
-              activeTaskId,
-              snap.source,
-              snap.target,
-              snap.payloadMode,
-              snap.edgeKind,
-            );
-            recreatedId = res.edge.id;
-          },
-          redo: async () => {
-            if (recreatedId) await apiClient.deleteEdge(activeTaskId, recreatedId);
-          },
-        });
-      }
-    });
+    void cutEdgeWithUndo(activeTaskId, id, snap, t('canvas.cutEdge'), isZh)
+      .then(() => notify(t('canvas.cutEdge')))
+      .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }));
     selectEdge(null);
-    notify(t('canvas.cutEdge'));
   };
 
   return (

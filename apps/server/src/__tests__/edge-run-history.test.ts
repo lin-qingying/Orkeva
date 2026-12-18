@@ -53,6 +53,7 @@ function open() {
   };
   connections.push(close);
   return {
+    db,
     close,
     graphs: new SqliteGraphRepository(db),
     projects: new SqliteProjectRepository(db),
@@ -458,7 +459,7 @@ describe('fixed Review document route and execution', () => {
 
   function selection(graph: Graph, version = 1, expectedBindingRevision = 0) {
     const chosen = graph.nodes[0]!.artifactEntity!.revisions[version - 1]!;
-    const location = { edgeId: 'source-link', sourceNodeId: 'source',
+    const location = { edgeId: graph.edges.find((edge) => edge.source === 'source' && edge.target === 'target')!.id, sourceNodeId: 'source',
       revisionId: chosen.id, revisionVersion: chosen.version };
     const materialIdentity = identifyReviewDocument(
       reviewDocumentMaterialKey(graph, graph.nodes[1]!, location, chosen.content!),
@@ -524,6 +525,370 @@ describe('fixed Review document route and execution', () => {
     expect(app.turns).not.toHaveBeenCalled();
     expect(app.images).not.toHaveBeenCalled();
     expect(await app.detail()).toEqual(before);
+  });
+
+  describe('legacy cut and ordinary recreate contract', () => {
+    const ordinaryUndo = {
+      source: 'source', target: 'target', payloadMode: 'full', edgeKind: 'context',
+    };
+    const stamp = (conn: ReturnType<typeof open>) => ({
+      local: (conn.db.prepare('SELECT total_changes() AS count').get() as { count: number }).count,
+      peers: (conn.db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version,
+    });
+
+    it('does not treat creating a new ordinary edge as restoring a locked one and keeps old archive and material', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      const archived = { ...initialRun(seeded, 'archived-ordinary-review'), status: 'completed' as const,
+        output: 'Synthetic archived result', endedAt: 2 };
+      seeded.nodes[1]!.latestRunId = archived.id;
+      conn.graphs.saveGraph(seeded);
+      conn.graphs.saveRun(seeded.id, archived);
+      const app = appFor(conn);
+      expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+      const before = await app.detail();
+      const oldEdge = before.graph!.edges[0]!;
+      const oldBinding = before.graph!.nodes[1]!.reviewDocumentInput;
+      expect(oldBinding).toMatchObject({ edgeId: oldEdge.id, revisionId: 'saved-v1' });
+      expect((await app.request(`edges/${oldEdge.id}`, 'DELETE')).status).toBe(200);
+      const cut = await app.detail();
+      expect(cut.graph!.edges).toEqual([]);
+      expect(cut.graph!.nodes[1]!.reviewDocumentInput).toEqual(oldBinding);
+
+      // Hypothetical pure projection of the exact old edge, not a restore call or write.
+      const exactPrevious = { ...cut.graph!, edges: [oldEdge] };
+      expect(compileNodeContext(exactPrevious, 'target', {}, undefined, identifyReviewDocument).slices[0])
+        .toMatchObject({ edgeId: oldEdge.id, content: v1, truncated: false });
+      expect(compileNodeContext({ ...exactPrevious, createdAt: exactPrevious.createdAt + 1 },
+        'target', {}, undefined, identifyReviewDocument).reviewDocumentIssue).toBe('material-changed');
+
+      const recreated = await app.request('edges', 'POST', ordinaryUndo);
+      expect(recreated.status).toBe(201);
+      const { edge } = await recreated.json() as { edge: Graph['edges'][number] };
+      expect(edge).toMatchObject(ordinaryUndo);
+      expect(edge.id).not.toBe(oldEdge.id);
+      const after = await app.detail();
+      expect(after.graph!.nodes[1]!.reviewDocumentInput).toEqual(oldBinding);
+      expect(after.graph!.nodes[1]!.reviewDocumentBindingRevision).toBe(before.graph!.nodes[1]!.reviewDocumentBindingRevision! + 1);
+      expect(after.graph!.nodes[0]!.artifactEntity?.activeVersion).toBe(2);
+      const start = await app.request('graph/run');
+      expect(start.status).toBe(409);
+      expect(await start.json()).toMatchObject({ reason: 'connection-changed', nodeId: 'target' });
+      expect(app.turns).not.toHaveBeenCalled();
+      expect(app.images).not.toHaveBeenCalled();
+      conn.close();
+      const reopened = open();
+      expect(reopened.graphs.listRuns(seeded.id)[archived.id]).toEqual(before.runs[archived.id]);
+      expect(reopened.graphs.getByTaskId(seeded.taskId)?.edges[0]?.id).toBe(edge.id);
+    });
+
+    it('recreating an ordinary unpinned line keeps its current active-version behavior', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      const app = appFor(conn);
+      expect((await app.request('edges/source-link', 'DELETE')).status).toBe(200);
+      expect((await app.request('edges', 'POST', ordinaryUndo)).status).toBe(201);
+      const restored = conn.graphs.getByTaskId(seeded.taskId)!;
+      expect(restored.nodes[1]!.reviewDocumentInput).toBeUndefined();
+      const compiled = compileNodeContext(restored, 'target', {}, undefined, identifyReviewDocument);
+      expect(compiled.reviewDocumentIssue).toBeUndefined();
+      expect(compiled.slices[0]!.content).toContain(v2);
+      expect(compiled.slices[0]!.content).not.toContain(v1);
+      expect(app.turns).not.toHaveBeenCalled();
+    });
+
+    it.each(['same connection', 'separate connection'] as const)(
+      'observes ordinary graph edit → revert on %s even if time, plan and graph are restored', async (side) => {
+        const conn = open();
+        const seeded = document(conn);
+        // SQLite initialized by the ordinary repository factory, before the test stamp.
+        const writer = side === 'same connection' ? conn : open();
+        const app = appFor(conn);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(12_000);
+        try {
+          expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+          expect((await app.request('edges/source-link', 'DELETE')).status).toBe(200);
+          const original = (await app.detail()).graph!;
+          const afterCut = stamp(conn);
+          expect(await app.detail()).toHaveProperty('graph.updatedAt', original.updatedAt);
+          expect(stamp(conn)).toEqual(afterCut);
+          const edits = writer === conn ? app : appFor(writer);
+          expect((await edits.request('nodes/target', 'PATCH', { title: 'Temporary renamed Review' })).status).toBe(200);
+          expect((await edits.request('nodes/target', 'PATCH', { title: original.nodes[1]!.title })).status).toBe(200);
+          const restoredFields = conn.graphs.getByTaskId(seeded.taskId)!;
+          expect(restoredFields).toEqual(original);
+          expect(reviewedRevision(restoredFields)).toBe(reviewedRevision(original));
+          const afterEditAndRevert = stamp(conn);
+          if (writer === conn) {
+            expect(afterEditAndRevert.local).toBeGreaterThan(afterCut.local);
+            expect(afterEditAndRevert.peers).toBe(afterCut.peers);
+          } else {
+            expect(afterEditAndRevert.local).toBe(afterCut.local);
+            expect(afterEditAndRevert.peers).not.toBe(afterCut.peers);
+          }
+          expect(app.turns).not.toHaveBeenCalled();
+          expect(edits.turns).not.toHaveBeenCalled();
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
+  });
+
+  describe('explicit locked edge cut and Undo', () => {
+    const undo = (app: ReturnType<typeof appFor>, token: string) => app.request('edges/locked-review-undo', 'POST', { token });
+    const tokenFrom = async (response: Response, field: 'lockedReviewUndo' | 'token') => {
+      expect(response.status).toBe(200);
+      const body = await response.json() as Record<string, unknown>;
+      expect(typeof body[field]).toBe('string');
+      return body[field] as string;
+    };
+
+    it('undoes and redoes only the authentic old edge id, with no rebind, new Run or old archival rewrite', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      seeded.edges[0]!.label = 'Explicit input';
+      const history = { ...initialRun(seeded, 'saved-old-run'), status: 'completed' as const, endedAt: 3, output: 'Old saved evidence' };
+      seeded.nodes[1]!.latestRunId = history.id;
+      conn.graphs.saveGraph(seeded);
+      conn.graphs.saveRun(seeded.id, history);
+      const app = appFor(conn);
+      expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+      const before = await app.detail();
+      const old = before.graph!.edges[0]!;
+      const first = await tokenFrom(await app.request('edges/source-link', 'DELETE'), 'lockedReviewUndo');
+      expect(conn.graphs.getByTaskId(seeded.taskId)?.edges).toEqual([]);
+      expect((await app.request('edges/locked-review-undo', 'POST', { token: first, edgeId: 'offered-by-client' })).status).toBe(400);
+
+      const redo = await tokenFrom(await undo(app, first), 'token');
+      const restored = await app.detail();
+      expect(restored.graph?.edges).toEqual([old]);
+      expect(restored.graph?.nodes[1]?.reviewDocumentInput).toEqual(before.graph?.nodes[1]?.reviewDocumentInput);
+      expect(restored.graph?.nodes[1]?.reviewDocumentBindingRevision).toBe(before.graph!.nodes[1]!.reviewDocumentBindingRevision! + 2);
+      expect(restored.graph?.nodes[1]?.latestRunId).toBe(history.id);
+      expect(preview(restored.runs)?.compiledContext.slices[0]).toMatchObject({ edgeId: old.id, content: v1 });
+      expect(restored.runs[history.id]).toEqual(before.runs[history.id]);
+      expect((await undo(app, first)).status).toBe(409); // Never repeat a consumed action.
+      expect(await app.detail()).toEqual(restored);
+
+      const second = await tokenFrom(await undo(app, redo), 'token');
+      expect((await app.detail()).graph?.edges).toEqual([]);
+      expect((await undo(app, redo)).status).toBe(409);
+      expect((await undo(app, second)).status).toBe(200);
+      expect(app.turns).not.toHaveBeenCalled();
+      expect(app.images).not.toHaveBeenCalled();
+      conn.close();
+      const dbAgain = open();
+      expect(dbAgain.graphs.getByTaskId(seeded.taskId)?.edges).toEqual([old]);
+      expect(dbAgain.graphs.listRuns(seeded.id)[history.id]).toEqual(before.runs[history.id]);
+    });
+
+    it.each(['same DB ABA', 'peer DB ABA', 'new pin', 'new graph generation', 'replacement connection'] as const)(
+      'declines a stale handle after %s without any additional SQLite, event or Run writes', async (change) => {
+        const conn = open();
+        const seeded = document(conn);
+        const writer = change === 'peer DB ABA' ? open() : conn;
+        const app = appFor(conn);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(12_000);
+        try {
+          expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+          const token = await tokenFrom(await app.request('edges/source-link', 'DELETE'), 'lockedReviewUndo');
+          if (change === 'same DB ABA' || change === 'peer DB ABA') {
+            const graphBefore = conn.graphs.getByTaskId(seeded.taskId)!;
+            const editor = writer === conn ? app : appFor(writer);
+            expect((await editor.request('nodes/target', 'PATCH', { title: 'Temporary normal edit' })).status).toBe(200);
+            expect((await editor.request('nodes/target', 'PATCH', { title: graphBefore.nodes[1]!.title })).status).toBe(200);
+            expect(conn.graphs.getByTaskId(seeded.taskId)).toEqual(graphBefore);
+          }
+          if (change === 'new pin') {
+            expect((await app.request(lockRoute, 'PUT', { ...selection(seeded), expectedBindingRevision: 2, binding: null })).status).toBe(200);
+          }
+          if (change === 'new graph generation') {
+            const afterCut = conn.graphs.getByTaskId(seeded.taskId)!;
+            conn.graphs.deleteByTaskId(seeded.taskId);
+            conn.graphs.saveGraph({ ...afterCut, createdAt: afterCut.createdAt + 1 });
+          }
+          if (change === 'replacement connection') {
+            expect((await app.request('edges', 'POST', {
+              source: 'source', target: 'target', payloadMode: 'full', edgeKind: 'context',
+            })).status).toBe(201);
+          }
+          const beforeGraph = conn.graphs.getByTaskId(seeded.taskId);
+          const beforeRuns = conn.graphs.listRuns(seeded.id);
+          const beforeEvents = app.events.length;
+          const beforeWrites = conn.db.prepare('SELECT total_changes() AS n').get();
+          const refused = await undo(app, token);
+          expect(refused.status).toBe(409);
+          expect(await refused.json()).toMatchObject({ code: 'locked-review-edge-changed' });
+          expect(conn.graphs.getByTaskId(seeded.taskId)).toEqual(beforeGraph);
+          expect(conn.graphs.listRuns(seeded.id)).toEqual(beforeRuns);
+          expect(conn.db.prepare('SELECT total_changes() AS n').get()).toEqual(beforeWrites);
+          expect(app.events).toHaveLength(beforeEvents);
+          expect(app.turns).not.toHaveBeenCalled();
+        } finally {
+          clock.mockRestore();
+        }
+      },
+    );
+
+    const ordinary = { source: 'source', target: 'target', payloadMode: 'full', edgeKind: 'context' };
+    const guardedCut = (app: ReturnType<typeof appFor>, scope: Graph, edgeId: string) =>
+      app.request(`edges/${edgeId}?${new URLSearchParams({
+        history: 'unlocked', graphId: scope.id, graphCreatedAt: String(scope.createdAt),
+      })}`, 'DELETE');
+
+    it.each(['create then pin then old Undo', 'cut, ordinary Undo, pin then old Redo'] as const)(
+      'retires ordinary history for %s before changing the persisted graph even with a stale graph cache', async (flow) => {
+        const conn = open();
+        const seeded = document(conn);
+        const history = appFor(conn);
+        if (flow === 'cut, ordinary Undo, pin then old Redo') {
+          expect(await (await history.request('edges/source-link', 'DELETE')).json()).toEqual({ ok: true });
+        } else {
+          seeded.edges = [];
+          conn.graphs.saveGraph(seeded);
+        }
+        const create = await history.request('edges', 'POST', ordinary);
+        expect(create.status).toBe(201);
+        const { edge } = await create.json() as { edge: Graph['edges'][number] };
+        const old = (await history.detail()).graph!;
+        expect(old.nodes[1]!.reviewDocumentInput).toBeUndefined();
+
+        // A second ordinary local window stores an explicit fixed revision.
+        const editor = appFor(conn);
+        expect((await editor.request(lockRoute, 'PUT', selection((await editor.detail()).graph!))).status).toBe(200);
+        expect((await history.detail()).graph!.nodes[1]!.reviewDocumentInput).toBeUndefined();
+        const saved = conn.graphs.getByTaskId(seeded.taskId);
+        expect(saved?.nodes[1]!.reviewDocumentInput).toMatchObject({ edgeId: edge.id, revisionId: 'saved-v1' });
+        const beforeWrites = conn.db.prepare('SELECT total_changes() AS n').get();
+        const beforeRuns = conn.graphs.listRuns(seeded.id);
+        const beforeEvents = history.events.length;
+        const refused = await guardedCut(history, old, edge.id);
+        expect(refused.status).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: 'locked-review-edge-changed' });
+        expect(conn.graphs.getByTaskId(seeded.taskId)).toEqual(saved);
+        expect(conn.graphs.listRuns(seeded.id)).toEqual(beforeRuns);
+        expect(conn.db.prepare('SELECT total_changes() AS n').get()).toEqual(beforeWrites);
+        expect(history.events).toHaveLength(beforeEvents);
+        expect(history.turns).not.toHaveBeenCalled();
+        expect(editor.turns).not.toHaveBeenCalled();
+      },
+    );
+
+    it('permits normal ordinary history only in its observed graph generation', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      const app = appFor(conn);
+      const before = conn.db.prepare('SELECT total_changes() AS n').get();
+      expect((await guardedCut(app, { ...seeded, createdAt: seeded.createdAt + 1 }, 'source-link')).status).toBe(409);
+      expect(conn.db.prepare('SELECT total_changes() AS n').get()).toEqual(before);
+      expect(await (await guardedCut(app, seeded, 'source-link')).json()).toEqual({ ok: true });
+      const recreated = await app.request('edges', 'POST', ordinary);
+      expect(recreated.status).toBe(201);
+      const { edge } = await recreated.json() as { edge: Graph['edges'][number] };
+      expect(await (await guardedCut(app, seeded, edge.id)).json()).toEqual({ ok: true });
+      expect((await app.detail()).graph?.edges).toEqual([]);
+      expect(app.turns).not.toHaveBeenCalled();
+    });
+
+    it('never revives a plan approval after restoring the exact fixed edge, and runs V1 only with fresh review', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      const app = appFor(conn, { planFirst: true });
+      expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+      const first = (await app.detail()).graph!;
+      const beforeCutApproval = reviewedRevision(first);
+      const undoCut = await tokenFrom(await app.request('edges/source-link', 'DELETE'), 'lockedReviewUndo');
+      expect((await app.detail()).graph?.nodes[1]?.reviewDocumentBindingRevision).toBe(2);
+      const redo = await tokenFrom(await undo(app, undoCut), 'token');
+      const restored = (await app.detail()).graph!;
+      expect(restored.edges).toEqual(first.edges);
+      expect(restored.nodes[1]?.reviewDocumentInput).toEqual(first.nodes[1]?.reviewDocumentInput);
+      expect(restored.nodes[1]?.reviewDocumentBindingRevision).toBe(3);
+      const firstRestoreApproval = reviewedRevision(restored);
+      expect(firstRestoreApproval).not.toBe(beforeCutApproval);
+      const undoAgain = await tokenFrom(await undo(app, redo), 'token');
+      expect((await app.detail()).graph?.nodes[1]?.reviewDocumentBindingRevision).toBe(4);
+      expect((await undo(app, undoAgain)).status).toBe(200);
+      expect((await app.detail()).graph?.nodes[1]?.reviewDocumentBindingRevision).toBe(5);
+      expect(app.turns).not.toHaveBeenCalled();
+      conn.close();
+      const reopened = appFor(open(), { planFirst: true });
+      for (const route of ['graph/run', 'graph/resume']) {
+        for (const stale of [beforeCutApproval, firstRestoreApproval]) {
+          expect((await reopened.request(route, 'POST', { reviewedRevision: stale })).status).toBe(409);
+        }
+      }
+      expect(reopened.turns).not.toHaveBeenCalled();
+      expect(Object.keys((await reopened.detail()).runs).every(id => id.startsWith('run_preview_'))).toBe(true);
+      const fresh = reviewedRevision((await reopened.detail()).graph!);
+      expect((await reopened.request('graph/run', 'POST', { reviewedRevision: fresh })).status).toBe(200);
+      await reopened.settled();
+      expect(reopened.turns).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(reopened.turns.mock.calls[0]?.[0].messages)).toContain(v1);
+      expect(JSON.stringify(reopened.turns.mock.calls[0]?.[0].messages)).not.toContain(v2);
+    });
+
+    it('reserves an absent fixed edge ID when a normal timestamp suffix repeats', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      seeded.edges = [];
+      conn.graphs.saveGraph(seeded);
+      const app = appFor(conn);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(12_000);
+      try {
+        const created = await app.request('edges', 'POST', ordinary);
+        expect(created.status).toBe(201);
+        const graphBefore = (await app.detail()).graph!;
+        const oldId = graphBefore.edges[0]!.id;
+        expect((await app.request(lockRoute, 'PUT', selection(graphBefore))).status).toBe(200);
+        expect((await app.request(`edges/${oldId}`, 'DELETE')).status).toBe(200);
+        clock.mockReturnValue(12_000 + 36 ** 4);
+        const replacement = await app.request('edges', 'POST', ordinary);
+        expect(replacement.status).toBe(201);
+        const { edge } = await replacement.json() as { edge: Graph['edges'][number] };
+        expect(edge.id).not.toBe(oldId);
+        expect(conn.graphs.getByTaskId(seeded.taskId)?.nodes[1]?.reviewDocumentInput?.edgeId).toBe(oldId);
+        expect((await app.request('graph/run')).status).toBe(409);
+        expect(app.turns).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('binds the handle to its original task without handing another task an action or consuming the rightful handle', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      seed(conn, { taskId: 'other-task', graphId: 'other-graph' });
+      const app = appFor(conn);
+      const other = appFor(conn, { taskId: 'other-task' });
+      expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+      const token = await tokenFrom(await app.request('edges/source-link', 'DELETE'), 'lockedReviewUndo');
+      expect((await undo(other, token)).status).toBe(409);
+      expect((await undo(app, token)).status).toBe(200);
+      expect(app.turns).not.toHaveBeenCalled();
+      expect(other.turns).not.toHaveBeenCalled();
+    });
+
+    it('keeps a handle process-local and expires it without restoring a line after five minutes', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      const app = appFor(conn);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(12_000);
+      try {
+        expect((await app.request(lockRoute, 'PUT', selection(seeded))).status).toBe(200);
+        const token = await tokenFrom(await app.request('edges/source-link', 'DELETE'), 'lockedReviewUndo');
+        const before = conn.db.prepare('SELECT total_changes() AS n').get();
+        expect((await undo(appFor(conn), token)).status).toBe(409);
+        clock.mockReturnValue(12_000 + 5 * 60_000);
+        expect((await undo(app, token)).status).toBe(409);
+        expect(conn.graphs.getByTaskId(seeded.taskId)?.edges).toEqual([]);
+        expect(conn.db.prepare('SELECT total_changes() AS n').get()).toEqual(before);
+        expect(app.turns).not.toHaveBeenCalled();
+      } finally {
+        clock.mockRestore();
+      }
+    });
   });
 
   it('stops before any run on lost or changed saved V1, even while V2 is active', async () => {
@@ -784,7 +1149,9 @@ describe('fixed Review document route and execution', () => {
       expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
       expect((await app.request('graph/run')).status).toBe(200);
       await vi.waitFor(() => expect(app.turns).toHaveBeenCalledTimes(1));
-      expect((await app.request('edges/source-link','DELETE')).status).toBe(200);
+      const cut = await app.request('edges/source-link','DELETE');
+      expect(cut.status).toBe(200);
+      expect(await cut.json()).toEqual({ ok: true, lockedReviewUndo: null });
     } finally {
       release();
     }
