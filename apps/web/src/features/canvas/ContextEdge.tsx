@@ -15,10 +15,13 @@ import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { computeFloatingEdgeParams } from './floating-edge-math';
+import { ReviewDocumentEdgeBadge, ReviewDocumentEdgeRail } from './ReviewDocumentEdgeBadge';
+import type { ReviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { EDGE_KIND_META, EDGE_MODE_META, EDGE_MODES, formatTokens, NODE_TYPE_META } from './theme';
 
 export interface ContextFlowEdgeData extends Record<string, unknown> {
   edge: GraphEdge;
+  reviewDocument?: ReviewDocumentEdgePresentation;
   highlightState: 'normal' | 'direct-upstream' | 'ancestor' | 'selected' | 'dimmed';
   isTargetRunning: boolean;
   pulse?: EdgePulseVisual;
@@ -78,6 +81,7 @@ export const ContextEdge = memo(function ContextEdge({
   const notify = useNotificationStore((s) => s.notify);
 
   const edge = data?.edge;
+  const reviewDocument = data?.reviewDocument;
   const edgeKind: EdgeKind = edge?.edgeKind ?? 'context';
   const mode: EdgePayloadMode = edge?.payloadMode ?? 'summary';
   const modeMeta = EDGE_MODE_META[mode];
@@ -185,6 +189,11 @@ export const ContextEdge = memo(function ContextEdge({
     highlightState === 'direct-upstream' ||
     mode === 'error' ||
     Boolean(edge?.label);
+
+  // Preserve the existing mode pill's display rules but add fixed-version
+  // text only on direct inspection, never on passive upstream/idle pills.
+  const showReviewDocumentBadge = !!reviewDocument &&
+    (hovered || selected || modeMenuOpen || highlightState === 'selected');
 
   const markerId = `orkeva-arrow-${edgeKind}-${id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
@@ -296,6 +305,9 @@ export const ContextEdge = memo(function ContextEdge({
       </defs>
 
       <path d={edgePath} fill="none" stroke="transparent" strokeWidth={22} />
+      <ReviewDocumentEdgeRail path={edgePath} presentation={reviewDocument} dimmed={isDimmed}
+        strokeWidth={strokeWidth} opacity={baseOpacity} />
+
 
       <BaseEdge
         id={id}
@@ -382,6 +394,10 @@ export const ContextEdge = memo(function ContextEdge({
                   <span className="text-[var(--text-muted)]">· {formatTokens(edge.tokenEstimate)}</span>
                 )}
               </button>
+
+              {showReviewDocumentBadge && reviewDocument && (
+                <ReviewDocumentEdgeBadge presentation={reviewDocument} isZh={isZh} />
+              )}
 
               {(hovered || selected) && (
                 <button
