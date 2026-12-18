@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { ArchivedInputExcerpts } from './ArchivedInputExcerpts';
 
 const projectionNames: Record<NodeInputManifest['resolved'][number]['projection'], [string, string]> = {
   'tool-snapshot': ['工具快照', 'Tool snapshot'],
@@ -53,17 +54,21 @@ export function recordedEvidenceRows(run: Run) {
 
 /**
  * Use the Run explicitly selected by the parent history inspector. Do not
- * resolve current graph data, expose captured text, or change the old run.
+ * resolve current graph data or change the old run. The evidence list shows metadata;
+ * quotation preparation is its own explicit, local operation.
  */
 export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }) {
   const id = useId();
   const [expanded, setExpanded] = useState(false);
+  const [visited, setVisited] = useState(false);
   const rows = useMemo(() => recordedEvidenceRows(run), [run]);
-  if (rows.length === 0) return null;
+  // Keep the explicit disclosure and its focus boundary if its same-run
+  // material disappears. A different historical identity is keyed by parent.
+  if (rows.length === 0 && !visited) return null;
 
   return (
     <div data-recorded-attempt={run.id} className="rounded-md border border-[var(--border-subtle)] p-2">
-      <button type="button" onClick={() => setExpanded((open) => !open)}
+      <button type="button" onClick={() => { setVisited(true); setExpanded((open) => !open); }}
         aria-expanded={expanded} aria-controls={expanded ? id : undefined}
         className="cursor-pointer break-all text-left font-medium underline underline-offset-2">
         {isZh ? `${expanded ? '收起' : '查看'}执行 ${run.id} 的证据范围（只读）`
@@ -72,10 +77,11 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
       {expanded && <section id={id} aria-label={isZh ? '此执行的证据范围' : 'Evidence scope for this run'}>
         <p className="mt-1">
           {isZh
-            ? '这里只列出本次保存的入边材料，不显示正文，也不能确认最终发给模型的内容。不发送消息、不启动节点。'
-            : 'This lists captured incoming-edge evidence, not its text or confirmed model delivery. It does not send a message or start a run.'}
+            ? '列表只显示本次保存的入边材料，不确认最终发给模型的内容。仅查看列表不会发送消息或启动节点。'
+            : 'This list shows saved incoming-edge evidence, not what the model received. Viewing it does not send a message or start a run.'}
         </p>
-        <ul className="mt-1 space-y-1">
+        {rows.length === 0 && <p>{isZh ? '这次执行当前没有可核对的材料。' : 'This run has no currently verifiable evidence.'}</p>}
+        {rows.length > 0 && <ul className="mt-1 space-y-1">
           {rows.map((row) => (
             <li key={row.edgeId} className="break-words rounded border border-[var(--border-subtle)] p-1.5">
               <span className="block font-medium">{row.label} · {projectionNames[row.projection][isZh ? 0 : 1]}</span>
@@ -87,7 +93,8 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
               </span>
             </li>
           ))}
-        </ul>
+        </ul>}
+        <ArchivedInputExcerpts key={JSON.stringify([run.id, run.endedAt, run.compiledContext.compiledAt])} run={run} isZh={isZh} />
       </section>}
     </div>
   );
