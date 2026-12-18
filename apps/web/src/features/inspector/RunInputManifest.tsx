@@ -1,0 +1,197 @@
+import { useEffect, useId } from 'react';
+import { formatCompiledContextXml } from '@orkeva/core';
+import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
+
+export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
+  return Object.values(runs)
+    .filter((run) => run.nodeId === nodeId && !run.id.startsWith('run_preview_'))
+    .sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id));
+}
+
+const projections: Record<NodeInputManifest['resolved'][number]['projection'], [string, string]> = {
+  'tool-snapshot': ['工具快照', 'Tool snapshot'],
+  decision: ['决策', 'Decision'],
+  'entity-summary': ['实体摘要视图', 'Entity summary view'],
+  'entity-detail': ['实体详细视图', 'Entity detail view'],
+  goal: ['目标指令', 'Goal instruction'],
+  'awaiting-artifact': ['尚无产物的提示', 'No-output placeholder'],
+  summary: ['摘要', 'Summary'],
+  diff: ['差异', 'Diff'],
+  files: ['文件资料', 'File evidence'],
+  error: ['失败证据', 'Failure evidence'],
+  full: ['完整视图', 'Full view'],
+  'summary-fallback': ['缺少所请求内容，使用摘要', 'Requested output unavailable; summary fallback'],
+};
+
+type Props = {
+  attempts: Run[];
+  latestRunId?: string;
+  selectedRunId?: string;
+  evidencePanelScope?: string;
+  onSelectRun: (id: string) => void;
+  isZh: boolean;
+};
+
+export function selectRecordedAttempt(attempts: Run[], selectedRunId?: string, latestRunId?: string) {
+  if (selectedRunId !== undefined) return attempts.find((item) => item.id === selectedRunId);
+  return attempts.find((item) => item.id === latestRunId) ?? attempts[0];
+}
+
+export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidencePanelScope, onSelectRun, isZh }: Props) {
+  const id = useId();
+  const run = selectRecordedAttempt(attempts, selectedRunId, latestRunId);
+  const initialId = selectedRunId === undefined ? run?.id : undefined;
+  useEffect(() => {
+    if (initialId) onSelectRun(initialId);
+  }, [initialId, onSelectRun]);
+  if (!run && selectedRunId === undefined) return null;
+  const m = run?.inputManifest;
+  const local = (zh: string, en: string) => isZh ? zh : en;
+  const resolutions = new Map(m?.resolved.map((entry) => [entry.edgeId, entry]));
+  const sourceTitles = new Map(run?.compiledContext.slices.map((slice) => [slice.edgeId, slice.sourceTitle] as const));
+  return (
+    <section aria-labelledby={id + '-title'} className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11.5px] text-[var(--text-secondary)]">
+      <h4 id={id + '-title'} className="font-medium text-[var(--text-primary)]">
+        {local('所选执行 · 已保存的输入记录', 'Selected run · Saved input evidence')}
+      </h4>
+      <label htmlFor={id} className="sr-only">{local('选择历史执行', 'Choose a recorded run')}</label>
+      <select
+        id={id}
+        value={run?.id ?? selectedRunId}
+        onChange={(e) => onSelectRun(e.target.value)}
+        className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1"
+      >
+        {!run && <option value={selectedRunId}>{local('所选执行已不可用', 'Selected run unavailable')}</option>}
+        {attempts.map((attempt) => (
+          <option key={attempt.id} value={attempt.id}>
+            {new Date(attempt.startedAt).toLocaleString(isZh ? 'zh-CN' : 'en-US')} · {attempt.id}
+          </option>
+        ))}
+      </select>
+      {!run ? (
+        <p>{local('所选执行已不可用，请手动选择其他记录。', 'This run is unavailable. Select another run explicitly.')}</p>
+      ) : !m ? (
+        <p>{local('旧运行只保存了编译包，没有单独的解析来源或发出记录。', 'This older run saved a compiled packet without separate resolution or delivery evidence.')}</p>
+      ) : (
+        <>
+          <p>{local('来源在节点起跑时记录，不是排队快照；不会随当前画布改动。', 'Sources are recorded at launch, not when queued, and do not follow current canvas edits.')}</p>
+          {run.status !== 'completed' && run.status !== 'failed' && (
+            <p>{local('这次执行的记录可能还不完整。显示 0 条不代表没有调用适配器或工具。',
+              'These saved details may be incomplete. A count of zero does not mean no adapter or tool was called.')}</p>
+          )}
+          <details open>
+            <summary className="cursor-pointer font-medium">{local('声明与解析', 'Declared and resolved')}</summary>
+            <p>{local('包括节点指令', 'Includes the declared node instruction')} · {m.declared.inheritGoal ? local('声明继承目标', 'Inherit goal requested') : local('未声明继承目标', 'No goal inheritance requested')}</p>
+            {m.declared.edges.length === 0 && <p>{local('未声明入边。', 'No declared incoming edges.')}</p>}
+            <ul className="mt-1 space-y-1">
+              {m.declared.edges.map((edge) => {
+                const resolved = resolutions.get(edge.edgeId);
+                return (
+                  <li key={edge.edgeId} className="break-all rounded-md border border-[var(--border-subtle)] p-1.5">
+                    <span>{sourceTitles.get(edge.edgeId) ?? edge.sourceNodeId} → {edge.requestedMode}</span>
+                    <span className="block">
+                      {resolved ? projections[resolved.projection][isZh ? 0 : 1]
+                        : edge.consideredByCompiler ? local('未解析到来源', 'No resolved source')
+                          : edge.enabled ? local('仅谱系', 'Lineage only') : local('已停用', 'Disabled')}
+                      {resolved?.entityRevisionId && <> · v{resolved.entityRevisionVersion} ({resolved.entityRevisionId})</>}
+                      {resolved?.entityUsesUnversionedValue && <> · {local('部分取自未分版字段', 'Includes unversioned fields')}</>}
+                      {resolved?.traceRunId && <> · {local('轨迹来源', 'Trace from')} {resolved.traceRunId}</>}
+                      {resolved?.entityProjectionClipped && <> · {local('实体视图已裁剪', 'Entity view clipped')}</>}
+                      {resolved?.compiler === 'budget-truncated' && <> · {local('预算裁剪', 'Clipped by budget')}</>}
+                      {resolved?.compiler === 'budget-omitted' && <> · {local('预算未纳入', 'Omitted by budget')}</>}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+          <details>
+            <summary className="cursor-pointer font-medium">{local('已保存的本地适配器记录', 'Saved local adapter records')} ({m.handoffs.length})</summary>
+            <p>{local('不记录最终发出的请求，不能确认提供商收到哪些内容。', 'The final transport request is not recorded; provider receipt of any content is unverified.')}</p>
+            <ul className="mt-1 space-y-1">
+              {m.handoffs.map((handoff) => (
+                <li key={handoff.turn} className="break-all">
+                  {local('第', 'Turn ')}{handoff.turn}{local('轮', '')} · {handoff.adapter === 'image' ? local('图片', 'Image') : local('文本', 'Text')}
+                  {' · '}{handoff.adapterReturned ? local('有本地返回', 'Adapter returned') : local('未记录返回', 'No recorded return')}
+                  {' · '}{handoff.edgeFormat === 'xml' ? local('XML 编译包', 'Compiled XML') : local('正文前 1200 个 UTF-16 代码单元', 'First 1,200 UTF-16 code units of slice text')}
+                  {handoff.roleInstruction && <> · {local('角色指令', 'Role instruction')}</>}
+                  {handoff.projectInstructions && <> · {local('项目规则', 'Project instructions')}</>}
+                  {handoff.taskGoal && <> · {local('任务目标', 'Task goal')}</>}
+                  {handoff.imageTextCoverage?.map((entry) => (
+                    <span key={entry.edgeId} className="block">
+                      {entry.edgeId}: {entry.coverage === 'complete' ? local('全文', 'Complete')
+                        : entry.coverage === 'prefix' ? local('仅前缀', 'Prefix only') : local('未纳入', 'Omitted')}
+                    </span>
+                  ))}
+                </li>
+              ))}
+            </ul>
+          </details>
+          <details>
+            <summary className="cursor-pointer font-medium">{local('已保存的工具结果与错误', 'Saved tool results and errors')} ({m.observations.length + m.unlistedObservationCount})</summary>
+            <p>{local('仅列入已记录的结果或错误，不包括所有内部提示和工具尝试。不证明动作实际执行、已发给模型或供下游复用。此处不另存资源版本、参数或原文。',
+              'Only saved result or error entries are counted, not every internal notice or tool attempt. This does not prove the action ran or the material reached a model or downstream node. Resource versions, arguments, and raw results are not copied here.')}</p>
+            <ul>
+              {m.observations.map((entry) => {
+                const step = run.steps[entry.stepIndex];
+                return (
+                  <li className="break-all" key={entry.stepIndex}>
+                    {step?.kind === 'tool' && step.id === entry.stepId ? step.tool : entry.stepId}
+                    {' · '}{entry.result !== 'ok' ? local('错误消息', 'Error message')
+                      : entry.readFile ? local('工具已返回响应', 'Tool returned a response') : local('成功结果', 'Success result')}
+                    {entry.truncatedBeforeAppend && <> · {local('工作消息已裁剪', 'Working message clipped')}</>}
+                    {entry.readFile && (
+                      <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
+                        <p>{local('内置文件读取 · 路径和资源版本未另存', 'Built-in file read · Paths and resource versions not recorded here')}</p>
+                        {entry.readFile.outcome === 'no-confirmed-result' && (
+                          <p>{local('记录了读取请求，没有已确认的结果。', 'A read was requested; no result is confirmed.')}</p>
+                        )}
+                        {entry.truncatedBeforeAppend && (
+                          <p>{local('以下是裁剪前的工具返回，不能确认各项保留在工作消息中。',
+                            'These tool results precede clipping; individual retention in the working message is unverified.')}</p>
+                        )}
+                        <ul>
+                          {entry.readFile.items.map((item) => (
+                            <li key={item.item}>
+                              {local('第', 'Item ')}{item.item}{local('项', '')} · {
+                                item.outcome === 'text' ? local('读到文本', 'Text returned')
+                                  : item.outcome === 'binary-omitted' ? local('二进制，未返回文件正文', 'Binary; no file body returned')
+                                    : item.outcome === 'error' ? local('读取失败', 'Read failed')
+                                      : item.outcome === 'empty-range' ? local('该范围无内容', 'No content in this range')
+                                        : local('未确认读取结果', 'Read result unknown')
+                              }
+                              {item.range && <> · {local('行', 'Lines ')}{item.range.startLine}–{item.range.endLine}
+                                {item.range.partial && <> ({local('部分', 'partial')})</>}</>}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {m.unlistedObservationCount > 0 && <p>{local('未逐条记录', 'Not individually listed')}: {m.unlistedObservationCount}</p>}
+          </details>
+        </>
+      )}
+      {run && selectedRunId === run.id && evidencePanelScope && (
+        <RecordedEvidenceScope
+          key={JSON.stringify([evidencePanelScope, run.id, run.startedAt, run.endedAt,
+            run.compiledContext.compiledAt, run.inputManifest?.version])}
+          run={run}
+          isZh={isZh}
+        />
+      )}
+      {run && (
+        <details>
+          <summary className="cursor-pointer font-medium">{local('已保存的编译包（不是最终请求）', 'Saved compiled packet (not the transport request)')}</summary>
+          <pre className="mt-2 max-h-36 overflow-auto rounded-lg bg-[var(--bg-input)] p-2 font-mono text-[10.5px]">
+            {formatCompiledContextXml(run.compiledContext)}
+          </pre>
+        </details>
+      )}
+    </section>
+  );
+}

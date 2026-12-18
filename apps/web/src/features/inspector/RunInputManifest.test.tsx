@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { Run } from '@orkeva/shared';
+import { recordedAttempts, RunInputManifest, selectRecordedAttempt } from './RunInputManifest';
+
+function run(id: string, nodeId: string, startedAt: number): Run {
+  return {
+    id, nodeId, startedAt, status: 'completed', steps: [], output: '',
+    compiledContext: { nodeId, compiledAt: startedAt, slices: [], totalTokens: 0, budgetTokens: 128, rootGoal: '' },
+    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+  };
+}
+
+describe('execution evidence selection', () => {
+  it('filters out preview and other-node records', () => {
+    const first = run('one', 'target', 1);
+    const actual = recordedAttempts({
+      one: first, two: run('two', 'other', 4), preview: run('run_preview_thing', 'target', 3),
+    }, 'target');
+    expect(actual).toEqual([first]);
+  });
+
+  it('never falls through from a pinned but missing run to live evidence', () => {
+    const older = run('older', 'target', 1);
+    const newer = run('newer', 'target', 2);
+    expect(selectRecordedAttempt([newer, older], older.id, newer.id)).toBe(older);
+    expect(selectRecordedAttempt([newer], older.id, newer.id)).toBeUndefined();
+    expect(selectRecordedAttempt([newer, older], undefined, newer.id)).toBe(newer);
+  });
+
+  it('marks empty running totals as possibly incomplete and does not claim every attempt was observed', () => {
+    const selected = {
+      ...run('running', 'target', 1),
+      status: 'running' as const,
+      inputManifest: {
+        version: 1 as const,
+        declared: { nodeInstruction: true as const, inheritGoal: false, edges: [] },
+        resolved: [], handoffs: [], sent: 'not-instrumented' as const, observations: [],
+        unlistedObservationCount: 0,
+      },
+    };
+    const html = renderToStaticMarkup(createElement(RunInputManifest, {
+      attempts: [selected], selectedRunId: selected.id, onSelectRun: () => {}, isZh: false,
+    }));
+    expect(html).toContain('Selected run · Saved input evidence');
+    expect(html).toContain('A count of zero does not mean no adapter or tool was called');
+    expect(html).toContain('not every internal notice or tool attempt');
+    expect(html).toContain('provider receipt of any content is unverified');
+  });
+
+  it('renders individual read outcomes separately from clipped working messages', () => {
+    const selected: Run = {
+      ...run('read', 'target', 1),
+      inputManifest: {
+        version: 1,
+        declared: { nodeInstruction: true, inheritGoal: false, edges: [] },
+        resolved: [], handoffs: [], sent: 'not-instrumented', unlistedObservationCount: 0,
+        observations: [{
+          stepId: 'step-read', stepIndex: 0, recordedAfterTurn: 1, result: 'ok', truncatedBeforeAppend: true,
+          readFile: {
+            outcome: 'returned-items', resourceVersion: 'not-recorded',
+            items: [
+              { item: 1, outcome: 'text', range: { startLine: 2, endLine: 5, partial: true } },
+              { item: 2, outcome: 'binary-omitted' },
+              { item: 3, outcome: 'error' },
+            ],
+          },
+        }],
+      },
+    };
+    const html = renderToStaticMarkup(createElement(RunInputManifest, {
+      attempts: [selected], selectedRunId: selected.id, onSelectRun: () => {}, isZh: false,
+    }));
+    expect(html).toContain('Paths and resource versions not recorded here');
+    expect(html).toContain('individual retention in the working message is unverified');
+    expect(html).toContain('Text returned');
+    expect(html).toContain('2–5');
+    expect(html).toContain('Binary; no file body returned');
+    expect(html).toContain('Read failed');
+    expect(html).toContain('Tool returned a response');
+    expect(html).not.toContain('Success result');
+
+    const receipt = selected.inputManifest!.observations[0]!.readFile!;
+    receipt.items = [{ item: 1, outcome: 'error' }, { item: 2, outcome: 'error' }];
+    const failedBatchHtml = renderToStaticMarkup(createElement(RunInputManifest, {
+      attempts: [selected], selectedRunId: selected.id, onSelectRun: () => {}, isZh: false,
+    }));
+    expect(failedBatchHtml).toContain('Tool returned a response');
+    expect(failedBatchHtml.match(/Read failed/g)).toHaveLength(2);
+    expect(failedBatchHtml).not.toContain('Success result');
+  });
+});

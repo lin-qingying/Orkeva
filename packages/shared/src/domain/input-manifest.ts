@@ -1,0 +1,84 @@
+import { z } from 'zod';
+
+const projection = z.enum([
+  'tool-snapshot', 'decision', 'entity-summary', 'entity-detail', 'goal',
+  'awaiting-artifact', 'summary', 'diff', 'files', 'error', 'full', 'summary-fallback',
+]);
+
+const sourceResolution = z.object({
+  edgeId: z.string(),
+  projection,
+  // Only use a run ID when the projection actually includes steps from that run.
+  traceRunId: z.string().optional(),
+  entityRevisionId: z.string().optional(),
+  entityRevisionVersion: z.number().int().positive().optional(),
+  // An entity can also have unversioned values. The revision ID is not proof
+  // that every projected field came from that revision.
+  entityUsesUnversionedValue: z.boolean().optional(),
+  entityProjectionClipped: z.boolean().optional(),
+  compiler: z.enum(['included', 'budget-truncated', 'budget-omitted']),
+});
+
+const includedCharacters = z.object({
+  edgeId: z.string(),
+  coverage: z.enum(['complete', 'prefix', 'omitted']),
+});
+
+const readFileReceipt = z.object({
+  // Position is the response order in this tool call, never a copied path.
+  outcome: z.enum(['returned-items', 'no-confirmed-result']),
+  resourceVersion: z.literal('not-recorded'),
+  items: z.array(z.object({
+    item: z.number().int().positive(),
+    outcome: z.enum(['text', 'binary-omitted', 'error', 'empty-range', 'unknown']),
+    range: z.object({
+      startLine: z.number().int().positive(),
+      endLine: z.number().int().positive(),
+      partial: z.boolean(),
+    }).optional(),
+  })).max(12),
+});
+
+export type ReadFileReceipt = z.infer<typeof readFileReceipt>;
+
+export const NodeInputManifestSchema = z.object({
+  version: z.literal(1),
+  declared: z.object({
+    nodeInstruction: z.literal(true),
+    inheritGoal: z.boolean(),
+    edges: z.array(z.object({
+      edgeId: z.string(),
+      sourceNodeId: z.string(),
+      requestedMode: z.enum(['summary', 'diff', 'files', 'error', 'full']),
+      kind: z.enum(['context', 'produces', 'derives', 'feedback']),
+      enabled: z.boolean(),
+      consideredByCompiler: z.boolean(),
+    })),
+  }),
+  resolved: z.array(sourceResolution),
+  // This is the boundary the runner observes. Adapters can transform, queue,
+  // override or retry a request. This record does not attest a provider payload.
+  handoffs: z.array(z.object({
+    turn: z.number().int().positive(),
+    adapter: z.enum(['text', 'image']),
+    adapterReturned: z.boolean(),
+    roleInstruction: z.boolean(),
+    projectInstructions: z.boolean(),
+    taskGoal: z.boolean(),
+    edgeFormat: z.enum(['xml', '1200-character-prefix']),
+    imageTextCoverage: z.array(includedCharacters).optional(),
+  })),
+  sent: z.literal('not-instrumented'),
+  observations: z.array(z.object({
+    stepId: z.string(),
+    stepIndex: z.number().int().nonnegative(),
+    recordedAfterTurn: z.number().int().positive(),
+    result: z.enum(['ok', 'error']),
+    truncatedBeforeAppend: z.boolean(),
+    readFile: readFileReceipt.optional(),
+  })),
+  unlistedObservationCount: z.number().int().nonnegative(),
+});
+
+export type NodeInputManifest = z.infer<typeof NodeInputManifestSchema>;
+export type InputEdgeResolution = z.infer<typeof sourceResolution>;
