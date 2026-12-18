@@ -21,6 +21,7 @@ import { useProviderStore } from '../stores/providerStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
+import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
 import {
   getEffectiveCombo,
   KEYBINDING_DEFINITIONS,
@@ -35,7 +36,7 @@ import { TitleBar } from './TitleBar';
 
 export function DesktopShell() {
   useThemeSynchronizer();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -81,7 +82,6 @@ export function DesktopShell() {
   const selectNode = useGraphStore((s) => s.selectNode);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const runAutoLayout = useGraphStore((s) => s.runAutoLayout);
-  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
   const undoCanvas = useGraphStore((s) => s.undoCanvas);
   const redoCanvas = useGraphStore((s) => s.redoCanvas);
   const notify = useNotificationStore((s) => s.notify);
@@ -271,28 +271,8 @@ export function DesktopShell() {
               e.preventDefault();
               const edge = graph?.edges.find((x) => x.id === selectedEdgeId);
               const edgeId = selectedEdgeId;
-              void apiClient
-                .deleteEdge(activeTaskId, edgeId)
+              void cutEdgeWithUndo(activeTaskId, edgeId, edge ? { ...edge } : null, t('canvas.cutEdge'), locale === 'zh-CN')
                 .then(() => {
-                  if (edge) {
-                    let restoredId: string | null = null;
-                    pushUndoEntry({
-                      label: t('canvas.cutEdge'),
-                      undo: async () => {
-                        const res = await apiClient.createEdge(
-                          activeTaskId,
-                          edge.source,
-                          edge.target,
-                          edge.payloadMode,
-                          edge.edgeKind,
-                        );
-                        restoredId = res.edge.id;
-                      },
-                      redo: async () => {
-                        if (restoredId) await apiClient.deleteEdge(activeTaskId, restoredId);
-                      },
-                    });
-                  }
                   selectEdge(null);
                   notify(t('canvas.edgeDisconnected'));
                 })
@@ -338,7 +318,7 @@ export function DesktopShell() {
     keybindings,
     notify,
     openSettings,
-    pushUndoEntry,
+    locale,
     redoCanvas,
     runAutoLayout,
     selectEdge,

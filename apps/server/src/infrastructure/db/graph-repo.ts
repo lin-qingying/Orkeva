@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { GraphNodePositionPatch, GraphRepository, ReviewDocumentBindingWrite } from '@orkeva/core';
+import type { GraphNodePositionPatch, GraphRepository, LockedReviewEdgeWrite, ReviewDocumentBindingWrite, ReviewEdgeWriteStamp } from '@orkeva/core';
 import type { Graph, GraphEdge, GraphNode, GraphStatus, Run } from '@orkeva/shared';
 
 interface GraphRow {
@@ -150,6 +150,55 @@ export class SqliteGraphRepository implements GraphRepository {
         .run(Math.max(stored.updatedAt, patch.updatedAt), stored.id, stored.taskId, stored.createdAt);
       this.db.exec('COMMIT');
       return true;
+    } catch (err) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  private edgeWriteStamp(): ReviewEdgeWriteStamp {
+    const local = this.db.prepare('SELECT total_changes() AS n').get() as { n: number };
+    const peers = this.db.prepare('PRAGMA data_version').get() as { data_version: number };
+    return { local: local.n, peers: peers.data_version };
+  }
+
+  public writeLockedReviewEdge(
+    scope: Pick<Graph, 'id' | 'taskId' | 'createdAt'>,
+    expected: ReviewEdgeWriteStamp | undefined,
+    prepare: (stored: Graph) => LockedReviewEdgeWrite | undefined,
+  ): ReviewEdgeWriteStamp | null {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const before = this.edgeWriteStamp();
+      const stored = this.getByTaskId(scope.taskId);
+      const write = stored && stored.id === scope.id && stored.createdAt === scope.createdAt &&
+        (!expected || (expected.local === before.local && expected.peers === before.peers))
+        ? prepare(stored) : undefined;
+      if (!write) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+      const { edge, nodes, preview, updatedAt } = write;
+      if (preview.id !== `run_preview_${scope.id.length}_${scope.id}_${edge.target}` ||
+          preview.status !== 'pending' || preview.nodeId !== edge.target) throw new Error('Invalid Review edge draft');
+      const count = write.operation === 'cut'
+        ? this.db.prepare('DELETE FROM edges WHERE graph_id = ? AND id = ?').run(scope.id, edge.id).changes
+        : this.db.prepare('INSERT INTO edges (graph_id, id, data_json) VALUES (?, ?, ?)')
+          .run(scope.id, edge.id, JSON.stringify(edge)).changes;
+      if (count !== 1) throw new Error('Review edge changed');
+      const writeNode = this.db.prepare('UPDATE nodes SET data_json = ? WHERE graph_id = ? AND id = ?');
+      for (const node of nodes) {
+        if (writeNode.run(JSON.stringify(node), scope.id, node.id).changes !== 1) throw new Error('Review node changed');
+      }
+      this.db.prepare('UPDATE graphs SET updated_at = ? WHERE id = ? AND task_id = ? AND created_at = ?')
+        .run(updatedAt, scope.id, scope.taskId, scope.createdAt);
+      this.db.prepare('UPDATE tasks SET updated_at = MAX(updated_at, ?) WHERE id = ?').run(updatedAt, scope.taskId);
+      this.saveRun(scope.id, preview); // Only the existing mutable preview, not a real Run.
+      // Read before COMMIT releases the writer lock so a later peer commit
+      // cannot be mistaken for part of the editor's own operation.
+      const done = this.edgeWriteStamp();
+      this.db.exec('COMMIT');
+      return done;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw err;

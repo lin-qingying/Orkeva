@@ -13,7 +13,7 @@ import type {
 } from '@orkeva/shared';
 import { computeElkLayout } from '../features/canvas/layout';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
-import { apiClient } from '../services/api-client';
+import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useSettingsStore } from './settingsStore';
 
@@ -30,6 +30,7 @@ export interface CanvasUndoEntry {
   label: string;
   undo: () => Promise<void>;
   redo: () => Promise<void>;
+  edgeHistoryMode?: 'fixed-review' | 'unlocked-only';
 }
 
 interface PendingStreamDelta {
@@ -144,6 +145,36 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
   let taskVisit = 0;
   let loadedVisit = -1;
   let detailOrder = 0;
+  const pendingGuardedEdgeHistory = new Set<CanvasUndoEntry>();
+  const moveGuardedEdgeEntry = async (entry: CanvasUndoEntry, action: 'undo' | 'redo') => {
+    if (pendingGuardedEdgeHistory.has(entry)) return null;
+    const visit = taskVisit;
+    const from = action === 'undo' ? 'undoStack' : 'redoStack';
+    const discard = () => {
+      if (taskVisit !== visit) return;
+      set((state) => ({ [from]: state[from].filter((item) => item !== entry) }));
+    };
+    pendingGuardedEdgeHistory.add(entry);
+    try {
+      await entry[action]();
+      if (taskVisit !== visit || get()[from].at(-1) !== entry) {
+        discard();
+        return null;
+      }
+      set((state) => action === 'undo' ? {
+        undoStack: state.undoStack.slice(0, -1), redoStack: [...state.redoStack.slice(-29), entry],
+      } : {
+        redoStack: state.redoStack.slice(0, -1), undoStack: [...state.undoStack.slice(-29), entry],
+      });
+      return entry.label;
+    } catch (error) {
+      if (error instanceof LockedReviewEdgeConflict) discard();
+      if (taskVisit !== visit) return null;
+      throw error;
+    } finally {
+      pendingGuardedEdgeHistory.delete(entry);
+    }
+  };
   // Local ordering for an already loaded workspace, not service timestamps.
   const latest = { graph: 0, runs: 0, drafts: 0 };
   const observeNodeChange = (nodeId: string, runId?: string, run?: Run) => {
@@ -279,6 +310,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       const { undoStack } = get();
       if (undoStack.length === 0) return null;
       const entry = undoStack[undoStack.length - 1]!;
+      if (entry.edgeHistoryMode) return moveGuardedEdgeEntry(entry, 'undo');
       await entry.undo();
       set((s) => ({
         undoStack: s.undoStack.slice(0, -1),
@@ -291,6 +323,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       const { redoStack } = get();
       if (redoStack.length === 0) return null;
       const entry = redoStack[redoStack.length - 1]!;
+      if (entry.edgeHistoryMode) return moveGuardedEdgeEntry(entry, 'redo');
       await entry.redo();
       set((s) => ({
         redoStack: s.redoStack.slice(0, -1),

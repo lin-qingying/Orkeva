@@ -1,3 +1,4 @@
+import { captureEdgeHistoryVisit, recordCreatedEdgeUndo } from './cut-edge-with-undo';
 import { ReviewDocumentStartNotice } from '../inspector/ReviewDocumentInput';
 import { captureBlockedReviewModelInspection, reviewInspectionTitle } from '../inspector/review-input-inspection-scope';
 import { inspectBlockedReviewModelSettings, type ReadInspectorDraft } from '../inspector/review-model-settings-navigation';
@@ -195,7 +196,6 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const flushPersistedPositions = useGraphStore((s) => s.flushPersistedPositions);
   const runAutoLayout = useGraphStore((s) => s.runAutoLayout);
   const setPlanningPending = useGraphStore((s) => s.setPlanningPending);
-  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
 
   const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string }) | null>(null);
@@ -354,24 +354,13 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       const mode = canvasSettings?.defaultEdgePayloadMode ?? 'summary';
       const src = conn.source;
       const dst = conn.target;
+      const sameVisit = captureEdgeHistoryVisit(activeTaskId);
       void apiClient
         .createEdge(activeTaskId, src, dst, mode)
-        .then((res) => {
-          let currentEdgeId = res.edge.id;
-          pushUndoEntry({
-            label: isZh ? '新建上下文连线' : 'Create edge',
-            undo: async () => {
-              await apiClient.deleteEdge(activeTaskId, currentEdgeId);
-            },
-            redo: async () => {
-              const recreated = await apiClient.createEdge(activeTaskId, src, dst, mode);
-              currentEdgeId = recreated.edge.id;
-            },
-          });
-        })
+        .then(({ edge }) => recordCreatedEdgeUndo(activeTaskId, edge, isZh ? '新建上下文连线' : 'Create edge', isZh, sameVisit))
         .catch((err) => notify(err instanceof Error ? err.message : 'Failed', { kind: 'error' }));
     },
-    [activeTaskId, canvasSettings?.defaultEdgePayloadMode, isZh, notify, pushUndoEntry],
+    [activeTaskId, canvasSettings?.defaultEdgePayloadMode, isZh, notify],
   );
 
   const handleCreateStandaloneNode = (nodeType: NodeType) => {

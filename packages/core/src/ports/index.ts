@@ -57,10 +57,29 @@ export interface ReviewDocumentBindingWrite {
   verifyStoredMaterial: (graph: Graph) => boolean;
 }
 
+/** Conservative write observation, comparable only on the originating SQLite connection. */
+export interface ReviewEdgeWriteStamp {
+  local: number;
+  peers: number;
+}
+
+export interface LockedReviewEdgeWrite {
+  operation: 'cut' | 'restore';
+  edge: GraphEdge;
+  nodes: readonly GraphNode[];
+  preview: Run;
+  updatedAt: number;
+}
+
 export interface GraphRepository {
   getByTaskId(taskId: string): Graph | null;
   saveGraph(graph: Graph): void;
   updateReviewDocumentBinding?(scope: Pick<Graph, 'id' | 'taskId' | 'createdAt'>, patch: ReviewDocumentBindingWrite): boolean;
+  writeLockedReviewEdge?(
+    scope: Pick<Graph, 'id' | 'taskId' | 'createdAt'>,
+    expected: ReviewEdgeWriteStamp | undefined,
+    prepare: (stored: Graph) => LockedReviewEdgeWrite | undefined,
+  ): ReviewEdgeWriteStamp | null;
   /** Apply a normalized layout batch and return committed positions for existing rows. */
   updateNodePositions?(
     graph: Pick<Graph, 'id' | 'taskId' | 'createdAt'>,

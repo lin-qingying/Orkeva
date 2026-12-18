@@ -43,6 +43,9 @@ import type {
   WorkspaceGitFileChange,
 } from '@orkeva/shared';
 
+export class LockedReviewEdgeConflict extends Error {}
+export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
+
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
   const res = await sessionFetch(url, {
     ...init,
@@ -55,6 +58,9 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
   if (!res.ok) {
     const fixedInput = reviewStart ? reviewDocumentStartError(res.status, data) : undefined;
     if (fixedInput) throw fixedInput;
+    if (res.status === 409 && data?.code === 'locked-review-edge-changed') {
+      throw new LockedReviewEdgeConflict(data.error);
+    }
     throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
   }
   return data as T;
@@ -198,11 +204,18 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     ),
-  deleteEdge: (taskId: string, edgeId: string) =>
-    request<{ ok: boolean }>(
-      `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
-      { method: 'DELETE' },
-    ),
+  deleteEdge: (taskId: string, edgeId: string, history?: OrdinaryEdgeHistoryScope) => {
+    const query = history ? `?${new URLSearchParams({ history: 'unlocked', graphId: history.graphId,
+      graphCreatedAt: String(history.graphCreatedAt) })}` : '';
+    return request<{ ok: boolean; lockedReviewUndo?: string | null }>(
+      `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}${query}`, { method: 'DELETE' },
+    );
+  },
+  applyLockedReviewEdgeUndo: (taskId: string, token: string) =>
+    request<{ ok: boolean; token: string }>(`/api/tasks/${encodeURIComponent(taskId)}/edges/locked-review-undo`, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
   createNode: (
     taskId: string,
     body: {

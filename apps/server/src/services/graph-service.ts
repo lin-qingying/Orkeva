@@ -5,11 +5,14 @@ import {
   extractEdgePayload,
   getDownstreamChain,
   pinReviewDocumentInput,
+  resolveReviewDocumentInput,
   wouldCreateCycle,
   type EventBusPort,
   type GraphNodePositionPatch,
   type GraphRepository,
+  type LockedReviewEdgeWrite,
   type ProjectRepository,
+  type ReviewEdgeWriteStamp,
   type TaskRepository,
 } from '@orkeva/core';
 import { isContextEdge, isWorkflowProcess } from '@orkeva/shared';
@@ -33,7 +36,7 @@ import type {
 } from '@orkeva/shared';
 import { bindBatchForks, forkMetadata, ForkWorkspaceError, resolveNodeWorkspace } from '../engine/fork-workspace.js';
 import { computeLocalPlacement } from '../engine/spatial-placement.js';
-import { needsPlanReview, ReviewedWave } from '../engine/plan-approval.js';
+import { needsPlanReview, reviewedRevision, ReviewedWave } from '../engine/plan-approval.js';
 import { settledWorkflowStatus } from '../engine/workflow-state.js';
 import { fixedReviewEdgePreview, identifyReviewDocument, ReviewDocumentInputError } from '../engine/review-document-input.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
@@ -93,9 +96,41 @@ export interface BatchCreateEdgeSpec {
   label?: string;
 }
 
+type LockedEdgeSnapshot = {
+  graphId: string;
+  graphCreatedAt: number;
+  taskId: string;
+  edge: GraphEdge;
+  index: number;
+  binding: NonNullable<GraphNode['reviewDocumentInput']>;
+  revision: number;
+};
+type LockedEdgeUndo = {
+  snapshot: LockedEdgeSnapshot;
+  operation: 'cut' | 'restore';
+  stamp: ReviewEdgeWriteStamp;
+  expires: number;
+};
+
+function sameReviewBinding(node: GraphNode | undefined, snapshot: LockedEdgeSnapshot): boolean {
+  const pin = node?.reviewDocumentInput;
+  const before = snapshot.binding;
+  return !!pin && node?.id === snapshot.edge.target && node.reviewDocumentBindingRevision === snapshot.revision &&
+    pin.contract === before.contract && pin.port === before.port && pin.edgeId === before.edgeId &&
+    pin.sourceNodeId === before.sourceNodeId && pin.revisionId === before.revisionId &&
+    pin.revisionVersion === before.revisionVersion && pin.materialIdentity === before.materialIdentity;
+}
+
+function sameReviewEdge(edge: GraphEdge | undefined, before: GraphEdge): boolean {
+  return !!edge && edge.id === before.id && edge.source === before.source && edge.target === before.target &&
+    edge.payloadMode === before.payloadMode && edge.edgeKind === before.edgeKind && edge.enabled === before.enabled &&
+    edge.label === before.label;
+}
+
 export class GraphService {
   private readonly graphCache = new Map<string, Graph>();
   private readonly runsCache = new Map<string, Record<string, Run>>();
+  private readonly lockedEdgeUndos = new Map<string, LockedEdgeUndo>();
   private decisionResolvedHandler?: (ev: DecisionWakeup) => void;
 
   constructor(
@@ -910,6 +945,13 @@ export class GraphService {
     const idx = graph.edges.findIndex((e) => e.id === edgeId);
     if (idx === -1) return null;
 
+    const prior = graph.edges[idx]!;
+    const fixedTarget = graph.nodes.find((node) => node.id === prior.target && node.reviewDocumentInput?.edgeId === edgeId);
+    if (fixedTarget) {
+      const next = (fixedTarget.reviewDocumentBindingRevision ?? 0) + 1;
+      if (!Number.isSafeInteger(next)) return null;
+      fixedTarget.reviewDocumentBindingRevision = next;
+    }
     const [removed] = graph.edges.splice(idx, 1);
     const removedContext = removed && isContextEdge(removed) ? removed : undefined;
     const updatedRuns = removedContext ? this.recompileTargetRun(graph, runs, removedContext.target) : [];
@@ -927,11 +969,155 @@ export class GraphService {
       graphId: graph.id,
       timestamp: Date.now(),
       removeEdgeIds: [edgeId],
-      upsertNodes: staleNodes,
+      upsertNodes: fixedTarget ? [fixedTarget, ...staleNodes.filter((node) => node !== fixedTarget)] : staleNodes,
       upsertRuns: updatedRuns,
       staleEdgeIds,
     });
     return removed ?? null;
+  }
+
+  public cutCanvasEdge(
+    taskId: string, edgeId: string, unlockedHistory?: { graphId: string | undefined; graphCreatedAt: number },
+  ):
+    { status: 'not-found' | 'conflict' } | { status: 'ok'; lockedReviewUndo?: string | null } {
+    const graph = this.getGraph(taskId);
+    const persisted = this.graphRepo.getByTaskId(taskId);
+    const edge = graph?.edges.find((item) => item.id === edgeId);
+    if (!graph || !edge) return { status: unlockedHistory ? 'conflict' : 'not-found' };
+    const storedEdge = persisted?.edges.find((item) => item.id === edgeId);
+    if (unlockedHistory) {
+      // A legacy entry has no fixed-edge receipt. Confirm exact same ownership
+      // against the stored graph as well as the in-process graph before any
+      // mutation. Ordinary local operations do not await between this and cut.
+      if (graph.id !== unlockedHistory.graphId || graph.createdAt !== unlockedHistory.graphCreatedAt ||
+          !persisted || persisted.id !== graph.id || persisted.createdAt !== graph.createdAt ||
+          !sameReviewEdge(storedEdge, edge) ||
+          [graph, persisted].some((owner) => owner.nodes.some((node) => node.reviewDocumentInput?.edgeId === edgeId))) {
+        return { status: 'conflict' };
+      }
+      return this.deleteEdge(taskId, edgeId) ? { status: 'ok' } : { status: 'not-found' };
+    }
+    const target = graph.nodes.find((node) => node.id === edge.target);
+    const binding = target?.reviewDocumentInput;
+    const storedTarget = persisted?.nodes.find((node) => node.id === edge.target);
+    if (binding?.edgeId !== edgeId && storedTarget?.reviewDocumentInput?.edgeId !== edgeId) {
+      return this.deleteEdge(taskId, edgeId) ? { status: 'ok' } : { status: 'not-found' };
+    }
+    const revision = target?.reviewDocumentBindingRevision;
+    if (!binding || binding.edgeId !== edgeId || !target || !persisted || persisted.id !== graph.id ||
+        persisted.createdAt !== graph.createdAt || typeof revision !== 'number' || revision < 1 ||
+        !Number.isSafeInteger(revision + 1)) return { status: 'conflict' };
+    const snapshot: LockedEdgeSnapshot = {
+      graphId: graph.id, graphCreatedAt: graph.createdAt, taskId, index: graph.edges.indexOf(edge),
+      // Do not hold a preview, a body, or a Run in an undo handle.
+      edge: { id: edge.id, source: edge.source, target: edge.target, payloadMode: edge.payloadMode,
+        edgeKind: edge.edgeKind, enabled: edge.enabled, label: edge.label, tokenEstimate: 0 },
+      binding: { ...binding }, revision,
+    };
+    if (!sameReviewBinding(storedTarget, snapshot) || !sameReviewEdge(storedEdge, snapshot.edge) ||
+        reviewedRevision(persisted) !== reviewedRevision(graph)) return { status: 'conflict' };
+    if (!this.graphRepo.writeLockedReviewEdge || !this.reviewEdgeUndoIdle(graph) ||
+        'issue' in resolveReviewDocumentInput(graph, target, binding, identifyReviewDocument)) {
+      // Existing edits can cut a link during a wave, but that is not an
+      // authorization to put it back after concurrent work has progressed.
+      return this.deleteEdge(taskId, edgeId) ? { status: 'ok', lockedReviewUndo: null } : { status: 'not-found' };
+    }
+    const stamp = this.commitLockedEdgeUndo(graph, snapshot, 'cut');
+    if (!stamp) return { status: 'conflict' };
+    return { status: 'ok', lockedReviewUndo: this.issueLockedEdgeUndo({ ...snapshot, revision: revision + 1 }, 'restore', stamp) };
+  }
+
+  public applyLockedReviewEdgeUndo(taskId: string, token: string): string | null {
+    const undo = this.lockedEdgeUndos.get(token);
+    if (!undo || undo.snapshot.taskId !== taskId) return null;
+    this.lockedEdgeUndos.delete(token);
+    const graph = this.getGraph(taskId);
+    if (!graph || graph.id !== undo.snapshot.graphId || graph.createdAt !== undo.snapshot.graphCreatedAt ||
+        Date.now() >= undo.expires || !this.reviewEdgeUndoIdle(graph)) return null;
+    const stamp = this.commitLockedEdgeUndo(graph, undo.snapshot, undo.operation, undo.stamp);
+    return stamp ? this.issueLockedEdgeUndo({ ...undo.snapshot, revision: undo.snapshot.revision + 1 },
+      undo.operation === 'cut' ? 'restore' : 'cut', stamp) : null;
+  }
+
+  private reviewEdgeUndoIdle(graph: Graph): boolean {
+    return !this.scheduler.hasActiveWave(graph.taskId) && graph.status !== 'running' && graph.status !== 'planning' &&
+      !graph.nodes.some((node) => node.status === 'running' || node.status === 'waiting_guard');
+  }
+
+  private issueLockedEdgeUndo(snapshot: LockedEdgeSnapshot, operation: LockedEdgeUndo['operation'], stamp: ReviewEdgeWriteStamp): string {
+    const now = Date.now();
+    for (const [token, old] of this.lockedEdgeUndos) if (now >= old.expires) this.lockedEdgeUndos.delete(token);
+    if (this.lockedEdgeUndos.size >= 64) {
+      const oldest = this.lockedEdgeUndos.keys().next();
+      if (!oldest.done) this.lockedEdgeUndos.delete(oldest.value);
+    }
+    const token = crypto.randomUUID();
+    this.lockedEdgeUndos.set(token, { snapshot, operation, stamp, expires: now + 5 * 60_000 });
+    return token;
+  }
+
+  private commitLockedEdgeUndo(
+    graph: Graph, snapshot: LockedEdgeSnapshot, operation: LockedEdgeUndo['operation'], expected?: ReviewEdgeWriteStamp,
+  ): ReviewEdgeWriteStamp | null {
+    const nextRevision = snapshot.revision + 1;
+    if (!Number.isSafeInteger(nextRevision)) return null;
+    const graphRevision = reviewedRevision(graph);
+    let change: LockedReviewEdgeWrite | undefined;
+    let changedEdges: string[] = [];
+    const committed = this.graphRepo.writeLockedReviewEdge?.(graph, expected, (stored) => {
+      if (!this.reviewEdgeUndoIdle(stored) || reviewedRevision(stored) !== graphRevision) return;
+      const targets = stored.nodes.filter((node) => node.id === snapshot.edge.target);
+      const target = targets[0];
+      if (!target || targets.length !== 1 || !sameReviewBinding(target, snapshot)) return;
+      const index = stored.edges.findIndex((edge) => edge.id === snapshot.edge.id);
+      let edge: GraphEdge;
+      if (operation === 'cut') {
+        if (!sameReviewEdge(stored.edges[index], snapshot.edge) ||
+            'issue' in resolveReviewDocumentInput(stored, target, snapshot.binding, identifyReviewDocument)) return;
+        [edge] = stored.edges.splice(index, 1) as [GraphEdge];
+      } else {
+        if (index !== -1 || stored.edges.some((e) => e.source === snapshot.edge.source && e.target === snapshot.edge.target) ||
+            wouldCreateCycle(stored.edges, snapshot.edge.source, snapshot.edge.target)) return;
+        edge = { ...snapshot.edge };
+        stored.edges.splice(snapshot.index, 0, edge);
+        if ('issue' in resolveReviewDocumentInput(stored, target, snapshot.binding, identifyReviewDocument)) return;
+        this.rehydrateEdge(stored, this.getRuns(graph.taskId), edge);
+      }
+      // The material and edge identity do not change, but this is a new
+      // connection decision and must never revive a prior plan approval.
+      target.reviewDocumentBindingRevision = nextRevision;
+      const { staleNodes, staleEdgeIds } = this.markSubgraphStale(stored, target.id, true);
+      const [preview] = this.recompileTargetRun(stored, { ...this.getRuns(graph.taskId) }, target.id);
+      if (!preview) return;
+      changedEdges = staleEdgeIds;
+      change = { operation, edge, nodes: [target, ...staleNodes.filter((node) => node !== target)],
+        preview, updatedAt: Math.max(Date.now(), stored.updatedAt) };
+      return change;
+    });
+    if (!committed || !change) return null;
+    // The same in-process graph remains authoritative for ordinary work.
+    if (operation === 'cut') {
+      graph.edges = graph.edges.filter((edge) => edge.id !== snapshot.edge.id);
+    } else {
+      graph.edges.splice(snapshot.index, 0, change.edge);
+    }
+    const upserts: GraphNode[] = [];
+    for (const node of change.nodes) {
+      const current = graph.nodes.find((candidate) => candidate.id === node.id)!;
+      current.status = node.status;
+      current.latestRunId = node.latestRunId;
+      if (current.id === snapshot.edge.target) current.reviewDocumentBindingRevision = nextRevision;
+      upserts.push(current);
+    }
+    this.scheduler.noteReviewLockEdit(graph);
+    this.getRuns(graph.taskId)[change.preview.id] = change.preview;
+    graph.updatedAt = change.updatedAt;
+    const task = this.taskRepo.getById(graph.taskId);
+    if (task) this.eventBus.emit({ type: 'task.updated', timestamp: graph.updatedAt, task });
+    this.eventBus.emit({ type: 'graph.patched', taskId: graph.taskId, graphId: graph.id, timestamp: graph.updatedAt,
+      ...(operation === 'cut' ? { removeEdgeIds: [snapshot.edge.id] } : { upsertEdges: [change.edge] }),
+      upsertNodes: upserts, upsertRuns: [change.preview], staleEdgeIds: changedEdges });
+    return committed;
   }
 
   public createEdge(
@@ -955,10 +1141,21 @@ export class GraphService {
       return { error: '这两个节点之间已存在上下文连线' };
     }
 
+    const baseId = `e_${source}_${target}_${Date.now().toString(36).slice(-4)}`;
+    const persisted = this.graphRepo.getByTaskId(taskId);
+    const reservedIds = new Set(graph.edges.map((item) => item.id));
+    for (const owner of [graph, persisted]) {
+      if (!owner || owner.id !== graph.id || owner.createdAt !== graph.createdAt) continue;
+      for (const node of owner.nodes) {
+        if (node.reviewDocumentInput) reservedIds.add(node.reviewDocumentInput.edgeId);
+      }
+    }
+    let edgeId = baseId;
+    for (let suffix = 1; reservedIds.has(edgeId); suffix++) edgeId = `${baseId}_${suffix}`;
     const edge = this.makeEdge(
       graph,
       runs,
-      `e_${source}_${target}_${Date.now().toString(36).slice(-4)}`,
+      edgeId,
       source,
       target,
       payloadMode,
