@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Graph } from '@orkeva/shared';
 import type { PreviewCondition } from './edge-binding-preview';
 import { createVerifyReviewShadow, shadowDocuments } from './verify-review-shadow';
+import { ShadowCompatibilityCheck } from './ShadowCompatibilityCheck';
 
 const selectClass = 'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1 text-[11px] text-[var(--text-primary)]';
 const conditionText: Record<PreviewCondition, [string, string]> = {
@@ -73,6 +74,7 @@ export function VerifyReviewShadow({ graph, edgeId, isZh }: { graph: Graph; edge
           </ul>
         )}
       </div>
+      {result.state === 'draft' && <ShadowCompatibilityCheck draft={result.contract} isZh={isZh} />}
     </details>
   );
 }
