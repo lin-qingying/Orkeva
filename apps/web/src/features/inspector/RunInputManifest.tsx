@@ -3,6 +3,7 @@ import { formatCompiledContextXml } from '@orkeva/core';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
 import { AttemptInputComparison } from './AttemptInputComparison';
+import { savedInputProvenance } from './saved-input-provenance';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
   return Object.values(runs)
@@ -49,8 +50,7 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidenc
   if (!run && selectedRunId === undefined) return null;
   const m = run?.inputManifest;
   const local = (zh: string, en: string) => isZh ? zh : en;
-  const resolutions = new Map(m?.resolved.map((entry) => [entry.edgeId, entry]));
-  const sourceTitles = new Map(run?.compiledContext.slices.map((slice) => [slice.edgeId, slice.sourceTitle] as const));
+  const provenance = run ? savedInputProvenance(run) : [];
   return (
     <section aria-labelledby={id + '-title'} className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11.5px] text-[var(--text-secondary)]">
       <h4 id={id + '-title'} className="font-medium text-[var(--text-primary)]">
@@ -86,18 +86,28 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidenc
             <p>{local('包括节点指令', 'Includes the declared node instruction')} · {m.declared.inheritGoal ? local('声明继承目标', 'Inherit goal requested') : local('未声明继承目标', 'No goal inheritance requested')}</p>
             {m.declared.edges.length === 0 && <p>{local('未声明入边。', 'No declared incoming edges.')}</p>}
             <ul className="mt-1 space-y-1">
-              {m.declared.edges.map((edge) => {
-                const resolved = resolutions.get(edge.edgeId);
+              {provenance.map((row) => {
+                const resolved = row.state === 'recorded' ? row.resolved : undefined;
+                const declared = row.declared;
                 return (
-                  <li key={edge.edgeId} className="break-all rounded-md border border-[var(--border-subtle)] p-1.5">
-                    <span>{sourceTitles.get(edge.edgeId) ?? edge.sourceNodeId} → {edge.requestedMode}</span>
+                  <li key={row.edgeId} className="break-all rounded-md border border-[var(--border-subtle)] p-1.5">
+                    {declared ? (
+                      <span>{local('历史声明来源', 'Historically declared source')}: {declared.sourceNodeId} → {declared.requestedMode}</span>
+                    ) : (
+                      <span>{local('历史入边', 'Historical incoming edge')}: {row.edgeId}</span>
+                    )}
+                    {row.state === 'recorded' && row.sourceTitle && (
+                      <span className="block">{local('已保存的来源名称', 'Saved source title')}: {row.sourceTitle}</span>
+                    )}
                     <span className="block">
                       {resolved ? projections[resolved.projection][isZh ? 0 : 1]
-                        : edge.consideredByCompiler ? local('未解析到来源', 'No resolved source')
-                          : edge.enabled ? local('仅谱系', 'Lineage only') : local('已停用', 'Disabled')}
+                        : row.state === 'unverifiable' ? local('所保存的来源记录无法核对', 'Saved source records cannot be verified')
+                          : row.state === 'not-recorded' ? local('没有已保存的解析记录', 'No saved resolution record')
+                            : row.state === 'lineage' ? local('仅谱系', 'Lineage only')
+                              : local('已停用', 'Disabled')}
                       {resolved?.entityRevisionId && <> · v{resolved.entityRevisionVersion} ({resolved.entityRevisionId})</>}
                       {resolved?.entityUsesUnversionedValue && <> · {local('部分取自未分版字段', 'Includes unversioned fields')}</>}
-                      {resolved?.traceRunId && <> · {local('轨迹来源', 'Trace from')} {resolved.traceRunId}</>}
+                      {resolved?.traceRunId && <> · {local('轨迹来源', 'Trace from')}: {resolved.traceRunId}</>}
                       {resolved?.entityProjectionClipped && <> · {local('实体视图已裁剪', 'Entity view clipped')}</>}
                       {resolved?.compiler === 'budget-truncated' && <> · {local('预算裁剪', 'Clipped by budget')}</>}
                       {resolved?.compiler === 'budget-omitted' && <> · {local('预算未纳入', 'Omitted by budget')}</>}
