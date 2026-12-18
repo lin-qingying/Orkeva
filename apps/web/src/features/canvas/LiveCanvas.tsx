@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -43,11 +43,17 @@ import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
+import {
+  getNodeInspectionFocusStep,
+  isNodeInspectionKey,
+  isSameNodeInspectionGraph,
+  nodeInspectionAriaLabels,
+  type NodeInspectionGraphIdentity,
+} from './node-inspection-key';
 import { NODE_FAMILIES, NODE_TYPE_META } from './theme';
 
 const nodeTypes = { orkeva: OrkevaNodeRouter };
 const edgeTypes = { context: ContextEdge };
-
 const VIEWPORT_STORAGE_PREFIX = 'orkeva.canvas.viewport.v1:';
 
 function loadSavedViewport(taskId: string | null): Viewport | null {
@@ -91,6 +97,15 @@ function InnerLiveCanvas() {
   const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const nodeInspectionRef = useRef<HTMLDivElement>(null);
+  const keyboardInspection = useRef<{
+    taskId: string;
+    graphIdentity: NodeInspectionGraphIdentity;
+    nodeId: string;
+    origin: HTMLElement;
+    awaitingFocus: boolean;
+    returningFocus: boolean;
+  } | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 1000, height: 700 });
   const restoredViewportTaskRef = useRef<string | null>(null);
 
@@ -99,6 +114,7 @@ function InnerLiveCanvas() {
   const graph = useGraphStore((s) => s.graph);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const loadingTask = useGraphStore((s) => s.loadingTask);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const followActive = useGraphStore((s) => s.followActive);
   const lastActiveNodeId = useGraphStore((s) => s.lastActiveNodeId);
@@ -109,6 +125,52 @@ function InnerLiveCanvas() {
 
   const selectNode = useGraphStore((s) => s.selectNode);
   const selectEdge = useGraphStore((s) => s.selectEdge);
+
+  useLayoutEffect(() => {
+    const request = keyboardInspection.current;
+    if (!request) return;
+    if (loadingTask || request.taskId !== activeTaskId || !isSameNodeInspectionGraph(graph, request.graphIdentity) ||
+        (selectedNodeId && request.nodeId !== selectedNodeId)) {
+      keyboardInspection.current = null;
+      return;
+    }
+    if (!request.awaitingFocus || request.nodeId !== selectedNodeId) return;
+    request.awaitingFocus = false;
+    nodeInspectionRef.current?.focus({ preventScroll: true });
+  }, [activeTaskId, graph, loadingTask, selectedNodeId]);
+  useLayoutEffect(() => {
+    // openTask publishes its loading reset even when it reopens the same task ID.
+    const unsubscribe = useGraphStore.subscribe((state, previous) => {
+      const request = keyboardInspection.current;
+      if (!request) return;
+      // A reset can recreate the same graph and node IDs without reopening the task.
+      if (state.loadingTask || state.activeTaskId !== previous.activeTaskId ||
+          !isSameNodeInspectionGraph(state.graph, request.graphIdentity) ||
+          (state.graph?.nodes !== previous.graph?.nodes && !state.graph?.nodes.some((node) => node.id === request.nodeId))) {
+        keyboardInspection.current = null;
+      }
+    });
+    const cancelReturn = () => {
+      if (keyboardInspection.current?.returningFocus) keyboardInspection.current = null;
+    };
+    const onFocusMove = (event: FocusEvent) => {
+      if (event.target !== document.body) cancelReturn();
+    };
+    window.addEventListener('pointerdown', cancelReturn, true);
+    window.addEventListener('keydown', cancelReturn, true);
+    window.addEventListener('blur', cancelReturn);
+    window.addEventListener('focusin', onFocusMove, true);
+    document.addEventListener('visibilitychange', cancelReturn);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('pointerdown', cancelReturn, true);
+      window.removeEventListener('keydown', cancelReturn, true);
+      window.removeEventListener('blur', cancelReturn);
+      window.removeEventListener('focusin', onFocusMove, true);
+      document.removeEventListener('visibilitychange', cancelReturn);
+      keyboardInspection.current = null;
+    };
+  }, []);
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const setNodeUserPosition = useGraphStore((s) => s.setNodeUserPosition);
   const flushPersistedPositions = useGraphStore((s) => s.flushPersistedPositions);
@@ -542,6 +604,29 @@ function InnerLiveCanvas() {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => void handleDropFiles(e, false)}
+      onKeyDownCapture={(event) => {
+        const target = event.target;
+        if (
+          !isNodeInspectionKey(event.nativeEvent) || event.defaultPrevented ||
+          !(target instanceof HTMLElement) || !target.matches('.react-flow__node[data-id]')
+        ) return;
+        const nodeId = target.dataset.id;
+        const opened = useGraphStore.getState();
+        if (!activeTaskId || opened.activeTaskId !== activeTaskId || opened.loadingTask || !graph ||
+            !isSameNodeInspectionGraph(opened.graph, graph) || !nodeId || !nodesById.has(nodeId)) return;
+
+        // Consume only Enter on the wrapper, not the buttons and editors inside it.
+        event.preventDefault();
+        event.stopPropagation();
+        setPaneCreateMenu(null);
+        setNodeMenu(null);
+        keyboardInspection.current = {
+          taskId: activeTaskId, graphIdentity: { id: graph.id, createdAt: graph.createdAt },
+          nodeId, origin: target, awaitingFocus: nodeId !== selectedNodeId, returningFocus: false,
+        };
+        if (nodeId === selectedNodeId) nodeInspectionRef.current?.focus({ preventScroll: true });
+        else selectNode(nodeId);
+      }}
       className="relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
     >
       <ReactFlow
@@ -553,6 +638,7 @@ function InnerLiveCanvas() {
         onNodeDragStop={() => flushPersistedPositions()}
         onConnect={handleConnect}
         onNodeClick={(_, node) => {
+          keyboardInspection.current = null;
           setPaneCreateMenu(null);
           selectNode(node.id);
         }}
@@ -582,6 +668,7 @@ function InnerLiveCanvas() {
           });
         }}
         onPaneClick={() => {
+          keyboardInspection.current = null;
           selectNode(null);
           selectEdge(null);
           setNodeMenu(null);
@@ -598,6 +685,7 @@ function InnerLiveCanvas() {
         defaultViewport={{ x: 64, y: 96, zoom: 0.9 }}
         proOptions={{ hideAttribution: true }}
         deleteKeyCode={null}
+        ariaLabelConfig={nodeInspectionAriaLabels[locale]}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1.15} color="var(--canvas-dot)" />
         {canvasSettings?.showMiniMap !== false && (
@@ -795,7 +883,54 @@ function InnerLiveCanvas() {
       </div>
 
       {/* 4-Direction Smart-Avoidance Contextual Popovers & Interactive Tool Workbench */}
-      <NodePopover canvasSize={canvasSize} />
+      <div
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+          const request = keyboardInspection.current;
+          if (!request || request.returningFocus || request.nodeId !== selectedNodeId || request.taskId !== activeTaskId ||
+              !isSameNodeInspectionGraph(graph, request.graphIdentity) || !(event.target instanceof Node) ||
+              !nodeInspectionRef.current?.contains(event.target)) return;
+          request.returningFocus = true;
+          const focusedInInspector = document.activeElement;
+          const returnStartedAt = performance.now();
+          // The shell still owns dismissal. Selection briefly hides React Flow nodes while
+          // their dimensions are re-measured; only return focus to a visible original node.
+          const restoreFocus = () => {
+            if (keyboardInspection.current !== request) return;
+            const current = useGraphStore.getState();
+            const currentFocus = document.activeElement;
+            if (current.selectedNodeId) {
+              request.returningFocus = false;
+              return;
+            }
+            if (
+              current.loadingTask || current.activeTaskId !== request.taskId || !document.hasFocus() ||
+              !isSameNodeInspectionGraph(current.graph, request.graphIdentity) || document.visibilityState !== 'visible' ||
+              !request.origin.isConnected || request.origin.dataset.id !== request.nodeId ||
+              (currentFocus !== focusedInInspector && currentFocus !== document.body)
+            ) {
+              keyboardInspection.current = null;
+              return;
+            }
+            const rect = request.origin.getBoundingClientRect();
+            const isReady = getComputedStyle(request.origin).visibility === 'visible' && rect.width > 0 && rect.height > 0;
+            const step = getNodeInspectionFocusStep(performance.now() - returnStartedAt, isReady);
+            if (step === 'wait') {
+              requestAnimationFrame(restoreFocus);
+              return;
+            }
+            keyboardInspection.current = null;
+            if (step === 'expire') return;
+            const canvas = containerRef.current?.getBoundingClientRect();
+            if (!canvas || rect.right <= canvas.left || rect.left >= canvas.right ||
+                rect.bottom <= canvas.top || rect.top >= canvas.bottom) return;
+            request.origin.focus({ preventScroll: true });
+          };
+          requestAnimationFrame(restoreFocus);
+        }}
+      >
+        <NodePopover canvasSize={canvasSize} focusTargetRef={nodeInspectionRef} />
+      </div>
       <EdgePopover canvasSize={canvasSize} />
       <NodeComposerDialog />
       <ToolWorkbenchDialog />
