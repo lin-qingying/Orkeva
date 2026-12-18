@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useMemo } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
 import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
@@ -26,6 +26,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const viewport = useViewport();
+  const enableLabelId = useId();
+  const contextNoticeId = useId();
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
@@ -49,7 +51,12 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const src = graph.nodes.find((n) => n.id === edge.source);
   const dst = graph.nodes.find((n) => n.id === edge.target);
   const srcRun = src?.latestRunId ? runs[src.latestRunId] : undefined;
-  const extracted = src && isContextEdge(edge) ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
+  const enabled = edge.enabled !== false;
+  const carriesContext = isContextEdge(edge);
+  const contextNotice = carriesContext ? null : t(isContextEdge({ edgeKind: edge.edgeKind, enabled: true })
+    ? 'inspector.edgeDisabledContext'
+    : 'inspector.edgeLineageOnly');
+  const extracted = src && carriesContext ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
 
   const srcPos = src ? layoutPositions[src.id] ?? src.position : { x: 100, y: 100 };
   const dstPos = dst ? layoutPositions[dst.id] ?? dst.position : { x: 400, y: 100 };
@@ -129,6 +136,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
 
   return (
     <div
+      role="region"
+      aria-label={t('inspector.edgeDetails')}
       style={{ left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
       onClick={(e) => e.stopPropagation()}
       className="orkeva-dialog-in absolute z-30 flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]"
@@ -140,23 +149,34 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           <span className="truncate">{dst?.title ?? edge.target}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Switch checked={edge.enabled !== false} onChange={handleToggleEnabled} />
+          <span aria-hidden="true" className="whitespace-nowrap text-[10.5px] text-[var(--text-secondary)]">
+            {t(enabled ? 'inspector.edgeEnabled' : 'inspector.edgeDisabled')}
+          </span>
+          <span id={enableLabelId} className="sr-only">{t('inspector.edgeEnableSwitch')}</span>
+          <Switch
+            checked={enabled}
+            onChange={handleToggleEnabled}
+            aria-labelledby={enableLabelId}
+            aria-describedby={contextNotice ? contextNoticeId : undefined}
+          />
           <button
             type="button"
             onClick={() => selectEdge(null)}
+            aria-label={t('inspector.closeEdgeDetails')}
             className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <X className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
-        <div className="flex flex-wrap gap-1">
+        <div role="group" aria-label={t('inspector.edgeKind')} className="flex flex-wrap gap-1">
           {EDGE_KINDS.map((k) => (
             <button
               key={k}
               type="button"
+              aria-pressed={(edge.edgeKind ?? 'context') === k}
               onClick={() => void apiClient.updateEdge(activeTaskId, edge.id, { edgeKind: k })}
               className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition ${
                 (edge.edgeKind ?? 'context') === k
@@ -169,11 +189,12 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           ))}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div role="group" aria-label={t('inspector.edgePayloadMode')} className="flex flex-wrap gap-1.5">
           {EDGE_MODES.map((m) => (
             <button
               key={m}
               type="button"
+              aria-pressed={edge.payloadMode === m}
               onClick={() => handleChangeMode(m)}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] transition ${
                 edge.payloadMode === m
@@ -190,10 +211,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           ))}
         </div>
 
-        {!isContextEdge(edge) && (
-          <p className="text-[11px] text-[var(--text-muted)]">
-            {isZh ? '这条连线不传递上下文。' : 'This connection does not pass context.'}
-          </p>
+        {contextNotice && (
+          <p id={contextNoticeId} className="text-[11px] text-[var(--text-muted)]">{contextNotice}</p>
         )}
 
         {src && dst && <EdgeBindingPreview key={JSON.stringify([activeTaskId, edge.id, src.id, dst.id])} source={src} target={dst} isZh={isZh} />}
