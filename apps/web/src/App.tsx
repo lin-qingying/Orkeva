@@ -6,7 +6,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SessionGate>
-        <DesktopShell />
+        <DesktopShell verifiedCanvas={import.meta.env.DEV && import.meta.env.VITE_VERIFIED_CANVAS === '1'} />
       </SessionGate>
     </ErrorBoundary>
   );

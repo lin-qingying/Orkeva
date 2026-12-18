@@ -10,6 +10,7 @@ import {
 } from '@xyflow/react';
 import { Trash2 } from 'lucide-react';
 import type { EdgeKind, EdgePayloadMode, GraphEdge } from '@orkeva/shared';
+import { editorCurrent, requireEditor, sameEditorOwner, useEditorOrigin } from './editorOrigin';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -72,6 +73,7 @@ export const ContextEdge = memo(function ContextEdge({
   const srcInternal = useInternalNode(source);
   const dstInternal = useInternalNode(target);
 
+  const origin = useEditorOrigin();
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
@@ -191,15 +193,17 @@ export const ContextEdge = memo(function ContextEdge({
   const handleModeSwitch = (nextMode: EdgePayloadMode) => (e: React.MouseEvent) => {
     e.stopPropagation();
     setModeMenuOpen(false);
-    if (!activeTaskId || nextMode === mode) return;
+    if (!activeTaskId || !editorCurrent(origin, { edge: id }) || nextMode === mode) return;
     const prevMode = mode;
     void apiClient.updateEdge(activeTaskId, id, { payloadMode: nextMode });
     pushUndoEntry({
       label: `${t('canvas.switchMode')} → ${nextMode}`,
       undo: async () => {
+        requireEditor(origin, { edge: id });
         await apiClient.updateEdge(activeTaskId, id, { payloadMode: prevMode });
       },
       redo: async () => {
+        requireEditor(origin, { edge: id });
         await apiClient.updateEdge(activeTaskId, id, { payloadMode: nextMode });
       },
     });
@@ -209,14 +213,16 @@ export const ContextEdge = memo(function ContextEdge({
   const handleDelete = (e: React.MouseEvent) => {
     e.stopPropagation();
     setModeMenuOpen(false);
-    if (!activeTaskId) return;
+    if (!activeTaskId || !editorCurrent(origin, { edge: id })) return;
     const snap = edge ? { ...edge } : null;
     void apiClient.deleteEdge(activeTaskId, id).then(() => {
+      if (!sameEditorOwner(origin)) return;
       if (snap) {
         let recreatedId: string | null = null;
         pushUndoEntry({
           label: t('canvas.cutEdge'),
           undo: async () => {
+            requireEditor(origin, { node: snap.source }, { node: snap.target });
             const res = await apiClient.createEdge(
               activeTaskId,
               snap.source,
@@ -227,7 +233,10 @@ export const ContextEdge = memo(function ContextEdge({
             recreatedId = res.edge.id;
           },
           redo: async () => {
-            if (recreatedId) await apiClient.deleteEdge(activeTaskId, recreatedId);
+            if (recreatedId) {
+              requireEditor(origin, { edge: recreatedId });
+              await apiClient.deleteEdge(activeTaskId, recreatedId);
+            }
           },
         });
       }

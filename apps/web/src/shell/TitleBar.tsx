@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Tooltip } from '../components/ui/Tooltip';
 import { formatCostUsd, formatTokens } from '../features/canvas/theme';
+import { editorCurrent, useEditorOrigin, type EditorOrigin } from '../features/canvas/editorOrigin';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -23,14 +24,20 @@ import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/regist
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 async function sendReviewedGraph(
-  taskId: string, graph: Graph | null,
+  taskId: string, graph: Graph | null, origin: EditorOrigin,
   start: (taskId: string, reviewedRevision: string) => Promise<{ ok: boolean }>,
 ) {
-  if (!graph || graph.taskId !== taskId) throw new Error('画布已切换，请重新确认。');
+  if (!editorCurrent(origin) || !graph || graph.taskId !== taskId) throw new Error('画布已切换，请重新确认。');
   // Hash exactly the graph on screen at the moment of this explicit user action.
-  const bytes = new TextEncoder().encode(graphPlanInput(graph));
+  const reviewed = graphPlanInput(graph);
+  const bytes = new TextEncoder().encode(reviewed);
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   const revision = Array.from(new Uint8Array(hash), (x) => x.toString(16).padStart(2, '0')).join('');
+  const current = useGraphStore.getState();
+  if (!editorCurrent(origin) || (current.canvasSync !== null &&
+      (!current.durableCanvasGraph || graphPlanInput(current.durableCanvasGraph) !== reviewed))) {
+    throw new Error('画布已更新，请重新确认。');
+  }
   return start(taskId, revision);
 }
 
@@ -53,7 +60,9 @@ export function TitleBar() {
 
   const activeTask = useGraphStore((s) => s.activeTask);
   const activeProject = useGraphStore((s) => s.activeProject);
+  const origin = useEditorOrigin();
   const graph = useGraphStore((s) => s.graph);
+  const plan = useGraphStore(s => s.canvasSync === null ? s.graph : s.durableCanvasGraph);
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
 
@@ -70,17 +79,17 @@ export function TitleBar() {
     for (const n of graph?.nodes ?? []) {
       totalTokens += n.tokensUsed ?? 0;
       totalCostUsd += n.costUsd ?? 0;
-      if (isWorkflowProcess(n) && (n.status === 'pending' || n.status === 'stale')) {
-        runnableNodes++;
-      }
       if (n.artifact) {
         insertions += n.artifact.insertions;
         deletions += n.artifact.deletions;
         files += n.artifact.filesChanged;
       }
     }
+    for (const n of plan?.nodes ?? []) {
+      if (isWorkflowProcess(n) && (n.status === 'pending' || n.status === 'stale')) runnableNodes++;
+    }
     return { insertions, deletions, files, totalTokens, totalCostUsd, runnableNodes };
-  }, [graph]);
+  }, [graph, plan]);
 
   const currentProject =
     route.kind === 'project'
@@ -226,11 +235,11 @@ export function TitleBar() {
           !isRunning &&
           !isPaused &&
           !isPlanning &&
-          taskTelemetry.runnableNodes > 0 && (
+          graph && taskTelemetry.runnableNodes > 0 && (
             <button
               type="button"
               onClick={() =>
-                void sendReviewedGraph(activeTask.id, graph, apiClient.runGraph)
+                void sendReviewedGraph(activeTask.id, plan, origin, apiClient.runGraph)
                   .catch((err) =>
                     notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }),
                   )
@@ -248,9 +257,10 @@ export function TitleBar() {
               <button
                 type="button"
                 onClick={() => {
+                  if (!editorCurrent(origin)) return;
                   const op = isRunning
                     ? apiClient.pauseGraph(activeTask.id)
-                    : sendReviewedGraph(activeTask.id, graph, apiClient.resumeGraph);
+                    : sendReviewedGraph(activeTask.id, plan, origin, apiClient.resumeGraph);
                   void op.catch((err) =>
                     notify(err instanceof Error ? err.message : 'Action failed', { kind: 'error' }),
                   );
@@ -265,7 +275,7 @@ export function TitleBar() {
               <button
                 type="button"
                 onClick={() =>
-                  void apiClient
+                  editorCurrent(origin) && void apiClient
                     .stopGraph(activeTask.id)
                     .catch((err) =>
                       notify(err instanceof Error ? err.message : 'Stop failed', { kind: 'error' }),

@@ -5,6 +5,7 @@ import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
 import { ArrowRight, Trash2, X } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Switch } from '../../components/ui/Switch';
+import { editorCurrent, requireEditor, sameEditorOwner, useEditorOrigin } from '../canvas/editorOrigin';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -23,6 +24,7 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const isZh = locale === 'zh-CN';
   const viewport = useViewport();
 
+  const origin = useEditorOrigin();
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
   const runs = useGraphStore((s) => s.runs);
@@ -69,44 +71,52 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const top = Math.max(12, Math.min(rawTop, canvasSize.height - popH - 62));
 
   const handleChangeMode = (nextMode: EdgePayloadMode) => {
-    if (edge.payloadMode === nextMode) return;
+    if (!editorCurrent(origin, { edge: edge.id }) || edge.payloadMode === nextMode) return;
     const prevMode = edge.payloadMode;
     const edgeId = edge.id;
     void apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: nextMode });
     pushUndoEntry({
       label: `${t('canvas.switchMode')} → ${nextMode}`,
       undo: async () => {
+        requireEditor(origin, { edge: edgeId });
         await apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: prevMode });
       },
       redo: async () => {
+        requireEditor(origin, { edge: edgeId });
         await apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: nextMode });
       },
     });
   };
 
   const handleToggleEnabled = (nextEnabled: boolean) => {
+    if (!editorCurrent(origin, { edge: edge.id })) return;
     const prevEnabled = edge.enabled !== false;
     const edgeId = edge.id;
     void apiClient.updateEdge(activeTaskId, edgeId, { enabled: nextEnabled });
     pushUndoEntry({
       label: nextEnabled ? (isZh ? '启用连线' : 'Enable edge') : isZh ? '停用连线' : 'Disable edge',
       undo: async () => {
+        requireEditor(origin, { edge: edgeId });
         await apiClient.updateEdge(activeTaskId, edgeId, { enabled: prevEnabled });
       },
       redo: async () => {
+        requireEditor(origin, { edge: edgeId });
         await apiClient.updateEdge(activeTaskId, edgeId, { enabled: nextEnabled });
       },
     });
   };
 
   const handleDelete = () => {
+    if (!editorCurrent(origin, { edge: edge.id })) return;
     const snap = { ...edge };
     selectEdge(null);
     void apiClient.deleteEdge(activeTaskId, snap.id).then(() => {
+      if (!sameEditorOwner(origin)) return;
       let recreatedId: string | null = null;
       pushUndoEntry({
         label: t('canvas.cutEdge'),
         undo: async () => {
+          requireEditor(origin, { node: snap.source }, { node: snap.target });
           const res = await apiClient.createEdge(
             activeTaskId,
             snap.source,
@@ -117,7 +127,10 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           recreatedId = res.edge.id;
         },
         redo: async () => {
-          if (recreatedId) await apiClient.deleteEdge(activeTaskId, recreatedId);
+          if (recreatedId) {
+            requireEditor(origin, { edge: recreatedId });
+            await apiClient.deleteEdge(activeTaskId, recreatedId);
+          }
         },
       });
     });

@@ -1,5 +1,5 @@
 import { localToolExample } from '../../services/tool-example';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ArtifactEntityKind,
   EdgeKind,
@@ -12,8 +12,10 @@ import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
+import { editorCurrent, requireEditor, useEditorOrigin } from './editorOrigin';
+import { beginNewMemberOnce } from './newMemberOnce';
 import { apiClient } from '../../services/api-client';
-import { useGraphStore } from '../../stores/graphStore';
+import { useGraphStore, type NodeComposerRequest } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
@@ -32,7 +34,9 @@ export function NodeComposerDialog() {
   const notify = useNotificationStore((s) => s.notify);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const graph = useGraphStore((s) => s.graph);
+  const origin = useEditorOrigin();
+  const graph = useGraphStore((s) => s.canvasSync ? s.durableCanvasGraph : s.graph);
+  const phase = useGraphStore((s) => s.canvasSync?.phase);
   const req = useGraphStore((s) => s.nodeComposerRequest);
   const closeNodeComposer = useGraphStore((s) => s.closeNodeComposer);
   const selectNode = useGraphStore((s) => s.selectNode);
@@ -49,7 +53,11 @@ export function NodeComposerDialog() {
   const [artifactKind, setArtifactKind] = useState<ArtifactEntityKind>('document');
   const [decisionOptionsRaw, setDecisionOptionsRaw] = useState('方案 A\n方案 B');
   const [autoRun, setAutoRun] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingRequest, setSubmittingRequest] = useState<NodeComposerRequest | null>(null);
+  const [lostParent, setLostParent] = useState<NodeComposerRequest | null>(null);
+  const lostParentRef = useRef<NodeComposerRequest | null>(null);
+  const verified = phase !== undefined;
+  const inFlight = useRef<{ req: NodeComposerRequest; cancel: () => void } | null>(null);
 
   useEffect(() => {
     if (!req) return;
@@ -66,10 +74,33 @@ export function NodeComposerDialog() {
     setAutoRun(false);
   }, [req, isZh]);
 
+  useLayoutEffect(() => {
+    if (!verified || req?.mode !== 'append') return;
+    // If a confirmed read actually removed the parent, a later ID reuse
+    // cannot rebind this draft. Keep its text available to copy instead.
+    const observeParent = (s: ReturnType<typeof useGraphStore.getState>) => {
+      if (s.nodeComposerRequest !== req || s.canvasSync?.phase !== 'trusted' ||
+          lostParentRef.current === req || s.canvasSync.snapshot.graph?.nodes.some(n => n.id === req.parentNodeId)) return;
+      lostParentRef.current = req;
+      setLostParent(req);
+    };
+    const off = useGraphStore.subscribe(observeParent);
+    observeParent(useGraphStore.getState());
+    return off;
+  }, [req, verified]);
+
   if (!req || !activeTaskId) return null;
 
   const parentNode =
     req.mode === 'append' ? graph?.nodes.find((n) => n.id === req.parentNodeId) : undefined;
+  const target = req.mode === 'append' ? { node: req.parentNodeId } : undefined;
+  const confirmed = lostParent !== req && editorCurrent(origin, target);
+  const submitting = submittingRequest === req;
+  const closeDraft = () => {
+    if (useGraphStore.getState().nodeComposerRequest !== req) return;
+    if (inFlight.current?.req === req) inFlight.current.cancel();
+    closeNodeComposer();
+  };
   const isTool = nodeType === 'tool';
   const isArtifact = nodeType === 'artifact';
   const isDecision = nodeType === 'decision';
@@ -93,7 +124,8 @@ export function NodeComposerDialog() {
     e.preventDefault();
     const cleanTitle = title.trim();
     const cleanPrompt = prompt.trim();
-    if (!cleanTitle || (isProcess && !cleanPrompt) || submitting) return;
+    if (useGraphStore.getState().nodeComposerRequest !== req || lostParentRef.current === req || !editorCurrent(origin, target)) return;
+    if (!cleanTitle || (isProcess && !cleanPrompt) || inFlight.current?.req === req) return;
 
     const now = Date.now();
     const extraFields = {
@@ -147,84 +179,67 @@ export function NodeComposerDialog() {
         : undefined,
     };
 
-    setSubmitting(true);
+    const ticket = beginNewMemberOnce(origin, nodeType, isTool ? toolKind : undefined);
+    if (!ticket) return;
+    const submission = { req, cancel: ticket.cancel };
+    inFlight.current = submission;
+    setSubmittingRequest(req);
     try {
-      let createdId = '';
-      if (req.mode === 'append') {
-        const { node } = await apiClient.appendNode(activeTaskId, req.parentNodeId, {
-          title: cleanTitle,
-          prompt: cleanPrompt,
-          type: nodeType,
-          edgeKind,
-          payloadMode,
-          placementHint: isArtifact || isTool ? 'satellite' : 'flow',
-          ...extraFields,
-          autoRun: isProcess ? autoRun : false,
-        });
-        createdId = node.id;
-        selectNode(node.id);
+      const input = {
+        title: cleanTitle,
+        prompt: cleanPrompt,
+        type: nodeType,
+        ...extraFields,
+        autoRun: isProcess ? autoRun : false,
+      };
+      const { node } = req.mode === 'append'
+        ? await apiClient.appendNode(activeTaskId, req.parentNodeId, {
+            ...input, edgeKind, payloadMode, placementHint: isArtifact || isTool ? 'satellite' : 'flow',
+          })
+        : await apiClient.createNode(activeTaskId, { ...input, position: req.position });
+
+      let followedUp = false;
+      await ticket.finish(node, id => {
+        if (useGraphStore.getState().nodeComposerRequest !== req || lostParentRef.current === req || !editorCurrent(origin)) return;
+        let createdId = id;
+        selectNode(id);
         pushUndoEntry({
-          label: `${t('canvas.append')} · ${cleanTitle}`,
+          label: `${req.mode === 'append' ? t('canvas.append') : isZh ? '新建节点' : 'Create node'} · ${cleanTitle}`,
           undo: async () => {
+            requireEditor(origin, { node: createdId });
             await apiClient.deleteNode(activeTaskId, createdId);
           },
           redo: async () => {
-            const recreated = await apiClient.appendNode(activeTaskId, req.parentNodeId, {
-              title: cleanTitle,
-              prompt: cleanPrompt,
-              type: nodeType,
-              edgeKind,
-              payloadMode,
-              ...extraFields,
-              autoRun: false,
-            });
+            requireEditor(origin, ...(target ? [target] : []));
+            const recreated = req.mode === 'append'
+              ? await apiClient.appendNode(activeTaskId, req.parentNodeId, {
+                  ...input, edgeKind, payloadMode, autoRun: false,
+                })
+              : await apiClient.createNode(activeTaskId, { ...input, position: req.position, autoRun: false });
             createdId = recreated.node.id;
           },
         });
-      } else {
-        const { node } = await apiClient.createNode(activeTaskId, {
-          title: cleanTitle,
-          prompt: cleanPrompt,
-          type: nodeType,
-          position: req.position,
-          ...extraFields,
-          autoRun: isProcess ? autoRun : false,
-        });
-        createdId = node.id;
-        selectNode(node.id);
-        pushUndoEntry({
-          label: `${isZh ? '新建节点' : 'Create node'} · ${cleanTitle}`,
-          undo: async () => {
-            await apiClient.deleteNode(activeTaskId, createdId);
-          },
-          redo: async () => {
-            const recreated = await apiClient.createNode(activeTaskId, {
-              title: cleanTitle,
-              prompt: cleanPrompt,
-              type: nodeType,
-              position: req.position,
-              ...extraFields,
-              autoRun: false,
-            });
-            createdId = recreated.node.id;
-          },
-        });
-      }
-      closeNodeComposer();
-      if (isTool && createdId) {
-        openToolWorkbench(createdId);
-      }
+        if (isTool) openToolWorkbench(id);
+        followedUp = true;
+      });
+      if (useGraphStore.getState().nodeComposerRequest === req) closeNodeComposer();
+      if (!followedUp && phase !== undefined) notify(isZh
+        ? (isTool ? '已创建节点，但未确认它仍在当前画布上，没有自动打开工作台。' : '已创建节点，但未确认它仍在当前画布上，没有自动选中它。')
+        : (isTool ? 'Node created, but its place on the current canvas could not be confirmed. The workbench was not opened.' : 'Node created, but its place on the current canvas could not be confirmed. It was not selected.'),
+      { kind: 'info' });
     } catch (err) {
+      ticket.cancel();
       notify(err instanceof Error ? err.message : 'Failed to create node', { kind: 'error' });
     } finally {
-      setSubmitting(false);
+      if (inFlight.current === submission) inFlight.current = null;
+      setSubmittingRequest(current => current === req ? null : current);
     }
   };
 
   return (
     <Dialog
       open={Boolean(req)}
-      onClose={closeNodeComposer}
+      onClose={closeDraft}
       title={
         req.mode === 'append'
           ? isZh
@@ -236,7 +251,15 @@ export function NodeComposerDialog() {
       }
       maxWidthClass="max-w-[560px]"
     >
-      <form onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
+      <form data-canvas-draft onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
+        {phase !== undefined && !confirmed && (
+          <p role="status" className="text-[12px] text-[var(--text-secondary)]">
+            {(phase === 'trusted' || lostParent === req)
+              ? (isZh ? '原上游节点已移除。请复制草稿后重新选择节点。' : 'The original upstream node was removed. Copy your draft and select a node again.')
+              : (isZh ? '正在确认画布，草稿已保留，暂不能提交。' : 'Confirming the canvas. Your draft is kept, but cannot be submitted yet.')}
+          </p>
+        )}
+        <fieldset disabled={verified && ((phase !== 'trusted' && lostParent !== req) || submitting)} className="m-0 min-w-0 space-y-4 border-0 p-0">
         {/* Coding-First Universal 4-Family Node Type Picker */}
         <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5">
           {NODE_FAMILIES.map((fam) => (
@@ -466,15 +489,16 @@ export function NodeComposerDialog() {
           </div>
         )}
 
+        </fieldset>
         <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-          <Button variant="ghost" size="sm" onClick={closeNodeComposer}>
+          <Button variant="ghost" size="sm" onClick={closeDraft}>
             {t('common.cancel')}
           </Button>
           <Button
             variant="primary"
             size="sm"
             type="submit"
-            disabled={submitting || !title.trim() || (isProcess && !prompt.trim())}
+            disabled={!confirmed || submitting || !title.trim() || (isProcess && !prompt.trim())}
           >
             {isTool
               ? isZh

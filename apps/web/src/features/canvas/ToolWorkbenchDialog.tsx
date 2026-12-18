@@ -21,6 +21,7 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
+import { afterEditorRead, editorCurrent, sameEditorOwner, useEditorOrigin } from './editorOrigin';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -36,8 +37,11 @@ export function ToolWorkbenchDialog() {
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
 
+  const origin = useEditorOrigin();
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const graph = useGraphStore((s) => s.graph);
+  const graph = useGraphStore((s) => s.graph ?? s.canvasPresentation);
+  const phase = useGraphStore((s) => s.canvasSync?.phase);
+  const suspended = phase !== undefined && phase !== 'trusted';
   const nodeId = useGraphStore((s) => s.activeToolWorkbenchNodeId);
   const close = useGraphStore((s) => s.closeToolWorkbench);
 
@@ -85,16 +89,18 @@ export function ToolWorkbenchDialog() {
   useEffect(() => {
     const el = termPreRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [snap?.logTail?.length]);
+  }, [snap?.logTail?.length, suspended]);
 
   if (!activeTaskId || !node || !cfg) return null;
 
   const persistAndRun = async (patch: Partial<ToolNodeConfig>) => {
+    if (!editorCurrent(origin, { node: node.id })) return;
     setRunning(true);
     try {
       await apiClient.updateNode(activeTaskId, node.id, {
         toolConfig: { ...cfg, ...patch, toolKind: cfg.toolKind },
       });
+      if (!(await afterEditorRead(origin, { node: node.id })) || !editorCurrent(origin, { node: node.id })) return;
       await apiClient.runToolNode(activeTaskId, node.id, patch);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Execution failed', { kind: 'error' });
@@ -104,6 +110,7 @@ export function ToolWorkbenchDialog() {
   };
 
   const handleSendFixNode = async (errorContext: string) => {
+    if (!editorCurrent(origin, { node: node.id })) return;
     await apiClient.appendNode(activeTaskId, node.id, {
       title: isZh ? `修复 · ${node.title}` : `Fix · ${node.title}`,
       prompt: errorContext,
@@ -113,6 +120,7 @@ export function ToolWorkbenchDialog() {
       placementHint: 'flow',
       autoRun: true,
     });
+    if (!sameEditorOwner(origin)) return;
     notify(isZh ? '已生成修复节点并开始排查' : 'Spawned fix node', { kind: 'success' });
     close();
   };
@@ -639,11 +647,19 @@ export function ToolWorkbenchDialog() {
     >
       <div className="relative">
         <span className="sr-only">{headerIcon}</span>
-        {cfg.toolKind === 'terminal' && renderTerminal()}
-        {cfg.toolKind === 'browser' && renderBrowser()}
-        {cfg.toolKind === 'http_client' && renderHttpClient()}
-        {cfg.toolKind === 'database' && renderDatabase()}
-        {cfg.toolKind === 'live_preview' && renderLivePreview()}
+        {suspended ? (
+          <p role="status" className="p-5 text-sm text-[var(--text-secondary)]">
+            {isZh ? '正在确认画布，工作台暂不可操作。' : 'Confirming the canvas. Workbench controls are paused.'}
+          </p>
+        ) : (
+          <>
+            {cfg.toolKind === 'terminal' && renderTerminal()}
+            {cfg.toolKind === 'browser' && renderBrowser()}
+            {cfg.toolKind === 'http_client' && renderHttpClient()}
+            {cfg.toolKind === 'database' && renderDatabase()}
+            {cfg.toolKind === 'live_preview' && renderLivePreview()}
+          </>
+        )}
       </div>
     </Dialog>
   );

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { hasOpenDialogs, hasOpenPopovers } from '../components/ui/Dialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
+import { editorCurrent, requireEditor, sameEditorOwner, useEditorOrigin, type EditorOrigin } from '../features/canvas/editorOrigin';
+import { createGraphBootstrapTransport } from '../services/graphBootstrapTransport';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
@@ -32,10 +34,16 @@ import { useThemeSynchronizer } from '../subsystems/theme';
 import { CommandPalette } from './CommandPalette';
 import { Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
+import { VerifiedTaskSurface } from './VerifiedTaskSurface';
 
-export function DesktopShell() {
+/** Explicit local-development experiment only. The normal desktop uses the legacy path. */
+export function DesktopShell({ verifiedCanvas = false }: { verifiedCanvas?: boolean } = {}) {
   useThemeSynchronizer();
   const { t } = useI18n();
+  const origin = useEditorOrigin();
+  const canvasSync = useGraphStore(s => s.canvasSync);
+  const lease = useGraphStore(s => s.canvasLease);
+  const retryCanvas = useGraphStore(s => s.retryCanvas);
 
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -46,7 +54,7 @@ export function DesktopShell() {
   const setChangesDrawerOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const mainRef = useRef<HTMLElement>(null);
   const [startupReady, setStartupReady] = useState(false);
-  const [pendingDeleteNode, setPendingDeleteNode] = useState<{ taskId: string; id: string; title: string } | null>(null);
+  const [pendingDeleteNode, setPendingDeleteNode] = useState<{ taskId: string; id: string; title: string; origin: EditorOrigin } | null>(null);
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
   const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
@@ -137,10 +145,22 @@ export function DesktopShell() {
       setStartupReady(true);
     })();
 
-    wsClient.connect();
+    const scoped = verifiedCanvas ? createGraphBootstrapTransport({
+      onState: state => {
+        if (!scoped) return;
+        if (state.phase !== 'trusted') setPendingDeleteNode(null);
+        useGraphStore.getState().acceptCanvas(scoped, state);
+      },
+    }) : null;
+    const unbind = scoped ? useGraphStore.getState().bindCanvas(scoped) : undefined;
+    const offRoute = scoped ? useLayoutStore.subscribe((next, prev) => {
+      if (prev.route.kind === 'task' && next.route.kind !== 'task') scoped.openTask(null);
+    }) : undefined;
+    const socket = scoped ?? wsClient;
+    socket.connect();
     let hadConnectedOnce = false;
     let wasDisconnected = false;
-    const offStatus = wsClient.onStatus((ok) => {
+    const offStatus = socket.onStatus((ok) => {
       setWsConnected(ok);
       if (ok) {
         if (hadConnectedOnce && wasDisconnected) {
@@ -154,7 +174,7 @@ export function DesktopShell() {
         wasDisconnected = true;
       }
     });
-    const offEvent = wsClient.onEvent((event) => {
+    const offEvent = socket.onEvent((event) => {
       if (event.type === 'task.updated') upsertTaskFromEvent(event.task);
       applyEvent(event);
     });
@@ -163,9 +183,12 @@ export function DesktopShell() {
       cancelled = true;
       offStatus();
       offEvent();
-      wsClient.disconnect();
+      offRoute?.();
+      if (scoped) { scoped.dispose(); unbind?.(); }
+      else wsClient.disconnect();
     };
   }, [
+    verifiedCanvas,
     applyEvent,
     loadProjects,
     loadProviders,
@@ -190,7 +213,7 @@ export function DesktopShell() {
       const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || useLayoutStore.getState().changesDrawerOpen;
 
       // Canvas Undo / Redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y)
-      if (!isTyping && !modalBlocked && useLayoutStore.getState().route.kind === 'task') {
+      if (!isTyping && !modalBlocked && useLayoutStore.getState().route.kind === 'task' && editorCurrent(origin)) {
         const mod = e.ctrlKey || e.metaKey;
         const keyLower = e.key.toLowerCase();
         if (mod && keyLower === 'z' && !e.shiftKey) {
@@ -254,7 +277,7 @@ export function DesktopShell() {
             else openSettings();
             return;
           case 'autoLayout':
-            if (modalBlocked) return;
+            if (modalBlocked || !editorCurrent(origin)) return;
             if (useLayoutStore.getState().route.kind === 'task') {
               e.preventDefault();
               void runAutoLayout(true);
@@ -262,18 +285,20 @@ export function DesktopShell() {
             return;
           case 'deleteEdge':
             if (modalBlocked || useLayoutStore.getState().route.kind !== 'task') return;
-            if (selectedEdgeId && activeTaskId) {
+            if (selectedEdgeId && activeTaskId && editorCurrent(origin, { edge: selectedEdgeId })) {
               e.preventDefault();
               const edge = graph?.edges.find((x) => x.id === selectedEdgeId);
               const edgeId = selectedEdgeId;
               void apiClient
                 .deleteEdge(activeTaskId, edgeId)
                 .then(() => {
+                  if (!sameEditorOwner(origin)) return;
                   if (edge) {
                     let restoredId: string | null = null;
                     pushUndoEntry({
                       label: t('canvas.cutEdge'),
                       undo: async () => {
+                        requireEditor(origin, { node: edge.source }, { node: edge.target });
                         const res = await apiClient.createEdge(
                           activeTaskId,
                           edge.source,
@@ -284,7 +309,9 @@ export function DesktopShell() {
                         restoredId = res.edge.id;
                       },
                       redo: async () => {
-                        if (restoredId) await apiClient.deleteEdge(activeTaskId, restoredId);
+                        if (!restoredId) return;
+                        requireEditor(origin, { edge: restoredId });
+                        await apiClient.deleteEdge(activeTaskId, restoredId);
                       },
                     });
                   }
@@ -296,12 +323,12 @@ export function DesktopShell() {
                 );
             } else if (selectedNodeId && activeTaskId) {
               const targetNode = graph?.nodes.find((n) => n.id === selectedNodeId);
-              if (targetNode && targetNode.type !== 'goal') {
+              if (targetNode && targetNode.type !== 'goal' && editorCurrent(origin, { node: targetNode.id })) {
                 e.preventDefault();
                 setPendingDeleteNode({
                   taskId: activeTaskId,
                   id: targetNode.id,
-                  title: targetNode.title,
+                  title: targetNode.title, origin,
                 });
               }
             }
@@ -326,7 +353,7 @@ export function DesktopShell() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    activeTaskId,
+    origin, activeTaskId,
     clearActiveTask,
     closeSettings,
     graph,
@@ -349,6 +376,25 @@ export function DesktopShell() {
     undoCanvas,
   ]);
 
+  const pendingCanvas = verifiedCanvas && route.kind === 'task' &&
+    (canvasSync?.phase !== 'trusted' || canvasSync.taskId !== route.taskId);
+  const lastGraph = (canvasSync?.phase === 'pending' || canvasSync?.phase === 'retry') &&
+    route.kind === 'task' && canvasSync.taskId === route.taskId ? canvasSync.lastTrusted?.graph : null;
+  const warmCanvas = canvasSync?.phase === 'pending' && canvasSync.stage === 'snapshot' &&
+    canvasSync.lastTrusted !== null && lease?.visit === canvasSync.visit &&
+    route.kind === 'task' && route.taskId === canvasSync.taskId;
+  const status = pendingCanvas ? (
+    <div role="status" data-canvas-sync={canvasSync?.phase ?? 'pending'} className="flex items-center gap-3 p-3 text-sm text-[var(--text-muted)]">
+      {canvasSync?.phase === 'retry' ? t('canvas.syncUnavailable') : t('canvas.syncPending')}
+      {canvasSync?.phase === 'retry' && <button type="button" className="underline" onClick={retryCanvas}>{t('canvas.syncRetry')}</button>}
+      {lastGraph && !assistantOpen && <button type="button" className="underline" onClick={() => setAssistantOpen(true)}>{t('canvas.syncOpenChat')}</button>}
+    </div>
+  ) : null;
+  // Retain the same surface for an already admitted gesture or composer draft
+  // only across a warm refresh. Its graph data is display-only until verified.
+  const useCanvasPane = pendingCanvas
+    ? Boolean(lastGraph?.nodes.length || ((lastGraph || warmCanvas) && forceCanvasTaskId === activeTaskId))
+    : Boolean(graph?.nodes.length || (activeTaskId && forceCanvasTaskId === activeTaskId));
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {sidebarOpen && (
@@ -372,11 +418,17 @@ export function DesktopShell() {
 
           {route.kind === 'project' && <ProjectHome projectId={route.projectId} />}
 
-          {route.kind === 'task' && (
-            !((graph && graph.nodes.length > 0) || (activeTaskId && forceCanvasTaskId === activeTaskId)) ? (
-              <div className="h-full min-w-0 flex-1 overflow-hidden">
-                <ConversationFeed standalone />
-              </div>
+          {route.kind === 'task' && verifiedCanvas && (
+            <VerifiedTaskSurface
+              key={route.taskId + ':' + (canvasSync && canvasSync.phase !== 'idle' ? canvasSync.visit : 'starting')}
+              showCanvas={useCanvasPane}
+              canvas={(!pendingCanvas || warmCanvas) ? <LiveCanvas key={lease ? lease.visit + ':' + lease.generation : 'empty'} /> : null}
+              status={status}
+            />
+          )}
+          {route.kind === 'task' && !verifiedCanvas && (
+            !useCanvasPane ? (
+              <div className="h-full min-w-0 flex-1 overflow-hidden"><ConversationFeed standalone /></div>
             ) : (
               <>
                 <div className="relative min-w-0 flex-1 overflow-hidden">
@@ -426,7 +478,7 @@ export function DesktopShell() {
       <NotificationCenter />
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteNode)}
+        open={Boolean(pendingDeleteNode && editorCurrent(pendingDeleteNode.origin, { node: pendingDeleteNode.id }))}
         title={t('canvas.deleteNode')}
         description={pendingDeleteNode?.title ?? ''}
         confirmLabel={t('common.delete')}
@@ -437,9 +489,11 @@ export function DesktopShell() {
           if (!pendingDeleteNode) return;
           const target = pendingDeleteNode;
           setPendingDeleteNode(null);
+          if (!editorCurrent(target.origin, { node: target.id })) return;
           void apiClient
             .deleteNode(target.taskId, target.id)
             .then(() => {
+              if (!sameEditorOwner(target.origin)) return;
               selectNode(null);
               notify(t('canvas.nodeDeleted', { title: target.title }));
             })

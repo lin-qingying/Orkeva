@@ -3,6 +3,7 @@ import type { WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RotateCcw, X } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { editorCurrent, sameEditorOwner, useEditorOrigin, type EditorOrigin } from '../canvas/editorOrigin';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
@@ -18,6 +19,7 @@ export function ChangesDrawer() {
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const origin = useEditorOrigin();
   const graph = useGraphStore((s) => s.graph);
   const activeProject = useGraphStore((s) => s.activeProject);
   const selectNode = useGraphStore((s) => s.selectNode);
@@ -26,8 +28,15 @@ export function ChangesDrawer() {
   const [repoChanges, setRepoChanges] = useState<WorkspaceGitFileChange[]>([]);
   const [repoDiff, setRepoDiff] = useState('');
   const [repoError, setRepoError] = useState<string | null>(null);
-  const [pendingRestoreNodeId, setPendingRestoreNodeId] = useState<string | null>(null);
+  const [restore, setRestore] = useState<{
+    origin: EditorOrigin; taskId: string; nodeId: string; checkpoint: string | undefined;
+  } | null>(null);
   const [restoring, setRestoring] = useState(false);
+  // A destructive confirmation is an intent about that view, not a draft.
+  // Do not revive it when a later snapshot reuses a node or checkpoint ID.
+  useEffect(() => useGraphStore.subscribe(s => {
+    if (s.canvasSync && s.canvasSync.phase !== 'trusted') setRestore(null);
+  }), []);
 
   const refreshRepoGit = useCallback(() => {
     if (!activeProject) {
@@ -248,7 +257,11 @@ export function ChangesDrawer() {
                         variant="secondary"
                         size="xs"
                         disabled={restoring}
-                        onClick={() => setPendingRestoreNodeId(n.id)}
+                        onClick={() => {
+                          if (activeTaskId && editorCurrent(origin, { node: n.id })) {
+                            setRestore({ origin, taskId: activeTaskId, nodeId: n.id, checkpoint: n.artifact?.gitCheckpoint });
+                          }
+                        }}
                       >
                         <RotateCcw className="h-3 w-3" />
                         <span>{t('changes.restoreCheckpoint')}</span>
@@ -273,21 +286,25 @@ export function ChangesDrawer() {
       </div>
 
       <ConfirmDialog
-        open={Boolean(pendingRestoreNodeId)}
+        open={Boolean(restore && sameEditorOwner(restore.origin))}
         title={t('changes.restoreTitle')}
         description={t('changes.restoreDesc')}
         confirmLabel={t('changes.restoreCheckpoint')}
         cancelLabel={t('common.cancel')}
         danger
-        onClose={() => setPendingRestoreNodeId(null)}
+        onClose={() => setRestore(null)}
         onConfirm={() => {
-          if (!pendingRestoreNodeId || !activeTaskId) return;
-          const nodeId = pendingRestoreNodeId;
-          setPendingRestoreNodeId(null);
+          setRestore(null);
+          if (!restore || !editorCurrent(restore.origin, { node: restore.nodeId })) return;
+          const s = useGraphStore.getState();
+          if (s.canvasSync !== null &&
+              s.graph?.nodes.find(n => n.id === restore.nodeId)?.artifact?.gitCheckpoint !== restore.checkpoint) return;
+          const { nodeId, taskId } = restore;
           setRestoring(true);
           void apiClient
-            .restoreCheckpoint(activeTaskId, nodeId)
+            .restoreCheckpoint(taskId, nodeId)
             .then((res) => {
+              if (!sameEditorOwner(restore.origin)) return;
               notify(
                 t('changes.restored', {
                   restored: res.restoredFiles.length,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -39,9 +39,12 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { EdgePopover } from '../inspector/EdgePopover';
 import { NodePopover } from '../inspector/NodePopover';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
+import { editorCurrent, requireEditor, sameEditorOwner, useEditorOrigin, afterEditorRead } from './editorOrigin';
 import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
+import { createCanvasGestures, type CanvasGesturePreview } from './canvasGesture';
+import { CanvasGestureContext } from './canvasGestureContext';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
 import { NODE_FAMILIES, NODE_TYPE_META } from './theme';
 
@@ -81,9 +84,86 @@ function saveViewport(taskId: string | null, vp: Viewport): void {
 }
 
 function InnerLiveCanvas() {
+  const origin = useEditorOrigin();
+  const versioned = useGraphStore(s => s.canvasSync !== null);
+  const waiting = useGraphStore(s => s.canvasSync !== null && s.canvasSync.phase !== 'trusted');
+  const drag = useRef<object | null>(null);
+  const connecting = useRef(false);
+  const mounted = useRef(true);
+  const [preview, setPreview] = useState<CanvasGesturePreview>({ positions: {} });
+  const [inspectorVisit, setInspectorVisit] = useState(0);
   const { t, locale } = useI18n();
-  const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
+  const notifyCancel = useRef(() => notify(t('canvas.gestureCanceled'), { kind: 'info' }));
+  notifyCancel.current = () => notify(t('canvas.gestureCanceled'), { kind: 'info' });
+  const [gestures] = useState(() => createCanvasGestures({
+    authority() {
+      const s = useGraphStore.getState();
+      if (!s.canvasLease || !sameEditorOwner(s.canvasLease)) return null;
+      const state = s.canvasSync;
+      if (state?.phase === 'trusted') return { phase: 'trusted', lease: s.canvasLease, graph: s.durableCanvasGraph };
+      if (state?.phase === 'pending' && state.stage === 'snapshot' && state.lastTrusted)
+        return { phase: 'pending', lease: s.canvasLease, graph: s.durableCanvasGraph };
+      return null;
+    },
+    changed: value => { if (mounted.current) setPreview(value); },
+    started: () => useGraphStore.getState().invalidateCanvasLayout(),
+    canceled: () => notifyCancel.current(),
+    dispatch({ positions, size }) {
+      const s = useGraphStore.getState();
+      if (!s.activeTaskId) return;
+      for (const item of positions) s.setNodeUserPosition(item.id, item.position);
+      if (positions.length) s.flushPersistedPositions();
+      if (size) {
+        void apiClient.updateNode(s.activeTaskId, size.id, { groupSize: size.value }).catch(() => notifyCancel.current());
+      }
+    },
+  }));
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const offGraph = useGraphStore.subscribe((s, before) => {
+      if (s.canvasSync && s.canvasSync.phase !== 'trusted') {
+        connecting.current = false;
+        if (before.canvasSync?.phase === 'trusted') {
+          // A quick response can batch away the pending render. Invalidate
+          // older menu/inspector confirmations on the store transition itself.
+          setNodeMenu(null);
+          setPaneCreateMenu(null);
+          setPendingDeleteNodeId(null);
+          setInspectorVisit(visit => visit + 1);
+        }
+      }
+      gestures.refresh();
+    });
+    const offRoute = useLayoutStore.subscribe(gestures.refresh);
+    const dismiss = () => gestures.cancelAll();
+    window.addEventListener('blur', dismiss);
+    return () => {
+      window.removeEventListener('blur', dismiss);
+      offGraph();
+      offRoute();
+      mounted.current = false;
+      drag.current = null;
+      gestures.cancelAll();
+    };
+  }, [gestures]);
+  const capture = (e: React.SyntheticEvent) => {
+    if (!editorCurrent(origin)) { e.preventDefault(); e.stopPropagation(); }
+  };
+  // Also covers portal dialogs; long-lived library gestures and async continuations
+  // bind their own origin instead of relying on a mounted DOM element.
+  const commands = versioned ? {
+    onPointerDownCapture: capture, onMouseDownCapture: capture, onTouchStartCapture: capture,
+    onClickCapture: capture, onDoubleClickCapture: capture, onSubmitCapture: capture,
+    // Global navigation shortcuts still belong to DesktopShell; only stop
+    // XYFlow's own keyboard movement at the frozen editor.
+    onKeyDownCapture: (e: React.KeyboardEvent) => {
+      if (e.key.startsWith('Arrow')) capture(e);
+    },
+    onBlurCapture: capture, onChangeCapture: capture,
+    onDropCapture: capture, onContextMenuCapture: capture,
+  } : {};
+  const isZh = locale === 'zh-CN';
   const { setCenter, getZoom, zoomIn, zoomOut, fitView, setViewport, screenToFlowPosition } =
     useReactFlow();
 
@@ -96,7 +176,8 @@ function InnerLiveCanvas() {
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const canvasSettings = useSettingsStore((s) => s.settings?.canvas);
-  const graph = useGraphStore((s) => s.graph);
+  const previousSpacing = useRef(canvasSettings?.layoutSpacing);
+  const graph = useGraphStore(s => s.graph ?? s.canvasPresentation);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
@@ -161,10 +242,13 @@ function InnerLiveCanvas() {
   }, [activeTaskId, graph, setViewport]);
 
   useEffect(() => {
-    if (canvasSettings?.layoutSpacing) {
-      void runAutoLayout(false);
-    }
-  }, [canvasSettings?.layoutSpacing, runAutoLayout]);
+    if (versioned && waiting) return;
+    const next = canvasSettings?.layoutSpacing;
+    // A confirmed read remounts this editor with persisted coordinates. Mount
+    // is not an explicit spacing change and must not replace a pending layout.
+    if (next && (!versioned || previousSpacing.current !== next)) void runAutoLayout(false);
+    previousSpacing.current = next;
+  }, [versioned, waiting, canvasSettings?.layoutSpacing, runAutoLayout]);
 
   useEffect(() => {
     if (canvasSettings) {
@@ -215,13 +299,13 @@ function InnerLiveCanvas() {
       return {
         id: n.id,
         type: 'orkeva',
-        position: layoutPositions[n.id] ?? n.position,
+        position: preview.positions[n.id] ?? layoutPositions[n.id] ?? n.position,
         selected: n.id === selectedNodeId,
         zIndex: isGroup ? -1 : 0,
-        data: { node: n, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
+        data: { node: preview.size?.id === n.id ? { ...n, groupSize: preview.size.value } : n, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
       };
     });
-  }, [graph, layoutPositions, selectedNodeId, upstreamChain, shakingNodes]);
+  }, [graph, preview, layoutPositions, selectedNodeId, upstreamChain, shakingNodes]);
 
   const flowEdges: ContextFlowEdge[] = useMemo(() => {
     if (!graph) return [];
@@ -253,31 +337,48 @@ function InnerLiveCanvas() {
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SemanticFlowNode>[]) => {
+      if (versioned && !mounted.current) return;
+      if (versioned && drag.current) {
+        gestures.move(drag.current, changes.flatMap(change =>
+          change.type === 'position' && change.position ? [{ id: change.id, position: change.position }] : []));
+        return;
+      }
+      if (versioned && (gestures.busy() || !editorCurrent(origin))) return;
+      let keyboardMove = false;
       for (const change of changes) {
-        if (change.type === 'position' && change.position) {
+        if (change.type === 'position' && change.position &&
+            (!versioned || change.dragging === false) && editorCurrent(origin, { node: change.id })) {
           setNodeUserPosition(change.id, change.position);
+          // XYFlow keyboard moves have dragging:false without a drag gesture.
+          if (versioned) keyboardMove = true;
         }
       }
+      if (keyboardMove) flushPersistedPositions();
     },
-    [setNodeUserPosition],
+    [versioned, origin, gestures, setNodeUserPosition, flushPersistedPositions],
   );
 
   const handleConnect = useCallback(
     (conn: Connection) => {
-      if (!activeTaskId || !conn.source || !conn.target) return;
+      if (versioned && !connecting.current) return;
+      if (!activeTaskId || !conn.source || !conn.target ||
+          !editorCurrent(origin, { node: conn.source }) || !editorCurrent(origin, { node: conn.target })) return;
       const mode = canvasSettings?.defaultEdgePayloadMode ?? 'summary';
       const src = conn.source;
       const dst = conn.target;
       void apiClient
         .createEdge(activeTaskId, src, dst, mode)
         .then((res) => {
+          if (!sameEditorOwner(origin)) return;
           let currentEdgeId = res.edge.id;
           pushUndoEntry({
             label: isZh ? '新建上下文连线' : 'Create edge',
             undo: async () => {
+              requireEditor(origin, { edge: currentEdgeId });
               await apiClient.deleteEdge(activeTaskId, currentEdgeId);
             },
             redo: async () => {
+              requireEditor(origin, { node: src }, { node: dst });
               const recreated = await apiClient.createEdge(activeTaskId, src, dst, mode);
               currentEdgeId = recreated.edge.id;
             },
@@ -285,7 +386,7 @@ function InnerLiveCanvas() {
         })
         .catch((err) => notify(err instanceof Error ? err.message : 'Failed', { kind: 'error' }));
     },
-    [activeTaskId, canvasSettings?.defaultEdgePayloadMode, isZh, notify, pushUndoEntry],
+    [origin, versioned, activeTaskId, canvasSettings?.defaultEdgePayloadMode, isZh, notify, pushUndoEntry],
   );
 
   const handleCreateStandaloneNode = (nodeType: NodeType) => {
@@ -309,13 +410,13 @@ function InnerLiveCanvas() {
       notify(err instanceof Error ? err.message : 'Failed to retry planning', { kind: 'error' });
     } finally {
       setRetryingPlan(false);
-      setPlanningPending(null);
+      if (sameEditorOwner(origin)) setPlanningPending(null);
     }
   };
 
   const handleAutoLayout = async () => {
     await runAutoLayout(true);
-    setTimeout(() => void fitView({ padding: 0.2, duration: 300 }), 60);
+    setTimeout(() => { if (editorCurrent(origin)) void fitView({ padding: 0.2, duration: 300 }); }, 60);
   };
 
   const nodeContextMenuItems: ContextMenuItem[] = useMemo(() => {
@@ -391,6 +492,7 @@ function InnerLiveCanvas() {
       try {
         if (isText) {
           const text = await f.text();
+          if (!(await afterEditorRead(origin)) || !editorCurrent(origin)) return;
           await apiClient.createNode(activeTaskId, {
             title: f.name,
             type: 'artifact',
@@ -420,11 +522,13 @@ function InnerLiveCanvas() {
             reader.onerror = () => reject(new Error('File read failed'));
             reader.readAsDataURL(f);
           });
+          if (!(await afterEditorRead(origin)) || !editorCurrent(origin)) return;
           const { asset } = await apiClient.uploadTaskAsset(activeTaskId, {
             dataUrl,
             fileName: f.name,
             mimeType: mime,
           });
+          if (!(await afterEditorRead(origin)) || !editorCurrent(origin)) return;
           await apiClient.createNode(activeTaskId, {
             title: f.name,
             type: 'artifact',
@@ -460,6 +564,8 @@ function InnerLiveCanvas() {
     return (
       <div
         ref={containerRef}
+        {...commands}
+        aria-disabled={waiting || undefined}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) e.preventDefault();
         }}
@@ -527,8 +633,7 @@ function InnerLiveCanvas() {
                 <span>{t('canvas.openChat')}</span>
               </Button>
             </div>
-            <NodeComposerDialog />
-            <ToolWorkbenchDialog />
+            {!versioned && <><NodeComposerDialog /><ToolWorkbenchDialog /></>}
           </div>
         )}
       </div>
@@ -538,19 +643,37 @@ function InnerLiveCanvas() {
   return (
     <div
       ref={containerRef}
+      {...commands}
+      aria-disabled={waiting || undefined}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => void handleDropFiles(e, false)}
       className="relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
     >
+      <CanvasGestureContext.Provider value={versioned ? gestures : null}>
       <ReactFlow
         nodes={flowNodes}
         edges={flowEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={handleNodesChange}
-        onNodeDragStop={() => flushPersistedPositions()}
+        onNodeDragStart={(_, node, moved) => {
+          if (versioned) drag.current = gestures.beginMove(moved.length ? moved : [node]);
+        }}
+        onNodeDragStop={(event, node, moved) => {
+          if (!versioned) { flushPersistedPositions(); return; }
+          const token = drag.current;
+          drag.current = null;
+          if (!mounted.current || !token) return;
+          if (event.type === 'touchcancel' || event.type === 'pointercancel') { gestures.cancel(token); return; }
+          gestures.move(token, moved.length ? moved : [node]);
+          gestures.end(token);
+        }}
+        onConnectStart={() => { connecting.current = editorCurrent(origin); }}
+        onConnectEnd={() => { connecting.current = false; }}
+        onClickConnectStart={() => { connecting.current = editorCurrent(origin); }}
+        onClickConnectEnd={() => { connecting.current = false; }}
         onConnect={handleConnect}
         onNodeClick={(_, node) => {
           setPaneCreateMenu(null);
@@ -616,6 +739,7 @@ function InnerLiveCanvas() {
           />
         )}
       </ReactFlow>
+      </CanvasGestureContext.Provider>
 
       {/* Live Planning HUD */}
       {isPlanning && (
@@ -680,7 +804,7 @@ function InnerLiveCanvas() {
       )}
 
       {/* Right-Click Blank Canvas -> 4-Family Create Node Picker */}
-      {paneCreateMenu && (
+      {!waiting && paneCreateMenu && (
         <div
           style={{ left: paneCreateMenu.screenX, top: paneCreateMenu.screenY }}
           onClick={(e) => e.stopPropagation()}
@@ -795,12 +919,13 @@ function InnerLiveCanvas() {
       </div>
 
       {/* 4-Direction Smart-Avoidance Contextual Popovers & Interactive Tool Workbench */}
-      <NodePopover canvasSize={canvasSize} />
-      <EdgePopover canvasSize={canvasSize} />
-      <NodeComposerDialog />
-      <ToolWorkbenchDialog />
+      {!waiting && <>
+        <NodePopover key={'node:' + inspectorVisit} canvasSize={canvasSize} />
+        <EdgePopover key={'edge:' + inspectorVisit} canvasSize={canvasSize} />
+        {!versioned && <><NodeComposerDialog /><ToolWorkbenchDialog /></>}
+      </>}
 
-      {nodeMenu && (
+      {!waiting && nodeMenu && (
         <ContextMenu
           x={nodeMenu.x}
           y={nodeMenu.y}
@@ -810,7 +935,7 @@ function InnerLiveCanvas() {
       )}
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteNodeId)}
+        open={!waiting && Boolean(pendingDeleteNodeId)}
         title={t('canvas.deleteNodeTitle')}
         description={t('canvas.deleteNodeDesc')}
         confirmLabel={t('common.delete')}
@@ -821,9 +946,11 @@ function InnerLiveCanvas() {
           if (!pendingDeleteNodeId || !activeTaskId) return;
           const targetId = pendingDeleteNodeId;
           setPendingDeleteNodeId(null);
+          if (!editorCurrent(origin, { node: targetId })) return;
           void apiClient
             .deleteNode(activeTaskId, targetId)
             .then(() => {
+              if (!sameEditorOwner(origin)) return;
               selectNode(null);
               notify(t('canvas.deleteNode'), { kind: 'info' });
             })
@@ -839,9 +966,11 @@ function InnerLiveCanvas() {
 }
 
 export function LiveCanvas() {
+  const versioned = useGraphStore(s => s.canvasSync !== null);
   return (
     <ReactFlowProvider>
       <InnerLiveCanvas />
+      {versioned && <><NodeComposerDialog /><ToolWorkbenchDialog /></>}
     </ReactFlowProvider>
   );
 }

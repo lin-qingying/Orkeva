@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Dialog } from '../components/ui/Dialog';
 import { Kbd } from '../components/ui/Kbd';
+import { editorCurrent, getEditorOrigin, useEditorOrigin } from '../features/canvas/editorOrigin';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -49,6 +50,9 @@ export function CommandPalette() {
   const projects = useProjectStore((s) => s.projects);
   const tasks = useTaskStore((s) => s.tasks);
 
+  const origin = useEditorOrigin();
+  const openedFor = useMemo(() => open ? getEditorOrigin() : null, [open]);
+  const mode = useGraphStore(s => s.canvasSync?.phase ?? 'legacy');
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
   const openTask = useGraphStore((s) => s.openTask);
@@ -100,7 +104,7 @@ export function CommandPalette() {
         label: t('keybinding.autoLayout'),
         shortcut: formatCombo(getEffectiveCombo('autoLayout', keybindings)),
         icon: LayoutGrid,
-        action: () => void runAutoLayout(true),
+        action: () => { if (editorCurrent(origin)) void runAutoLayout(true); },
       },
       {
         id: 'act-settings',
@@ -126,7 +130,7 @@ export function CommandPalette() {
           group: cmdGroup,
           label: t('titlebar.stop'),
           icon: Square,
-          action: () => void apiClient.stopGraph(activeTaskId),
+          action: () => { if (editorCurrent(origin)) void apiClient.stopGraph(activeTaskId); },
         });
       }
       if (undoCount > 0) {
@@ -200,9 +204,9 @@ export function CommandPalette() {
       });
     }
 
-    return list;
+    return mode !== 'legacy' && mode !== 'trusted' ? list.filter(i => i.id !== 'act-layout') : list;
   }, [
-    activeTaskId,
+    mode, origin, activeTaskId,
     clearActiveTask,
     graph,
     keybindings,
@@ -246,6 +250,8 @@ export function CommandPalette() {
 
   const executeItem = (item: PaletteItem | undefined) => {
     if (!item) return;
+    if ((['act-layout', 'act-stop', 'act-undo', 'act-redo'].includes(item.id) ||
+         item.id.startsWith('node-')) && !editorCurrent(openedFor)) return;
     setOpen(false);
     setQuery('');
     item.action();

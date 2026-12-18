@@ -1,6 +1,11 @@
 import type { TranslationKey } from './zh-CN';
 
 export const enUS: Record<TranslationKey, string> = {
+  'canvas.gestureCanceled': 'The canvas changed. This move or resize wasn’t saved.',
+  'canvas.syncPending': 'Checking the canvas. Chat remains available.',
+  'canvas.syncUnavailable': 'The canvas could not be confirmed. Editing is paused.',
+  'canvas.syncRetry': 'Retry canvas',
+  'canvas.syncOpenChat': 'Open chat',
   'app.name': 'Orkeva',
   'common.cancel': 'Cancel',
   'common.save': 'Save',

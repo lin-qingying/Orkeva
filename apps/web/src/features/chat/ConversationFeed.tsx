@@ -31,6 +31,8 @@ import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore'
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { getEditorOrigin } from '../canvas/editorOrigin';
+import { beginNewMemberOnce } from '../canvas/newMemberOnce';
 import { formatCostUsd, formatDuration, formatTokens } from '../canvas/theme';
 import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
 import { spawnToolNodeOnTask } from './spawnToolNode';
@@ -144,9 +146,12 @@ function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
 interface ConversationFeedProps {
   /** Standalone full-page borderless Claude/Codex conversation mode vs narrow right-side canvas drawer */
   standalone?: boolean;
+  /** Keep the composer under the same parent across verified canvas presentation changes. */
+  stableComposer?: boolean;
+  composerVisible?: boolean;
 }
 
-export function ConversationFeed({ standalone = false }: ConversationFeedProps) {
+export function ConversationFeed({ standalone = false, stableComposer = false, composerVisible = true }: ConversationFeedProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -236,12 +241,32 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
     if (!activeTaskId) return;
+    // This is a chat command, not a canvas gesture: always send the user's
+    // create exactly once, including while no graph has been confirmed yet.
+    const initial = useGraphStore.getState().canvasSync;
+    const ticket = stableComposer && initial?.phase === 'trusted'
+      ? beginNewMemberOnce(getEditorOrigin(), 'tool', toolKind) : null;
+    const showMember = (id: string) => {
+      setForceCanvasTask(activeTaskId);
+      selectNode(id);
+      openToolWorkbench(id);
+    };
     try {
       const node = await spawnToolNodeOnTask(activeTaskId, toolKind, isZh);
-      setForceCanvasTask(activeTaskId);
-      selectNode(node.id);
-      openToolWorkbench(node.id);
+      if (!stableComposer) { showMember(node.id); return; }
+      if (ticket && await ticket.finish(node, showMember)) return;
+      // A cold create response identifies a node, not the generation that
+      // created it. Don't select a future same-ID member or change navigation.
+      const now = useGraphStore.getState().canvasSync;
+      const route = useLayoutStore.getState().route;
+      if (initial && initial.phase !== 'idle' && now && now.phase !== 'idle' &&
+          now.visit === initial.visit && now.taskId === activeTaskId &&
+          route.kind === 'task' && route.taskId === activeTaskId) {
+        notify(isZh ? '工具节点已创建，画布确认后可手动打开。' :
+          'Tool node created. You can open it when the canvas is ready.', { kind: 'info' });
+      }
     } catch (err) {
+      ticket?.cancel();
       notify(err instanceof Error ? err.message : 'Failed to add tool node', { kind: 'error' });
     }
   };
@@ -339,6 +364,21 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   );
 
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
+
+  const composer = (
+    <RichComposer
+      visible={composerVisible}
+      projectId={activeProject?.id ?? null}
+      taskModel={taskModel}
+      taskProject={activeProject}
+      showModeSelector
+      onSubmit={handleSend}
+      onStop={handleStop}
+      onOpenCanvas={() => activeTaskId && setForceCanvasTask(activeTaskId)}
+      onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
+      placeholder={isZh ? '继续对话，/ 调用指令，@ 引用仓库文件…' : 'Reply, / for commands, @ for files…'}
+    />
+  );
 
   return (
     <div
@@ -678,45 +718,13 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       )}
 
       {/* Bottom Floating Composer (Seamless fade overlay in standalone mode; clean docked bar in drawer) */}
-      {standalone ? (
-        <div className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 bg-gradient-to-t from-[var(--bg-app)] via-[var(--bg-app)]/95 to-transparent px-6 pt-10 pb-5">
-          <div className="pointer-events-auto mx-auto w-full max-w-[740px]">
-            <RichComposer
-              projectId={activeProject?.id ?? null}
-              taskModel={taskModel}
-              taskProject={activeProject}
-              showModeSelector
-              onSubmit={handleSend}
-              onStop={handleStop}
-              onOpenCanvas={() => activeTaskId && setForceCanvasTask(activeTaskId)}
-              onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
-              placeholder={
-                isZh
-                  ? '继续对话，/ 调用指令，@ 引用仓库文件…'
-                  : 'Reply, / for commands, @ for files…'
-              }
-            />
-          </div>
-        </div>
-      ) : (
-        <div className="p-2.5 pt-1.5">
-          <RichComposer
-            projectId={activeProject?.id ?? null}
-            taskModel={taskModel}
-            taskProject={activeProject}
-            showModeSelector
-            onSubmit={handleSend}
-            onStop={handleStop}
-            onOpenCanvas={() => activeTaskId && setForceCanvasTask(activeTaskId)}
-            onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
-            placeholder={
-              isZh
-                ? '继续对话，/ 调用指令，@ 引用仓库文件…'
-                : 'Reply, / for commands, @ for files…'
-            }
-          />
-        </div>
-      )}
+      <div className={standalone
+        ? 'pointer-events-none absolute right-0 bottom-0 left-0 z-10 bg-gradient-to-t from-[var(--bg-app)] via-[var(--bg-app)]/95 to-transparent px-6 pt-10 pb-5'
+        : 'p-2.5 pt-1.5'}>
+        {standalone || stableComposer
+          ? <div className={standalone ? 'pointer-events-auto mx-auto w-full max-w-[740px]' : 'contents'}>{composer}</div>
+          : composer}
+      </div>
     </div>
   );
 }

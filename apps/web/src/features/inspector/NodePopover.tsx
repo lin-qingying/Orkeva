@@ -29,6 +29,7 @@ import { ModelSelect } from '../../components/ui/ModelSelect';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Switch } from '../../components/ui/Switch';
 import { Tooltip } from '../../components/ui/Tooltip';
+import { afterEditorRead, editorCurrent, sameEditorOwner, useEditorOrigin, type EditorOrigin } from '../canvas/editorOrigin';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
@@ -126,6 +127,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
   const viewport = useViewport();
   const { getInternalNode } = useReactFlow();
 
+  const origin = useEditorOrigin();
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeProject = useGraphStore((s) => s.activeProject);
   const graph = useGraphStore((s) => s.graph);
@@ -148,8 +150,9 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
   const [showRawXml, setShowRawXml] = useState(false);
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
+  const [confirmation, setConfirmation] = useState<{
+    kind: 'delete' | 'restore'; origin: EditorOrigin; nodeId: string; checkpoint?: string;
+  } | null>(null);
   const [applyingWorktree, setApplyingWorktree] = useState(false);
   const { options: catalogModels } = useModelCatalog();
   const appendBtnRef = useRef<HTMLButtonElement>(null);
@@ -314,7 +317,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
 
   const handleRerunWithFlush = async () => {
     const ok = await flushNodeDrafts();
-    if (!ok) return;
+    if (!ok || !(await afterEditorRead(origin, { node: node.id })) || !editorCurrent(origin, { node: node.id })) return;
     try {
       await apiClient.rerunNode(activeTaskId, node.id);
     } catch (err) {
@@ -412,7 +415,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
             <Tooltip content={t('canvas.deleteNode')}>
               <button
                 type="button"
-                onClick={() => setConfirmDeleteOpen(true)}
+                onClick={() => setConfirmation({ kind: 'delete', origin, nodeId: node.id })}
                 className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -586,7 +589,7 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
                     <Button
                       variant="secondary"
                       size="xs"
-                      onClick={() => setConfirmRestoreOpen(true)}
+                      onClick={() => setConfirmation({ kind: 'restore', origin, nodeId: node.id, checkpoint: node.artifact?.gitCheckpoint })}
                     >
                       {t('changes.restoreCheckpoint')}
                     </Button>
@@ -1045,19 +1048,22 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
       </Dialog>
 
       <ConfirmDialog
-        open={confirmDeleteOpen}
+        open={confirmation?.kind === 'delete' && confirmation.nodeId === node.id && sameEditorOwner(confirmation.origin)}
         title={t('canvas.deleteNodeTitle')}
         description={t('canvas.deleteNodeDesc')}
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         danger
-        onClose={() => setConfirmDeleteOpen(false)}
+        onClose={() => setConfirmation(null)}
         onConfirm={() => {
-          setConfirmDeleteOpen(false);
+          setConfirmation(null);
+          if (confirmation?.kind !== 'delete' || confirmation.nodeId !== node.id ||
+              !editorCurrent(confirmation.origin, { node: node.id })) return;
           setExpandedFocus(false);
           void apiClient
             .deleteNode(activeTaskId, node.id)
             .then(() => {
+              if (!sameEditorOwner(origin)) return;
               selectNode(null);
               notify(t('canvas.deleteNode'), { kind: 'info' });
             })
@@ -1070,15 +1076,19 @@ export function NodePopover({ canvasSize }: NodePopoverProps) {
       />
 
       <ConfirmDialog
-        open={confirmRestoreOpen}
+        open={confirmation?.kind === 'restore' && confirmation.nodeId === node.id && sameEditorOwner(confirmation.origin)}
         title={t('changes.restoreTitle')}
         description={t('changes.restoreDesc')}
         confirmLabel={t('changes.restoreCheckpoint')}
         cancelLabel={t('common.cancel')}
         danger
-        onClose={() => setConfirmRestoreOpen(false)}
+        onClose={() => setConfirmation(null)}
         onConfirm={() => {
-          setConfirmRestoreOpen(false);
+          setConfirmation(null);
+          if (confirmation?.kind !== 'restore' || confirmation.nodeId !== node.id ||
+              !editorCurrent(confirmation.origin, { node: node.id }) ||
+              (useGraphStore.getState().canvasSync !== null &&
+              useGraphStore.getState().graph?.nodes.find(n => n.id === node.id)?.artifact?.gitCheckpoint !== confirmation.checkpoint)) return;
           void apiClient
             .restoreCheckpoint(activeTaskId, node.id)
             .then((res) => {

@@ -11,9 +11,11 @@ import type {
   TaskSummary,
   WsServerEvent,
 } from '@orkeva/shared';
-import { computeElkLayout } from '../features/canvas/layout';
+import { canvasLayoutInput, computeElkLayout } from '../features/canvas/layout';
 import { apiClient } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
+import type { GraphBootstrapState } from './graphBootstrap';
+import { projectCanvas } from './canvasProjection';
 import { useSettingsStore } from './settingsStore';
 
 export type InspectorTab = 'context' | 'stream' | 'artifact';
@@ -38,6 +40,7 @@ interface PendingStreamDelta {
   delta: string;
   timestamp: number;
   observed: number;
+  canvasLease?: CanvasLease | null;
 }
 
 export type NodeComposerRequest =
@@ -60,7 +63,24 @@ export interface StreamingChatDraft {
   toolSteps: ChatToolStep[];
 }
 
+export interface CanvasLease {
+  readonly taskId: string;
+  readonly visit: number;
+  readonly generation: number;
+}
+
+export interface CanvasOwner { openTask(taskId: string | null): void; retry(): boolean }
+
 interface GraphWorkspaceState {
+  canvasSync: GraphBootstrapState | null;
+  canvasLease: CanvasLease | null;
+  durableCanvasGraph: Graph | null;
+  /** Read-only rendering during a warm snapshot refresh, never command or plan input. */
+  canvasPresentation: Graph | null;
+  invalidateCanvasLayout: () => void;
+  bindCanvas: (owner: CanvasOwner) => () => void;
+  acceptCanvas: (owner: CanvasOwner, update: GraphBootstrapState) => void;
+  retryCanvas: () => void;
   activeTaskId: string | null;
   activeTask: TaskSummary | null;
   activeProject: Project | null;
@@ -136,6 +156,19 @@ let pendingStreamDeltas: PendingStreamDelta[] = [];
 let streamRafId: number | null = null;
 
 export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
+  let canvasOwner: CanvasOwner | null = null;
+  let priorDisplay: Graph | null = null;
+  const discardPreview = () => {
+    if (persistPosTimer) clearTimeout(persistPosTimer);
+    persistPosTimer = null;
+    dirtyNodePosIds.clear();
+  };
+  const freshCanvas = {
+    graph: null, durableCanvasGraph: null, canvasPresentation: null, canvasLease: null,
+    selectedNodeId: null, selectedEdgeId: null, layoutPositions: {}, userPositions: {},
+    undoStack: [], redoStack: [], lastActiveNodeId: null, nodeComposerRequest: null,
+    activeToolWorkbenchNodeId: null, pulsingEdges: {}, shakingNodes: {}, staleEdges: {},
+  };
   let taskVisit = 0;
   let loadedVisit = -1;
   let detailOrder = 0;
@@ -143,9 +176,16 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
   const latest = { graph: 0, runs: 0, drafts: 0 };
   const observeNodeChange = (nodeId: string, runId?: string, run?: Run) => {
     const { graph, runs } = get();
-    if (!graph) return;
-    if (graph.nodes.some(node => node.id === nodeId)) latest.graph = ++detailOrder;
+    if (!graph && !canvasOwner) return;
+    if (graph?.nodes.some(node => node.id === nodeId)) latest.graph = ++detailOrder;
     if (run || (runId && runs[runId])) latest.runs = ++detailOrder;
+  };
+
+  const displayFor = (event: { nodeId: string; graphId?: string }) => {
+    const { graph, canvasSync } = get();
+    if (!canvasOwner) return graph;
+    return canvasSync?.phase === 'trusted' && graph && (!event.graphId || graph.id === event.graphId) &&
+      graph.nodes.some(n => n.id === event.nodeId) ? graph : null;
   };
 
   const flushStreamDeltas = () => {
@@ -155,13 +195,13 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     pendingStreamDeltas = [];
 
     set((state) => {
-      if (!state.graph) return state;
-      const nodeMap = new Map(state.graph.nodes.map((n) => [n.id, n]));
+      if (!state.graph && !canvasOwner) return state;
+      const nodeMap = new Map((state.graph?.nodes ?? []).map((n) => [n.id, n]));
       const runs = { ...state.runs };
       let changed = false;
 
       for (const item of batch) {
-        const prevNode = nodeMap.get(item.nodeId);
+        const prevNode = (!canvasOwner || (item.canvasLease && item.canvasLease === state.canvasLease)) ? nodeMap.get(item.nodeId) : undefined;
         if (prevNode) {
           latest.graph = Math.max(latest.graph, item.observed);
           const prev = prevNode.streamKind === item.kind ? (prevNode.streamPreview ?? '') : '';
@@ -194,7 +234,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
 
       if (!changed) return state;
       return {
-        graph: { ...state.graph, nodes: Array.from(nodeMap.values()) },
+        ...(state.graph ? { graph: { ...state.graph, nodes: Array.from(nodeMap.values()) } } : {}),
         runs,
       };
     });
@@ -209,6 +249,61 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
   };
 
   return {
+    canvasSync: null, canvasLease: null, durableCanvasGraph: null, canvasPresentation: null,
+    invalidateCanvasLayout: () => { if (canvasOwner) layoutSeq++; },
+    bindCanvas: owner => {
+      canvasOwner = owner;
+      priorDisplay = null;
+      set({ ...freshCanvas, canvasSync: { phase: 'idle' } });
+      if (get().activeTaskId) owner.openTask(get().activeTaskId);
+      return () => {
+        if (canvasOwner !== owner) return;
+        canvasOwner = null;
+        priorDisplay = null;
+        discardPreview();
+        set({ ...freshCanvas, canvasSync: null });
+      };
+    },
+    acceptCanvas: (owner, update) => {
+      if (owner !== canvasOwner || (update.phase !== 'idle' && update.taskId !== get().activeTaskId)) return;
+      const state = get();
+      discardPreview();
+      if (update.phase !== 'trusted') {
+        const ordinary = update.phase === 'pending' && update.stage === 'snapshot' &&
+          !!update.lastTrusted && state.canvasLease?.visit === update.visit;
+        if (ordinary) {
+          priorDisplay = state.graph ?? priorDisplay;
+          set({ canvasSync: update, graph: null, canvasPresentation: priorDisplay });
+        } else {
+          priorDisplay = null;
+          set({ ...freshCanvas, canvasSync: update });
+        }
+        return;
+      }
+      const { graph, generation } = update.snapshot;
+      const same = state.canvasLease?.visit === update.visit && state.canvasLease.generation === generation &&
+        state.durableCanvasGraph?.id === graph?.id;
+      const display = projectCanvas(graph, same ? state.durableCanvasGraph : null, same ? state.graph ?? priorDisplay : null);
+      priorDisplay = null;
+      const pins: Record<string, Position> = {}, coordinates: Record<string, Position> = {};
+      for (const node of graph?.nodes ?? []) {
+        coordinates[node.id] = node.position;
+        if (node.userPositioned) pins[node.id] = node.position;
+      }
+      const member = (id: string | null) => graph?.nodes.some(n => n.id === id) ? id : null;
+      set({
+        ...(!same ? freshCanvas : {}),
+        canvasSync: update, durableCanvasGraph: graph, graph: display, canvasPresentation: null,
+        canvasLease: same ? state.canvasLease : { taskId: update.taskId, visit: update.visit, generation },
+        layoutPositions: coordinates, userPositions: pins,
+        selectedNodeId: same ? member(state.selectedNodeId) : null,
+        activeToolWorkbenchNodeId: same && graph?.nodes.some(n => n.id === state.activeToolWorkbenchNodeId &&
+          (n.type === 'tool' || n.nodeKind === 'tool' || n.toolConfig)) ? state.activeToolWorkbenchNodeId : null,
+        selectedEdgeId: same && graph?.edges.some(e => e.id === state.selectedEdgeId) ? state.selectedEdgeId : null,
+        ...(graph?.status !== 'planning' && state.planningPendingTaskId === update.taskId ? { planningPendingTaskId: null } : {}),
+      });
+    },
+    retryCanvas: () => { canvasOwner?.retry(); },
     activeTaskId: null,
     activeTask: null,
     activeProject: null,
@@ -270,10 +365,13 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       })),
 
     undoCanvas: async () => {
-      const { undoStack } = get();
+      const owner = canvasOwner;
+      const { undoStack, canvasLease } = get();
+      if (canvasOwner && get().canvasSync?.phase !== 'trusted') return null;
       if (undoStack.length === 0) return null;
       const entry = undoStack[undoStack.length - 1]!;
       await entry.undo();
+      if (owner !== canvasOwner || (canvasOwner && get().canvasLease !== canvasLease)) return null;
       set((s) => ({
         undoStack: s.undoStack.slice(0, -1),
         redoStack: [...s.redoStack.slice(-29), entry],
@@ -282,10 +380,13 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     },
 
     redoCanvas: async () => {
-      const { redoStack } = get();
+      const owner = canvasOwner;
+      const { redoStack, canvasLease } = get();
+      if (canvasOwner && get().canvasSync?.phase !== 'trusted') return null;
       if (redoStack.length === 0) return null;
       const entry = redoStack[redoStack.length - 1]!;
       await entry.redo();
+      if (owner !== canvasOwner || (canvasOwner && get().canvasLease !== canvasLease)) return null;
       set((s) => ({
         redoStack: s.redoStack.slice(0, -1),
         undoStack: [...s.undoStack.slice(-29), entry],
@@ -296,13 +397,15 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     clearActiveTask: () => {
       taskVisit++;
       // Persist any pending dragged node positions before leaving the task
-      get().flushPersistedPositions();
+      if (canvasOwner) discardPreview();
+      else get().flushPersistedPositions();
       if (streamRafId !== null) {
         cancelAnimationFrame(streamRafId);
         streamRafId = null;
       }
       layoutSeq++;
-      wsClient.subscribeTask(null);
+      if (canvasOwner) canvasOwner.openTask(null);
+      else wsClient.subscribeTask(null);
       pendingStreamDeltas = [];
       dirtyNodePosIds.clear();
       set({
@@ -333,7 +436,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     openTask: async (taskId) => {
       const visit = ++taskVisit;
       // Flush dragged node positions for the previous task before switching
-      if (get().activeTaskId && get().activeTaskId !== taskId) {
+      if (canvasOwner) discardPreview();
+      else if (get().activeTaskId && get().activeTaskId !== taskId) {
         get().flushPersistedPositions();
       }
       if (streamRafId !== null) {
@@ -341,10 +445,12 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         streamRafId = null;
       }
       layoutSeq++;
-      wsClient.subscribeTask(taskId);
+      if (!canvasOwner) wsClient.subscribeTask(taskId);
+      const initialOwner = canvasOwner;
       pendingStreamDeltas = [];
       dirtyNodePosIds.clear();
       set({
+        ...(canvasOwner ? { ...freshCanvas, canvasSync: { phase: 'idle' as const } } : {}),
         activeTaskId: taskId,
         activeTask: null,
         activeProject: null,
@@ -369,13 +475,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         redoStack: [],
       });
 
+      initialOwner?.openTask(taskId);
       try {
         const detail = await apiClient.getTaskDetail(taskId);
-        if (get().activeTaskId !== taskId) return;
+        if (get().activeTaskId !== taskId || initialOwner !== canvasOwner || (canvasOwner && taskVisit !== visit)) return;
 
         // Restore persisted user-dragged node positions from SQLite!
         const restoredUserPositions: Record<string, Position> = {};
-        if (detail.graph) {
+        if (!canvasOwner && detail.graph) {
           for (const n of detail.graph.nodes) {
             if (n.userPositioned) {
               restoredUserPositions[n.id] = n.position;
@@ -390,13 +497,12 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           ...((detail.chatRevision ?? -1) >= get().chatRevision
             ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
             : {}),
-          graph: detail.graph,
+          ...(!canvasOwner ? { graph: detail.graph, userPositions: restoredUserPositions } : {}),
           runs: detail.runs,
-          userPositions: restoredUserPositions,
           loadingTask: false,
         });
 
-        if (detail.graph && detail.graph.nodes.length > 0) {
+        if (!canvasOwner && detail.graph && detail.graph.nodes.length > 0) {
           const allHaveSavedPos = detail.graph.nodes.every((n) => n.userPositioned);
           if (allHaveSavedPos) {
             const directPos: Record<string, Position> = {};
@@ -408,7 +514,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           }
         }
       } catch {
-        if (get().activeTaskId === taskId) {
+        if (get().activeTaskId === taskId && initialOwner === canvasOwner && (!canvasOwner || taskVisit === visit)) {
           set({ loadingTask: false });
         }
       }
@@ -420,12 +526,13 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       // A cold open may only contain fragments. Leave its hydration and layout
       // behavior alone; domain-level preservation assumes a loaded workspace.
       const visit = taskVisit;
+      const initialOwner = canvasOwner;
       const loaded = loadedVisit === visit && !loadingTask && activeTask?.id === taskId;
       const request = loaded ? ++detailOrder : 0;
       try {
         const detail = await apiClient.getTaskDetail(taskId);
         const state = get();
-        if (state.activeTaskId !== taskId || (loaded && taskVisit !== visit)) return;
+        if (state.activeTaskId !== taskId || initialOwner !== canvasOwner || ((loaded || canvasOwner) && taskVisit !== visit)) return;
 
         // Deltas already observed but not yet rendered also belong to the live state.
         const queued = loaded ? pendingStreamDeltas.filter(item => item.observed > request) : [];
@@ -438,7 +545,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           latest[domain] = request;
           return true;
         };
-        const takeGraph = !hasQueuedGraph && take('graph');
+        const takeGraph = !canvasOwner && !hasQueuedGraph && take('graph');
         const topologyChanged = takeGraph && (
           (state.graph?.nodes.length ?? 0) !== (detail.graph?.nodes.length ?? 0) ||
           (state.graph?.edges.length ?? 0) !== (detail.graph?.edges.length ?? 0)
@@ -480,11 +587,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     setFollowActive: (followActive) => set({ followActive }),
 
     setNodeUserPosition: (nodeId, pos) => {
+      if (canvasOwner && (get().canvasSync?.phase !== 'trusted' || !get().graph?.nodes.some(n => n.id === nodeId))) return;
+      if (canvasOwner) layoutSeq++; // a newer gesture takes precedence
       set((s) => ({
         userPositions: { ...s.userPositions, [nodeId]: pos },
         layoutPositions: { ...s.layoutPositions, [nodeId]: pos },
       }));
-      schedulePositionPersist(nodeId);
+      if (canvasOwner) dirtyNodePosIds.add(nodeId); // preview until the originating gesture admits its final batch
+      else schedulePositionPersist(nodeId);
     },
 
     flushPersistedPositions: () => {
@@ -492,6 +602,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         clearTimeout(persistPosTimer);
         persistPosTimer = null;
       }
+      if (canvasOwner && get().canvasSync?.phase !== 'trusted') { discardPreview(); return; }
       const { activeTaskId, userPositions } = get();
       if (!activeTaskId || dirtyNodePosIds.size === 0) return;
       const batch: Array<{ nodeId: string; x: number; y: number; userPositioned: boolean }> = [];
@@ -509,21 +620,40 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
 
     runAutoLayout: async (resetUserPositions = false) => {
       const state = get();
-      if (!state.graph || state.graph.nodes.length === 0) return;
+      const owner = canvasOwner;
+      const inputs = owner ? state.durableCanvasGraph : state.graph;
+      if (!inputs || inputs.nodes.length === 0 || (canvasOwner && state.canvasSync?.phase !== 'trusted')) return;
       const targetTaskId = state.activeTaskId;
       const mySeq = ++layoutSeq;
       const spacing = useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal';
       const nextUserPositions = resetUserPositions ? {} : state.userPositions;
+      const layoutKey = owner && resetUserPositions ? canvasLayoutInput(inputs.nodes, inputs.edges) : null;
       const positions = await computeElkLayout(
-        state.graph.nodes,
-        state.graph.edges,
+        inputs.nodes,
+        inputs.edges,
         nextUserPositions,
         !resetUserPositions,
         spacing,
       );
       // Abort stale layout results if user switched tasks or triggered a newer layout
+      // A human-invoked layout may finish during an ordinary read. Do not
+      // waste that edit for an unrelated status change, or blindly replay it
+      // on different geometry. Retry/disconnect/navigation never resume it.
+      const waiting = () => {
+        const s = get();
+        return owner && owner === canvasOwner && layoutKey !== null && layoutSeq === mySeq &&
+          s.canvasLease === state.canvasLease && s.canvasSync?.phase === 'pending' &&
+          s.canvasSync.stage === 'snapshot' && s.canvasSync.lastTrusted !== null;
+      };
+      if (waiting()) await new Promise<void>(done => {
+        const off = useGraphStore.subscribe(() => { if (!waiting()) { off(); done(); } });
+      });
       const latest = get();
-      if (latest.activeTaskId !== targetTaskId || layoutSeq !== mySeq) return;
+      if (latest.activeTaskId !== targetTaskId || layoutSeq !== mySeq || owner !== canvasOwner ||
+          (owner && (latest.canvasSync?.phase !== 'trusted' || latest.canvasLease !== state.canvasLease ||
+            !latest.durableCanvasGraph || (layoutKey === null ? latest.durableCanvasGraph !== inputs :
+              canvasLayoutInput(latest.durableCanvasGraph.nodes, latest.durableCanvasGraph.edges) !== layoutKey) ||
+            (useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal') !== spacing))) return;
       const mergedUserPos = resetUserPositions ? {} : latest.userPositions;
       const mergedLayout = resetUserPositions
         ? positions
@@ -624,6 +754,34 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'graph.patched': {
+          if (canvasOwner) {
+            // Legacy task events still own run history, never durable graph fields.
+            // Stale-edge pulses decorate only previously accepted members.
+            const state = get();
+            if (state.canvasSync?.phase === 'trusted' && state.graph?.id === event.graphId && event.staleEdgeIds?.length) {
+              const members = new Set(state.graph.edges.map(e => e.id));
+              const ids = event.staleEdgeIds.filter(id => members.has(id));
+              if (ids.length) {
+                const lease = state.canvasLease;
+                set({ staleEdges: { ...state.staleEdges, ...Object.fromEntries(ids.map(id => [id, now])) } });
+                setTimeout(() => set(s => {
+                  if (s.canvasLease !== lease) return s;
+                  const next = { ...s.staleEdges };
+                  for (const id of ids) if (next[id] === now) delete next[id];
+                  return { staleEdges: next };
+                }), 1300);
+              }
+            }
+            if (event.reset || event.upsertRuns?.length) {
+              latest.runs = ++detailOrder;
+              set(s => {
+                const runs = event.reset ? {} : { ...s.runs };
+                for (const r of event.upsertRuns ?? []) runs[r.id] = r;
+                return { runs };
+              });
+            }
+            break;
+          }
           if (event.reset || !get().graph || event.graphMeta || event.upsertNodes?.length ||
               event.removeNodeIds?.length || event.upsertEdges?.length || event.removeEdgeIds?.length) {
             latest.graph = ++detailOrder;
@@ -779,8 +937,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         case 'node.state': {
           observeNodeChange(event.nodeId, event.runId, event.run);
           set((state) => {
-            if (!state.graph) return state;
-            const nodes = state.graph.nodes.map((n) =>
+            const graph = displayFor(event);
+            if (!graph && !canvasOwner) return state;
+            const nodes = (graph?.nodes ?? []).map((n) =>
               n.id === event.nodeId
                 ? {
                     ...n,
@@ -805,11 +964,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
                 : state.shakingNodes;
 
             return {
-              graph: { ...state.graph, nodes, updatedAt: now },
+              ...(graph ? { graph: { ...graph, nodes, updatedAt: now }, shakingNodes } : {}),
               runs,
-              shakingNodes,
               lastActiveNodeId:
-                event.status === 'running' || event.status === 'failed'
+                graph && (event.status === 'running' || event.status === 'failed')
                   ? event.nodeId
                   : state.lastActiveNodeId,
             };
@@ -828,6 +986,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'edge.pulse': {
+          if (canvasOwner && (get().graph?.id !== event.graphId || !get().graph?.edges.some(e => e.id === event.edgeId))) break;
           const pulseId = ++pulseSeq;
           set((s) => ({
             pulsingEdges: {
@@ -849,6 +1008,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         case 'node.stream': {
           pendingStreamDeltas.push({
             observed: ++detailOrder,
+            canvasLease: canvasOwner && displayFor(event) ? get().canvasLease : null,
             nodeId: event.nodeId,
             runId: event.runId,
             kind: event.kind,
@@ -864,8 +1024,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         case 'tool.call': {
           observeNodeChange(event.nodeId, event.runId);
           set((state) => {
-            if (!state.graph) return state;
-            const nodes = state.graph.nodes.map((n) =>
+            const graph = displayFor(event);
+            if (!graph && !canvasOwner) return state;
+            const nodes = (graph?.nodes ?? []).map((n) =>
               n.id === event.nodeId
                 ? {
                     ...n,
@@ -902,7 +1063,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
                 };
               }
             }
-            return { graph: { ...state.graph, nodes }, runs };
+            return { ...(graph ? { graph: { ...graph, nodes } } : {}), runs };
           });
           break;
         }
@@ -910,8 +1071,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         case 'tool.result': {
           observeNodeChange(event.nodeId, event.runId);
           set((state) => {
-            if (!state.graph) return state;
-            const nodes = state.graph.nodes.map((n) => {
+            const graph = displayFor(event);
+            if (!graph && !canvasOwner) return state;
+            const nodes = (graph?.nodes ?? []).map((n) => {
               if (n.id !== event.nodeId) return n;
               const active = n.activeTools.find((t) => t.callId === event.callId);
               return {
@@ -942,7 +1104,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
                 ),
               };
             }
-            return { graph: { ...state.graph, nodes }, runs };
+            return { ...(graph ? { graph: { ...graph, nodes } } : {}), runs };
           });
           break;
         }
@@ -950,20 +1112,22 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         case 'artifact.ready': {
           observeNodeChange(event.nodeId, event.runId);
           set((state) => {
-            if (!state.graph) return state;
-            const nodes = state.graph.nodes.map((n) =>
+            const graph = displayFor(event);
+            if (!graph && !canvasOwner) return state;
+            const nodes = (graph?.nodes ?? []).map((n) =>
               n.id === event.nodeId ? { ...n, artifact: event.artifact } : n,
             );
             const runs = { ...state.runs };
             if (event.runId && runs[event.runId]) {
               runs[event.runId] = { ...runs[event.runId]!, artifact: event.artifact, output: event.summary };
             }
-            return { graph: { ...state.graph, nodes, updatedAt: now }, runs };
+            return { ...(graph ? { graph: { ...graph, nodes, updatedAt: now } } : {}), runs };
           });
           break;
         }
 
         case 'terminal.output': {
+          if (canvasOwner && !displayFor(event)) break;
           observeNodeChange(event.nodeId);
           set((state) => {
             if (!state.graph) return state;
@@ -1008,6 +1172,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'guard.ask': {
+          if (canvasOwner && !displayFor(event)) break;
           observeNodeChange(event.nodeId);
           set((state) => {
             if (!state.graph) return state;

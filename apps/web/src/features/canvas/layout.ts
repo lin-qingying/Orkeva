@@ -36,6 +36,16 @@ function estimateNodeSize(node: GraphNode): { width: number; height: number } {
   return { width: meta.defaultWidth, height };
 }
 
+/** Editable geometry used by an explicit layout. Another commit may change
+ * task metadata without invalidating this gesture. A moved, resized or
+ * replaced member must never receive positions computed for the prior graph. */
+export function canvasLayoutInput(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): string {
+  return JSON.stringify([
+    nodes.map(n => [n.id, n.type, n.position, n.userPositioned, n.groupSize, estimateNodeSize(n)]),
+    edges.map(e => [e.id, e.source, e.target]),
+  ]);
+}
+
 export async function computeElkLayout(
   nodes: readonly GraphNode[],
   edges: readonly GraphEdge[],

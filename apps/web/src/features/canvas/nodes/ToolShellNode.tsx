@@ -12,6 +12,8 @@ import {
   Terminal,
 } from 'lucide-react';
 import { AssetImage } from '../../../components/ui/AssetImage';
+import { editorCurrent, useEditorOrigin } from '../editorOrigin';
+import { beginNewMemberOnce } from '../newMemberOnce';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
@@ -48,6 +50,7 @@ const TOOL_META: Record<
 export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const origin = useEditorOrigin();
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const notify = useNotificationStore((s) => s.notify);
@@ -59,9 +62,13 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const Icon = meta.icon;
   const isRunning = snap?.status === 'running';
 
+  const showWorkbench = () => {
+    if (editorCurrent(origin, { node: node.id })) openToolWorkbench(node.id);
+  };
+
   const handleRun = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
+    if (!activeTaskId || !editorCurrent(origin, { node: node.id })) return;
     void apiClient
       .runToolNode(activeTaskId, node.id)
       .catch((err) => notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }));
@@ -69,13 +76,15 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
   const handleStop = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
+    if (!activeTaskId || !editorCurrent(origin, { node: node.id })) return;
     void apiClient.stopToolNode(activeTaskId, node.id);
   };
 
   const handleOpenPortInBrowser = (e: React.MouseEvent, port: number) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
+    if (!activeTaskId || !editorCurrent(origin, { node: node.id })) return;
+    const ticket = beginNewMemberOnce(origin, 'tool', 'browser');
+    if (!ticket) return;
     const url = `http://localhost:${port}`;
     void apiClient
       .appendNode(activeTaskId, node.id, {
@@ -89,9 +98,21 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
         toolConfig: { toolKind: 'browser', url, viewport: 'desktop' },
         autoRun: false,
       })
-      .then((res) => {
-        void apiClient.runToolNode(activeTaskId, res.node.id);
-        openToolWorkbench(res.node.id);
+      .then(async ({ node: created }) => {
+        const finished = await ticket.finish(created, id => {
+          // Open before dispatch: the run can invalidate the graph itself.
+          openToolWorkbench(id);
+          void apiClient.runToolNode(activeTaskId, id).catch(err =>
+            notify(err instanceof Error ? err.message : isZh ? '浏览器启动失败。' : 'The browser could not start.', { kind: 'error' }),
+          );
+        });
+        if (!finished) notify(isZh
+          ? '已创建浏览器节点，但未确认它仍在当前画布上，没有自动打开或运行。'
+          : 'Browser node created, but its place on the current canvas could not be confirmed. It was not opened or run.',
+        { kind: 'info' });
+      }, err => {
+        ticket.cancel();
+        notify(err instanceof Error ? err.message : isZh ? '无法创建浏览器节点。' : 'Could not create browser node.', { kind: 'error' });
       });
   };
 
@@ -99,7 +120,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
     <div
       onDoubleClick={(e) => {
         e.stopPropagation();
-        openToolWorkbench(node.id);
+        showWorkbench();
       }}
       className={`orkeva-node-grow group relative w-[348px] rounded-2xl border bg-[var(--bg-panel)] shadow-xs transition-all duration-180 ${getNodeFrameClasses(
         node,
@@ -158,7 +179,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           )}
           <button
             type="button"
-            onClick={() => openToolWorkbench(node.id)}
+            onClick={showWorkbench}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <Maximize2 className="h-3 w-3" />
@@ -281,7 +302,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            openToolWorkbench(node.id);
+            showWorkbench();
           }}
           className="cursor-pointer font-mono text-[10.5px] font-medium text-[var(--accent)] hover:underline"
         >

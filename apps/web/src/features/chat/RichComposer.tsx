@@ -234,6 +234,7 @@ export interface ComposerSubmitPayload {
 }
 
 interface RichComposerProps {
+  visible?: boolean;
   projectId: string | null;
   // Undefined for new tasks; null while an existing task is loading.
   taskModel?: Pick<TaskSummary, 'id' | 'projectId' | 'model'> | null;
@@ -251,6 +252,7 @@ interface RichComposerProps {
 }
 
 export function RichComposer({
+  visible = true,
   projectId,
   taskModel,
   taskProject = null,
@@ -338,6 +340,14 @@ export function RichComposer({
       }
     }, 20);
   }, [externalDraft?.seq]);
+
+  useEffect(() => {
+    if (visible) return;
+    setProjectMenuOpen(false);
+    setPlusMenuOpen(false);
+    setModeMenuOpen(false);
+    setFilePickerOpen(false);
+  }, [visible]);
 
   const modelProject = taskModel
     ? resolveTaskProject(taskModel.projectId, taskProject, projects.find((p) => p.id === taskModel.projectId))
@@ -797,6 +807,9 @@ export function RichComposer({
   const activeHintMeta = modeHint ? HINT_META[modeHint] : null;
   const ActiveHintIcon = activeHintMeta?.icon;
 
+  // The verified desktop may collapse its drawer without destroying this
+  // task's draft. Remove focusable controls and portal menus while hidden.
+  if (!visible) return null;
   return (
     <div className="relative w-full">
       {/* Hidden OS Pickers */}

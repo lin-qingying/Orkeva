@@ -1,4 +1,9 @@
 export const zhCN = {
+  'canvas.gestureCanceled': '画布已更新，本次拖动或缩放未保存。',
+  'canvas.syncPending': '正在确认画布，仍可使用聊天。',
+  'canvas.syncUnavailable': '暂时无法确认画布，已暂停编辑。',
+  'canvas.syncRetry': '重试画布',
+  'canvas.syncOpenChat': '打开聊天',
   'app.name': 'Orkeva',
   'common.cancel': '取消',
   'common.save': '保存',
