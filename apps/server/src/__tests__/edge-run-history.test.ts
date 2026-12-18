@@ -482,7 +482,7 @@ describe('fixed Review document route and execution', () => {
     expect(original.turns).toHaveBeenCalledTimes(1);
     expect((await original.detail()).runs).toEqual(before.runs);
     expect((await original.detail()).graph!.edges[0]?.preview).toBeUndefined();
-    expect(original.events.findLast((e) => e.type === 'graph.patched' && e.upsertEdges?.length))
+    expect(original.events.slice().reverse().find((e) => e.type === 'graph.patched' && e.upsertEdges?.length))
       .toMatchObject({ upsertEdges: [expect.not.objectContaining({ preview: expect.any(String) })] });
     conn.close();
 
@@ -749,7 +749,7 @@ describe('fixed Review document route and execution', () => {
     await vi.waitFor(() => expect(conn.graphs.listRuns(graph.id)[oldRunId]).toMatchObject({
       status: 'stale', endedAt: expect.any(Number),
     }));
-    const historyPatch = app.events.findLast((e) => e.type === 'graph.patched' &&
+    const historyPatch = app.events.slice().reverse().find((e) => e.type === 'graph.patched' &&
       e.upsertRuns?.some((run) => run.id === oldRunId && run.status === 'stale'));
     expect(historyPatch).toBeDefined();
     expect(historyPatch).not.toHaveProperty('upsertNodes');
