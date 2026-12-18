@@ -2,6 +2,7 @@ import { useEffect, useId } from 'react';
 import { formatCompiledContextXml } from '@orkeva/core';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
+import { ArchivedAttemptSteps } from './ArchivedAttemptSteps';
 import { AttemptInputComparison } from './AttemptInputComparison';
 import { ToolObservationTiming } from './ToolObservationTiming';
 import { savedInputProvenance } from './saved-input-provenance';
@@ -32,6 +33,7 @@ type Props = {
   latestRunId?: string;
   selectedRunId?: string;
   evidencePanelScope?: string;
+  allowLocalStepEscape?: boolean;
   onSelectRun: (id: string) => void;
   isZh: boolean;
 };
@@ -41,7 +43,9 @@ export function selectRecordedAttempt(attempts: Run[], selectedRunId?: string, l
   return attempts.find((item) => item.id === latestRunId) ?? attempts[0];
 }
 
-export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidencePanelScope, onSelectRun, isZh }: Props) {
+export function RunInputManifest({
+  attempts, latestRunId, selectedRunId, evidencePanelScope, onSelectRun, isZh, allowLocalStepEscape = true,
+}: Props) {
   const id = useId();
   const run = selectRecordedAttempt(attempts, selectedRunId, latestRunId);
   const initialId = selectedRunId === undefined ? run?.id : undefined;
@@ -188,6 +192,10 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidenc
             {m.unlistedObservationCount > 0 && <p>{local('未逐条记录', 'Not individually listed')}: {m.unlistedObservationCount}</p>}
           </details>
         </>
+      )}
+      {selectedRunId !== undefined && evidencePanelScope && (
+        <ArchivedAttemptSteps scope={evidencePanelScope} selectedRunId={selectedRunId} run={run} isZh={isZh}
+          allowLocalEscape={allowLocalStepEscape} />
       )}
       {run && selectedRunId === run.id && evidencePanelScope && (
         <RecordedEvidenceScope
