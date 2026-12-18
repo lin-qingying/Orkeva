@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isNodeInspectionKey, nodeInspectionAriaLabels } from './node-inspection-key';
+import { getNodeInspectionFocusStep, isNodeInspectionKey, isSameNodeInspectionGraph, nodeInspectionAriaLabels } from './node-inspection-key';
 
 const enter = {
   key: 'Enter', repeat: false, isComposing: false, defaultPrevented: false,
@@ -30,5 +30,41 @@ describe('canvas node screen-reader help', () => {
     const description = nodeInspectionAriaLabels[locale]['node.a11yDescription.keyboardDisabled'];
     for (const phrase of phrases) expect(description).toContain(phrase);
     expect(description).not.toContain('enter or space to select');
+  });
+});
+
+
+describe('node inspector focus readiness', () => {
+  it('does not give up on a ready origin when rendering delays the first frame', () => {
+    expect(getNodeInspectionFocusStep(16, true)).toBe('restore');
+    expect(getNodeInspectionFocusStep(780, true)).toBe('restore');
+  });
+
+  it('waits for short structural measurement but never waits indefinitely for a hidden node', () => {
+    expect(getNodeInspectionFocusStep(16, false)).toBe('wait');
+    expect(getNodeInspectionFocusStep(649, false)).toBe('wait');
+    expect(getNodeInspectionFocusStep(650, false)).toBe('expire');
+    expect(getNodeInspectionFocusStep(780, false)).toBe('expire');
+  });
+
+  it('does not return to a ready origin after the hard expiry', () => {
+    expect(getNodeInspectionFocusStep(1499, true)).toBe('restore');
+    expect(getNodeInspectionFocusStep(1500, true)).toBe('expire');
+    expect(getNodeInspectionFocusStep(2000, false)).toBe('expire');
+  });
+});
+
+
+describe('node inspector graph identity', () => {
+  const opened = { id: 'graph_A', createdAt: 12 };
+  it('allows ordinary changes in the same graph generation', () => {
+    const patched = { ...opened, updatedAt: 14 };
+    expect(isSameNodeInspectionGraph(patched, opened)).toBe(true);
+  });
+
+  it('invalidates a graph reset even when the task and graph IDs are reused', () => {
+    expect(isSameNodeInspectionGraph({ ...opened, createdAt: 15 }, opened)).toBe(false);
+    expect(isSameNodeInspectionGraph({ ...opened, id: 'graph_B' }, opened)).toBe(false);
+    expect(isSameNodeInspectionGraph(null, opened)).toBe(false);
   });
 });

@@ -1,0 +1,150 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { describe, expect, it } from 'vitest';
+import { AttemptInputComparison } from './AttemptInputComparison';
+import {
+  attemptPairStillCurrent, compareAttemptInputs, isFinalRecordedAttempt, prepareAttemptPair, retireMissingAttemptPair,
+  type AttemptPairChoice,
+} from './attempt-input-comparison';
+
+const edge = (edgeId: string): NodeInputManifest['declared']['edges'][number] => ({
+  edgeId, sourceNodeId: 'source-' + edgeId, requestedMode: 'summary', kind: 'context',
+  enabled: true, consideredByCompiler: true,
+});
+const handoff: NodeInputManifest['handoffs'][number] = {
+  turn: 1, adapter: 'text', adapterReturned: true, roleInstruction: false, projectInstructions: false,
+  taskGoal: true, edgeFormat: 'xml',
+};
+const manifest = (): NodeInputManifest => ({
+  version: 1, declared: { nodeInstruction: true, inheritGoal: true, edges: [edge('document')] },
+  resolved: [{ edgeId: 'document', projection: 'entity-summary', compiler: 'included',
+    entityRevisionId: 'captured-v1', entityRevisionVersion: 1 }],
+  handoffs: [handoff], observations: [], sent: 'not-instrumented', unlistedObservationCount: 0,
+});
+const run = (id: string, inputManifest?: NodeInputManifest, nodeId = 'node'): Run => ({
+  id, nodeId, status: 'completed', startedAt: 3, endedAt: 4, steps: [], output: '<raw result not compared>',
+  compiledContext: { nodeId, compiledAt: 3, slices: [], rootGoal: '<raw instructions not compared>', totalTokens: 0, budgetTokens: 1200 },
+  usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, inputManifest,
+});
+
+describe('historical input metadata foil', () => {
+  it('reports pinned-revision, request projection, budget, and adapter coverage differences without text', () => {
+    const a = manifest();
+    const b = manifest();
+    b.declared.inheritGoal = false;
+    b.declared.edges[0]!.requestedMode = 'full';
+    b.resolved = [{
+      edgeId: 'document', projection: 'entity-detail', compiler: 'budget-truncated',
+      entityRevisionId: 'captured-v2', entityRevisionVersion: 2, entityUsesUnversionedValue: true,
+    }];
+    b.handoffs = [{
+      ...handoff, adapter: 'image', edgeFormat: '1200-character-prefix',
+      imageTextCoverage: [{ edgeId: 'document', coverage: 'prefix' }],
+    }];
+    const result = compareAttemptInputs(run('baseline', a), run('another', b));
+    expect(result).toMatchObject({
+      state: 'compared', unchangedEdges: 0, inheritGoal: { baseline: true, comparison: false },
+      edges: [{
+        id: 'document', baseline: { resolved: { entityRevisionId: 'captured-v1' } },
+        comparison: { declared: { requestedMode: 'full' }, resolved: { entityRevisionId: 'captured-v2', compiler: 'budget-truncated' } },
+      }],
+      changedHandoffs: [{ turn: 1, baseline: { adapter: 'text' }, comparison: { adapter: 'image' } }],
+    });
+    expect(JSON.stringify(result)).not.toContain('raw');
+  });
+
+  it('does not infer identity from matching metadata or material sharing from an old ID', () => {
+    const a = manifest();
+    a.resolved = [];
+    const b = structuredClone(a);
+    expect(compareAttemptInputs(run('baseline', a), run('compared', b))).toEqual({
+      state: 'compared', edges: [], unchangedEdges: 1, changedHandoffs: [],
+    });
+    b.declared.edges[0]!.sourceNodeId = 'different-source';
+    expect(compareAttemptInputs(run('baseline', a), run('compared', b))).toMatchObject({
+      state: 'compared', edges: [{ id: 'document', comparison: { declared: { sourceNodeId: 'different-source' } } }],
+      unchangedEdges: 0,
+    });
+  });
+
+  it('shows a missing old edge and newly declared but unresolved edge separately', () => {
+    const b = manifest();
+    b.declared.edges = [{ ...edge('different'), enabled: false, consideredByCompiler: false }];
+    b.resolved = [];
+    const result = compareAttemptInputs(run('before', manifest()), run('after', b));
+    expect(result).toMatchObject({
+      state: 'compared',
+      edges: [
+        { id: 'document', baseline: { resolved: { entityRevisionVersion: 1 } }, comparison: undefined },
+        { id: 'different', baseline: undefined, comparison: { declared: { enabled: false }, resolved: undefined } },
+      ],
+    });
+  });
+
+  it('refuses to guess missing records, duplicates or an unexpected unresolved association', () => {
+    const a = manifest();
+    a.resolved.push(a.resolved[0]!);
+    const b = manifest();
+    b.resolved[0]!.edgeId = 'not-declared';
+    const c = manifest();
+    c.handoffs.push(handoff);
+    expect(compareAttemptInputs(run('left', a), run('right', manifest()))).toEqual({ state: 'unavailable', reason: 'ambiguous-record' });
+    expect(compareAttemptInputs(run('left', b), run('right', manifest()))).toEqual({ state: 'unavailable', reason: 'ambiguous-record' });
+    expect(compareAttemptInputs(run('left', c), run('right', manifest()))).toEqual({ state: 'unavailable', reason: 'ambiguous-record' });
+    expect(compareAttemptInputs(run('left'), run('right', manifest()))).toEqual({ state: 'unavailable', reason: 'not-recorded' });
+  });
+
+  it('does not compare running, unfinished stale, graph previews, same ID or another node', () => {
+    const a = run('baseline', manifest());
+    const b = run('candidate', manifest());
+    expect(compareAttemptInputs(a, { ...b, status: 'running' })).toEqual({ state: 'unavailable', reason: 'unfinished' });
+    expect(isFinalRecordedAttempt({ ...b, endedAt: undefined, status: 'stale' })).toBe(false);
+    expect(isFinalRecordedAttempt({ ...b, id: 'run_preview_normal' })).toBe(false);
+    expect(compareAttemptInputs(a, a)).toEqual({ state: 'unavailable', reason: 'same-run' });
+    expect(compareAttemptInputs(a, run('foreign', manifest(), 'different-node'))).toEqual({ state: 'unavailable', reason: 'different-node' });
+  });
+
+  it('retires a confirmed pair across a committed deletion and a same-ID return', () => {
+    const baseline = run('one', manifest());
+    const peer = run('two', manifest());
+    const pair = prepareAttemptPair(baseline, peer)!;
+    const confirmed: AttemptPairChoice = { stage: 'confirmed', pair };
+    expect(retireMissingAttemptPair(confirmed, baseline, peer)).toBe(confirmed);
+    const retired = retireMissingAttemptPair(confirmed, baseline);
+    expect(retired).toEqual({ stage: 'retired' });
+    expect(retireMissingAttemptPair(retired, baseline, peer)).toBe(retired);
+    expect(prepareAttemptPair(baseline, peer)).toEqual(pair); // available for a new deliberate confirmation
+  });
+
+  it('retires a chosen but not yet confirmed pair when either saved identity changes', () => {
+    const baseline = run('one', manifest());
+    const peer = run('two', manifest());
+    const pair = prepareAttemptPair(baseline, peer)!;
+    const replaced = run('two', manifest());
+    replaced.inputManifest!.resolved[0]!.entityRevisionId = 'revision-2';
+    expect(attemptPairStillCurrent(pair, baseline, replaced)).toBe(false);
+    expect(retireMissingAttemptPair({ stage: 'chosen', pair }, baseline, replaced)).toEqual({ stage: 'retired' });
+    expect(attemptPairStillCurrent(pair, { ...baseline, endedAt: 8 }, peer)).toBe(false);
+    expect(attemptPairStillCurrent(pair, baseline, { ...peer, output: 'text is intentionally not checked' })).toBe(true);
+  });
+
+  it.each([false, true])('keeps comparison opt-in and isolated, lang zh=%s', (isZh) => {
+    const first = run('baseline', manifest());
+    const second = run('candidate', manifest());
+    const markup = renderToStaticMarkup(createElement(AttemptInputComparison, {
+      baseline: first, attempts: [first, second, { ...second, id: 'running', status: 'running' },
+        run('foreign', manifest(), 'other')], isZh,
+    }));
+    expect(markup).toContain('data-canvas-read-only-preview');
+    expect(markup).toContain('nokey');
+    expect(markup).toContain('value="" selected=""');
+    expect(markup).toContain('value="candidate"');
+    expect(markup).not.toContain('value="running"');
+    expect(markup).not.toContain('value="foreign"');
+    expect(markup).not.toContain('value="baseline"');
+    expect(markup).not.toContain('role="status"');
+    expect(markup).toContain('aria-disabled="true" aria-expanded="false"');
+    expect(markup).not.toContain('&lt;raw');
+  });
+});

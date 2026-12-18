@@ -43,7 +43,13 @@ import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
-import { isNodeInspectionKey, nodeInspectionAriaLabels } from './node-inspection-key';
+import {
+  getNodeInspectionFocusStep,
+  isNodeInspectionKey,
+  isSameNodeInspectionGraph,
+  nodeInspectionAriaLabels,
+  type NodeInspectionGraphIdentity,
+} from './node-inspection-key';
 import { NODE_FAMILIES, NODE_TYPE_META } from './theme';
 
 const nodeTypes = { orkeva: OrkevaNodeRouter };
@@ -94,6 +100,7 @@ function InnerLiveCanvas() {
   const nodeInspectionRef = useRef<HTMLDivElement>(null);
   const keyboardInspection = useRef<{
     taskId: string;
+    graphIdentity: NodeInspectionGraphIdentity;
     nodeId: string;
     origin: HTMLElement;
     awaitingFocus: boolean;
@@ -122,7 +129,7 @@ function InnerLiveCanvas() {
   useLayoutEffect(() => {
     const request = keyboardInspection.current;
     if (!request) return;
-    if (loadingTask || request.taskId !== activeTaskId ||
+    if (loadingTask || request.taskId !== activeTaskId || !isSameNodeInspectionGraph(graph, request.graphIdentity) ||
         (selectedNodeId && request.nodeId !== selectedNodeId)) {
       keyboardInspection.current = null;
       return;
@@ -130,11 +137,18 @@ function InnerLiveCanvas() {
     if (!request.awaitingFocus || request.nodeId !== selectedNodeId) return;
     request.awaitingFocus = false;
     nodeInspectionRef.current?.focus({ preventScroll: true });
-  }, [activeTaskId, loadingTask, selectedNodeId]);
+  }, [activeTaskId, graph, loadingTask, selectedNodeId]);
   useLayoutEffect(() => {
     // openTask publishes its loading reset even when it reopens the same task ID.
     const unsubscribe = useGraphStore.subscribe((state, previous) => {
-      if (state.loadingTask || state.activeTaskId !== previous.activeTaskId) keyboardInspection.current = null;
+      const request = keyboardInspection.current;
+      if (!request) return;
+      // A reset can recreate the same graph and node IDs without reopening the task.
+      if (state.loadingTask || state.activeTaskId !== previous.activeTaskId ||
+          !isSameNodeInspectionGraph(state.graph, request.graphIdentity) ||
+          (state.graph?.nodes !== previous.graph?.nodes && !state.graph?.nodes.some((node) => node.id === request.nodeId))) {
+        keyboardInspection.current = null;
+      }
     });
     const cancelReturn = () => {
       if (keyboardInspection.current?.returningFocus) keyboardInspection.current = null;
@@ -143,13 +157,17 @@ function InnerLiveCanvas() {
       if (event.target !== document.body) cancelReturn();
     };
     window.addEventListener('pointerdown', cancelReturn, true);
+    window.addEventListener('keydown', cancelReturn, true);
     window.addEventListener('blur', cancelReturn);
     window.addEventListener('focusin', onFocusMove, true);
+    document.addEventListener('visibilitychange', cancelReturn);
     return () => {
       unsubscribe();
       window.removeEventListener('pointerdown', cancelReturn, true);
+      window.removeEventListener('keydown', cancelReturn, true);
       window.removeEventListener('blur', cancelReturn);
       window.removeEventListener('focusin', onFocusMove, true);
+      document.removeEventListener('visibilitychange', cancelReturn);
       keyboardInspection.current = null;
     };
   }, []);
@@ -593,7 +611,9 @@ function InnerLiveCanvas() {
           !(target instanceof HTMLElement) || !target.matches('.react-flow__node[data-id]')
         ) return;
         const nodeId = target.dataset.id;
-        if (!activeTaskId || !nodeId || !nodesById.has(nodeId)) return;
+        const opened = useGraphStore.getState();
+        if (!activeTaskId || opened.activeTaskId !== activeTaskId || opened.loadingTask || !graph ||
+            !isSameNodeInspectionGraph(opened.graph, graph) || !nodeId || !nodesById.has(nodeId)) return;
 
         // Consume only Enter on the wrapper, not the buttons and editors inside it.
         event.preventDefault();
@@ -601,7 +621,8 @@ function InnerLiveCanvas() {
         setPaneCreateMenu(null);
         setNodeMenu(null);
         keyboardInspection.current = {
-          taskId: activeTaskId, nodeId, origin: target, awaitingFocus: nodeId !== selectedNodeId, returningFocus: false,
+          taskId: activeTaskId, graphIdentity: { id: graph.id, createdAt: graph.createdAt },
+          nodeId, origin: target, awaitingFocus: nodeId !== selectedNodeId, returningFocus: false,
         };
         if (nodeId === selectedNodeId) nodeInspectionRef.current?.focus({ preventScroll: true });
         else selectNode(nodeId);
@@ -867,10 +888,11 @@ function InnerLiveCanvas() {
           if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
           const request = keyboardInspection.current;
           if (!request || request.returningFocus || request.nodeId !== selectedNodeId || request.taskId !== activeTaskId ||
-              !(event.target instanceof Node) || !nodeInspectionRef.current?.contains(event.target)) return;
+              !isSameNodeInspectionGraph(graph, request.graphIdentity) || !(event.target instanceof Node) ||
+              !nodeInspectionRef.current?.contains(event.target)) return;
           request.returningFocus = true;
           const focusedInInspector = document.activeElement;
-          const deadline = performance.now() + 650;
+          const returnStartedAt = performance.now();
           // The shell still owns dismissal. Selection briefly hides React Flow nodes while
           // their dimensions are re-measured; only return focus to a visible original node.
           const restoreFocus = () => {
@@ -883,19 +905,22 @@ function InnerLiveCanvas() {
             }
             if (
               current.loadingTask || current.activeTaskId !== request.taskId || !document.hasFocus() ||
+              !isSameNodeInspectionGraph(current.graph, request.graphIdentity) || document.visibilityState !== 'visible' ||
               !request.origin.isConnected || request.origin.dataset.id !== request.nodeId ||
-              (currentFocus !== focusedInInspector && currentFocus !== document.body) ||
-              performance.now() > deadline
+              (currentFocus !== focusedInInspector && currentFocus !== document.body)
             ) {
               keyboardInspection.current = null;
               return;
             }
             const rect = request.origin.getBoundingClientRect();
-            if (getComputedStyle(request.origin).visibility !== 'visible' || !rect.width || !rect.height) {
+            const isReady = getComputedStyle(request.origin).visibility === 'visible' && rect.width > 0 && rect.height > 0;
+            const step = getNodeInspectionFocusStep(performance.now() - returnStartedAt, isReady);
+            if (step === 'wait') {
               requestAnimationFrame(restoreFocus);
               return;
             }
             keyboardInspection.current = null;
+            if (step === 'expire') return;
             const canvas = containerRef.current?.getBoundingClientRect();
             if (!canvas || rect.right <= canvas.left || rect.left >= canvas.right ||
                 rect.bottom <= canvas.top || rect.top >= canvas.bottom) return;

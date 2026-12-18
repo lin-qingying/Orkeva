@@ -2,6 +2,7 @@ import { useEffect, useId } from 'react';
 import { formatCompiledContextXml } from '@orkeva/core';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
+import { AttemptInputComparison } from './AttemptInputComparison';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
   return Object.values(runs)
@@ -183,6 +184,9 @@ export function RunInputManifest({ attempts, latestRunId, selectedRunId, evidenc
           run={run}
           isZh={isZh}
         />
+      )}
+      {run && selectedRunId === run.id && evidencePanelScope && (
+        <AttemptInputComparison key={JSON.stringify([evidencePanelScope, run.id])} baseline={run} attempts={attempts} isZh={isZh} />
       )}
       {run && (
         <details>

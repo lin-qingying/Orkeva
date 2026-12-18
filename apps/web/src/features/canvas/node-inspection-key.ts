@@ -1,3 +1,5 @@
+import type { Graph } from '@orkeva/shared';
+
 type CanvasKey = Pick<KeyboardEvent,
   'key' | 'repeat' | 'isComposing' | 'defaultPrevented' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'
 >;
@@ -5,6 +7,23 @@ type CanvasKey = Pick<KeyboardEvent,
 export function isNodeInspectionKey(event: CanvasKey): boolean {
   return event.key === 'Enter' && !event.repeat && !event.isComposing && !event.defaultPrevented &&
     !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+}
+
+export type NodeInspectionGraphIdentity = Pick<Graph, 'id' | 'createdAt'>;
+
+export function isSameNodeInspectionGraph(
+  current: NodeInspectionGraphIdentity | null,
+  opened: NodeInspectionGraphIdentity,
+): boolean {
+  return current?.id === opened.id && current.createdAt === opened.createdAt;
+}
+
+// Briefly wait for React Flow to remeasure. If the first usable frame is delayed by work,
+// a ready origin can still receive focus, but never after the hard expiry.
+export function getNodeInspectionFocusStep(elapsedMs: number, isReady: boolean): 'restore' | 'wait' | 'expire' {
+  if (elapsedMs >= 1500) return 'expire';
+  if (isReady) return 'restore';
+  return elapsedMs < 650 ? 'wait' : 'expire';
 }
 
 // In the pinned React Flow version the keyboard-enabled description uses this key.
