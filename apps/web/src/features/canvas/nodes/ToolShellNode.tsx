@@ -40,6 +40,58 @@ const TOOL_META: Record<
   live_preview: { zh: '渲染沙箱', en: 'Live Preview', color: '#ec4899', icon: Eye },
 };
 
+function DatabaseCardPreview({ columns, rows, rowCount, rowsTruncated, isZh }: {
+  columns: string[];
+  rows: unknown[][];
+  rowCount?: number;
+  rowsTruncated?: boolean;
+  isZh: boolean;
+}) {
+  const visibleColumns = columns.slice(0, 4);
+  const visibleRows = rows.slice(0, 3);
+  const shownRows = visibleRows.length;
+  const shownColumns = visibleColumns.length;
+  const totalRows = rowsTruncated ? undefined : rowCount;
+
+  let rowSummary: string;
+  if (rowsTruncated && shownRows === 0) {
+    rowSummary = isZh
+      ? '未显示数据：单行超出预览上限，未统计总行数'
+      : 'No preview rows. Row exceeds preview limit; total not counted';
+  } else if (totalRows === 0 && shownRows === 0) {
+    rowSummary = isZh ? '结果为空（0 行）' : 'No rows returned';
+  } else if (totalRows !== undefined) {
+    rowSummary = isZh
+      ? `预览 ${shownRows} 行，共 ${totalRows} 行`
+      : `Showing ${shownRows} of ${totalRows} ${totalRows === 1 ? 'row' : 'rows'}`;
+  } else if (shownRows === 0) {
+    rowSummary = isZh ? '暂无可显示行，总行数未知' : 'No rows available to preview; total unknown';
+  } else {
+    rowSummary = isZh
+      ? `预览前 ${shownRows} 行，${rowsTruncated ? '未统计总行数' : '总行数未知'}`
+      : `Showing ${shownRows} preview ${shownRows === 1 ? 'row' : 'rows'}; ${rowsTruncated ? 'total not counted' : 'total unknown'}`;
+  }
+  const columnSummary = shownColumns < columns.length
+    ? (isZh ? `前 ${shownColumns} 列，共 ${columns.length} 列` : `${shownColumns} of ${columns.length} columns`)
+    : (isZh ? `${shownColumns} 列` : `${shownColumns} ${shownColumns === 1 ? 'column' : 'columns'}`);
+
+  return (
+    <figure className="m-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1.5 font-mono text-[9.5px] text-[var(--text-secondary)]">
+      <figcaption className="mb-1 text-[10px] leading-snug text-[var(--text-muted)]">
+        {rowSummary} · {columnSummary}
+      </figcaption>
+      <div className="truncate font-semibold text-[var(--text-primary)]">
+        {visibleColumns.join(' | ')}
+      </div>
+      {visibleRows.map((row, index) => (
+        <div key={index} className="truncate opacity-80">
+          {row.slice(0, 4).map((value) => String(value ?? '')).join(' | ')}
+        </div>
+      ))}
+    </figure>
+  );
+}
+
 /**
  * 60fps Live Thumbnail Shell for Orkeva's 5 Interactive Software Tool Nodes:
  * Keeps canvas panning silky smooth while surfacing live status, ports, errors & previews;
@@ -243,16 +295,13 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
               )}
             </div>
             {snap?.columns && snap.rows ? (
-              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1.5 font-mono text-[9.5px] text-[var(--text-secondary)]">
-                <div className="truncate font-semibold text-[var(--text-primary)]">
-                  {snap.columns.slice(0, 4).join(' | ')}
-                </div>
-                {snap.rows.slice(0, 3).map((r, i) => (
-                  <div key={i} className="truncate opacity-80">
-                    {r.slice(0, 4).map((v) => String(v ?? '')).join(' | ')}
-                  </div>
-                ))}
-              </div>
+              <DatabaseCardPreview
+                columns={snap.columns}
+                rows={snap.rows}
+                rowCount={snap.rowCount}
+                rowsTruncated={snap.rowsTruncated}
+                isZh={isZh}
+              />
             ) : (
               <div className="text-[11px] text-[var(--text-muted)]">
                 {isZh ? '双击浏览表结构与执行 SQL' : 'Double-click to inspect schema & query SQL'}
