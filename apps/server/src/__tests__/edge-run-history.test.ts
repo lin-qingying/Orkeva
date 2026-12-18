@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { compileNodeContext, ToolRegistry } from '@orkeva/core';
 import {
-  AppSettingsSchema, ArtifactSchema, GraphSchema, ProjectSchema, TaskDetailResponseSchema, TaskSummarySchema,
+  AppSettingsSchema, ArtifactSchema, GraphSchema, ProjectSchema, TaskDetailResponseSchema, TaskSummarySchema, WsServerEventSchema,
   type Graph, type GraphNode, type Run, type WsServerEvent,
 } from '@orkeva/shared';
 import { NodeRunner } from '../engine/node-runner.js';
@@ -82,27 +83,40 @@ function seed(
 
 function appFor(
   conn: ReturnType<typeof open>,
-  { taskId = 'task', onTurn, planFirst = false }: {
-    taskId?: string; onTurn?: () => Promise<void>; planFirst?: boolean;
+  {
+    taskId = 'task', onTurn, planFirst = false, tools = new ToolRegistry(), firstTool,
+  }: {
+    taskId?: string; onTurn?: () => Promise<void>; planFirst?: boolean; tools?: ToolRegistry;
+    firstTool?: { id: string; name: string; argumentsJson: string };
   } = {},
 ) {
   const events: WsServerEvent[] = [];
   const bus = { emit: (event: WsServerEvent) => { events.push(structuredClone(event)); } };
   let turnCount = 0;
-  const turns = vi.fn(async () => {
+  const turns = vi.fn(async (_request: Parameters<MultiProtocolLlmClient['streamTurn']>[0]) => {
     const count = ++turnCount;
     await onTurn?.();
-    return { text: 'Synthetic output ' + count, toolCalls: [], usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5 } };
+    return { text: 'Synthetic output ' + count, toolCalls: count === 1 && firstTool ? [firstTool] : [],
+      usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5 } };
   });
+  const images = vi.fn(async (_request: Parameters<MultiProtocolLlmClient['generateImage']>[0]) => ({
+    buffer: Buffer.from('Synthetic image'), mimeType: 'image/png',
+  }));
   const model = {
-    resolveTarget: () => ({ provider: { id: 'fixture' }, model: { id: 'snapshot-model', limit: {} } }),
+    resolveTarget: (ref?: string) => ({
+      provider: { id: 'fixture' },
+      model: { id: 'snapshot-model', limit: {},
+        modalities: { input: ['text'], output: ref === 'fixture/image' ? ['image'] : ['text'] },
+      },
+    }),
     streamTurn: turns,
+    generateImage: images,
   } as unknown as MultiProtocolLlmClient;
   const settings = () => AppSettingsSchema.parse({
     canvas: { executionMode: planFirst ? 'plan_first' : 'autopilot' },
     guardrails: { autoGitCheckpoint: false },
   });
-  const scheduler = new WaveScheduler(new NodeRunner(model, new ToolRegistry(), bus), conn.graphs, conn.tasks, bus, settings, conn.projects);
+  const scheduler = new WaveScheduler(new NodeRunner(model, tools, bus), conn.graphs, conn.tasks, bus, settings, conn.projects);
   const service = new GraphService(conn.graphs, conn.tasks, bus, scheduler, settings, undefined, undefined, conn.projects);
   const projectService = { getProject: (id: string) => conn.projects.getById(id) } as unknown as ProjectService;
   const taskService = new TaskService(conn.tasks, conn.graphs, projectService, service, bus);
@@ -116,7 +130,7 @@ function appFor(
     return TaskDetailResponseSchema.parse(await response.json());
   };
   const settled = () => vi.waitFor(() => expect(scheduler.hasActiveWave(taskId)).toBe(false));
-  return { request, detail, settled, events, turns };
+  return { request, detail, settled, events, turns, images };
 }
 
 function preview(runs: Record<string, Run>) {
@@ -131,6 +145,55 @@ function initialRun(graph: Graph, id = 'fixture-run'): Run {
 }
 
 describe('immutable recorded run inputs', () => {
+  it('records the local image adapter projection without asserting a final provider payload', async () => {
+    const conn = open();
+    const graph = seed(conn, { upstream: 'b'.repeat(1290) + ' Synthetic tail should not be sent here.' });
+    graph.nodes[1]!.type = 'image_gen';
+    graph.nodes[1]!.config.model = 'fixture/image';
+    conn.graphs.saveGraph(graph);
+    const app = appFor(conn);
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    expect(app.turns).not.toHaveBeenCalled();
+    expect(app.images).toHaveBeenCalledOnce();
+    const actualPrompt = app.images.mock.calls[0]?.[0].prompt;
+    expect(actualPrompt).toBe('Target\n\nContext:\n' + 'b'.repeat(1200));
+    const detail = await app.detail();
+    const attempt = detail.runs[detail.graph!.nodes[1]!.latestRunId!]!;
+    expect(attempt.inputManifest?.handoffs).toEqual([{
+      turn: 1, adapter: 'image', adapterReturned: true, roleInstruction: false,
+      projectInstructions: false, taskGoal: false, edgeFormat: '1200-character-prefix',
+      imageTextCoverage: [{ edgeId: 'source-link', coverage: 'prefix' }],
+    }]);
+    expect(attempt.inputManifest?.sent).toBe('not-instrumented');
+  });
+
+  it('records a real fixture tool message by step identity, not by copying arguments or result', async () => {
+    const conn = open();
+    seed(conn);
+    const tools = new ToolRegistry();
+    tools.register({
+      name: 'fixture_read', category: 'search', permission: 'read',
+      description: 'Synthetic menu reference', descriptionZh: '合成菜单参考',
+      inputSchema: z.object({ query: z.string() }), summarizeArgs: () => 'An ordinary read',
+      execute: async () => ({ data: { example: 'synthetic answer' }, preview: 'Synthetic menu' }),
+    });
+    const app = appFor(conn, {
+      tools, firstTool: { id: 'call-a', name: 'fixture_read', argumentsJson: '{"query":"synthetic query"}' },
+    });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const run = detail.runs[detail.graph!.nodes[1]!.latestRunId!]!;
+    expect(app.turns).toHaveBeenCalledTimes(2);
+    expect(run.inputManifest?.observations).toEqual([{
+      stepId: 'step_call-a', stepIndex: expect.any(Number), recordedAfterTurn: 1, result: 'ok', truncatedBeforeAppend: false,
+    }]);
+    expect(run.inputManifest?.sent).toBe('not-instrumented');
+    expect(JSON.stringify(run.inputManifest)).not.toMatch(/synthetic (query|answer)/);
+  });
+
+
   it('reopens independent preview input for identical node IDs in different real tasks', async () => {
     const conn = open();
     seed(conn);
@@ -167,6 +230,19 @@ describe('immutable recorded run inputs', () => {
       status: 'completed', modelUsed: 'fixture/snapshot-model', output: expect.stringContaining('Synthetic output'),
     });
     expect(original.compiledContext.slices[0]!.content).toContain('Original upstream result');
+    expect(original.inputManifest).toMatchObject({
+      version: 1,
+      resolved: [{ edgeId: 'source-link', projection: 'summary', compiler: 'included' }],
+      handoffs: [{ turn: 1, adapter: 'text', adapterReturned: true, taskGoal: true, edgeFormat: 'xml' }],
+      sent: 'not-instrumented',
+      observations: [],
+    });
+    expect(JSON.stringify(original.inputManifest)).not.toContain('Original upstream result');
+    const finalEvent = app.events.find((event) =>
+      event.type === 'node.state' && event.run?.id === originalId && event.status === 'completed',
+    );
+    const decoded = WsServerEventSchema.parse(finalEvent);
+    expect(decoded.type === 'node.state' ? decoded.run?.inputManifest : undefined).toEqual(original.inputManifest);
 
     const eventIndex = app.events.length;
     expect((await app.request('edges/source-link', method, body)).status).toBe(200);
@@ -178,6 +254,7 @@ describe('immutable recorded run inputs', () => {
       status: 'pending', output: '', steps: [], usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     });
     expect(preview(after.runs)?.artifact).toBeUndefined();
+    expect(preview(after.runs)?.inputManifest).toBeUndefined();
     expect(preview(after.runs)?.modelUsed).toBeUndefined();
     expect(preview(after.runs)?.compiledContext.slices.map((slice) => slice.mode)).toEqual(expectedModes);
     const patchedRuns = app.events.slice(eventIndex).flatMap((event) =>
@@ -209,6 +286,7 @@ describe('immutable recorded run inputs', () => {
     const intermediate = conn.graphs.listRuns(graph.id)[original.id]!;
     expect(intermediate.status).toBe('waiting_guard');
     expect(intermediate.compiledContext).toEqual(original.compiledContext);
+    expect(intermediate.inputManifest).toBeUndefined();
 
     const artifact = ArtifactSchema.parse({ summary: 'Final artifact' });
     conn.graphs.saveRun(graph.id, {
