@@ -36,6 +36,7 @@ import {
 } from '../infrastructure/git/checkpoint-manager.js';
 import {
   NoConfiguredModelError,
+  providerReplacesExecutionInput,
   supportsTextToImage,
   toAssistantLlmMessage,
   type LlmMessage,
@@ -52,6 +53,7 @@ import { resolveNodeWorkspace } from './fork-workspace.js';
 import { readFileTool } from '../infrastructure/tools/read-search-tools.js';
 import { readFileReceipt } from './read-file-receipt.js';
 import { createInputManifest, imageTextCoverage, IMAGE_CONTEXT_PREFIX_LENGTH, recordInputObservation } from './input-manifest.js';
+import { identifyReviewDocument, ReviewDocumentInputError } from './review-document-input.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -254,7 +256,51 @@ export class NodeRunner {
     const execRepoPath = await resolveNodeWorkspace(graph, node, this.worktreeManager);
     if (hooks.abortSignal.aborted) return 'aborted';
 
-    // 1. Pulse the incoming edges that carry execution context
+    if (node.reviewDocumentInput && hooks.executionCurrent?.() === false) return 'aborted';
+
+    // Prepare the actual input, and fail before any run record, pulse or worker
+    // effects. A material/project change can land while acquiring the checkout.
+    const inputManifest = createInputManifest(graph, node);
+    const compiledContext = compileNodeContext(graph, node.id, runs, (resolution) => {
+      inputManifest.resolved.push(resolution);
+    }, identifyReviewDocument);
+    if (compiledContext.reviewDocumentIssue) {
+      throw new ReviewDocumentInputError(node.id, compiledContext.reviewDocumentIssue);
+    }
+
+    const resolveModelTarget = () => {
+      const assignedModel = node.config.model?.trim();
+      const inheritedModel = defaultModel?.trim();
+      const locked = node.config.modelLockedByUser === true;
+      if (locked && !assignedModel) {
+        throw new NoConfiguredModelError('节点已锁定模型，但没有可用的模型引用。请重新选择模型；本次请求未发出。');
+      }
+      const role = mapNodeTypeToRoleKey(node.type);
+      const configuredRole = role ? settings.roleModels[role]?.trim() : undefined;
+      const configuredDefault = settings.roleModels.defaultModel?.trim();
+      const allowAutomatic = settings.assistantRouting?.allowAutoModelSelection === true && !locked;
+      // A legacy/unmarked assignment is fixed, even if it was not locked in the UI.
+      const automatic = allowAutomatic && (assignedModel
+        ? node.config.automaticModelRef === assignedModel
+        : !inheritedModel && !configuredRole && !configuredDefault);
+      return node.type === 'image_gen'
+        ? this.resolveImageNodeTarget(assignedModel, inheritedModel || configuredRole || configuredDefault, allowAutomatic)
+        : this.llmClient.resolveTarget(assignedModel || inheritedModel, role, automatic ? 'automatic' : 'fixed');
+    };
+    let preparedReviewTarget: ResolvedModelTarget | undefined;
+    if (node.reviewDocumentInput) {
+      try {
+        preparedReviewTarget = resolveModelTarget();
+      } catch (error) {
+        if (error instanceof NoConfiguredModelError) throw new ReviewDocumentInputError(node.id, 'model-unavailable');
+        throw error;
+      }
+    }
+    if (preparedReviewTarget && providerReplacesExecutionInput(preparedReviewTarget)) {
+      throw new ReviewDocumentInputError(node.id, 'adapter-input-overridden');
+    }
+
+    // Pulse only once this attempt has a valid local input.
     const incomingEdges = graph.edges.filter((e) => e.target === node.id && isContextEdge(e));
     for (const edge of incomingEdges) {
       this.eventBus.emit({
@@ -268,11 +314,6 @@ export class NodeRunner {
       });
     }
 
-    // 2. Compile deterministic Graph-as-Context input packet
-    const inputManifest = createInputManifest(graph, node);
-    const compiledContext = compileNodeContext(graph, node.id, runs, (resolution) => {
-      inputManifest.resolved.push(resolution);
-    });
     const contextXml = formatCompiledContextXml(compiledContext);
 
     const run: Run = {
@@ -387,23 +428,7 @@ export class NodeRunner {
 
     try {
       // 3. Resolve configured provider/model without overwriting `node.config.model`
-      const assignedModel = node.config.model?.trim();
-      const inheritedModel = defaultModel?.trim();
-      const locked = node.config.modelLockedByUser === true;
-      if (locked && !assignedModel) {
-        throw new NoConfiguredModelError('节点已锁定模型，但没有可用的模型引用。请重新选择模型；本次请求未发出。');
-      }
-      const role = mapNodeTypeToRoleKey(node.type);
-      const configuredRole = role ? settings.roleModels[role]?.trim() : undefined;
-      const configuredDefault = settings.roleModels.defaultModel?.trim();
-      const allowAutomatic = settings.assistantRouting?.allowAutoModelSelection === true && !locked;
-      // A legacy/unmarked assignment is fixed, even if it was not locked in the UI.
-      const automatic = allowAutomatic && (assignedModel
-        ? node.config.automaticModelRef === assignedModel
-        : !inheritedModel && !configuredRole && !configuredDefault);
-      const target = node.type === 'image_gen'
-        ? this.resolveImageNodeTarget(assignedModel, inheritedModel || configuredRole || configuredDefault, allowAutomatic)
-        : this.llmClient.resolveTarget(assignedModel || inheritedModel, role, automatic ? 'automatic' : 'fixed');
+      const target = preparedReviewTarget ?? resolveModelTarget();
       const resolvedModelRef = `${target.provider.id}/${target.model.id}`;
       run.modelUsed = resolvedModelRef;
       node.meta = { ...node.meta, lastModelUsed: resolvedModelRef };
@@ -727,6 +752,7 @@ export class NodeRunner {
         const turnRes = await this.llmClient.streamTurn({
           target,
           messages,
+          ...(preparedReviewTarget && { preserveFixedReviewInput: true }),
           tools: toolSpecs,
           reasoningEffortOverride: node.config.reasoningEffort || undefined,
           abortSignal: hooks.abortSignal,

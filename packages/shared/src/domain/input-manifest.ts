@@ -16,6 +16,7 @@ const sourceResolution = z.object({
   // that every projected field came from that revision.
   entityUsesUnversionedValue: z.boolean().optional(),
   entityProjectionClipped: z.boolean().optional(),
+  fixedDocumentPort: z.literal('required-document').optional(),
   compiler: z.enum(['included', 'budget-truncated', 'budget-omitted']),
 });
 

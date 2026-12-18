@@ -1,3 +1,4 @@
+import { ReviewDocumentStartNotice } from '../inspector/ReviewDocumentInput';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
@@ -799,6 +800,15 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           </div>
         </div>
       )}
+
+      {!isPlanning && !graph.planningError && graph.status === 'blocked' && (() => {
+        const blockedReview = graph.nodes.find((node) => node.reviewDocumentStartBlock);
+        return blockedReview ? (
+          <div className="absolute top-4 left-1/2 z-20 w-[520px] max-w-[calc(100%-32px)] -translate-x-1/2">
+            <ReviewDocumentStartNotice node={blockedReview} isZh={isZh} />
+          </div>
+        ) : null;
+      })()}
 
       {/* High-Visibility Canvas Planning Error Banner (Never hidden in closed chat!) */}
       {!isPlanning && graph.planningError && (

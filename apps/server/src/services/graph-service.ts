@@ -4,6 +4,7 @@ import {
   estimateTokens,
   extractEdgePayload,
   getDownstreamChain,
+  pinReviewDocumentInput,
   wouldCreateCycle,
   type EventBusPort,
   type GraphNodePositionPatch,
@@ -26,6 +27,7 @@ import type {
   PlacementHint,
   Position,
   Run,
+  SetReviewDocumentInputRequest,
   ToolNodeConfig,
   ToolNodeSnapshot,
 } from '@orkeva/shared';
@@ -33,6 +35,7 @@ import { bindBatchForks, forkMetadata, ForkWorkspaceError, resolveNodeWorkspace 
 import { computeLocalPlacement } from '../engine/spatial-placement.js';
 import { needsPlanReview, ReviewedWave } from '../engine/plan-approval.js';
 import { settledWorkflowStatus } from '../engine/workflow-state.js';
+import { fixedReviewEdgePreview, identifyReviewDocument, ReviewDocumentInputError } from '../engine/review-document-input.js';
 import type { WaveScheduler } from '../engine/wave-scheduler.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import type { TerminalSessionManager } from '../infrastructure/tools/live-tool-runtime.js';
@@ -174,6 +177,84 @@ export class GraphService {
     return !!graph && ReviewedWave.request(graph, this.getSettings(), revision) === null;
   }
 
+  private assertReviewInputs(graph: Graph, includes: (node: GraphNode) => boolean) {
+    for (const node of graph.nodes) {
+      if (!node.reviewDocumentInput || !includes(node)) continue;
+      const compiled = compileNodeContext(graph, node.id, {}, undefined, identifyReviewDocument);
+      if (compiled.reviewDocumentIssue) throw new ReviewDocumentInputError(node.id, compiled.reviewDocumentIssue);
+    }
+  }
+
+  public setReviewDocumentInput(taskId: string, nodeId: string, change: SetReviewDocumentInputRequest) {
+    const current = this.getGraph(taskId);
+    const currentNode = current?.nodes.find((node) => node.id === nodeId);
+    if (!current || !currentNode) return { status: 'not-found' as const };
+    this.requireWorkspace(taskId);
+    if (current.id !== change.graphId || current.createdAt !== change.graphCreatedAt ||
+        (currentNode.reviewDocumentBindingRevision ?? 0) !== change.expectedBindingRevision ||
+        this.scheduler.hasActiveWave(taskId) || currentNode.status === 'running' || currentNode.status === 'waiting_guard') {
+      return { status: 'conflict' as const };
+    }
+    const previous = currentNode.reviewDocumentInput;
+    let next: GraphNode['reviewDocumentInput'];
+    if (change.binding) {
+      const pin = pinReviewDocumentInput(current, currentNode, change.binding, identifyReviewDocument);
+      if ('issue' in pin) throw new ReviewDocumentInputError(nodeId, pin.issue);
+      if (pin.input.materialIdentity !== change.binding.materialIdentity) {
+        throw new ReviewDocumentInputError(nodeId, 'material-changed');
+      }
+      next = pin.input;
+    }
+    const unchanged = previous?.materialIdentity === next?.materialIdentity;
+
+    // Stage the intended lock fields and UI derivatives only. Do not replace
+    // the canonical graph: an ordinary write may already be waiting on a
+    // workspace action holding current Graph/Node references.
+    const staged = structuredClone(current);
+    const target = staged.nodes.find((node) => node.id === nodeId)!;
+    if (next) target.reviewDocumentInput = next;
+    else delete target.reviewDocumentInput;
+    const runs = this.getRuns(taskId);
+    const edgePreviews = staged.edges.filter((edge) => edge.id === previous?.edgeId || edge.id === next?.edgeId);
+    for (const edge of edgePreviews) this.rehydrateEdge(staged, runs, edge);
+    const { staleNodes, staleEdgeIds } = this.markSubgraphStale(staged, nodeId, true);
+    const changedAt = Date.now();
+    const committed = this.graphRepo.updateReviewDocumentBinding?.(current, {
+      nodeId, expectedRevision: change.expectedBindingRevision, input: next, unchanged,
+      staleNodeIds: staleNodes.map((node) => node.id), edgePreviews, updatedAt: changedAt,
+      verifyStoredMaterial: (stored) => {
+        if (!next) return true;
+        const storedTarget = stored.nodes.find((node) => node.id === nodeId);
+        if (!storedTarget) return false;
+        const checked = pinReviewDocumentInput(stored, storedTarget, next, identifyReviewDocument);
+        return 'input' in checked && checked.input.materialIdentity === next.materialIdentity;
+      },
+    });
+    if (!committed) return { status: 'conflict' as const };
+    if (unchanged) return { status: 'ok' as const, node: currentNode };
+
+    // No await separates the successful transaction and applying its narrow
+    // projection to the one live graph and the node/edge instances it owns.
+    if (next) currentNode.reviewDocumentInput = next;
+    else delete currentNode.reviewDocumentInput;
+    currentNode.reviewDocumentBindingRevision = change.expectedBindingRevision + 1;
+    delete currentNode.reviewDocumentStartBlock;
+    this.scheduler.noteReviewLockEdit(current);
+    const { staleNodes: changedNodes } = this.markSubgraphStale(current, nodeId, true);
+    const edges = current.edges.filter((edge) => edgePreviews.some((preview) => preview.id === edge.id));
+    for (const edge of edges) {
+      const preview = edgePreviews.find((candidate) => candidate.id === edge.id)!;
+      edge.tokenEstimate = preview.tokenEstimate;
+      edge.preview = preview.preview;
+    }
+    current.updatedAt = Math.max(current.updatedAt, changedAt);
+    this.eventBus.emit({
+      type: 'graph.patched', taskId, graphId: current.id, timestamp: current.updatedAt,
+      upsertNodes: [currentNode, ...changedNodes.filter((node) => node !== currentNode)], upsertEdges: edges, staleEdgeIds,
+    });
+    return { status: 'ok' as const, node: currentNode };
+  }
+
   public resume(taskId: string, projectInstructions?: string, reviewedRevision?: string): boolean {
     const graph = this.getGraph(taskId);
     if (!graph) return false;
@@ -184,6 +265,7 @@ export class GraphService {
     }
     const grant = ReviewedWave.request(graph, this.getSettings(), reviewedRevision);
     if (grant === null) return false;
+    this.assertReviewInputs(graph, (node) => node.status === 'pending' || node.status === 'stale');
     const ctx = this.resolveProjectContext(taskId, projectInstructions);
     return this.scheduler.resume(taskId, graph, this.getRuns(taskId), ctx.instructions, ctx.defaultModel, grant);
   }
@@ -195,6 +277,7 @@ export class GraphService {
     const runs = this.getRuns(taskId);
     const grant = ReviewedWave.request(graph, this.getSettings(), reviewedRevision);
     if (grant === null || (grant && this.scheduler.hasActiveWave(taskId))) return false;
+    this.assertReviewInputs(graph, (node) => node.status === 'pending' || node.status === 'stale');
     const promoted: GraphNode[] = [];
     for (const node of graph.nodes) {
       if (node.status === 'stale' && isWorkflowProcess(node)) {
@@ -1227,6 +1310,8 @@ export class GraphService {
       (n.status === 'running' || n.status === 'waiting_guard')
     )) return false;
 
+    this.assertReviewInputs(graph, (candidate) => candidate === node || downstream.nodeIds.has(candidate.id));
+
     // If rerunning a morphed creative artifact (e.g. Document / Image), switch back to process briefly while regenerating
     if (node.nodeKind === 'artifact' && (node.type === 'write' || node.type === 'image_gen')) {
       node.nodeKind = 'process';
@@ -1285,6 +1370,38 @@ export class GraphService {
     const runs = this.getRuns(taskId);
     const source = graph.nodes.find((n) => n.id === nodeId);
     if (!source) return null;
+    if (source.reviewDocumentInput) {
+      throw new ForkWorkspaceError('This Review has a fixed document version. Forking cannot carry that lock yet; no fork was created.');
+    }
+
+    const initialGraphId = graph.id;
+    const initialGeneration = graph.createdAt;
+    const initialRepo = graph.repoPath;
+    const initialRevision = source.reviewDocumentBindingRevision ?? 0;
+    const checkPersistentReview = source.type === 'review' || source.reviewDocumentBindingRevision !== undefined;
+    const originalWorktrees = new Set(graph.nodes.flatMap((node) => node.meta?.worktreePath ? [node.meta.worktreePath] : []));
+    const canPublish = () => {
+      if (isCurrent?.() === false) return false;
+      if (this.getGraph(taskId) !== graph || graph.id !== initialGraphId || graph.createdAt !== initialGeneration ||
+          graph.repoPath !== initialRepo || !graph.nodes.includes(source)) {
+        throw new ForkWorkspaceError('分叉期间原任务已改变，未调度新节点。');
+      }
+      if (source.reviewDocumentInput || (source.reviewDocumentBindingRevision ?? 0) !== initialRevision) {
+        throw new ForkWorkspaceError('The Review document lock changed while preparing the fork. No fork was published or run.');
+      }
+      if (checkPersistentReview) {
+        const persisted = this.graphRepo.getByTaskId(taskId);
+        const original = persisted?.nodes.filter((node) => node.id === nodeId);
+        if (persisted?.id !== initialGraphId || persisted.createdAt !== initialGeneration ||
+            persisted.repoPath !== initialRepo || original?.length !== 1 || original[0]?.type !== source.type) {
+          throw new ForkWorkspaceError('分叉期间原任务已改变，未调度新节点。');
+        }
+        if (original[0]?.reviewDocumentInput || (original[0]?.reviewDocumentBindingRevision ?? 0) !== initialRevision) {
+          throw new ForkWorkspaceError('The Review document lock changed while preparing the fork. No fork was published or run.');
+        }
+      }
+      return true;
+    };
 
     const suffix = crypto.randomUUID().slice(0, 8);
     const forkId = `${source.id}_fork_${suffix}`;
@@ -1293,75 +1410,81 @@ export class GraphService {
     if (forkMetadata(source)) {
       throw new ForkWorkspaceError('暂不支持嵌套分叉，请基于主项目新建分叉。');
     }
-    await resolveNodeWorkspace(graph, source, this.worktreeManager);
-    if (isCurrent?.() === false) return null;
+    if (!canPublish()) return null;
+    await this.getNodeWorkspace(graph, source);
+    if (!canPublish()) return null;
     // Even a read-only fork may later acquire a writable child.
-    const wt = await this.worktreeManager?.createWorktree(graph.repoPath, taskId, forkId);
+    const wt = await this.worktreeManager?.createWorktree(initialRepo, taskId, forkId);
     if (!wt?.worktreePath) {
+      if (!canPublish()) return null;
       throw new ForkWorkspaceError('无法建立隔离工作树，未创建或运行分叉。请检查 Git 仓库与工作区。');
     }
     const worktreePath = wt.worktreePath;
-    if (isCurrent?.() === false) {
-      // A pause/stop can land during Git creation. Never publish or schedule this fork.
-      // The normal, non-forcing removal path preserves any modified checkout.
-      if (!graph.nodes.some((n) => n.meta?.worktreePath === worktreePath)) {
-        await this.worktreeManager?.removeWorktree(graph.repoPath, worktreePath);
+    let published = false;
+    try {
+      if (!canPublish()) return null;
+      this.requireWorkspace(taskId);
+      const forkCount = graph.nodes.filter((n) => n.id.startsWith(`${source.id}_fork_`)).length;
+      const branchLabel = `Fork ${String.fromCharCode(66 + (forkCount % 24))}`;
+      const pos = computeLocalPlacement({
+        existingNodes: graph.nodes,
+        anchorNodes: [source],
+        hint: 'parallel',
+        siblingIndex: forkCount,
+      });
+
+      const forkNode = this.makeNode({
+        id: forkId,
+        type: forkType,
+        nodeKind: 'process',
+        title: `${source.title} · ${branchLabel}`,
+        prompt: customPrompt?.trim() || `探索与「${source.title}」不同的替代实现方案：${source.prompt}`,
+        status: 'pending',
+        position: pos,
+        userPositioned: true,
+        placementHint: 'parallel',
+        config: { ...source.config },
+        meta: { branchLabel, worktreePath, forkRootId: forkId },
+      });
+
+      const incoming = graph.edges.filter((e) => e.target === nodeId);
+      const newEdges: GraphEdge[] = [
+        // Always draw a crisp `derives` dashed-chevron visual link from source -> fork
+        this.makeEdge(graph, runs, `e_derive_${suffix}`, nodeId, forkId, 'summary', 'derives'),
+        ...incoming.map((e, i) =>
+          this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind, e.label, e.enabled),
+        ),
+      ];
+
+      // No await from this check through publication and wave admission.
+      if (!canPublish()) return null;
+      graph.nodes.push(forkNode);
+      graph.edges.push(...newEdges);
+      published = true;
+      this.persistGraphAndTask(taskId, graph);
+      this.eventBus.emit({
+        type: 'graph.patched',
+        taskId,
+        graphId: graph.id,
+        timestamp: Date.now(),
+        upsertNodes: [forkNode],
+        upsertEdges: newEdges,
+      });
+
+      if (!needsPlanReview(graph, this.getSettings())) {
+        const ctx = this.resolveProjectContext(taskId, projectInstructions);
+        void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
       }
-      return null;
+      return forkNode;
+    } finally {
+      if (!published && !originalWorktrees.has(worktreePath) &&
+          !graph.nodes.some((node) => node.meta?.worktreePath === worktreePath) &&
+          !this.getGraph(taskId)?.nodes.some((node) => node.meta?.worktreePath === worktreePath)) {
+        // Only the checkout reserved by this request is considered; keep the
+        // existing non-forcing, ownership/cleanliness-checked Git removal.
+        await this.worktreeManager?.removeWorktree(initialRepo, worktreePath);
+      }
     }
-    if (this.getGraph(taskId) !== graph || !graph.nodes.includes(source)) {
-      throw new ForkWorkspaceError('分叉期间原任务已改变，未调度新节点。');
-    }
-
-    const forkCount = graph.nodes.filter((n) => n.id.startsWith(`${source.id}_fork_`)).length;
-    const branchLabel = `Fork ${String.fromCharCode(66 + (forkCount % 24))}`;
-    const pos = computeLocalPlacement({
-      existingNodes: graph.nodes,
-      anchorNodes: [source],
-      hint: 'parallel',
-      siblingIndex: forkCount,
-    });
-
-    const forkNode = this.makeNode({
-      id: forkId,
-      type: forkType,
-      nodeKind: 'process',
-      title: `${source.title} · ${branchLabel}`,
-      prompt: customPrompt?.trim() || `探索与「${source.title}」不同的替代实现方案：${source.prompt}`,
-      status: 'pending',
-      position: pos,
-      userPositioned: true,
-      placementHint: 'parallel',
-      config: { ...source.config },
-      meta: { branchLabel, worktreePath, forkRootId: forkId },
-    });
-
-    const incoming = graph.edges.filter((e) => e.target === nodeId);
-    const newEdges: GraphEdge[] = [
-      // Always draw a crisp `derives` dashed-chevron visual link from source -> fork
-      this.makeEdge(graph, runs, `e_derive_${suffix}`, nodeId, forkId, 'summary', 'derives'),
-      ...incoming.map((e, i) =>
-        this.makeEdge(graph, runs, `e_fork_${suffix}_${i}`, e.source, forkId, e.payloadMode, e.edgeKind, e.label, e.enabled),
-      ),
-    ];
-
-    graph.nodes.push(forkNode);
-    graph.edges.push(...newEdges);
-    this.persistGraphAndTask(taskId, graph);
-    this.eventBus.emit({
-      type: 'graph.patched',
-      taskId,
-      graphId: graph.id,
-      timestamp: Date.now(),
-      upsertNodes: [forkNode],
-      upsertEdges: newEdges,
-    });
-
-    if (!needsPlanReview(graph, this.getSettings())) {
-      const ctx = this.resolveProjectContext(taskId, projectInstructions);
-      void this.scheduler.runWaveLoop(taskId, graph, runs, ctx.instructions, ctx.defaultModel);
-    }
-    return forkNode;
   }
 
   public async getNodeWorkspace(graph: Graph, node: GraphNode): Promise<string> {
@@ -1559,6 +1682,12 @@ export class GraphService {
       edge.preview = undefined;
       return;
     }
+    const fixed = fixedReviewEdgePreview(graph, edge);
+    if (fixed) {
+      edge.tokenEstimate = fixed.tokens;
+      edge.preview = fixed.preview;
+      return;
+    }
     const source = graph.nodes.find((n) => n.id === edge.source);
     if (!source) return;
     const sourceRun = source.latestRunId ? runs[source.latestRunId] : undefined;
@@ -1570,7 +1699,7 @@ export class GraphService {
   private recompileTargetRun(graph: Graph, runs: Record<string, Run>, targetNodeId: string): Run[] {
     const target = graph.nodes.find((n) => n.id === targetNodeId);
     if (!target) return [];
-    const compiledContext = compileNodeContext(graph, targetNodeId, runs);
+    const compiledContext = compileNodeContext(graph, targetNodeId, runs, undefined, identifyReviewDocument);
     const previewRunId = `run_preview_${graph.id.length}_${graph.id}_${targetNodeId}`;
     // A draft input is not the input used for the running or past execution.
     const previewRun: Run = {

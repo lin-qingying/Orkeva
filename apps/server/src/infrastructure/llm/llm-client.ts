@@ -106,6 +106,25 @@ export interface ResolvedModelTarget {
   keys: ProviderKeyAccount[];
 }
 
+function parseExtraBody(raw: string): Record<string, unknown> {
+  if (!raw?.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/** These are the fields the standard adapters would otherwise overwrite after assembly. */
+export function providerReplacesExecutionInput(target: ResolvedModelTarget): boolean {
+  if (target.protocol === 'gemini') return false; // Gemini does not merge extraBody.
+  const extra = parseExtraBody(target.provider.extraBody);
+  return Object.hasOwn(extra, target.protocol === 'responses' ? 'input' : 'messages');
+}
+
 export class NoConfiguredModelError extends Error {
   constructor(message = '尚未配置可用的模型供应商与模型，请前往「设置 → 供应商与模型」添加并勾选模型。') {
     super(message);
@@ -506,6 +525,7 @@ export class MultiProtocolLlmClient {
   public async streamTurn(params: {
     target: ResolvedModelTarget;
     messages: LlmMessage[];
+    preserveFixedReviewInput?: boolean;
     tools?: LlmToolSpec[];
     temperature?: number;
     maxTokens?: number;
@@ -515,6 +535,9 @@ export class MultiProtocolLlmClient {
     abortSignal?: { aborted: boolean };
   }): Promise<LlmTurnResult> {
     const { target } = params;
+    if (params.preserveFixedReviewInput && providerReplacesExecutionInput(target)) {
+      throw new Error('The provider overrides the request input. The fixed Review document cannot be sent.');
+    }
     const signedAccount = this.signedGeminiAccount(target, params.messages);
     // Signed continuation can only use the account that owns the state.
     // It doesn't advance the round-robin position for independent turns.
@@ -744,7 +767,7 @@ export class MultiProtocolLlmClient {
     },
   ): Promise<LlmTurnResult> {
     const apiKey = keyAccount?.apiKey ?? '';
-    const extraBody = this.parseExtraBody(target.provider.extraBody);
+    const extraBody = parseExtraBody(target.provider.extraBody);
     const maxOut = params.maxTokens ?? target.model.limit.output ?? 4096;
     const allowTemp = target.model.capabilities.temperature !== false;
     const temp = allowTemp ? (params.temperature ?? target.model.temperatureOverride) : undefined;
@@ -1708,17 +1731,7 @@ export class MultiProtocolLlmClient {
     return headers;
   }
 
-  private parseExtraBody(raw: string): Record<string, unknown> {
-    if (!raw?.trim()) return {};
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    } catch {
-      return {};
-    }
-  }
+
 }
 
 function unavailableGeminiContinuation(error?: Error): Error {

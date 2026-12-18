@@ -3,20 +3,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { compileNodeContext, ToolRegistry } from '@orkeva/core';
+import { compileNodeContext, reviewDocumentMaterialKey, ToolRegistry } from '@orkeva/core';
 import {
   AppSettingsSchema, ArtifactSchema, GraphSchema, ProjectSchema, TaskDetailResponseSchema, TaskSummarySchema, WsServerEventSchema,
   type Graph, type GraphNode, type Run, type WsServerEvent,
 } from '@orkeva/shared';
 import { NodeRunner } from '../engine/node-runner.js';
 import { readFileTool } from '../infrastructure/tools/read-search-tools.js';
+import { identifyReviewDocument } from '../engine/review-document-input.js';
 import { reviewedRevision } from '../engine/plan-approval.js';
 import { WaveScheduler } from '../engine/wave-scheduler.js';
 import { SqliteGraphRepository } from '../infrastructure/db/graph-repo.js';
 import { SqliteProjectRepository } from '../infrastructure/db/project-repo.js';
 import { openSqliteDatabase } from '../infrastructure/db/sqlite.js';
 import { SqliteTaskRepository } from '../infrastructure/db/task-repo.js';
-import type { MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
+import type { CheckpointManager } from '../infrastructure/git/checkpoint-manager.js';
+import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
+import { NoConfiguredModelError, type MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
 import { createTaskRoutes } from '../routes/tasks.js';
 import type { ChatOrchestratorService } from '../services/chat-orchestrator.js';
 import { GraphService } from '../services/graph-service.js';
@@ -85,9 +88,10 @@ function seed(
 function appFor(
   conn: ReturnType<typeof open>,
   {
-    taskId = 'task', onTurn, planFirst = false, tools = new ToolRegistry(), firstTool,
+    taskId = 'task', onTurn, planFirst = false, tools = new ToolRegistry(), firstTool, extraBody, worktrees, checkpoints, noModel,
   }: {
-    taskId?: string; onTurn?: () => Promise<void>; planFirst?: boolean; tools?: ToolRegistry;
+    taskId?: string; onTurn?: () => Promise<void>; planFirst?: boolean; tools?: ToolRegistry; extraBody?: string;
+    worktrees?: WorktreeManager; checkpoints?: CheckpointManager; noModel?: boolean;
     firstTool?: { id: string; name: string; argumentsJson: string };
   } = {},
 ) {
@@ -104,12 +108,15 @@ function appFor(
     buffer: Buffer.from('Synthetic image'), mimeType: 'image/png',
   }));
   const model = {
-    resolveTarget: (ref?: string) => ({
-      provider: { id: 'fixture' },
-      model: { id: 'snapshot-model', limit: {},
-        modalities: { input: ['text'], output: ref === 'fixture/image' ? ['image'] : ['text'] },
-      },
-    }),
+    resolveTarget: (ref?: string) => {
+      if (noModel) throw new NoConfiguredModelError('Fixture model is not configured');
+      return {
+        provider: { id: 'fixture', extraBody }, protocol: 'chat',
+        model: { id: 'snapshot-model', limit: {},
+          modalities: { input: ['text'], output: ref === 'fixture/image' ? ['image'] : ['text'] },
+        },
+      };
+    },
     streamTurn: turns,
     generateImage: images,
   } as unknown as MultiProtocolLlmClient;
@@ -118,7 +125,7 @@ function appFor(
     guardrails: { autoGitCheckpoint: false },
   });
   const scheduler = new WaveScheduler(new NodeRunner(model, tools, bus), conn.graphs, conn.tasks, bus, settings, conn.projects);
-  const service = new GraphService(conn.graphs, conn.tasks, bus, scheduler, settings, undefined, undefined, conn.projects);
+  const service = new GraphService(conn.graphs, conn.tasks, bus, scheduler, settings, worktrees, checkpoints, conn.projects);
   const projectService = { getProject: (id: string) => conn.projects.getById(id) } as unknown as ProjectService;
   const taskService = new TaskService(conn.tasks, conn.graphs, projectService, service, bus);
   const routes = createTaskRoutes(taskService, {} as ChatOrchestratorService, service);
@@ -131,7 +138,7 @@ function appFor(
     return TaskDetailResponseSchema.parse(await response.json());
   };
   const settled = () => vi.waitFor(() => expect(scheduler.hasActiveWave(taskId)).toBe(false));
-  return { request, detail, settled, events, turns, images };
+  return { request, detail, settled, events, turns, images, service };
 }
 
 function preview(runs: Record<string, Run>) {
@@ -425,5 +432,499 @@ describe('immutable recorded run inputs', () => {
     await app.settled();
     expect(app.turns).toHaveBeenCalledOnce();
     expect((await app.detail()).graph!.nodes[1]!.latestRunId).not.toMatch(/^run_preview_/);
+  });
+});
+
+describe('fixed Review document route and execution', () => {
+  const v1 = 'Synthetic archived document V1: keep blue headings.';
+  const v2 = 'Synthetic active document V2: keep teal headings.';
+  const lockRoute = 'nodes/target/review-document-input';
+
+  function document(conn: ReturnType<typeof open>, { budgetTokens = 16000, original = v1 } = {}) {
+    const graph = seed(conn);
+    const src = graph.nodes[0]!;
+    src.type = 'artifact';
+    src.nodeKind = 'artifact';
+    src.artifact = undefined;
+    src.artifactEntity = { kind: 'document', activeVersion: 2, content: v2, revisions: [
+      { id: 'saved-v1', version: 1, createdAt: 1, editedBy: 'user', content: original },
+      { id: 'saved-v2', version: 2, createdAt: 2, editedBy: 'user', content: v2 },
+    ] };
+    graph.edges[0]!.payloadMode = 'full';
+    graph.nodes[1]!.config.budgetTokens = budgetTokens;
+    conn.graphs.saveGraph(graph);
+    return graph;
+  }
+
+  function selection(graph: Graph, version = 1, expectedBindingRevision = 0) {
+    const chosen = graph.nodes[0]!.artifactEntity!.revisions[version - 1]!;
+    const location = { edgeId: 'source-link', sourceNodeId: 'source',
+      revisionId: chosen.id, revisionVersion: chosen.version };
+    const materialIdentity = identifyReviewDocument(
+      reviewDocumentMaterialKey(graph, graph.nodes[1]!, location, chosen.content!),
+    );
+    return { graphId: graph.id, graphCreatedAt: graph.createdAt, expectedBindingRevision,
+      binding: { ...location, materialIdentity } };
+  }
+
+  it('runs only the version explicitly locked through the task route, after reopen, and preserves the earlier active-version attempt', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const original = appFor(conn);
+    expect((await original.request('graph/run')).status).toBe(200);
+    await original.settled();
+    const before = await original.detail();
+    const oldId = before.graph!.nodes[1]!.latestRunId!;
+    const historical = before.runs[oldId]!;
+    expect(historical.compiledContext.slices[0]?.content).toContain(v2);
+
+    expect((await original.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+    expect(original.turns).toHaveBeenCalledTimes(1);
+    expect((await original.detail()).runs).toEqual(before.runs);
+    expect((await original.detail()).graph!.edges[0]?.preview).toBeUndefined();
+    expect(original.events.slice().reverse().find((e) => e.type === 'graph.patched' && e.upsertEdges?.length))
+      .toMatchObject({ upsertEdges: [expect.not.objectContaining({ preview: expect.any(String) })] });
+    conn.close();
+
+    const reopened = appFor(open());
+    const reopenedDetail = await reopened.detail();
+    expect(reopenedDetail.graph!.nodes[1]!.reviewDocumentInput?.revisionId).toBe('saved-v1');
+    expect(reopenedDetail.graph!.nodes[0]!.artifactEntity?.activeVersion).toBe(2);
+    expect((await reopened.request('graph/run')).status).toBe(200);
+    await reopened.settled();
+    expect(reopened.turns).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      messages: expect.arrayContaining([expect.objectContaining({ role: 'user', content: expect.stringContaining(v1) })]),
+    }));
+    expect(JSON.stringify(reopened.turns.mock.calls[0]?.[0].messages)).not.toContain(v2);
+    const after = await reopened.detail();
+    const recent = after.runs[after.graph!.nodes[1]!.latestRunId!]!;
+    expect(recent.compiledContext.slices[0]).toMatchObject({ content: v1, truncated: false });
+    expect(recent.inputManifest?.resolved[0]).toMatchObject({
+      fixedDocumentPort: 'required-document', entityRevisionId: 'saved-v1', entityRevisionVersion: 1, compiler: 'included',
+    });
+    expect(recent.inputManifest?.sent).toBe('not-instrumented');
+    expect(after.runs[oldId]).toEqual(historical);
+    const nodeEvents = reopened.events.filter((e) => e.type === 'node.state' && 'run' in e && e.run);
+    expect(nodeEvents.every((e) => WsServerEventSchema.safeParse(e).success)).toBe(true);
+  });
+
+  it('stops Run, Resume and Rerun before creating a real attempt if the required connection is removed', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const app = appFor(conn);
+    expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+    expect((await app.request('edges/source-link', 'DELETE')).status).toBe(200);
+    const before = await app.detail();
+    expect(preview(before.runs)?.compiledContext.reviewDocumentIssue).toBe('connection-changed');
+    for (const route of ['graph/run', 'graph/resume', 'nodes/target/rerun']) {
+      const response = await app.request(route);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ code: 'review-document-input-unavailable', reason: 'connection-changed', nodeId: 'target' });
+    }
+    expect(app.turns).not.toHaveBeenCalled();
+    expect(app.images).not.toHaveBeenCalled();
+    expect(await app.detail()).toEqual(before);
+  });
+
+  it('stops before any run on lost or changed saved V1, even while V2 is active', async () => {
+    for (const condition of ['lost', 'changed'] as const) {
+      const conn = open();
+      const graph = document(conn);
+      const app = appFor(conn);
+      expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+      const saved = (await app.detail()).graph!;
+      const doc = saved.nodes[0]!.artifactEntity!;
+      if (condition === 'lost') doc.revisions = doc.revisions.filter((r) => r.version !== 1);
+      else doc.revisions[0]!.content = 'Same fixture revision ID, different archived text.';
+      // Storage-only synthetic fixture for versions that no longer resolve. The product
+      // does not expose a drop-one-version command; it can lose a source or graph.
+      conn.graphs.saveGraph(saved);
+      const fresh = appFor(conn);
+      const response = await fresh.request('graph/run');
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ reason: condition === 'lost' ? 'revision-unavailable' : 'material-changed' });
+      expect(fresh.turns).not.toHaveBeenCalled();
+      expect(Object.keys((await fresh.detail()).runs).every(id => id.startsWith('run_preview_'))).toBe(true);
+    }
+  });
+
+  it('signs the explicit version in ordinary plan approval and only clears after a matching explicit change', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const app = appFor(conn, { planFirst: true });
+    const oldApproval = reviewedRevision(graph);
+    const pin = selection(graph);
+    expect((await app.request(lockRoute, 'PUT', pin)).status).toBe(200);
+    const withV1 = (await app.detail()).graph!;
+    const v1Approval = reviewedRevision(withV1);
+    expect(v1Approval).not.toBe(oldApproval);
+    expect((await app.request(lockRoute, 'PUT', selection(graph, 2))).status).toBe(409);
+    expect((await app.request(lockRoute, 'PUT', selection(graph, 2, 1))).status).toBe(200);
+    const withV2 = (await app.detail()).graph!;
+    expect(reviewedRevision(withV2)).not.toBe(v1Approval);
+    expect((await app.request('graph/run', 'POST', { reviewedRevision: v1Approval })).status).toBe(409);
+    expect(app.turns).not.toHaveBeenCalled();
+    const clear = { ...pin, binding: null, expectedBindingRevision: 2 };
+    expect((await app.request(lockRoute, 'PUT', clear)).status).toBe(200);
+    const cleared = (await app.detail()).graph!;
+    expect(cleared.nodes[1]!.reviewDocumentInput).toBeUndefined();
+    expect(cleared.nodes[1]!.reviewDocumentBindingRevision).toBe(3);
+    expect(reviewedRevision(cleared)).not.toBe(oldApproval);
+    const newSession = appFor(conn, { planFirst: true });
+    expect((await newSession.request(lockRoute, 'PUT', pin)).status).toBe(409);
+    expect((await newSession.request(lockRoute, 'PUT', selection(graph, 1, 3))).status).toBe(200);
+  });
+
+  it.each(['restore', 'apply', 'delete'] as const)(
+    'keeps the lock and legitimate normal %s when the operation overlaps the lock transaction', async (operation) => {
+      const conn = open();
+      const graph = document(conn);
+      const forkNode = GraphSchema.parse({
+        ...graph, edges: [], nodes: [ {
+          id: 'fixture_fork_branch', title: 'Fixture branch', type: 'explore', prompt: '', position: {x:0,y:0},
+          status: 'completed', meta: { forkRootId: 'fixture_fork_branch', worktreePath: 'inert-test-worktree' },
+          artifact: { summary: 'Previous branch result', gitCheckpoint: 'inert-checkpoint' },
+        } ],
+      }).nodes[0]!;
+      graph.nodes.push(forkNode);
+      conn.graphs.saveGraph(graph);
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => { release = resolve; });
+      const reached = vi.fn();
+      const inert = async <T,>(result: T) => { reached(); await wait; return result; };
+      const worktrees = {
+        requireOwnedFork: async () => forkNode.meta!.worktreePath,
+        applyWorktreeToMain: () => inert({ appliedFiles: ['fixture-note.md'], deletedFiles: [] }),
+        removeWorktree: () => inert(undefined),
+      } as unknown as WorktreeManager;
+      const checkpoints = {
+        restoreCheckpoint: () => inert({ restoredFiles: ['fixture-note.md'], deletedFiles: [], skippedFiles: [] }),
+      } as unknown as CheckpointManager;
+      const app = appFor(conn, { worktrees, checkpoints });
+      const liveGraph = app.service.getGraph(graph.taskId);
+      const inFlight = operation === 'restore' ? app.request('checkpoints/fixture_fork_branch/restore')
+        : operation === 'apply' ? app.request('nodes/fixture_fork_branch/apply-worktree')
+        : app.request('nodes/fixture_fork_branch','DELETE');
+      try {
+        await vi.waitFor(() => expect(reached).toHaveBeenCalledTimes(1));
+        expect((await app.request(lockRoute,'PUT', selection(graph))).status).toBe(200);
+        expect(app.service.getGraph(graph.taskId)).toBe(liveGraph);
+        const saved = conn.graphs.getByTaskId(graph.taskId)!;
+        expect(saved.nodes.find((n) => n.id === 'target')?.reviewDocumentInput?.revisionId).toBe('saved-v1');
+        // A pending delete is visible in memory but must not be prematurely
+        // persisted by the lock's transaction.
+        expect(saved.nodes.find((n) => n.id === 'fixture_fork_branch')).toBeDefined();
+        if (operation === 'delete') expect(liveGraph?.nodes.some((n) => n.id === 'fixture_fork_branch')).toBe(false);
+      } finally {
+        release();
+      }
+      expect((await inFlight).status).toBe(200);
+      expect(app.turns).not.toHaveBeenCalled();
+      const current = (await app.detail()).graph!;
+      expect(current.nodes.find((n) => n.id === 'target')?.reviewDocumentInput?.revisionId).toBe('saved-v1');
+      const currentFork = current.nodes.find((n) => n.id === 'fixture_fork_branch');
+      if (operation === 'delete') expect(currentFork).toBeUndefined();
+      if (operation === 'restore') expect(currentFork?.status).toBe('stale');
+      if (operation === 'apply') expect(currentFork?.meta?.worktreeApplied).toBe(true);
+      conn.close();
+
+      const reopened = appFor(open(), { worktrees, checkpoints });
+      const reopenedGraph = (await reopened.detail()).graph!;
+      expect(reopenedGraph.nodes.find((n) => n.id === 'fixture_fork_branch')).toEqual(currentFork);
+      expect((await reopened.request('nodes/target/rerun')).status).toBe(200);
+      await reopened.settled();
+      const reviewTurn = reopened.turns.mock.calls.find(([req]) => JSON.stringify(req.messages).includes(v1));
+      expect(reviewTurn).toBeDefined();
+      expect(JSON.stringify(reviewTurn?.[0].messages)).not.toContain(v2);
+    },
+  );
+
+  it.each(['source','target'] as const)(
+    'does not resurrect the %s removed after the lock while another ordinary restore waits', async (removed) => {
+      const conn = open();
+      const graph = document(conn);
+      graph.nodes.push(GraphSchema.parse({
+        ...graph, edges: [], nodes: [ { id: 'prior', type: 'explore', title: 'Previous attempt',
+          prompt: '', position: { x: 0, y: 0 }, status: 'completed', artifact: {
+            summary: 'Ordinary archived output', gitCheckpoint: 'inert-checkpoint',
+          } } ],
+      }).nodes[0]!);
+      conn.graphs.saveGraph(graph);
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => { release = resolve; });
+      const reached = vi.fn();
+      const checkpoints = {
+        restoreCheckpoint: async () => { reached(); await wait; return { restoredFiles: [], deletedFiles: [] }; },
+      } as unknown as CheckpointManager;
+      const app = appFor(conn,{ checkpoints });
+      const action = app.request('checkpoints/prior/restore');
+      try {
+        await vi.waitFor(() => expect(reached).toHaveBeenCalledTimes(1));
+        expect((await app.request(lockRoute,'PUT',selection(graph))).status).toBe(200);
+        expect((await app.request(`nodes/${removed}`,'DELETE')).status).toBe(200);
+      } finally {
+        release();
+      }
+      expect((await action).status).toBe(200);
+      conn.close();
+      const reopened = appFor(open());
+      const actual = (await reopened.detail()).graph!;
+      expect(actual.nodes.find((n) => n.id === removed)).toBeUndefined();
+      expect(actual.edges).toEqual([]);
+      if (removed === 'source') {
+        expect(actual.nodes.find((n) => n.id === 'target')?.reviewDocumentInput?.revisionId).toBe('saved-v1');
+        expect((await reopened.request('graph/run')).status).toBe(409);
+      } else {
+        expect((await reopened.request('nodes/target/rerun')).status).toBe(404);
+      }
+      expect(reopened.turns).not.toHaveBeenCalled();
+    },
+  );
+
+  it('uses the persisted binding revision, not a stale cached revision, even for an apparently unchanged request', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const first = appFor(conn);
+    const stale = appFor(conn);
+    expect((await stale.detail()).graph!.nodes[1]!.reviewDocumentInput).toBeUndefined();
+    expect((await first.request(lockRoute,'PUT',selection(graph))).status).toBe(200);
+    const staleClear = { ...selection(graph), binding: null };
+    expect((await stale.request(lockRoute,'PUT',staleClear)).status).toBe(409);
+    expect((await stale.request(lockRoute,'PUT',selection(graph,2))).status).toBe(409);
+    expect(conn.graphs.getByTaskId(graph.taskId)!.nodes[1]!.reviewDocumentInput?.revisionId).toBe('saved-v1');
+  });
+
+  it('cannot install a lock through a cached graph after the same ID is reopened as a new incarnation', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const cached = appFor(conn);
+    expect((await cached.detail()).graph!.createdAt).toBe(graph.createdAt);
+    conn.graphs.deleteByTaskId(graph.taskId);
+    conn.graphs.saveGraph({ ...graph, createdAt: graph.createdAt + 1, updatedAt: graph.updatedAt + 1 });
+    expect((await cached.request(lockRoute,'PUT',selection(graph))).status).toBe(409);
+    const current = conn.graphs.getByTaskId(graph.taskId)!;
+    expect(current.id).toBe(graph.id);
+    expect(current.createdAt).toBe(graph.createdAt + 1);
+    expect(current.nodes[1]!.reviewDocumentInput).toBeUndefined();
+    expect(cached.turns).not.toHaveBeenCalled();
+  });
+
+  it('reports no configured model as Review not started and preserves its prior successful artifact and Run', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const first = appFor(conn);
+    expect((await first.request('graph/run')).status).toBe(200);
+    await first.settled();
+    expect((await first.request(lockRoute,'PUT',selection(graph))).status).toBe(200);
+    const before = await first.detail();
+    const unresolved = appFor(conn, { noModel: true });
+    expect((await unresolved.request('graph/run')).status).toBe(200);
+    await unresolved.settled();
+    const after = await unresolved.detail();
+    expect(after.graph?.nodes[1]?.reviewDocumentStartBlock).toBe('model-unavailable');
+    expect(after.graph?.nodes[1]?.artifact).toEqual(before.graph?.nodes[1]?.artifact);
+    expect(after.runs).toEqual(before.runs);
+    expect(unresolved.turns).not.toHaveBeenCalled();
+  });
+
+  it('keeps the lock across Stop, late history finalization, and SQLite reopen', async () => {
+    const conn = open();
+    const graph = document(conn);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const app = appFor(conn, { onTurn: () => hold });
+    let oldRunId = '';
+    try {
+      expect((await app.request('graph/run')).status).toBe(200);
+      await vi.waitFor(() => expect(app.turns).toHaveBeenCalledTimes(1));
+      oldRunId = (await app.detail()).graph!.nodes[1]!.latestRunId!;
+      expect(conn.graphs.listRuns(graph.id)[oldRunId]!.status).toBe('running');
+      expect((await app.request('graph/stop')).status).toBe(200);
+      expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+      expect(conn.graphs.getByTaskId(graph.taskId)?.nodes[1]?.reviewDocumentInput?.revisionId).toBe('saved-v1');
+      expect(conn.graphs.listRuns(graph.id)[oldRunId]!.status).toBe('running');
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(conn.graphs.listRuns(graph.id)[oldRunId]).toMatchObject({
+      status: 'stale', endedAt: expect.any(Number),
+    }));
+    const historyPatch = app.events.slice().reverse().find((e) => e.type === 'graph.patched' &&
+      e.upsertRuns?.some((run) => run.id === oldRunId && run.status === 'stale'));
+    expect(historyPatch).toBeDefined();
+    expect(historyPatch).not.toHaveProperty('upsertNodes');
+    conn.close();
+
+    const reopened = appFor(open());
+    const loaded = await reopened.detail();
+    expect(loaded.graph!.nodes[1]).toMatchObject({
+      reviewDocumentInput: { revisionId: 'saved-v1' }, reviewDocumentBindingRevision: 1,
+    });
+    expect(loaded.runs[oldRunId]?.compiledContext.slices[0]?.content).toContain(v2);
+    expect(loaded.runs[oldRunId]?.status).toBe('stale');
+    expect((await reopened.request('graph/run')).status).toBe(200);
+    await reopened.settled();
+    expect(reopened.turns).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(reopened.turns.mock.calls[0]?.[0].messages)).toContain(v1);
+    expect(JSON.stringify(reopened.turns.mock.calls[0]?.[0].messages)).not.toContain(v2);
+    expect((await reopened.detail()).runs[oldRunId]).toEqual(loaded.runs[oldRunId]);
+  });
+
+  it('does not launch the queued Review when its required connection is removed after wave admission', async () => {
+    const conn = open();
+    const graph = document(conn);
+    graph.nodes.push({ ...graph.nodes[1]!, id: 'previous-step', type: 'explore', title: 'Prepare fixture' });
+    graph.edges.push({ id: 'step-link', source: 'previous-step', target: 'target',
+      edgeKind: 'context', payloadMode: 'summary', tokenEstimate: 0, enabled: true });
+    conn.graphs.saveGraph(graph);
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => { release = resolve; });
+    const app = appFor(conn, { onTurn: () => hold });
+    try {
+      expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+      expect((await app.request('graph/run')).status).toBe(200);
+      await vi.waitFor(() => expect(app.turns).toHaveBeenCalledTimes(1));
+      expect((await app.request('edges/source-link','DELETE')).status).toBe(200);
+    } finally {
+      release();
+    }
+    await app.settled();
+    expect(app.turns).toHaveBeenCalledTimes(1);
+    const after = await app.detail();
+    expect(after.graph?.status).toBe('blocked');
+    expect(after.graph?.planningErrorCode).toBeUndefined();
+    expect(after.graph?.planningError).toBeUndefined();
+    expect(after.graph?.nodes.find((node) => node.id === 'target')?.reviewDocumentStartBlock).toBe('connection-changed');
+    expect(Object.values(after.runs).filter((run) => run.nodeId === 'target')
+      .every((run) => run.id.startsWith('run_preview_'))).toBe(true);
+  });
+
+  it('blocks a Review whose selected adapter replaces its input, before a new Run or adapter turn', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const app = appFor(conn, { extraBody: JSON.stringify({ messages: [{ role:'user', content:'Ordinary override' }] }) });
+    expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const after = await app.detail();
+    expect(after.graph?.status).toBe('blocked');
+    expect(after.graph?.planningError).toBeUndefined();
+    expect(after.graph?.nodes.find((node) => node.id === 'target')?.reviewDocumentStartBlock).toBe('adapter-input-overridden');
+    expect(app.turns).not.toHaveBeenCalled();
+    expect(Object.keys(after.runs).every((id) => id.startsWith('run_preview_'))).toBe(true);
+  });
+
+  it('does not start an ordinary fork that would drop an explicit version lock', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const app = appFor(conn);
+    expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+    const before = await app.detail();
+    const response = await app.request('nodes/target/fork');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('no fork was created') });
+    expect(await app.detail()).toEqual(before);
+    expect(app.turns).not.toHaveBeenCalled();
+  });
+
+  it.each(['workspace', 'creation', 'creation-and-clear', 'external-cache'] as const)(
+    'blocks an unpublished ordinary fork if its source Review lock changes during %s', async (stage) => {
+      const conn = open();
+      const graph = document(conn);
+      const branch = GraphSchema.parse({ ...graph, edges: [], nodes: [ {
+        id: 'previous_fork_kept', type: 'explore', title: 'Published branch', prompt: '', position: {x:0,y:0},
+        status: 'completed', meta: { forkRootId: 'previous_fork_kept', worktreePath: 'kept-synthetic-checkout' },
+      } ] }).nodes[0]!;
+      graph.nodes.push(branch);
+      conn.graphs.saveGraph(graph);
+      let release!: () => void;
+      const wait = new Promise<void>((resolve) => { release = resolve; });
+      const entered = vi.fn();
+      const createWorktree = vi.fn(async () => {
+        entered();
+        await wait;
+        return { worktreePath: 'fresh-unpublished-synthetic-checkout' };
+      });
+      const removeWorktree = vi.fn(async () => {});
+      const manager = { createWorktree, removeWorktree, requireOwnedFork: async () => 'inert-worktree' } as unknown as WorktreeManager;
+      const app = appFor(conn, { worktrees: manager });
+      if (stage === 'workspace') {
+        vi.spyOn(app.service,'getNodeWorkspace').mockImplementationOnce(async () => {
+          entered();
+          await wait;
+          return graph.repoPath;
+        });
+      }
+      const lockApp = stage === 'external-cache' ? appFor(conn) : app;
+      const pendingFork = app.request('nodes/target/fork');
+      try {
+        await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+        expect((await lockApp.request(lockRoute,'PUT',selection(graph))).status).toBe(200);
+        if (stage === 'creation-and-clear') {
+          expect((await lockApp.request(lockRoute,'PUT', {
+            ...selection(graph), binding: null, expectedBindingRevision: 1,
+          })).status).toBe(200);
+        }
+      } finally {
+        release();
+      }
+      const response = await pendingFork;
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: expect.stringContaining('document lock changed') });
+      expect(app.turns).not.toHaveBeenCalled();
+      expect(app.events.filter((e) => e.type === 'graph.patched').flatMap((e) => e.upsertNodes ?? [])
+        .some((node) => node.id.startsWith('target_fork_'))).toBe(false);
+      if (stage === 'workspace') {
+        expect(createWorktree).not.toHaveBeenCalled();
+        expect(removeWorktree).not.toHaveBeenCalled();
+      } else {
+        expect(createWorktree).toHaveBeenCalledOnce();
+        expect(removeWorktree).toHaveBeenCalledExactlyOnceWith(graph.repoPath,'fresh-unpublished-synthetic-checkout');
+      }
+      conn.close();
+      const reopened = appFor(open());
+      const saved = await reopened.detail();
+      expect(saved.graph!.nodes.map((node) => node.id)).toEqual(['source','target','previous_fork_kept']);
+      expect(saved.graph!.edges).toEqual([expect.objectContaining({ id:'source-link' })]);
+      const savedReview = saved.graph!.nodes[1]!;
+      expect(savedReview.reviewDocumentBindingRevision).toBe(stage === 'creation-and-clear' ? 2 : 1);
+      expect(savedReview.reviewDocumentInput?.revisionId).toBe(stage === 'creation-and-clear' ? undefined : 'saved-v1');
+      expect(saved.runs).toEqual({});
+    },
+  );
+
+  it('publishes an otherwise ordinary unlocked Review fork with its existing legacy context semantics', async () => {
+    const conn = open();
+    const graph = document(conn);
+    const createWorktree = vi.fn(async () => ({ worktreePath: 'synthetic-worktree' }));
+    const removeWorktree = vi.fn(async () => {});
+    const worktrees = { createWorktree, removeWorktree } as unknown as WorktreeManager;
+    const app = appFor(conn, { worktrees, planFirst: true });
+    const response = await app.request('nodes/target/fork');
+    expect(response.status).toBe(201);
+    const { node: fork } = await response.json() as { node: GraphNode };
+    expect(fork.type).toBe('review');
+    expect(fork.reviewDocumentInput).toBeUndefined();
+    expect(createWorktree).toHaveBeenCalledExactlyOnceWith(graph.repoPath,graph.taskId,fork.id);
+    expect(removeWorktree).not.toHaveBeenCalled();
+    const saved = (await app.detail()).graph!;
+    expect(saved.edges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: 'target', target: fork.id, edgeKind: 'derives' }),
+      expect.objectContaining({ source: 'source', target: fork.id, edgeKind: 'context', payloadMode: 'full' }),
+    ]));
+    expect(compileNodeContext(saved,fork.id).slices[0]?.content).toContain(v2);
+    expect(app.turns).not.toHaveBeenCalled();
+  });
+
+  it('refuses to shorten the locked version just to fit the normal context budget', async () => {
+    const conn = open();
+    const graph = document(conn, { budgetTokens: 10, original: 'Synthetic archived document. '.repeat(20) });
+    const app = appFor(conn);
+    expect((await app.request(lockRoute, 'PUT', selection(graph))).status).toBe(200);
+    expect((await app.detail()).graph!.nodes[1]!.reviewDocumentInput?.revisionId).toBe('saved-v1');
+    const response = await app.request('graph/run');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ reason: 'budget-insufficient' });
+    expect(app.turns).not.toHaveBeenCalled();
   });
 });

@@ -1,3 +1,4 @@
+import { fixedReviewEdgePreview, ReviewDocumentInputError } from './review-document-input.js';
 import crypto from 'node:crypto';
 import {
   extractEdgePayload,
@@ -74,6 +75,9 @@ interface SchedulerSession {
 export class WaveScheduler {
   private readonly sessions = new Map<string, SchedulerSession>();
   private readonly nodeAttempts = new WeakMap<GraphNode, symbol>();
+  // A stopped runner may finish its historical Run after a new lock edit.
+  // The edit does not replace the canonical Graph used by ordinary writers.
+  private readonly graphLockEditGenerations = new WeakMap<Graph, number>();
   private readonly writers = new WorkspaceWriters();
   private onWaveFrontier?: (event: WaveFrontierEvent) => void;
 
@@ -124,6 +128,10 @@ export class WaveScheduler {
     };
     this.sessions.set(taskId, session);
     return { generation: session.generation, abortSignal: session.abortSignal };
+  }
+
+  public noteReviewLockEdit(graph: Graph): void {
+    this.graphLockEditGenerations.set(graph, (this.graphLockEditGenerations.get(graph) ?? 0) + 1);
   }
 
   public hasActiveWave(taskId: string): boolean {
@@ -248,6 +256,7 @@ export class WaveScheduler {
     if (session.runningLoop || graph.taskId !== taskId) return;
     if (grant ? !grant.consume(graph) : needsPlanReview(graph, this.getSettings())) return;
     let valid = true;
+    let blockedDocument: ReviewDocumentInputError | undefined;
     const reviewed = () => {
       if (valid) valid = grant ? grant.current(graph) : !needsPlanReview(graph, this.getSettings());
       return valid;
@@ -259,6 +268,8 @@ export class WaveScheduler {
     session.userStopped = false;
     session.abortSignal = { aborted: false };
     const gen = session.generation;
+    const lockEditGeneration = this.graphLockEditGenerations.get(graph) ?? 0;
+    const lockEditedSinceLaunch = () => (this.graphLockEditGenerations.get(graph) ?? 0) !== lockEditGeneration;
     const executionCurrent = () =>
       !session.abortSignal.aborted && session.generation === gen && reviewed();
     const waitIfPaused = async () => {
@@ -330,7 +341,8 @@ export class WaveScheduler {
           hooks: {
             abortSignal: session.abortSignal,
             executionCurrent,
-            ownsNodeAttempt: () => this.sessions.get(taskId) === session && this.nodeAttempts.get(node) === attempt,
+            ownsNodeAttempt: () => !lockEditedSinceLaunch() && this.sessions.get(taskId) === session &&
+              this.nodeAttempts.get(node) === attempt,
             waitIfPaused,
             waitForGuard: async (nodeId, action, reason) => {
               const target = graph.nodes.find((n) => n.id === nodeId);
@@ -379,6 +391,12 @@ export class WaveScheduler {
             },
             onPersist: (g, run) => {
               this.graphRepo.saveRun(g.id, run);
+              if (lockEditedSinceLaunch()) {
+                // Publish only the finalized historical Run, never stale nodes.
+                this.eventBus.emit({ type: 'graph.patched', taskId, graphId: g.id,
+                  timestamp: Date.now(), upsertRuns: [run] });
+                return;
+              }
               this.persistGraph(taskId, g);
             },
           },
@@ -405,6 +423,16 @@ export class WaveScheduler {
         })
         .catch((err) => {
           if (cancelled()) return;
+          if (err instanceof ReviewDocumentInputError) {
+            // A waiting attempt could lose its source after the request preflight.
+            // Stop this wave without writing a new Run or replacing old output.
+            blockedDocument = err;
+            node.status = 'stale';
+            node.reviewDocumentStartBlock = err.reason;
+            this.eventBus.emit({ type: 'graph.patched', taskId, graphId: graph.id,
+              timestamp: Date.now(), upsertNodes: [node] });
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           node.status = 'failed';
           node.activeTools = [];
@@ -444,7 +472,7 @@ export class WaveScheduler {
         }
         if (session.abortSignal.aborted || session.generation !== gen) break;
 
-        const readyNodes = reviewed()
+        const readyNodes = !blockedDocument && reviewed()
           ? this.findReadyNodes(graph).filter((n) => !heldProposalIds.has(n.id) && (!grant || grant.available(n.id)))
           : [];
         for (const candidate of readyNodes) {
@@ -452,6 +480,11 @@ export class WaveScheduler {
           const root = writerRoot(candidate);
           if (root && activeWriters.has(root)) continue;
           candidate.status = 'running';
+          if (candidate.reviewDocumentStartBlock) {
+            delete candidate.reviewDocumentStartBlock;
+            this.eventBus.emit({ type: 'graph.patched', taskId, graphId: graph.id,
+              timestamp: Date.now(), upsertNodes: [candidate] });
+          }
           launchNode(candidate);
         }
 
@@ -466,7 +499,7 @@ export class WaveScheduler {
         const needsReview = !reviewed() || (grant && graph.nodes.some((n) =>
           n.status === 'pending' && !grant.available(n.id),
         ));
-        graph.status = hasPendingDecision || needsReview
+        graph.status = blockedDocument ? 'blocked' : hasPendingDecision || needsReview
           ? 'paused'
           : settledWorkflowStatus(graph.nodes, failedIds.length > 0);
         graph.updatedAt = Date.now();
@@ -495,6 +528,7 @@ export class WaveScheduler {
       !session.userStopped &&
       !session.paused &&
       !waitingDecision &&
+      !blockedDocument &&
       reviewed() &&
       (completedIds.length > 0 || failedIds.length > 0) &&
       this.onWaveFrontier
@@ -679,6 +713,12 @@ export class WaveScheduler {
     if (!isContextEdge(edge)) {
       edge.tokenEstimate = 0;
       edge.preview = undefined;
+      return;
+    }
+    const fixed = fixedReviewEdgePreview(graph, edge);
+    if (fixed) {
+      edge.tokenEstimate = fixed.tokens;
+      edge.preview = fixed.preview;
       return;
     }
     const src = graph.nodes.find((n) => n.id === edge.source);

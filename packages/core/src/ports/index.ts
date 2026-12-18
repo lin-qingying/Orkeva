@@ -3,6 +3,8 @@ import type {
   ChatMessage,
   DirectoryEntry,
   Graph,
+  GraphEdge,
+  GraphNode,
   Project,
   ProjectGitStatus,
   Run,
@@ -42,9 +44,23 @@ export interface GraphNodePositionPatch {
   userPositioned?: boolean;
 }
 
+export interface ReviewDocumentBindingWrite {
+  nodeId: string;
+  expectedRevision: number;
+  input: GraphNode['reviewDocumentInput'];
+  unchanged?: boolean;
+  staleNodeIds: readonly string[];
+  edgePreviews: readonly Pick<GraphEdge, 'id' | 'source' | 'target' | 'tokenEstimate' | 'preview'>[];
+  updatedAt: number;
+  // Re-evaluate the explicitly selected material against the same SQLite snapshot
+  // as the write, not against a display preview or stale service cache.
+  verifyStoredMaterial: (graph: Graph) => boolean;
+}
+
 export interface GraphRepository {
   getByTaskId(taskId: string): Graph | null;
   saveGraph(graph: Graph): void;
+  updateReviewDocumentBinding?(scope: Pick<Graph, 'id' | 'taskId' | 'createdAt'>, patch: ReviewDocumentBindingWrite): boolean;
   /** Apply a normalized layout batch and return committed positions for existing rows. */
   updateNodePositions?(
     graph: Pick<Graph, 'id' | 'taskId' | 'createdAt'>,
