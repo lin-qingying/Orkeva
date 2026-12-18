@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Tooltip } from '../components/ui/Tooltip';
 import { formatCostUsd, formatTokens } from '../features/canvas/theme';
+import { captureReviewStartAttempt, reportReviewDocumentStartError } from '../features/inspector/review-document-start-notice';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -229,12 +230,14 @@ export function TitleBar() {
           taskTelemetry.runnableNodes > 0 && (
             <button
               type="button"
-              onClick={() =>
-                void sendReviewedGraph(activeTask.id, graph, apiClient.runGraph)
-                  .catch((err) =>
-                    notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }),
-                  )
-              }
+              onClick={() => {
+                const scope = captureReviewStartAttempt(activeTask.id, graph);
+                void sendReviewedGraph(activeTask.id, graph, apiClient.runGraph).catch((err) => {
+                  if (!reportReviewDocumentStartError(err, scope, isZh)) {
+                    notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' });
+                  }
+                });
+              }}
               className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] transition hover:bg-[var(--btn-primary-hover)]"
             >
               <Play className="h-3 w-3 fill-current" />
@@ -248,12 +251,15 @@ export function TitleBar() {
               <button
                 type="button"
                 onClick={() => {
+                  const scope = isRunning ? undefined : captureReviewStartAttempt(activeTask.id, graph);
                   const op = isRunning
                     ? apiClient.pauseGraph(activeTask.id)
                     : sendReviewedGraph(activeTask.id, graph, apiClient.resumeGraph);
-                  void op.catch((err) =>
-                    notify(err instanceof Error ? err.message : 'Action failed', { kind: 'error' }),
-                  );
+                  void op.catch((err) => {
+                    if (isRunning || !reportReviewDocumentStartError(err, scope, isZh)) {
+                      notify(err instanceof Error ? err.message : 'Action failed', { kind: 'error' });
+                    }
+                  });
                 }}
                 className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
               >

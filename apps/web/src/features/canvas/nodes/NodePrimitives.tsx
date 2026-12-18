@@ -44,6 +44,7 @@ import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
+import { captureReviewStartAttempt, isCurrentStartVisit, rerunWithReviewInputFeedback } from '../../inspector/review-document-start-notice';
 import { formatDuration } from '../theme';
 
 export type NodeHighlightState =
@@ -208,7 +209,8 @@ export function NodeStatusIndicator({ node }: { node: GraphNode }) {
 }
 
 export function NodeHoverActions({ node }: { node: GraphNode }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
   const notify = useNotificationStore((s) => s.notify);
@@ -225,8 +227,10 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
             aria-label={t('canvas.rerun')}
             onClick={(e) => {
               e.stopPropagation();
-              void apiClient.rerunNode(activeTaskId, node.id);
-              notify(`${t('canvas.rerun')} · ${node.title}`);
+              const scope = captureReviewStartAttempt(activeTaskId, useGraphStore.getState().graph);
+              void rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh).then((accepted) => {
+                if (accepted && isCurrentStartVisit(scope)) notify(`${isZh ? '已请求重跑' : 'Rerun requested'} · ${node.title}`);
+              });
             }}
             className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >

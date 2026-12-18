@@ -1,4 +1,5 @@
 import { sessionFetch } from './local-session';
+import { reviewDocumentStartError } from './review-document-start-error';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -42,7 +43,7 @@ import type {
   WorkspaceGitFileChange,
 } from '@orkeva/shared';
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
   const res = await sessionFetch(url, {
     ...init,
     headers: {
@@ -52,6 +53,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const fixedInput = reviewStart ? reviewDocumentStartError(res.status, data) : undefined;
+    if (fixedInput) throw fixedInput;
     throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
   }
   return data as T;
@@ -152,7 +155,7 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/resume`, {
       method: 'POST',
       body: JSON.stringify({ reviewedRevision }),
-    }),
+    }, true),
   stopGraph: (taskId: string) =>
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/stop`, {
       method: 'POST',
@@ -161,7 +164,7 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/graph/run`, {
       method: 'POST',
       body: JSON.stringify({ reviewedRevision }),
-    }),
+    }, true),
   setReviewDocumentInput: (taskId: string, nodeId: string, change: SetReviewDocumentInputRequest) =>
     request<{ node: GraphNode }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/review-document-input`,
@@ -299,6 +302,7 @@ export const apiClient = {
     request<{ ok: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/rerun`,
       { method: 'POST' },
+      true,
     ),
   forkNode: (taskId: string, nodeId: string, prompt?: string) =>
     request<{ node: GraphNode }>(
