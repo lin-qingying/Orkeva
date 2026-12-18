@@ -18,7 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { ContextMenu, type ContextMenuItem } from '../components/ui/ContextMenu';
+import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
 import { Kbd } from '../components/ui/Kbd';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
@@ -93,7 +93,7 @@ export function Sidebar() {
 
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
-  const [menuState, setMenuState] = useState<{ x: number; y: number; task: TaskSummary } | null>(null);
+  const [menuState, setMenuState] = useState<(ContextMenuOpening & { task: TaskSummary }) | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
@@ -374,7 +374,7 @@ export function Sidebar() {
                           style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
                           onContextMenu={(e) => {
                             e.preventDefault();
-                            setMenuState({ x: e.clientX, y: e.clientY, task });
+                            setMenuState({ x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, task });
                           }}
                           className={`group flex items-center justify-between gap-1.5 rounded-lg px-2 transition ${
                             active
@@ -422,7 +422,7 @@ export function Sidebar() {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const rect = e.currentTarget.getBoundingClientRect();
-                                setMenuState({ x: rect.left, y: rect.bottom + 4, task });
+                                setMenuState({ x: rect.left, y: rect.bottom + 4, openingEvent: e.nativeEvent, task });
                               }}
                               className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                             >
@@ -464,8 +464,9 @@ export function Sidebar() {
         <ContextMenu
           x={menuState.x}
           y={menuState.y}
+          openingEvent={menuState.openingEvent}
           items={contextMenuItems}
-          onClose={() => setMenuState(null)}
+          onClose={() => setMenuState((current) => dismissContextMenu(current, menuState))}
         />
       )}
 

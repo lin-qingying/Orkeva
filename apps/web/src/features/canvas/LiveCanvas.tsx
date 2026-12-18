@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { ContextMenu, type ContextMenuItem } from '../../components/ui/ContextMenu';
+import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../../components/ui/ContextMenu';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -38,6 +38,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgePopover } from '../inspector/EdgePopover';
+import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from '../inspector/review-document-start-notice';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
@@ -194,7 +195,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
 
-  const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null);
+  const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string }) | null>(null);
   const [paneCreateMenu, setPaneCreateMenu] = useState<{
     screenX: number;
     screenY: number;
@@ -410,7 +411,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         id: 'rerun',
         label: t('canvas.rerun'),
         icon: <Play className="h-3.5 w-3.5" />,
-        onSelect: () => void apiClient.rerunNode(activeTaskId, target.id),
+        onSelect: () => void rerunWithReviewInputFeedback(
+          activeTaskId, target.id, captureReviewStartAttempt(activeTaskId, graph), isZh,
+        ),
       });
     }
     items.push({
@@ -447,7 +450,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       });
     }
     return items;
-  }, [activeTaskId, nodeMenu, nodesById, openNodeComposer, t]);
+  }, [activeTaskId, graph, isZh, nodeMenu, nodesById, openNodeComposer, t]);
 
   const isPlanning =
     graph?.status === 'planning' ||
@@ -742,7 +745,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           e.preventDefault();
           setPaneCreateMenu(null);
           selectNode(node.id);
-          setNodeMenu({ x: e.clientX, y: e.clientY, nodeId: node.id });
+          setNodeMenu({ x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, nodeId: node.id });
         }}
         onPaneContextMenu={(e) => {
           e.preventDefault();
@@ -989,8 +992,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         <ContextMenu
           x={nodeMenu.x}
           y={nodeMenu.y}
+          openingEvent={nodeMenu.openingEvent}
           items={nodeContextMenuItems}
-          onClose={() => setNodeMenu(null)}
+          onClose={() => setNodeMenu((current) => dismissContextMenu(current, nodeMenu))}
         />
       )}
 

@@ -1,4 +1,6 @@
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
+import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from './review-document-start-notice';
+import { exactReviewForInspection } from './review-input-inspection-scope';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
@@ -140,6 +142,7 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const selectNode = useGraphStore((s) => s.selectNode);
+  const reviewInputInspection = useGraphStore((s) => s.reviewInputInspection);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
 
@@ -174,6 +177,16 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph, selectedNodeId],
   );
+
+  useLayoutEffect(() => {
+    if (!reviewInputInspection) return;
+    const state = useGraphStore.getState();
+    if (!state.loadingTask && state.selectedNodeId === reviewInputInspection.nodeId &&
+        exactReviewForInspection(reviewInputInspection, state.graph, state.activeTaskId, state.getTaskVisit())) {
+      setTabByNode((prev) => ({ ...prev, [reviewInputInspection.nodeId]: 'context' }));
+    }
+    state.consumeReviewInputInspection(reviewInputInspection);
+  }, [reviewInputInspection]);
 
   // Sync controlled drafts when switching selected node or receiving external WS updates
   useEffect(() => {
@@ -336,13 +349,10 @@ export function NodePopover({ canvasSize, focusTargetRef, placement: inspectorPl
   };
 
   const handleRerunWithFlush = async () => {
+    const scope = captureReviewStartAttempt(activeTaskId, graph);
     const ok = await flushNodeDrafts();
     if (!ok) return;
-    try {
-      await apiClient.rerunNode(activeTaskId, node.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Rerun failed', { kind: 'error' });
-    }
+    await rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh);
   };
 
   const renderContent = (inFocusModal = false) => (

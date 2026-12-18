@@ -12,6 +12,7 @@ import type {
   WsServerEvent,
 } from '@orkeva/shared';
 import { computeElkLayout } from '../features/canvas/layout';
+import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
 import { apiClient } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useSettingsStore } from './settingsStore';
@@ -81,6 +82,7 @@ interface GraphWorkspaceState {
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   inspectorTab: InspectorTab;
+  reviewInputInspection: ReviewInputInspection | null;
 
   // Layout & Camera
   layoutPositions: Record<string, Position>;
@@ -108,6 +110,9 @@ interface GraphWorkspaceState {
   selectNode: (nodeId: string | null) => void;
   selectEdge: (edgeId: string | null) => void;
   setInspectorTab: (tab: InspectorTab) => void;
+  getTaskVisit: () => number;
+  inspectReviewInput: (request: ReviewInputInspection) => boolean;
+  consumeReviewInputInspection: (request: ReviewInputInspection) => void;
   setFollowActive: (enabled: boolean) => void;
   setNodeUserPosition: (nodeId: string, pos: Position) => void;
   flushPersistedPositions: () => void;
@@ -226,6 +231,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
     selectedNodeId: null,
     selectedEdgeId: null,
     inspectorTab: 'context',
+    reviewInputInspection: null,
 
     layoutPositions: {},
     userPositions: {},
@@ -317,6 +323,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         runs: {},
         selectedNodeId: null,
         selectedEdgeId: null,
+        reviewInputInspection: null,
         layoutPositions: {},
         userPositions: {},
         lastActiveNodeId: null,
@@ -356,6 +363,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         sendingMessage: false,
         selectedNodeId: null,
         selectedEdgeId: null,
+        reviewInputInspection: null,
         streamingMessages: {},
         layoutPositions: {},
         userPositions: {},
@@ -477,6 +485,15 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       })),
 
     setInspectorTab: (inspectorTab) => set({ inspectorTab }),
+    getTaskVisit: () => taskVisit,
+    inspectReviewInput: (request) => {
+      const state = get();
+      if (state.loadingTask || !exactReviewForInspection(request, state.graph, state.activeTaskId, taskVisit)) return false;
+      set({ selectedNodeId: request.nodeId, selectedEdgeId: null, reviewInputInspection: request });
+      return true;
+    },
+    consumeReviewInputInspection: (request) =>
+      set((s) => s.reviewInputInspection === request ? { reviewInputInspection: null } : s),
     setFollowActive: (followActive) => set({ followActive }),
 
     setNodeUserPosition: (nodeId, pos) => {
