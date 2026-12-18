@@ -42,6 +42,7 @@ import { CanvasWorkspace } from './CanvasWorkspace';
 import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
+import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
@@ -310,14 +311,19 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         else highlightState = 'dimmed';
       }
       const targetNode = nodesById.get(e.target);
+      const reviewDocument = reviewDocumentEdgePresentation(graph, e, targetNode, activeTaskId);
+      const reviewLabel = reviewDocument && reviewDocumentEdgeLabels(reviewDocument, isZh).description;
       return {
         id: e.id,
         type: 'context',
         source: e.source,
         target: e.target,
         selected: e.id === selectedEdgeId,
+        ...(reviewLabel && { ariaLabel: isZh ? `从 ${e.source} 到 ${e.target} 的连线；${reviewLabel}`
+          : `Edge from ${e.source} to ${e.target}; ${reviewLabel}` }),
         data: {
           edge: e,
+          ...(reviewDocument && { reviewDocument }),
           highlightState,
           isTargetRunning: targetNode?.status === 'running',
           pulse: pulsingEdges[e.id],
@@ -325,7 +331,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         },
       };
     });
-  }, [graph, selectedEdgeId, selectedNodeId, upstreamChain, nodesById, pulsingEdges, staleEdges]);
+  }, [graph, activeTaskId, selectedEdgeId, selectedNodeId, upstreamChain, nodesById, pulsingEdges, staleEdges, isZh]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SemanticFlowNode>[]) => {
