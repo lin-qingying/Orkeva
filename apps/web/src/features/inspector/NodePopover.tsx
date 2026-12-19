@@ -612,6 +612,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* PRIMARY TAB (Role-Adaptive: Diff / Terminal / Findings) */}
         {activeTab === 'primary' && (
           <div className="space-y-3">
+            {node.type === 'verify' && (
+              <div className="text-[11px] text-[var(--text-muted)]">
+                <h4 className="font-medium">{isZh ? '当前节点产物' : 'Current node artifact'}</h4>
+                <p>{isZh ? '这里显示画布上保存的产物，不随「上下文」的历史执行选择切换。'
+                  : 'This is the artifact on the canvas. Choosing a historical run in Context does not change it.'}</p>
+              </div>
+            )}
             {!node.artifact ? (
               <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-[12px] text-[var(--text-muted)]">
                 {t('inspector.noArtifact')}
@@ -739,7 +746,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {activeTab === 'context' && compiledContext && (
           <div className="space-y-3">
             <RunInputManifest attempts={attempts} latestRunId={node.latestRunId}
-              selectedRunId={inputRunByScope[inputScope]}
+              selectedRunId={inputRunByScope[inputScope]} verifyNodeId={node.type === 'verify' ? node.id : undefined}
               evidencePanelScope={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
               onSelectRun={selectInputRun} isZh={isZh} allowLocalStepEscape={!inFocusModal} />
 

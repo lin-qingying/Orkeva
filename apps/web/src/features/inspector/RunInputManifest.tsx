@@ -29,11 +29,45 @@ const projections: Record<NodeInputManifest['resolved'][number]['projection'], [
   'summary-fallback': ['缺少所请求内容，使用摘要', 'Requested output unavailable; summary fallback'],
 };
 
+/** Read terminal metadata only from the selected row, never from the canvas artifact or latest run. */
+function SelectedVerifyOutcome({ attempts, run, nodeId, selectedId, isZh }: {
+  attempts: Run[]; run: Run; nodeId: string; selectedId: string; isZh: boolean;
+}) {
+  const local = (zh: string, en: string) => isZh ? zh : en;
+  const status = run.status;
+  const terminal = status === 'completed' || status === 'failed' || status === 'stale';
+  const verified = run.id === selectedId && !run.id.startsWith('run_preview_')
+    && run.nodeId === nodeId && run.compiledContext?.nodeId === nodeId
+    && attempts.filter((candidate) => candidate.id === selectedId).length === 1
+    && terminal && Number.isFinite(run.startedAt) && typeof run.endedAt === 'number'
+    && Number.isFinite(run.endedAt) && run.endedAt >= run.startedAt;
+  const exitCode = verified ? run.artifact?.testResult?.exitCode : undefined;
+  const title = local('所选执行的结果', 'Selected run outcome');
+  return (
+    <section aria-label={title} className="space-y-1 rounded-md border border-[var(--border-subtle)] p-2">
+      <p className="break-all font-medium">{title} · <code>{selectedId}</code></p>
+      {!verified ? (
+        <p>{local('无法从这条记录核对最终状态。', 'No verifiable final status in this record.')}</p>
+      ) : (
+        <>
+          <p>{local('已归档状态', 'Archived status')}: {status === 'completed' ? local('已完成', 'Completed')
+            : status === 'failed' ? local('失败', 'Failed') : local('已过时', 'Stale')}</p>
+          <p>{Number.isSafeInteger(exitCode)
+            ? <>{local('已存结果中的退出码', 'Exit code in the saved result')}: {exitCode}</>
+            : local('没有可核对的已存结果退出码。', 'No verifiable exit code in the saved result.')}</p>
+          <p>{local('退出码是结果字段，不证明某条命令实际执行过。', 'A saved exit code is not proof that a command ran.')}</p>
+        </>
+      )}
+    </section>
+  );
+}
+
 type Props = {
   attempts: Run[];
   latestRunId?: string;
   selectedRunId?: string;
   evidencePanelScope?: string;
+  verifyNodeId?: string;
   allowLocalStepEscape?: boolean;
   onSelectRun: (id: string) => void;
   isZh: boolean;
@@ -45,7 +79,7 @@ export function selectRecordedAttempt(attempts: Run[], selectedRunId?: string, l
 }
 
 export function RunInputManifest({
-  attempts, latestRunId, selectedRunId, evidencePanelScope, onSelectRun, isZh, allowLocalStepEscape = true,
+  attempts, latestRunId, selectedRunId, evidencePanelScope, verifyNodeId, onSelectRun, isZh, allowLocalStepEscape = true,
 }: Props) {
   const id = useId();
   const run = selectRecordedAttempt(attempts, selectedRunId, latestRunId);
@@ -76,6 +110,9 @@ export function RunInputManifest({
           </option>
         ))}
       </select>
+      {run && selectedRunId && verifyNodeId && (
+        <SelectedVerifyOutcome attempts={attempts} run={run} selectedId={selectedRunId} nodeId={verifyNodeId} isZh={isZh} />
+      )}
       {!run ? (
         <p>{local('所选执行已不可用，请手动选择其他记录。', 'This run is unavailable. Select another run explicitly.')}</p>
       ) : !m ? (
