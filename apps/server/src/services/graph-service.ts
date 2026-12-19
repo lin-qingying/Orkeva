@@ -1468,6 +1468,12 @@ export class GraphService {
     const node = graph.nodes.find((n) => n.id === nodeId);
     if (!node) return null;
 
+    const { groupSize } = patch;
+    if (groupSize && (node.type === 'group' || node.nodeKind === 'group') &&
+        Object.entries(patch).every(([field, value]) => field === 'groupSize' || value === undefined)) {
+      return this.resizeGroup(taskId, graph, node, groupSize);
+    }
+
     const semanticChange =
       patch.title !== undefined ||
       patch.prompt !== undefined ||
@@ -1521,6 +1527,30 @@ export class GraphService {
       timestamp: Date.now(),
       upsertNodes: upserts,
       staleEdgeIds,
+    });
+    return node;
+  }
+
+  private resizeGroup(taskId: string, graph: Graph, node: GraphNode, size: NonNullable<GraphNode['groupSize']>): GraphNode | null {
+    // Stage only the fields a pure resize can change. Keep the live node and
+    // graph references used by the scheduler, and leave mixed edits alone.
+    const resized = { ...node, groupSize: { ...size } };
+    const anchor = graph.nodes.find((n) => n.type === 'goal') ?? graph.nodes[0];
+    const stagedAnchor = anchor === node ? resized : anchor && { ...anchor };
+    const staged: Graph = {
+      ...graph,
+      nodes: graph.nodes.map((n) => n === node ? resized : n === anchor && stagedAnchor ? stagedAnchor : n),
+      updatedAt: Date.now(),
+    };
+    if (!this.persistGraphAndTask(taskId, staged, () => {
+      node.groupSize = resized.groupSize;
+      graph.updatedAt = staged.updatedAt;
+      if (anchor && stagedAnchor && stagedAnchor.meta !== anchor.meta) anchor.meta = stagedAnchor.meta;
+    })) return null;
+
+    this.eventBus.emit({
+      type: 'graph.patched', taskId, graphId: graph.id, timestamp: Date.now(),
+      upsertNodes: [node], staleEdgeIds: [],
     });
     return node;
   }
@@ -1885,18 +1915,25 @@ export class GraphService {
   // Helpers
   // ==========================================================================
 
-  private persistGraphAndTask(taskId: string, graph: Graph) {
+  private persistGraphAndTask(taskId: string, graph: Graph, onGraphCommit?: () => void): boolean {
     const task = this.taskRepo.getById(taskId);
-    if (!task) return;
+    if (!task) return false;
     // Also pin plans composed directly in the canvas (not only via chat).
     if (this.getSettings().canvas.executionMode === 'plan_first') {
       const anchor = graph.nodes.find((n) => n.type === 'goal') ?? graph.nodes[0];
       if (anchor) anchor.meta = { ...anchor.meta, planReviewRequired: true };
     }
-    if (graph.status === 'paused' && graph.nodes.some((n) =>
+    const wake = graph.status === 'paused' && graph.nodes.some((n) =>
       n.status === 'running' || n.status === 'waiting_guard'
-    )) this.scheduler.wakeInvalidReview(taskId);
+    );
+    if (!onGraphCommit && wake) this.scheduler.wakeInvalidReview(taskId);
     this.graphRepo.saveGraph(graph);
+    if (onGraphCommit) {
+      // The task summary has a separate write. Do not hide a committed graph
+      // from the cache if that later step fails.
+      onGraphCommit();
+      if (wake) this.scheduler.wakeInvalidReview(taskId);
+    }
     const updated = {
       ...task,
       status: graph.status,
@@ -1906,6 +1943,7 @@ export class GraphService {
     };
     this.taskRepo.save(updated);
     this.eventBus.emit({ type: 'task.updated', timestamp: Date.now(), task: updated });
+    return true;
   }
 
   private rehydrateEdge(graph: Graph, runs: Record<string, Run>, edge: GraphEdge) {
