@@ -54,6 +54,7 @@ import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
 import {
   getNodeInspectionFocusStep,
   isNodeInspectionKey,
+  invalidatesInspectionOrigin,
   isSameNodeInspectionGraph,
   nodeInspectionAriaLabels,
   type NodeInspectionGraphIdentity,
@@ -164,7 +165,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       const request = keyboardInspection.current;
       if (!request) return;
       // A reset can recreate the same graph and node IDs without reopening the task.
-      if (state.loadingTask || state.activeTaskId !== previous.activeTaskId ||
+      if (invalidatesInspectionOrigin(request.nodeId, request.returningFocus, previous.selectedNodeId, state.selectedNodeId) ||
+          state.loadingTask || state.activeTaskId !== previous.activeTaskId ||
           !isSameNodeInspectionGraph(state.graph, request.graphIdentity) ||
           (state.graph?.nodes !== previous.graph?.nodes && !state.graph?.nodes.some((node) => node.id === request.nodeId))) {
         keyboardInspection.current = null;
@@ -622,6 +624,50 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     return <CanvasWorkspace floatingAssistant={floatingAssistant}>{canvas}</CanvasWorkspace>;
   }
 
+  const scheduleInspectionFocusReturn = (target: EventTarget | null) => {
+    const request = keyboardInspection.current;
+    if (!request || request.returningFocus || request.nodeId !== selectedNodeId || request.taskId !== activeTaskId ||
+        !isSameNodeInspectionGraph(graph, request.graphIdentity) || !(target instanceof Node) ||
+        !nodeInspectionRef.current?.contains(target)) return;
+    request.returningFocus = true;
+    const focusedInInspector = document.activeElement;
+    const returnStartedAt = performance.now();
+    // Dismissal itself is owned by the shell or close button. React Flow briefly hides nodes while
+    // their dimensions are re-measured; only return focus to a visible original node.
+    const restoreFocus = () => {
+      if (keyboardInspection.current !== request) return;
+      const current = useGraphStore.getState();
+      const currentFocus = document.activeElement;
+      if (current.selectedNodeId) {
+        request.returningFocus = false;
+        return;
+      }
+      if (
+        current.loadingTask || current.activeTaskId !== request.taskId || !document.hasFocus() ||
+        !isSameNodeInspectionGraph(current.graph, request.graphIdentity) || document.visibilityState !== 'visible' ||
+        !request.origin.isConnected || request.origin.dataset.id !== request.nodeId ||
+        (currentFocus !== focusedInInspector && currentFocus !== document.body)
+      ) {
+        keyboardInspection.current = null;
+        return;
+      }
+      const rect = request.origin.getBoundingClientRect();
+      const isReady = getComputedStyle(request.origin).visibility === 'visible' && rect.width > 0 && rect.height > 0;
+      const step = getNodeInspectionFocusStep(performance.now() - returnStartedAt, isReady);
+      if (step === 'wait') {
+        requestAnimationFrame(restoreFocus);
+        return;
+      }
+      keyboardInspection.current = null;
+      if (step === 'expire') return;
+      const canvas = containerRef.current?.getBoundingClientRect();
+      if (!canvas || rect.right <= canvas.left || rect.left >= canvas.right ||
+          rect.bottom <= canvas.top || rect.top >= canvas.bottom) return;
+      request.origin.focus({ preventScroll: true });
+    };
+    requestAnimationFrame(restoreFocus);
+  };
+
   const inspector = (
     <div
       className="h-full"
@@ -636,52 +682,13 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       }}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
-        const request = keyboardInspection.current;
-        if (!request || request.returningFocus || request.nodeId !== selectedNodeId || request.taskId !== activeTaskId ||
-            !isSameNodeInspectionGraph(graph, request.graphIdentity) || !(event.target instanceof Node) ||
-            !nodeInspectionRef.current?.contains(event.target)) return;
-        request.returningFocus = true;
-        const focusedInInspector = document.activeElement;
-        const returnStartedAt = performance.now();
-        // The shell still owns dismissal. Selection briefly hides React Flow nodes while
-        // their dimensions are re-measured; only return focus to a visible original node.
-        const restoreFocus = () => {
-          if (keyboardInspection.current !== request) return;
-          const current = useGraphStore.getState();
-          const currentFocus = document.activeElement;
-          if (current.selectedNodeId) {
-            request.returningFocus = false;
-            return;
-          }
-          if (
-            current.loadingTask || current.activeTaskId !== request.taskId || !document.hasFocus() ||
-            !isSameNodeInspectionGraph(current.graph, request.graphIdentity) || document.visibilityState !== 'visible' ||
-            !request.origin.isConnected || request.origin.dataset.id !== request.nodeId ||
-            (currentFocus !== focusedInInspector && currentFocus !== document.body)
-          ) {
-            keyboardInspection.current = null;
-            return;
-          }
-          const rect = request.origin.getBoundingClientRect();
-          const isReady = getComputedStyle(request.origin).visibility === 'visible' && rect.width > 0 && rect.height > 0;
-          const step = getNodeInspectionFocusStep(performance.now() - returnStartedAt, isReady);
-          if (step === 'wait') {
-            requestAnimationFrame(restoreFocus);
-            return;
-          }
-          keyboardInspection.current = null;
-          if (step === 'expire') return;
-          const canvas = containerRef.current?.getBoundingClientRect();
-          if (!canvas || rect.right <= canvas.left || rect.left >= canvas.right ||
-              rect.bottom <= canvas.top || rect.top >= canvas.bottom) return;
-          request.origin.focus({ preventScroll: true });
-        };
-        requestAnimationFrame(restoreFocus);
+        scheduleInspectionFocusReturn(event.target);
       }}
     >
       <NodePopover
         canvasSize={canvasSize}
         focusTargetRef={nodeInspectionRef}
+        onBeforeKeyboardClose={scheduleInspectionFocusReturn}
         modelRepairDraftReader={modelRepairDraftReader}
         placement={inspectorPlacement}
         onTogglePlacement={placementScope ? () => setDockedScope((current) =>

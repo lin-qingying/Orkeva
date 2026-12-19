@@ -65,6 +65,7 @@ interface NodePopoverProps {
   modelRepairDraftReader?: RefObject<ReadInspectorDraft | null>;
   placement?: InspectorPlacement;
   onTogglePlacement?: () => void;
+  onBeforeKeyboardClose?: (button: HTMLButtonElement) => void;
 }
 
 function defaultTabForNode(type: NodeType): PopoverTab {
@@ -133,7 +134,7 @@ function computeSmartPlacement(
 }
 
 export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader,
-  placement: inspectorPlacement = 'anchored', onTogglePlacement }: NodePopoverProps) {
+  placement: inspectorPlacement = 'anchored', onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -438,7 +439,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             aria-label={inFocusModal
               ? (isZh ? '关闭放大视图' : 'Close focus view')
               : (isZh ? '关闭节点详情' : 'Close node details')}
-            onClick={() => (inFocusModal ? setExpandedFocus(false) : selectNode(null))}
+            onClick={(event) => {
+              if (inFocusModal) {
+                setExpandedFocus(false);
+                return;
+              }
+              const button = event.currentTarget;
+              if (event.detail === 0 && button.ownerDocument.activeElement === button) onBeforeKeyboardClose?.(button);
+              selectNode(null);
+            }}
             className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />

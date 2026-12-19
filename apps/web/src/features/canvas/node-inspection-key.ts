@@ -18,6 +18,12 @@ export function isSameNodeInspectionGraph(
   return current?.id === opened.id && current.createdAt === opened.createdAt;
 }
 
+// An explicit dismissal briefly owns the transition to no selection. Never carry
+// its pending focus return through a later selection (even of the same node).
+export function invalidatesInspectionOrigin(nodeId: string, returning: boolean, before: string | null, after: string | null) {
+  return before !== after && (returning ? after !== null : after !== nodeId);
+}
+
 // Briefly wait for React Flow to remeasure. If the first usable frame is delayed by work,
 // a ready origin can still receive focus, but never after the hard expiry.
 export function getNodeInspectionFocusStep(elapsedMs: number, isReady: boolean): 'restore' | 'wait' | 'expire' {

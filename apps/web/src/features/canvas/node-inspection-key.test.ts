@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getNodeInspectionFocusStep, isNodeInspectionKey, isSameNodeInspectionGraph, nodeInspectionAriaLabels } from './node-inspection-key';
+import { getNodeInspectionFocusStep, invalidatesInspectionOrigin, isNodeInspectionKey, isSameNodeInspectionGraph, nodeInspectionAriaLabels } from './node-inspection-key';
 
 const enter = {
   key: 'Enter', repeat: false, isComposing: false, defaultPrevented: false,
@@ -66,5 +66,20 @@ describe('node inspector graph identity', () => {
     expect(isSameNodeInspectionGraph({ ...opened, createdAt: 15 }, opened)).toBe(false);
     expect(isSameNodeInspectionGraph({ ...opened, id: 'graph_B' }, opened)).toBe(false);
     expect(isSameNodeInspectionGraph(null, opened)).toBe(false);
+  });
+});
+
+describe('ownership of the keyboard inspection origin', () => {
+  it('allows opening from a different selection but retires the origin on unrelated dismissal or navigation', () => {
+    expect(invalidatesInspectionOrigin('a', false, 'b', 'a')).toBe(false);
+    expect(invalidatesInspectionOrigin('a', false, 'a', null)).toBe(true);
+    expect(invalidatesInspectionOrigin('a', false, 'a', 'b')).toBe(true);
+  });
+
+  it('preserves a deliberate close only through deselection and unrelated store updates', () => {
+    expect(invalidatesInspectionOrigin('a', true, 'a', null)).toBe(false);
+    expect(invalidatesInspectionOrigin('a', true, null, null)).toBe(false);
+    expect(invalidatesInspectionOrigin('a', true, null, 'a')).toBe(true);
+    expect(invalidatesInspectionOrigin('a', true, 'a', 'b')).toBe(true);
   });
 });
