@@ -6,10 +6,11 @@ import { z } from 'zod';
 import { compileNodeContext, reviewDocumentMaterialKey, ToolRegistry } from '@orkeva/core';
 import {
   AppSettingsSchema, ArtifactSchema, GraphSchema, ProjectSchema, TaskDetailResponseSchema, TaskSummarySchema, WsServerEventSchema,
-  type Graph, type GraphNode, type Run, type WsServerEvent,
+  type Graph, type GraphNode, type InputEdgeResolution, type Run, type WsServerEvent,
 } from '@orkeva/shared';
 import { NodeRunner } from '../engine/node-runner.js';
 import { readFileTool } from '../infrastructure/tools/read-search-tools.js';
+import { reportArtifactTool } from '../infrastructure/tools/runtime-tools.js';
 import { identifyReviewDocument } from '../engine/review-document-input.js';
 import { reviewedRevision } from '../engine/plan-approval.js';
 import { WaveScheduler } from '../engine/wave-scheduler.js';
@@ -21,7 +22,8 @@ import type { CheckpointManager } from '../infrastructure/git/checkpoint-manager
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 import { NoConfiguredModelError, type MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
 import { createTaskRoutes } from '../routes/tasks.js';
-import type { ChatOrchestratorService } from '../services/chat-orchestrator.js';
+import { ChatOrchestratorService } from '../services/chat-orchestrator.js';
+import type { LocalProviderStore } from '../infrastructure/providers/provider-store.js';
 import { GraphService } from '../services/graph-service.js';
 import type { ProjectService } from '../services/project-service.js';
 import { TaskService } from '../services/task-service.js';
@@ -89,11 +91,12 @@ function seed(
 function appFor(
   conn: ReturnType<typeof open>,
   {
-    taskId = 'task', onTurn, planFirst = false, tools = new ToolRegistry(), firstTool, extraBody, worktrees, checkpoints, noModel,
+    taskId = 'task', onTurn, planFirst = false, tools = new ToolRegistry(), firstTool, secondTool, extraBody, worktrees, checkpoints, noModel,
   }: {
     taskId?: string; onTurn?: () => Promise<void>; planFirst?: boolean; tools?: ToolRegistry; extraBody?: string;
     worktrees?: WorktreeManager; checkpoints?: CheckpointManager; noModel?: boolean;
     firstTool?: { id: string; name: string; argumentsJson: string };
+    secondTool?: { id: string; name: string; argumentsJson: string };
   } = {},
 ) {
   const events: WsServerEvent[] = [];
@@ -102,7 +105,7 @@ function appFor(
   const turns = vi.fn(async (_request: Parameters<MultiProtocolLlmClient['streamTurn']>[0]) => {
     const count = ++turnCount;
     await onTurn?.();
-    return { text: 'Synthetic output ' + count, toolCalls: count === 1 && firstTool ? [firstTool] : [],
+    return { text: 'Synthetic output ' + count, toolCalls: count === 1 && firstTool ? [firstTool] : count === 2 && secondTool ? [secondTool] : [],
       usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5 } };
   });
   const images = vi.fn(async (_request: Parameters<MultiProtocolLlmClient['generateImage']>[0]) => ({
@@ -269,7 +272,12 @@ describe('immutable recorded run inputs', () => {
     // Existing receipt describes the numbered tool response, including for an empty file.
     expect(receipt?.items[5]).toEqual({ item: 6, outcome: 'text', range: { startLine: 1, endLine: 1, partial: false } });
     expect(app.turns.mock.calls[1]![0].messages.find(message => message.role === 'tool')?.content).toContain(privateText);
-    expect(consumer.inputManifest?.resolved).toEqual([{ edgeId: 'read-files', projection: 'files', compiler: 'included' }]);
+    expect(consumer.inputManifest?.resolved).toEqual([{
+      edgeId: 'read-files', projection: 'files', compiler: 'included',
+      autoFileReads: { producerRunId: producer.id, entries: [
+        { file: 1, stepIndex: producer.inputManifest!.observations[0]!.stepIndex, item: 2 },
+      ] },
+    }]);
     const files = '// menu.txt [read]';
     expect(consumer.compiledContext.slices.map(slice => slice.content)).toEqual([files]);
     expect(producer.artifact?.files).toEqual([{ path: 'menu.txt', role: 'read' }]);
@@ -291,6 +299,179 @@ describe('immutable recorded run inputs', () => {
     expect(JSON.stringify(app.turns.mock.calls.at(-1)![0].messages)).not.toMatch(/menu\.txt|Synthetic local tool body/);
     expect(restored.runs[producer.id]).toEqual(producer);
     expect(restored.runs[consumer.id]).toEqual(consumer);
+  });
+
+  it('archives the exact recorded built-in item that first contributed a duplicated file-list entry', async () => {
+    const conn = open();
+    const graph = seed(conn);
+    graph.nodes.push({ ...structuredClone(graph.nodes[1]!), id: 'consumer', title: 'Consumer' });
+    graph.edges.push({ id: 'file-context', source: 'target', target: 'consumer',
+      edgeKind: 'context', enabled: true, payloadMode: 'files', tokenEstimate: 0 });
+    conn.graphs.saveGraph(graph);
+    fs.writeFileSync(path.join(repoPath, 'menu.txt'), 'Soup\nSalad');
+    const priceFile = 'restaurant-price-list-with-a-long-title-for-a-budget-cut.txt';
+    fs.writeFileSync(path.join(repoPath, priceFile), 'Three');
+    const tools = new ToolRegistry();
+    tools.register(readFileTool);
+    const app = appFor(conn, { tools,
+      firstTool: { name: 'read_file', id: 'first-read', argumentsJson: JSON.stringify({
+        files: [{ path: 'menu.txt', startLine: 5 }, { path: 'menu.txt', startLine: 1, endLine: 1 }],
+      }) },
+      secondTool: { name: 'read_file', id: 'second-read', argumentsJson: JSON.stringify({
+        files: [{ path: './menu.txt', startLine: 2 }, { path: priceFile }],
+      }) },
+    });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const before = await app.detail();
+    const at = (detail: typeof before, id: string) => detail.runs[detail.graph!.nodes.find(n => n.id === id)!.latestRunId!]!;
+    const producer = at(before, 'target');
+    const consumer = at(before, 'consumer');
+    const observations = producer.inputManifest!.observations;
+    expect(observations.map(o => [o.stepId, o.readFile?.items.map(i => i.outcome)]))
+      .toEqual([['step_first-read', ['empty-range', 'text']], ['step_second-read', ['text', 'text']]]);
+    const entries = [
+      { file: 1, stepIndex: observations[0]!.stepIndex, item: 2 },
+      { file: 2, stepIndex: observations[1]!.stepIndex, item: 2 },
+    ];
+    expect(producer.autoFileReadOrigins).toEqual(entries);
+    expect(consumer.inputManifest?.resolved).toEqual([{
+      edgeId: 'file-context', projection: 'files', compiler: 'included',
+      autoFileReads: { producerRunId: producer.id, entries },
+    }]);
+    const localInput = JSON.stringify(app.turns.mock.calls[3]![0].messages);
+    expect(localInput).toContain('// menu.txt [read]');
+    expect(localInput).toContain(`// ${priceFile} [read]`);
+    expect(localInput).not.toMatch(/stepIndex|producerRunId|first-read|second-read|Soup|Salad|Three/);
+    expect(localInput).not.toContain(producer.id);
+    expect(consumer.inputManifest?.sent).toBe('not-instrumented');
+    const event = app.events.find(e => e.type === 'node.state' && e.status === 'completed' && e.runId === consumer.id);
+    const decoded = WsServerEventSchema.parse(event);
+    expect(decoded.type === 'node.state' && decoded.run?.inputManifest?.resolved).toEqual(consumer.inputManifest?.resolved);
+
+    // A separate task-chat model sees the established snapshot and explicit
+    // inspection response, not execution records or the new source references.
+    const chatInputs: string[] = [];
+    const chatClient = {
+      resolveTarget: () => ({
+        provider: { id: 'fixture' }, model: { id: 'mock', modalities: { input: ['text'] }, capabilities: {} },
+      }),
+      streamTurn: async ({ messages }: Parameters<MultiProtocolLlmClient['streamTurn']>[0]) => {
+        chatInputs.push(JSON.stringify(messages));
+        return { text: '', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+          toolCalls: chatInputs.length === 1 ? [{
+            id: 'inspection', name: 'inspect_node_artifact', argumentsJson: '{"nodeId":"target"}',
+          }] : [] };
+      },
+    } as unknown as MultiProtocolLlmClient;
+    const chat = new ChatOrchestratorService(
+      conn.tasks, app.service, chatClient, { emit: vi.fn() }, undefined, new ToolRegistry(),
+      { listPublic: () => [] } as unknown as LocalProviderStore, () => AppSettingsSchema.parse({}),
+    );
+    await chat.sendMessage('task', { content: 'Please inspect the output.', attachments: [] });
+    expect(chatInputs).toHaveLength(2);
+    expect(chatInputs[1]).toContain('menu.txt');
+    for (const prompt of chatInputs) {
+      expect(prompt).not.toMatch(/autoFileReadOrigins|autoFileReads|stepIndex|first-read|second-read|Soup|Salad|Three/);
+      expect(prompt).not.toContain(producer.id);
+    }
+
+    // Bounded projections and an unavailable or inconsistent source may still
+    // compile their old graph material, but cannot invent a read citation.
+    const scenario = (graph = structuredClone(before.graph!), runs = structuredClone(before.runs)) => {
+      const resolutions: InputEdgeResolution[] = [];
+      const compiled = compileNodeContext(graph, 'consumer', runs, value => resolutions.push(value));
+      return { compiled, resolutions };
+    };
+    for (const [budget, state] of [[1, 'budget-omitted'], [11, 'budget-truncated']] as const) {
+      const bounded = structuredClone(before.graph!);
+      bounded.nodes.find(n => n.id === 'consumer')!.config.budgetTokens = budget;
+      expect(scenario(bounded).resolutions).toEqual([{ edgeId: 'file-context', projection: 'files', compiler: state }]);
+    }
+    for (const change of [
+      (copy: Run) => { delete copy.autoFileReadOrigins; },
+      (copy: Run) => { copy.status = 'failed'; },
+      (copy: Run) => { copy.nodeId = 'other'; },
+      (copy: Run) => { copy.artifact!.files.reverse(); },
+      (copy: Run) => { copy.inputManifest!.observations[0]!.readFile!.items[1]!.outcome = 'error'; },
+      (copy: Run) => { copy.inputManifest!.observations[0]!.readFile!.items.reverse(); },
+    ]) {
+      const inconsistent = structuredClone(before.runs);
+      change(inconsistent[producer.id]!);
+      const result = scenario(undefined, inconsistent);
+      expect(result.compiled.slices).toEqual(consumer.compiledContext.slices);
+      expect(result.resolutions).toEqual([{ edgeId: 'file-context', projection: 'files', compiler: 'included' }]);
+    }
+
+    // Repeated source execution has no tool observation, even if the old attempt is still saved.
+    expect((await app.request('nodes/target/rerun')).status).toBe(200);
+    await app.settled();
+    expect((await app.request('nodes/consumer/rerun')).status).toBe(200);
+    await app.settled();
+    conn.close();
+    const restored = await appFor(open()).detail();
+    expect(at(restored, 'target').id).not.toBe(producer.id);
+    expect(at(restored, 'target').autoFileReadOrigins).toBeUndefined();
+    expect(at(restored, 'consumer').inputManifest?.resolved.every(r => r.autoFileReads === undefined)).toBe(true);
+    expect(restored.runs[producer.id]).toEqual(producer);
+    expect(restored.runs[consumer.id]).toEqual(consumer);
+  });
+
+  it.each([undefined, null])('keeps the legacy files packet if a stored producer has no usable compiled context (%s)', async (compiledContext) => {
+    const conn = open();
+    const graph = seed(conn);
+    const source = graph.nodes[0]!;
+    source.latestRunId = 'old-producer';
+    source.artifact!.files = [{ path: 'menu.txt', role: 'read' }];
+    graph.edges[0]!.payloadMode = 'files';
+    conn.graphs.saveGraph(graph);
+    const legacy = { ...initialRun(graph, source.latestRunId), nodeId: source.id,
+      status: 'completed', endedAt: 2, artifact: source.artifact, compiledContext };
+    conn.graphs.saveRun(graph.id, legacy as unknown as Run);
+    conn.close();
+
+    const restored = open();
+    const app = appFor(restored);
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const input = JSON.stringify(app.turns.mock.calls[0]?.[0].messages);
+    expect(input).toContain('// menu.txt [read]');
+    expect(input).not.toContain('old-producer');
+    const loaded = restored.graphs.listRuns(graph.id);
+    const target = restored.graphs.getByTaskId('task')!.nodes[1]!;
+    expect(loaded[target.latestRunId!]?.status).toBe('completed');
+    expect(loaded[target.latestRunId!]?.inputManifest?.resolved).toEqual([
+      { edgeId: 'source-link', projection: 'files', compiler: 'included' },
+    ]);
+    expect(loaded['old-producer']?.compiledContext).toBe(compiledContext);
+  });
+
+  it('does not attribute an explicitly reported file to a read even when the same path was read', async () => {
+    const conn = open();
+    const graph = seed(conn);
+    graph.nodes.push({ ...structuredClone(graph.nodes[1]!), id: 'consumer', title: 'Consumer' });
+    graph.edges.push({ id: 'file-context', source: 'target', target: 'consumer',
+      edgeKind: 'context', enabled: true, payloadMode: 'files', tokenEstimate: 0 });
+    conn.graphs.saveGraph(graph);
+    fs.writeFileSync(path.join(repoPath, 'menu.txt'), 'Working text');
+    const tools = new ToolRegistry();
+    tools.register(readFileTool).register(reportArtifactTool);
+    const app = appFor(conn, { tools,
+      firstTool: { name: 'read_file', id: 'local-read', argumentsJson: '{"path":"menu.txt"}' },
+      secondTool: { name: 'report_artifact', id: 'report', argumentsJson: JSON.stringify({
+        summary: 'Generated report', keyFiles: [{ path: 'menu.txt' }],
+      }) },
+    });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const loaded = await app.detail();
+    const at = (id: string) => loaded.runs[loaded.graph!.nodes.find(n => n.id === id)!.latestRunId!]!;
+    const producer = at('target');
+    expect(producer.artifact?.summary).toBe('Generated report');
+    expect(producer.artifact?.files).toEqual([{ path: 'menu.txt', role: 'read' }]);
+    expect(producer.inputManifest?.observations[0]?.readFile?.items[0]?.outcome).toBe('text');
+    expect(producer.autoFileReadOrigins).toBeUndefined();
+    expect(at('consumer').inputManifest?.resolved).toEqual([{ edgeId: 'file-context', projection: 'files', compiler: 'included' }]);
   });
 
   it('keeps a requested blank line of a nonempty file as an observation, including on single-file calls', async () => {

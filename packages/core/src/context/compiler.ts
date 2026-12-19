@@ -1,4 +1,4 @@
-import { isContextEdge, networkDiagnosticOrigin } from '@orkeva/shared';
+import { AutoFileReadOriginsSchema, isContextEdge, networkDiagnosticOrigin } from '@orkeva/shared';
 import type {
   CompiledContext,
   ContextSlice,
@@ -38,6 +38,45 @@ export interface ExtractedPayload {
 }
 
 type Projection = Omit<InputEdgeResolution, 'edgeId' | 'compiler'>;
+
+function savedAutoFileReads(node: GraphNode, run?: Run): InputEdgeResolution['autoFileReads'] {
+  // Only attribute the actual node artifact selected by this projection, not
+  // another run that happens to mention the same file. Keep legacy material unchanged.
+  if (!run || typeof run.id !== 'string' || !run.id.trim() || node.latestRunId !== run.id || run.id.startsWith('run_preview_') ||
+    run.nodeId !== node.id || run.compiledContext?.nodeId !== node.id ||
+    node.status !== 'completed' || run.status !== 'completed' || typeof run.endedAt !== 'number' ||
+    !Number.isFinite(run.endedAt) || !Number.isFinite(run.startedAt) || run.endedAt < run.startedAt ||
+    run.inputManifest?.version !== 1 ||
+    !Array.isArray(run.steps) || !Array.isArray(run.inputManifest.observations)) return;
+  const origins = AutoFileReadOriginsSchema.safeParse(run.autoFileReadOrigins);
+  const visible = node.artifact?.files;
+  const archived = run.artifact?.files;
+  if (!origins.success || !Array.isArray(visible) || !Array.isArray(archived) ||
+    visible.length !== archived.length || visible.length > 12) return;
+  if (visible.some((row, i) => {
+    const saved = archived[i]!;
+    // Both rows must be the same plain path/role projection from the runner.
+    return row?.role !== 'read' || saved?.role !== 'read' || typeof row.path !== 'string' || !row.path || row.path !== saved.path ||
+      row.snippet !== undefined || saved.snippet !== undefined ||
+      row.lineRange !== undefined || saved.lineRange !== undefined;
+  }) || new Set(visible.map((row) => row.path)).size !== visible.length) return;
+  const observations = run.inputManifest.observations;
+  if (!origins.data.every(({ file, stepIndex, item }) => {
+    if (file > visible.length) return false;
+    const seen = observations.filter((entry) => entry?.stepIndex === stepIndex);
+    const step = run.steps[stepIndex];
+    if (seen.length !== 1 || step?.kind !== 'tool' || step.tool !== 'read_file' || step.status !== 'ok' ||
+      run.steps.filter((other) => other?.id === step.id).length !== 1) return false;
+    const entry = seen[0]!;
+    const receipt = entry.readFile;
+    if (typeof step.id !== 'string' || !step.id || step.id !== entry.stepId || entry.result !== 'ok' ||
+      receipt?.outcome !== 'returned-items' || receipt.resourceVersion !== 'not-recorded' ||
+      !Array.isArray(receipt.items) || receipt.items.length > 12 ||
+      !receipt.items.every((part, i) => part?.item === i + 1)) return false;
+    return receipt.items[item - 1]?.outcome === 'text';
+  })) return;
+  return { producerRunId: run.id, entries: origins.data };
+}
 
 export function extractEdgePayload(
   sourceNode: GraphNode,
@@ -201,6 +240,8 @@ export function extractEdgePayload(
     }
     case 'files': {
       if (artifact.files.length > 0) {
+        const autoFileReads = recordProjection ? savedAutoFileReads(sourceNode, sourceRun) : undefined;
+        if (autoFileReads) projection = { projection: 'files', autoFileReads };
         content = artifact.files
           .map((f) => {
             const loc = f.lineRange ? `:${f.lineRange}` : '';
@@ -376,12 +417,14 @@ export function compileNodeContext(
   }
 
   if (recordResolution) {
-    rawSlices.forEach((slice, index) => recordResolution({
-      ...projections[index]!,
-      edgeId: slice.edgeId,
-      compiler: !slices[index] ? 'budget-omitted'
-        : slices[index]!.truncated ? 'budget-truncated' : 'included',
-    }));
+    rawSlices.forEach((slice, index) => {
+      const { autoFileReads, ...projection } = projections[index]!;
+      const compiler = !slices[index] ? 'budget-omitted' : slices[index]!.truncated ? 'budget-truncated' : 'included';
+      recordResolution({
+        ...projection, edgeId: slice.edgeId, compiler,
+        ...(compiler === 'included' && autoFileReads && { autoFileReads }),
+      });
+    });
   }
 
   return {

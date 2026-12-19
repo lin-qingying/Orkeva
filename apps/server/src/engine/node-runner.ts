@@ -15,7 +15,7 @@ import {
 import type {
   AppSettings, VerifySuccessReceipt,
   Artifact,
-  ArtifactFile,
+  ArtifactFile, AutoFileReadOrigin,
   EdgeKind,
   EdgePayloadMode,
   Graph,
@@ -60,6 +60,8 @@ const execFileAsync = promisify(execFile);
 
 const WRITE_NODE_TYPES = new Set<NodeType>(['code', 'test', 'fix', 'docs', 'merge']);
 const VERIFY_NODE_TYPES = new Set<NodeType>(['verify', 'shell']);
+
+type ReadOrigin = Omit<AutoFileReadOrigin, 'file'>;
 
 const ROLE_INSTRUCTIONS: Record<NodeType, string> = {
   goal: 'Clarify top-level intent.',
@@ -394,13 +396,15 @@ export class NodeRunner {
         summary += `；保存快照失败：${error instanceof Error ? error.message : String(error)}`;
       }
       // No repository-wide fallback: only successful mutations by this run belong here.
-      return this.synthesizeArtifact(
-        execRepoPath, node, summary, new Set(), changes, new Set(),
+      const { artifact } = await this.synthesizeArtifact(
+        execRepoPath, node, summary, new Map(), changes, new Set(),
         undefined, checkpointId, undefined, false,
       );
+      return artifact;
     };
 
     const markAborted = async (): Promise<'aborted'> => {
+      delete run.autoFileReadOrigins;
       run.status = 'stale';
       run.endedAt = Date.now();
       for (const step of run.steps) {
@@ -675,7 +679,7 @@ export class NodeRunner {
         { role: 'user', content: userContent },
       ];
 
-      const returnedTextFiles = new Set<string>();
+      const returnedTextFiles = new Map<string, ReadOrigin | undefined>();
       let lastShellResult: TestResult | undefined;
       // Keep the first failing command as evidence even when later checks pass.
       // A command that did not start has no process exit code; -1 marks that case.
@@ -1014,17 +1018,18 @@ export class NodeRunner {
           });
           // Only the genuine tool's returned project file is an automatic artifact
           // reference. A requested path, or metadata without text, is not one.
+          const returnedItems: { path: string; origin: ReadOrigin }[] = [];
           const readFile = Object.is(def, readFileTool) ? readFileReceipt(result, (file, index) => {
-            if (returnedTextFiles.size >= 12 || path.isAbsolute(file) || file === '..' || file.startsWith('../')) return;
+            if (path.isAbsolute(file) || file === '..' || file.startsWith('../')) return;
             const batch = parsedArgs.files;
             const requested: unknown = Array.isArray(batch) && batch.length ? batch[index]?.path : parsedArgs.path;
             // The tool reports slash-normalized display paths. Only publish one if it
             // still denotes this requested item on the host (a POSIX name can contain a backslash).
             if (typeof requested === 'string' && path.resolve(execRepoPath, file) === path.resolve(execRepoPath, requested)) {
-              returnedTextFiles.add(file);
+              returnedItems.push({ path: file, origin: { stepIndex: toolStepIndex, item: index + 1 } });
             }
           }) : undefined;
-          recordInputObservation(inputManifest, {
+          const recorded = recordInputObservation(inputManifest, {
             stepId: `step_${tc.id}`,
             stepIndex: toolStepIndex,
             recordedAfterTurn: turn + 1,
@@ -1032,6 +1037,12 @@ export class NodeRunner {
             truncatedBeforeAppend: toolContent.length > 24_000,
             ...(readFile ? { readFile } : {}),
           });
+          for (const { path: file, origin } of returnedItems) {
+            // Only the first actual addition owns this row. Do not point to a
+            // later duplicate read or an observation the history did not save.
+            if (returnedTextFiles.size >= 12) break;
+            if (!returnedTextFiles.has(file)) returnedTextFiles.set(file, recorded ? origin : undefined);
+          }
         }
       }
 
@@ -1040,7 +1051,7 @@ export class NodeRunner {
       if (!executionStillCurrent()) return markAborted();
 
       // 8. Objective, strictly per-node Artifact Synthesis
-      const artifact = await this.synthesizeArtifact(
+      const { artifact, autoFileReadOrigins } = await this.synthesizeArtifact(
         execRepoPath,
         node,
         finalAssistantText,
@@ -1115,6 +1126,7 @@ export class NodeRunner {
       }
 
       run.artifact = artifact;
+      if (finalStatus === 'completed' && autoFileReadOrigins.length > 0) run.autoFileReadOrigins = autoFileReadOrigins;
       run.status = finalStatus;
       run.output = artifact.summary;
       run.endedAt = endedAt;
@@ -1185,6 +1197,7 @@ export class NodeRunner {
       node.durationMs = endedAt - startedAt;
       node.activeTools = [];
 
+      delete run.autoFileReadOrigins;
       run.status = 'failed';
       run.output = failArtifact.summary;
       run.artifact = failArtifact;
@@ -1273,14 +1286,15 @@ export class NodeRunner {
     repoPath: string,
     node: GraphNode,
     finalText: string,
-    returnedTextFiles: Set<string>,
+    returnedTextFiles: ReadonlyMap<string, ReadOrigin | undefined>,
     changes: ReadonlyMap<string, FileChange>,
     baselineDirtySet: Set<string>,
     lastShellResult: TestResult | undefined,
     checkpointRef: string | undefined,
     structuredReport: StructuredReportData | undefined,
     includeGitFallback = true,
-  ): Promise<Artifact> {
+  ): Promise<{ artifact: Artifact; autoFileReadOrigins: AutoFileReadOrigin[] }> {
+    const autoFileReadOrigins: AutoFileReadOrigin[] = [];
     const patches: string[] = [];
     const files: ArtifactFile[] = [];
     let insertions = 0;
@@ -1359,8 +1373,9 @@ export class NodeRunner {
         });
       }
     } else if (files.length === 0) {
-      for (const p of returnedTextFiles) {
-        files.push({ path: p, role: 'read' });
+      for (const [path, origin] of returnedTextFiles) {
+        files.push({ path, role: 'read' });
+        if (origin) autoFileReadOrigins.push({ file: files.length, ...origin });
       }
     }
 
@@ -1373,16 +1388,19 @@ export class NodeRunner {
           : `Completed ${node.title}`;
 
     return {
-      summary: cleanSummary,
-      decisions: structuredReport?.decisions ?? [],
-      openQuestions: structuredReport?.openQuestions ?? [],
-      diff,
-      files,
-      filesChanged: diff ? files.length : 0,
-      insertions,
-      deletions,
-      testResult: lastShellResult,
-      gitCheckpoint: checkpointRef,
+      autoFileReadOrigins,
+      artifact: {
+        summary: cleanSummary,
+        decisions: structuredReport?.decisions ?? [],
+        openQuestions: structuredReport?.openQuestions ?? [],
+        diff,
+        files,
+        filesChanged: diff ? files.length : 0,
+        insertions,
+        deletions,
+        testResult: lastShellResult,
+        gitCheckpoint: checkpointRef,
+      },
     };
   }
 
