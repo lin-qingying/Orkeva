@@ -2,7 +2,7 @@ import { fixedReviewEdgePreview, ReviewDocumentInputError } from './review-docum
 import crypto from 'node:crypto';
 import {
   extractEdgePayload,
-  publishVerification, type PublishedVerification,
+  publishVerification, validReviewProof, type PublishedVerification,
   type EventBusPort,
   type GraphRepository,
   type ProjectRepository,
@@ -399,12 +399,25 @@ export class WaveScheduler {
                 for (const id of createdIds) heldProposalIds.add(id);
               }
             },
-            onPersist: (g, run) => {
+            onPersist: (g, run, verifyFailure) => {
               if (proofBatch?.producers.has(node.id) && node.type === 'verify' && this.nodeAttempts.get(node) === attempt &&
                 executionCurrent() && !lockEditedSinceLaunch() && graph.nodes.includes(node)) {
                 publication = publishVerification(proofBatch.id, proofBatch.approvedRevision, node.id, run);
                 if (publication) run.verificationPublication = { batchId: proofBatch.id,
                   approvedRevision: proofBatch.approvedRevision, output: 'verification' };
+                if (verifyFailure && grant && run.status === 'failed' && run.endedAt !== undefined && run.nodeId === node.id) {
+                  const waiting = g.nodes.flatMap((target) => {
+                    const pin = target.reviewDocumentInput;
+                    const proof = pin?.proof;
+                    if (target.type !== 'review' || !isWorkflowProcess(target) || !pin || !proof ||
+                        proof.sourceNodeId !== node.id || target.status !== 'pending' ||
+                        !grant.available(target.id) || !validReviewProof(g, target, pin.edgeId, proof)) return [];
+                    return [{ reviewNodeId: target.id, edgeId: proof.edgeId, bindingRevision: target.reviewDocumentBindingRevision ?? 0 }];
+                  });
+                  if (waiting.length) run.reviewProofFailure = { taskId, graphId: g.id, graphCreatedAt: g.createdAt,
+                    batchId: proofBatch.id, approvedRevision: proofBatch.approvedRevision, sourceNodeId: node.id,
+                    sourceRunId: run.id, reason: verifyFailure, waiting };
+                }
               }
               this.graphRepo.saveRun(g.id, run);
               if (lockEditedSinceLaunch()) {

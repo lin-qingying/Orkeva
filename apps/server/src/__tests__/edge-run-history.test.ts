@@ -480,6 +480,73 @@ describe('fixed Review document route and execution', () => {
     return graph;
   }
 
+  it.each(['no-command-result', 'command-unsuccessful', 'execution-failed'] as const)(
+    'archives %s on the failed Verify, not on the pending Review', async (reason) => {
+      const conn = open(), graph = proofFixture(conn, 'pending');
+      const tools = new ToolRegistry();
+      tools.register({ name: 'run_shell', category: 'search', permission: 'read', description: 'Synthetic',
+        descriptionZh: '合成', summarizeArgs: () => 'PRIVATE-ARGS', inputSchema: z.object({command: z.string()}),
+        execute: async () => ({data:{exitCode: 2, stdout: 'PRIVATE-RESULT'}, preview: 'PRIVATE-PREVIEW'}) });
+      const app = appFor(conn, { tools,
+        firstTool: reason === 'command-unsuccessful' ? { id: 'call', name: 'run_shell', argumentsJson: '{"command":"PRIVATE-COMMAND"}' } : undefined,
+        onTurn: reason === 'execution-failed' ? async () => { throw new Error('PRIVATE-ERROR'); } : undefined,
+      });
+      expect((await app.request(lockRoute, 'PUT', { ...selection(graph), proof })).status).toBe(200);
+      const revision = reviewedRevision((await app.detail()).graph!);
+      expect((await app.request('graph/run', 'POST', {reviewedRevision: revision})).status).toBe(200);
+      await app.settled();
+      const detail = await app.detail();
+      expect(detail.graph!.status).toBe('failed');
+      expect(detail.graph!.nodes.find(n => n.id === 'target')).toMatchObject({status:'pending'});
+      const attempts = Object.values(detail.runs).filter(r => !r.id.startsWith('run_preview_'));
+      expect(attempts).toHaveLength(1);
+      const [verify] = attempts;
+      expect(verify).toMatchObject({nodeId:'v',status:'failed'});
+      expect(verify!.verificationPublication).toBeUndefined();
+      expect(verify!.reviewProofFailure).toEqual({taskId:graph.taskId,graphId:graph.id,graphCreatedAt:graph.createdAt,
+        batchId:expect.any(String),approvedRevision:revision,sourceNodeId:'v',sourceRunId:verify!.id,reason,
+        waiting:[{reviewNodeId:'target', edgeId:proof.edgeId, bindingRevision:1}]});
+      expect(JSON.stringify(verify!.reviewProofFailure)).not.toMatch(/PRIVATE|OLD PAYLOAD|Synthetic active document/);
+      expect((await appFor(open()).detail()).runs[verify!.id]!.reviewProofFailure).toEqual(verify!.reviewProofFailure);
+      expect(app.events.some(e => e.type === 'node.state' && e.run?.id === verify!.id &&
+        e.run.reviewProofFailure?.sourceRunId === verify!.id)).toBe(true);
+    });
+
+  it('does not attribute a cancelled or invalidated producer to its former approved consumers', async () => {
+    for (const action of ['stop', 'edit'] as const) {
+      const conn = open(), graph = proofFixture(conn, 'pending');
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => {release = resolve;});
+      const app = appFor(conn, {onTurn: () => hold});
+      expect((await app.request(lockRoute, 'PUT', { ...selection(graph), proof })).status).toBe(200);
+      const revision = reviewedRevision((await app.detail()).graph!);
+      expect((await app.request('graph/run', 'POST', {reviewedRevision: revision})).status).toBe(200);
+      try {
+        await vi.waitFor(() => expect(app.turns).toHaveBeenCalled());
+        if (action === 'stop') expect((await app.request('graph/stop')).status).toBe(200);
+        else expect((await app.request('edges/verify-link', 'PATCH', { enabled:false })).status).toBe(200);
+      } finally {
+        release();
+        await app.settled();
+      }
+      const detail = await app.detail();
+      expect(Object.values(detail.runs).some(r => r.reviewProofFailure)).toBe(false);
+      expect(Object.values(detail.runs).filter(r => r.nodeId === 'target' && !r.id.startsWith('run_preview_'))).toHaveLength(0);
+      conn.close();
+    }
+  });
+
+  it('does not turn a Verify that failed on an ordinary edge into proof history', async () => {
+    const conn = open(); proofFixture(conn, 'pending');
+    const app = appFor(conn);
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const verify = Object.values(detail.runs).find(r => r.nodeId === 'v' && r.status === 'failed');
+    expect(verify).toBeDefined();
+    expect(verify!.reviewProofFailure).toBeUndefined();
+  });
+
   it('routes only the selected new Verify publication and archives its exact attempt independently of active output', async () => {
     const conn = open(), graph = proofFixture(conn, 'pending');
     const tools = new ToolRegistry();
@@ -496,6 +563,7 @@ describe('fixed Review document route and execution', () => {
     const detail = await app.detail();
     const review = detail.runs[detail.graph!.nodes.find(n => n.id === 'target')!.latestRunId!]!;
     const verify = detail.runs[detail.graph!.nodes.find(n => n.id === 'v')!.latestRunId!]!;
+    expect(verify.reviewProofFailure).toBeUndefined();
     expect(verify.verificationPublication).toEqual({ batchId: expect.any(String), approvedRevision: revision, output: 'verification' });
     expect(review.inputManifest?.resolved.find(r => r.edgeId === proof.edgeId)).toMatchObject({
       projection: 'verification-result-v1', compiler: 'included', proof: { ...verify.verificationPublication, port: 'proof', sourceRunId: verify.id } });

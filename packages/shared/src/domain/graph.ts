@@ -333,6 +333,16 @@ export const TokenUsageSchema = z.object({
 });
 export type TokenUsage = z.infer<typeof TokenUsageSchema>;
 
+export const ReviewProofFailureSchema = z.object({
+  taskId: z.string().min(1), graphId: z.string().min(1), graphCreatedAt: z.number(),
+  batchId: z.string().min(1), approvedRevision: z.string().min(1),
+  sourceNodeId: z.string().min(1), sourceRunId: z.string().min(1),
+  reason: z.enum(['no-command-result', 'command-unsuccessful', 'execution-failed']),
+  waiting: z.array(z.object({ reviewNodeId: z.string().min(1), edgeId: z.string().min(1),
+    bindingRevision: z.number().int().nonnegative() }).strict()).min(1),
+}).strict();
+export type ReviewProofFailure = z.infer<typeof ReviewProofFailureSchema>;
+
 export const RunSchema = z.object({
   id: z.string(),
   nodeId: z.string(),
@@ -340,6 +350,8 @@ export const RunSchema = z.object({
   modelUsed: z.string().optional(),
   compiledContext: CompiledContextSchema,
   inputManifest: NodeInputManifestSchema.optional(),
+  // A receipt on the real failed producer attempt, never an input or a synthetic Review run.
+  reviewProofFailure: ReviewProofFailureSchema.optional(),
   verificationPublication: z.object({
     batchId: z.string().min(1), approvedRevision: z.string().min(1), output: z.literal('verification'),
   }).optional(),

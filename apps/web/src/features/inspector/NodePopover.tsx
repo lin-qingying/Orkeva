@@ -1,3 +1,4 @@
+import { ReviewProofFailureHistory } from './ReviewProofFailureHistory';
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from './review-document-start-notice';
 import { exactReviewForInspection } from './review-input-inspection-scope';
@@ -732,6 +733,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             <ReviewDocumentInput key={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
               graph={graph} node={node} isZh={isZh} />
             <ReviewDocumentStartNotice node={node} isZh={isZh} />
+            <ReviewProofFailureHistory graph={graph} node={node} runs={runs} isZh={isZh} />
             {contextPreview?.fixedIssue && (
               <p className="rounded-xl border border-[var(--border-subtle)] p-3 text-[11.5px] text-[var(--text-secondary)]">
                 {labelReviewDocumentIssue(contextPreview.fixedIssue, isZh)}
