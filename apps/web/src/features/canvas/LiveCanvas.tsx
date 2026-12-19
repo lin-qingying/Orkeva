@@ -351,7 +351,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     (changes: NodeChange<SemanticFlowNode>[]) => {
       for (const change of changes) {
         if (change.type === 'position' && change.position) {
-          setNodeUserPosition(change.id, change.position);
+          setNodeUserPosition(change.id, change.position, change.dragging);
         }
       }
     },

@@ -103,6 +103,7 @@ export const zhCN = {
   'canvas.rerun': '重跑',
   'canvas.fork': '分叉',
   'canvas.append': '追加下游',
+  'canvas.dragPositionUnconfirmed': '未能确认位置已保存。画布上的位置可能尚未保存，可重新拖动节点重试。',
   'canvas.groupSizeUnconfirmed': '未能确认分组尺寸已保存。可再次拖动缩放手柄重试。',
   'canvas.cutEdge': '断开连线',
   'canvas.switchMode': '载荷模式',

@@ -11,6 +11,7 @@ import type {
   TaskSummary,
   WsServerEvent,
 } from '@orkeva/shared';
+import { createDragPositionNotice } from '../features/canvas/drag-position-notice';
 import { computeElkLayout } from '../features/canvas/layout';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
 import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
@@ -115,7 +116,7 @@ interface GraphWorkspaceState {
   inspectReviewInput: (request: ReviewInputInspection) => boolean;
   consumeReviewInputInspection: (request: ReviewInputInspection) => void;
   setFollowActive: (enabled: boolean) => void;
-  setNodeUserPosition: (nodeId: string, pos: Position) => void;
+  setNodeUserPosition: (nodeId: string, pos: Position, dragging?: boolean) => void;
   flushPersistedPositions: () => void;
   runAutoLayout: (resetUserPositions?: boolean) => Promise<void>;
   setSendingMessage: (sending: boolean) => void;
@@ -141,7 +142,11 @@ let dirtyNodePosIds = new Set<string>();
 let pendingStreamDeltas: PendingStreamDelta[] = [];
 let streamRafId: number | null = null;
 
-export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
+export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
+  const watchDragSave = createDragPositionNotice(get, store.subscribe);
+  type DragScope = { graphId: string; graphCreatedAt: number; visit: number };
+  const movingNodes = new Map<string, DragScope | undefined>();
+  const dirtyDragScopes = new Map<string, DragScope>();
   let taskVisit = 0;
   let loadedVisit = -1;
   let detailOrder = 0;
@@ -344,6 +349,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       wsClient.subscribeTask(null);
       pendingStreamDeltas = [];
       dirtyNodePosIds.clear();
+      movingNodes.clear();
+      dirtyDragScopes.clear();
       set({
         activeTaskId: null,
         activeTask: null,
@@ -384,6 +391,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       wsClient.subscribeTask(taskId);
       pendingStreamDeltas = [];
       dirtyNodePosIds.clear();
+      movingNodes.clear();
+      dirtyDragScopes.clear();
       set({
         activeTaskId: taskId,
         activeTask: null,
@@ -530,7 +539,21 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       set((s) => s.reviewInputInspection === request ? { reviewInputInspection: null } : s),
     setFollowActive: (followActive) => set({ followActive }),
 
-    setNodeUserPosition: (nodeId, pos) => {
+    setNodeUserPosition: (nodeId, pos, dragging) => {
+      // React Flow also sends position changes for resize handles. Only track
+      // the pointer-drag movement and its final position for this feedback.
+      if (dragging === true || (dragging === false && movingNodes.has(nodeId))) {
+        const state = get();
+        const prior = state.layoutPositions[nodeId] ?? state.graph?.nodes.find((n) => n.id === nodeId)?.position;
+        const moved = prior && state.graph && (prior.x !== pos.x || prior.y !== pos.y)
+          ? { graphId: state.graph.id, graphCreatedAt: state.graph.createdAt, visit: taskVisit }
+          : movingNodes.get(nodeId);
+        // A paused gesture can flush before release. Its existing final write
+        // still owns feedback for the movement, even at the same coordinates.
+        if (moved) dirtyDragScopes.set(nodeId, moved);
+        if (dragging === true) movingNodes.set(nodeId, moved);
+        else movingNodes.delete(nodeId);
+      } else dirtyDragScopes.delete(nodeId);
       set((s) => ({
         userPositions: { ...s.userPositions, [nodeId]: pos },
         layoutPositions: { ...s.layoutPositions, [nodeId]: pos },
@@ -543,7 +566,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         clearTimeout(persistPosTimer);
         persistPosTimer = null;
       }
-      const { activeTaskId, userPositions } = get();
+      const { activeTaskId, userPositions, graph } = get();
       if (!activeTaskId || dirtyNodePosIds.size === 0) return;
       const batch: Array<{ nodeId: string; x: number; y: number; userPositioned: boolean }> = [];
       for (const nodeId of dirtyNodePosIds) {
@@ -552,9 +575,18 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           batch.push({ nodeId, x: pos.x, y: pos.y, userPositioned: true });
         }
       }
+      const dragged = batch.filter(({ nodeId }) => {
+        const scope = dirtyDragScopes.get(nodeId);
+        // The existing debounce may write while a gesture is held. Its
+        // existing final write owns feedback; never notify twice for one drag.
+        return graph && scope?.visit === taskVisit && scope.graphId === graph.id &&
+          scope.graphCreatedAt === graph.createdAt && movingNodes.get(nodeId) !== scope;
+      });
       dirtyNodePosIds.clear();
+      dirtyDragScopes.clear();
       if (batch.length > 0) {
-        void apiClient.updateNodePositions(activeTaskId, batch).catch(() => {});
+        const finish = watchDragSave(activeTaskId, dragged);
+        void apiClient.updateNodePositions(activeTaskId, batch).then(() => finish(false), (error) => finish(true, error));
       }
     },
 
@@ -675,6 +707,15 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
         }
 
         case 'graph.patched': {
+          if (event.reset) {
+            movingNodes.clear();
+            dirtyDragScopes.clear();
+          } else {
+            for (const nodeId of event.removeNodeIds ?? []) {
+              movingNodes.delete(nodeId);
+              dirtyDragScopes.delete(nodeId);
+            }
+          }
           if (event.reset || !get().graph || event.graphMeta || event.upsertNodes?.length ||
               event.removeNodeIds?.length || event.upsertEdges?.length || event.removeEdgeIds?.length) {
             latest.graph = ++detailOrder;
