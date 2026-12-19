@@ -14,8 +14,9 @@ function positiveInteger(value: unknown): value is number {
  * Projects the trusted built-in read_file result. Callers must authenticate the
  * registered definition, not its display name. This is pre-message-truncation
  * evidence and contains no paths, bodies, errors, fingerprints or timestamps.
+ * The optional sink is for the separate automatic artifact list, not the manifest.
  */
-export function readFileReceipt(result: ToolResult): ReadFileReceipt {
+export function readFileReceipt(result: ToolResult, onTextFile?: (reportedPath: string, index: number) => void): ReadFileReceipt {
   const data = record(result.data);
   if (!result.ok || result.guardRequired || !data) {
     return { outcome: 'no-confirmed-result', resourceVersion: 'not-recorded', items: [] };
@@ -37,6 +38,11 @@ export function readFileReceipt(result: ToolResult): ReadFileReceipt {
       if (payload.content.length === 0) return { item, outcome: 'empty-range' };
 
       const { startLine, endLine, totalLines } = payload;
+      // For the separate artifact list only: read_file numbers even the single
+      // empty line of a zero-byte file. A selected blank line of a longer file
+      // remains a meaningful range. Keep the original tool receipt unchanged below.
+      const emptyFileDisplay = totalLines === 1 && startLine === 1 && endLine === 1 && payload.content === '1 | ';
+      if (!emptyFileDisplay && typeof payload.path === 'string' && payload.path.length) onTextFile?.(payload.path, index);
       return positiveInteger(startLine) && positiveInteger(endLine) && startLine <= endLine &&
         positiveInteger(totalLines) && endLine <= totalLines
         ? { item, outcome: 'text', range: { startLine, endLine, partial: startLine > 1 || endLine < totalLines } }
