@@ -234,7 +234,105 @@ describe('immutable recorded run inputs', () => {
         items: [{ item: 1, outcome: 'error' }, { item: 2, outcome: 'error' }],
       },
     }]);
+    expect(attempt.artifact?.files).toEqual([]);
     expect(JSON.stringify(attempt.inputManifest)).not.toMatch(/empty-menu|empty-drinks/);
+  });
+
+  it('publishes only returned text files on an explicit files edge, not attempted paths or private read bodies', async () => {
+    const conn = open();
+    const graph = seed(conn);
+    graph.nodes.push({ ...structuredClone(graph.nodes[1]!), id: 'consumer', title: 'Consumer' });
+    graph.edges.push({ id: 'read-files', source: 'target', target: 'consumer',
+      edgeKind: 'context', enabled: true, payloadMode: 'files', tokenEstimate: 0 });
+    conn.graphs.saveGraph(graph);
+    const privateText = 'Synthetic local tool body, not a published snippet';
+    fs.writeFileSync(path.join(repoPath, 'menu.txt'), privateText);
+    fs.writeFileSync(path.join(repoPath, 'empty-range.txt'), 'one line');
+    fs.writeFileSync(path.join(repoPath, 'empty-file.txt'), '');
+    fs.writeFileSync(path.join(repoPath, 'icon.bin'), Buffer.from([0, 7]));
+    const tools = new ToolRegistry();
+    tools.register(readFileTool);
+    const app = appFor(conn, { tools, firstTool: {
+      id: 'local-read', name: 'read_file', argumentsJson: JSON.stringify({
+        path: 'unused-single.txt', files: [{ path: 'not-found.txt' }, { path: './menu.txt' },
+          { path: 'icon.bin' }, { path: 'empty-range.txt', startLine: 2 }, { path: 'menu.txt' }, { path: 'empty-file.txt' }],
+      }),
+    } });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const saved = (id: string) => detail.runs[detail.graph!.nodes.find(n => n.id === id)!.latestRunId!]!;
+    const producer = saved('target');
+    const consumer = saved('consumer');
+    const receipt = producer.inputManifest?.observations[0]?.readFile;
+    expect(receipt?.items.map(item => item.outcome)).toEqual(['error', 'text', 'binary-omitted', 'empty-range', 'text', 'text']);
+    // Existing receipt describes the numbered tool response, including for an empty file.
+    expect(receipt?.items[5]).toEqual({ item: 6, outcome: 'text', range: { startLine: 1, endLine: 1, partial: false } });
+    expect(app.turns.mock.calls[1]![0].messages.find(message => message.role === 'tool')?.content).toContain(privateText);
+    expect(consumer.inputManifest?.resolved).toEqual([{ edgeId: 'read-files', projection: 'files', compiler: 'included' }]);
+    const files = '// menu.txt [read]';
+    expect(consumer.compiledContext.slices.map(slice => slice.content)).toEqual([files]);
+    expect(producer.artifact?.files).toEqual([{ path: 'menu.txt', role: 'read' }]);
+    const localInput = JSON.stringify(app.turns.mock.calls[2]![0].messages);
+    expect(localInput).toContain(files);
+    expect(localInput).not.toMatch(/unused-single|not-found|icon\.bin|empty-range|empty-file|Synthetic local tool body/);
+    expect(consumer.inputManifest?.observations).toEqual([]);
+    expect(consumer.inputManifest?.sent).toBe('not-instrumented');
+
+    expect((await app.request('edges/read-files', 'DELETE')).status).toBe(200);
+    expect((await app.request('nodes/consumer/rerun')).status).toBe(200);
+    await app.settled();
+    conn.close();
+    const restored = await appFor(open()).detail();
+    const next = restored.runs[restored.graph!.nodes.find(n => n.id === 'consumer')!.latestRunId!]!;
+    expect(next.id).not.toBe(consumer.id);
+    expect(next.compiledContext.slices).toEqual([]);
+    expect(next.inputManifest?.observations).toEqual([]);
+    expect(JSON.stringify(app.turns.mock.calls.at(-1)![0].messages)).not.toMatch(/menu\.txt|Synthetic local tool body/);
+    expect(restored.runs[producer.id]).toEqual(producer);
+    expect(restored.runs[consumer.id]).toEqual(consumer);
+  });
+
+  it('keeps a requested blank line of a nonempty file as an observation, including on single-file calls', async () => {
+    const conn = open();
+    seed(conn);
+    fs.writeFileSync(path.join(repoPath, 'menu.txt'), '\nSoup');
+    const tools = new ToolRegistry();
+    tools.register(readFileTool);
+    const app = appFor(conn, { tools, firstTool: {
+      id: 'one-line', name: 'read_file', argumentsJson: JSON.stringify({ path: 'menu.txt', files: [], startLine: 1, endLine: 1 }),
+    } });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const attempt = detail.runs[detail.graph!.nodes[1]!.latestRunId!]!;
+    expect(attempt.inputManifest?.observations[0]?.readFile?.items).toEqual([
+      { item: 1, outcome: 'text', range: { startLine: 1, endLine: 1, partial: true } },
+    ]);
+    expect(attempt.artifact?.files).toEqual([{ path: 'menu.txt', role: 'read' }]);
+  });
+
+  it.skipIf(path.sep !== '/')('does not publish a normalized display path that denotes another POSIX file', async () => {
+    const conn = open();
+    seed(conn);
+    const literalName = 'menu\\item.txt';
+    fs.writeFileSync(path.join(repoPath, literalName), 'Actual local file');
+    fs.mkdirSync(path.join(repoPath, 'menu'));
+    fs.writeFileSync(path.join(repoPath, 'menu', 'item.txt'), 'Different local file');
+    const tools = new ToolRegistry();
+    tools.register(readFileTool);
+    const app = appFor(conn, { tools, firstTool: {
+      id: 'local-file', name: 'read_file', argumentsJson: JSON.stringify({ path: literalName }),
+    } });
+    expect((await app.request('graph/run')).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const attempt = detail.runs[detail.graph!.nodes[1]!.latestRunId!]!;
+    expect(attempt.inputManifest?.observations[0]?.readFile?.items[0]?.outcome).toBe('text');
+    const message = app.turns.mock.calls[1]![0].messages.find(entry => entry.role === 'tool')?.content ?? '';
+    expect(message).toContain('Actual local file');
+    expect(message).not.toContain('Different local file');
+    expect(attempt.artifact?.files).toEqual([]);
   });
 
   it('records a real fixture tool message by step identity, not by copying arguments or result', async () => {

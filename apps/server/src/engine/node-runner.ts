@@ -675,7 +675,7 @@ export class NodeRunner {
         { role: 'user', content: userContent },
       ];
 
-      const touchedReadFiles = new Set<string>();
+      const returnedTextFiles = new Set<string>();
       let lastShellResult: TestResult | undefined;
       // Keep the first failing command as evidence even when later checks pass.
       // A command that did not start has no process exit code; -1 marks that case.
@@ -858,13 +858,6 @@ export class NodeRunner {
             argsSummary,
           });
 
-          if (tc.name === 'read_file') {
-            const p = (parsedArgs as { path?: string }).path;
-            if (p) touchedReadFiles.add(p);
-            const list = (parsedArgs as { files?: Array<{ path?: string }> }).files;
-            for (const f of list ?? []) if (f.path) touchedReadFiles.add(f.path);
-          }
-
           const needsManualApproval =
             needsActionApproval(scope.level, def, settings.guardrails.autopilotDefault);
 
@@ -1019,13 +1012,25 @@ export class NodeRunner {
             toolName: tc.name,
             content: toolContent.length > 24_000 ? `${toolContent.slice(0, 24_000)}... [truncated]` : toolContent,
           });
+          // Only the genuine tool's returned project file is an automatic artifact
+          // reference. A requested path, or metadata without text, is not one.
+          const readFile = Object.is(def, readFileTool) ? readFileReceipt(result, (file, index) => {
+            if (returnedTextFiles.size >= 12 || path.isAbsolute(file) || file === '..' || file.startsWith('../')) return;
+            const batch = parsedArgs.files;
+            const requested: unknown = Array.isArray(batch) && batch.length ? batch[index]?.path : parsedArgs.path;
+            // The tool reports slash-normalized display paths. Only publish one if it
+            // still denotes this requested item on the host (a POSIX name can contain a backslash).
+            if (typeof requested === 'string' && path.resolve(execRepoPath, file) === path.resolve(execRepoPath, requested)) {
+              returnedTextFiles.add(file);
+            }
+          }) : undefined;
           recordInputObservation(inputManifest, {
             stepId: `step_${tc.id}`,
             stepIndex: toolStepIndex,
             recordedAfterTurn: turn + 1,
             result: result.ok ? 'ok' : 'error',
             truncatedBeforeAppend: toolContent.length > 24_000,
-            ...(Object.is(def, readFileTool) ? { readFile: readFileReceipt(result) } : {}),
+            ...(readFile ? { readFile } : {}),
           });
         }
       }
@@ -1039,7 +1044,7 @@ export class NodeRunner {
         execRepoPath,
         node,
         finalAssistantText,
-        touchedReadFiles,
+        returnedTextFiles,
         changes,
         baselineDirtySet,
         lastShellResult,
@@ -1268,7 +1273,7 @@ export class NodeRunner {
     repoPath: string,
     node: GraphNode,
     finalText: string,
-    touchedReadFiles: Set<string>,
+    returnedTextFiles: Set<string>,
     changes: ReadonlyMap<string, FileChange>,
     baselineDirtySet: Set<string>,
     lastShellResult: TestResult | undefined,
@@ -1353,8 +1358,8 @@ export class NodeRunner {
           role: 'read',
         });
       }
-    } else if (files.length === 0 && touchedReadFiles.size > 0) {
-      for (const p of Array.from(touchedReadFiles).slice(0, 12)) {
+    } else if (files.length === 0) {
+      for (const p of returnedTextFiles) {
         files.push({ path: p, role: 'read' });
       }
     }
