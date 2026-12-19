@@ -101,7 +101,7 @@ export function RunInputManifest({
                 return (
                   <li key={row.edgeId} className="break-all rounded-md border border-[var(--border-subtle)] p-1.5">
                     {declared ? (
-                      <span>{local('历史声明来源', 'Historically declared source')}: {declared.sourceNodeId} → {declared.requestedMode}</span>
+                      <span>{local('历史声明来源', 'Historically declared source')}: {declared.sourceNodeId}{!declared.orderRelease && <> → {declared.requestedMode}</>}</span>
                     ) : (
                       <span>{local('历史入边', 'Historical incoming edge')}: {row.edgeId}</span>
                     )}
@@ -112,6 +112,7 @@ export function RunInputManifest({
                       {resolved ? projections[resolved.projection][isZh ? 0 : 1]
                         : row.state === 'unverifiable' ? local('所保存的来源记录无法核对', 'Saved source records cannot be verified')
                           : row.state === 'not-recorded' ? local('没有已保存的解析记录', 'No saved resolution record')
+                            : row.state === 'order-only' ? <>{local('同批成功后放行，不传内容', 'Released by success in this batch; no content')} · {local('批次', 'Batch')}: {declared?.orderRelease?.batchId} · {local('来源执行', 'Producer run')}: {declared?.orderRelease?.sourceRunId}</>
                             : row.state === 'lineage' ? local('仅谱系', 'Lineage only')
                               : local('已停用', 'Disabled')}
                       {resolved?.fixedDocumentPort === 'required-document' ? (

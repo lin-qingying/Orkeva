@@ -1,9 +1,9 @@
-import { isContextEdge, type CompiledContext, type Graph, type GraphNode, type NodeInputManifest } from '@orkeva/shared';
+import { isContextEdge, type CompiledContext, type Graph, type GraphNode, type NodeInputManifest, type VerifySuccessReceipt } from '@orkeva/shared';
 
 export const IMAGE_CONTEXT_PREFIX_LENGTH = 1200;
 const MAX_OBSERVATIONS = 128;
 
-export function createInputManifest(graph: Graph, node: GraphNode): NodeInputManifest {
+export function createInputManifest(graph: Graph, node: GraphNode, released?: VerifySuccessReceipt): NodeInputManifest {
   return {
     version: 1,
     declared: {
@@ -15,7 +15,8 @@ export function createInputManifest(graph: Graph, node: GraphNode): NodeInputMan
         requestedMode: edge.payloadMode,
         kind: edge.edgeKind ?? 'context',
         enabled: edge.enabled !== false,
-        consideredByCompiler: isContextEdge(edge),
+        consideredByCompiler: isContextEdge(edge) && node.reviewDocumentInput?.waitFor?.edgeId !== edge.id,
+        ...(released && node.reviewDocumentInput?.waitFor?.edgeId === edge.id ? { orderRelease: released } : {}),
       })),
     },
     resolved: [],

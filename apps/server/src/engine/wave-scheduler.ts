@@ -8,7 +8,7 @@ import {
   type ProjectRepository,
   type TaskRepository,
 } from '@orkeva/core';
-import { isContextEdge, isWorkflowProcess } from '@orkeva/shared';
+import { isContextEdge, isWorkflowProcess, reviewVerifyDependency, type VerifySuccessReceipt } from '@orkeva/shared';
 import type {
   AppSettings,
   EdgeKind,
@@ -293,8 +293,10 @@ export class WaveScheduler {
 
     const activePromises = new Set<Promise<void>>();
     // Private to this one consumed grant/loop. A resumed/new loop cannot use saved green cards as publications.
-    const proofBatch = grant && graph.nodes.some((n) => n.reviewDocumentInput?.proof) ? {
+    const proofBatch = grant && graph.nodes.some((n) => reviewVerifyDependency(n.reviewDocumentInput)) ? {
       id: crypto.randomUUID(), approvedRevision: grant.revision, publishing: new Set<string>(), publications: new Map<string, PublishedVerification>(),
+      successes: new Map<string, VerifySuccessReceipt>(),
+      waitingOn: new Set(graph.nodes.flatMap((n) => n.reviewDocumentInput?.waitFor ? [n.reviewDocumentInput.waitFor.sourceNodeId] : [])),
       producers: new Set(graph.nodes.flatMap((n) => n.reviewDocumentInput?.proof ? [n.reviewDocumentInput.proof.sourceNodeId] : [])),
     } : undefined;
     const completedIds: string[] = [];
@@ -310,7 +312,8 @@ export class WaveScheduler {
       // A new attempt owns the node even while it is waiting for its checkout.
       const attempt = Symbol();
       let publication: PublishedVerification | undefined;
-      if (proofBatch?.producers.has(node.id)) proofBatch.publishing.add(node.id);
+      let success: VerifySuccessReceipt | undefined;
+      if (proofBatch?.producers.has(node.id) || proofBatch?.waitingOn.has(node.id)) proofBatch.publishing.add(node.id);
       this.nodeAttempts.set(node, attempt);
       const root = writerRoot(node);
       if (root) activeWriters.add(root);
@@ -349,6 +352,8 @@ export class WaveScheduler {
           hooks: {
             abortSignal: session.abortSignal,
             executionCurrent,
+            orderRelease: node.reviewDocumentInput?.waitFor && proofBatch
+              ? proofBatch.successes.get(node.reviewDocumentInput.waitFor.sourceNodeId) : undefined,
             publishedProof: node.reviewDocumentInput?.proof && proofBatch
               ? proofBatch.publications.get(node.reviewDocumentInput.proof.sourceNodeId) : undefined,
             ownsNodeAttempt: () => !lockEditedSinceLaunch() && this.sessions.get(taskId) === session &&
@@ -400,6 +405,13 @@ export class WaveScheduler {
               }
             },
             onPersist: (g, run, verifyFailure) => {
+              if (proofBatch?.waitingOn.has(node.id) && node.type === 'verify' && run.nodeId === node.id &&
+                run.status === 'completed' && run.endedAt !== undefined && executionCurrent() && !lockEditedSinceLaunch() &&
+                this.nodeAttempts.get(node) === attempt && graph.nodes.includes(node)) {
+                success = { condition: 'success', batchId: proofBatch.id, approvedRevision: proofBatch.approvedRevision,
+                  sourceNodeId: node.id, sourceRunId: run.id };
+                run.verificationOrderSuccess = success;
+              }
               if (proofBatch?.producers.has(node.id) && node.type === 'verify' && this.nodeAttempts.get(node) === attempt &&
                 executionCurrent() && !lockEditedSinceLaunch() && graph.nodes.includes(node)) {
                 publication = publishVerification(proofBatch.id, proofBatch.approvedRevision, node.id, run);
@@ -449,6 +461,9 @@ export class WaveScheduler {
           }
           if (outcome === 'completed') {
             completedIds.push(node.id);
+            if (success && executionCurrent() && !lockEditedSinceLaunch() && this.nodeAttempts.get(node) === attempt) {
+              proofBatch?.successes.set(node.id, success);
+            }
             if (publication && executionCurrent() && this.nodeAttempts.get(node) === attempt) {
               proofBatch?.publications.set(node.id, publication);
             }
@@ -508,7 +523,7 @@ export class WaveScheduler {
         if (session.abortSignal.aborted || session.generation !== gen) break;
 
         const readyNodes = !blockedDocument && reviewed()
-          ? this.findReadyNodes(graph).filter((n) => !(n.reviewDocumentInput?.proof && proofBatch?.publishing.has(n.reviewDocumentInput.proof.sourceNodeId)) && !heldProposalIds.has(n.id) && (!grant || grant.available(n.id)))
+          ? this.findReadyNodes(graph).filter((n) => !proofBatch?.publishing.has(reviewVerifyDependency(n.reviewDocumentInput)?.sourceNodeId ?? '') && !heldProposalIds.has(n.id) && (!grant || grant.available(n.id)))
           : [];
         for (const candidate of readyNodes) {
           if (activePromises.size >= 3) break;

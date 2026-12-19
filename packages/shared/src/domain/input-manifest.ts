@@ -43,6 +43,13 @@ const readFileReceipt = z.object({
 
 export type ReadFileReceipt = z.infer<typeof readFileReceipt>;
 
+// A release is a scheduling receipt, never material to send to a model.
+export const VerifySuccessReceiptSchema = z.object({
+  condition: z.literal('success'), sourceNodeId: z.string().min(1), sourceRunId: z.string().min(1),
+  approvedRevision: z.string().min(1), batchId: z.string().min(1),
+}).strict();
+export type VerifySuccessReceipt = z.infer<typeof VerifySuccessReceiptSchema>;
+
 export const NodeInputManifestSchema = z.object({
   version: z.literal(1),
   declared: z.object({
@@ -55,6 +62,7 @@ export const NodeInputManifestSchema = z.object({
       kind: z.enum(['context', 'produces', 'derives', 'feedback']),
       enabled: z.boolean(),
       consideredByCompiler: z.boolean(),
+      orderRelease: VerifySuccessReceiptSchema.optional(),
     })),
   }),
   resolved: z.array(sourceResolution),

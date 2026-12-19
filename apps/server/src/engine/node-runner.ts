@@ -13,7 +13,7 @@ import {
   type ToolResult,
 } from '@orkeva/core';
 import type {
-  AppSettings,
+  AppSettings, VerifySuccessReceipt,
   Artifact,
   ArtifactFile,
   EdgeKind,
@@ -222,6 +222,7 @@ interface StructuredReportData {
 
 export interface NodeExecutionHooks {
   publishedProof?: PublishedVerification;
+  orderRelease?: VerifySuccessReceipt;
   waitIfPaused: () => Promise<boolean>;
   executionCurrent?: () => boolean;
   /** A stop retains recovery ownership until another attempt claims or queues this node. */
@@ -262,10 +263,10 @@ export class NodeRunner {
 
     // Prepare the actual input, and fail before any run record, pulse or worker
     // effects. A material/project change can land while acquiring the checkout.
-    const inputManifest = createInputManifest(graph, node);
+    const inputManifest = createInputManifest(graph, node, hooks.orderRelease);
     const compiledContext = compileNodeContext(graph, node.id, runs, (resolution) => {
       inputManifest.resolved.push(resolution);
-    }, identifyReviewDocument, hooks.publishedProof);
+    }, identifyReviewDocument, hooks.publishedProof, hooks.orderRelease);
     if (compiledContext.reviewDocumentIssue) {
       throw new ReviewDocumentInputError(node.id, compiledContext.reviewDocumentIssue);
     }
@@ -305,13 +306,14 @@ export class NodeRunner {
     // Pulse only once this attempt has a valid local input.
     const incomingEdges = graph.edges.filter((e) => e.target === node.id && isContextEdge(e));
     for (const edge of incomingEdges) {
+      if (node.reviewDocumentInput?.waitFor?.edgeId === edge.id) continue;
       this.eventBus.emit({
         type: 'edge.pulse',
         taskId,
         graphId: graph.id,
         timestamp: Date.now(),
         edgeId: edge.id,
-        tokens: node.reviewDocumentInput?.proof
+        tokens: node.reviewDocumentInput?.proof || node.reviewDocumentInput?.waitFor
           ? compiledContext.slices.find((slice) => slice.edgeId === edge.id)?.tokens ?? 0 : edge.tokenEstimate,
         mode: edge.payloadMode,
       });

@@ -62,8 +62,9 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
     : 'inspector.edgeLineageOnly');
   const fixed = dst?.reviewDocumentInput?.edgeId === edge.id ? dst.reviewDocumentInput : undefined;
   const reviewDocument = reviewDocumentEdgePresentation(graph, edge, dst, activeTaskId);
+  const reservedOrder = dst?.reviewDocumentInput?.waitFor?.edgeId === edge.id;
   const reservedProof = dst?.reviewDocumentInput?.proof?.edgeId === edge.id;
-  const extracted = src && carriesContext && !fixed && !reservedProof ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
+  const extracted = src && carriesContext && !fixed && !reservedProof && !reservedOrder ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
 
   const srcPos = src ? layoutPositions[src.id] ?? src.position : { x: 100, y: 100 };
   const dstPos = dst ? layoutPositions[dst.id] ?? dst.position : { x: 400, y: 100 };
@@ -179,6 +180,10 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           ))}
         </div>
 
+        {reservedOrder && <p className="text-[11px] text-[var(--text-muted)]">
+          {isZh ? '以下是底层连线的配置，不是本次等待会传递的材料。更改配置会使计划需要重新确认。'
+            : 'These settings describe the underlying edge, not input from the wait. Changing them requires fresh approval.'}
+        </p>}
         <div role="group" aria-label={t('inspector.edgePayloadMode')} className="flex flex-wrap gap-1.5">
           {EDGE_MODES.map((m) => (
             <button
@@ -216,6 +221,9 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           {reviewDocumentEdgeLabels(reviewDocument, isZh).notice}
         </p>}
 
+        {reservedOrder && <p className="text-[11px] text-[var(--text-secondary)]">
+          {isZh ? '已设为仅等本批验证成功，不传内容；运行前核对连线。' : 'Configured to wait for Verify success in this batch without content. The link is checked before running.'}
+        </p>}
         {reservedProof && <p className="text-[11px] text-[var(--text-secondary)]">
           {isZh ? '本批验证结果 → 审查：运行时按已确认计划绑定。此处不预览上次结果。'
             : 'Verify result → Review: bound in the approved batch. No past result is previewed here.'}
