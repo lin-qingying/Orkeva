@@ -6,7 +6,7 @@ import { ArchivedAttemptSteps } from './ArchivedAttemptSteps';
 import { AttemptInputComparison } from './AttemptInputComparison';
 import { ToolObservationTiming } from './ToolObservationTiming';
 import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
-import { savedLocalChatAssemblies } from './saved-local-chat-assembly';
+import { savedLocalChatAssemblies, savedLocalResponsesAssemblies } from './saved-local-chat-assembly';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
   return Object.values(runs)
@@ -94,6 +94,7 @@ export function RunInputManifest({
   const provenance = run ? savedInputProvenance(run) : [];
   const uniqueRecordedRun = run && attempts.filter(attempt => attempt.id === run.id).length === 1;
   const chatAssemblies = savedLocalChatAssemblies(uniqueRecordedRun ? run : undefined);
+  const responsesAssemblies = savedLocalResponsesAssemblies(uniqueRecordedRun ? run : undefined);
   const completeEdgeIds = provenance.flatMap(row =>
     row.state === 'recorded' && row.resolved.compiler === 'included' ? [row.edgeId] : []);
   return (
@@ -201,6 +202,7 @@ export function RunInputManifest({
               {m.handoffs.map((handoff, index) => {
                 const isText = handoff.adapter === 'text' && handoff.edgeFormat === 'xml';
                 const first = isText ? chatAssemblies.get(handoff.turn) : undefined;
+                const firstResponses = isText ? responsesAssemblies.get(handoff.turn) : undefined;
                 return (
                   <li key={index} className="break-all">
                     {local('第', 'Turn ')}{handoff.turn}{local('轮', '')} · {handoff.adapter === 'image' ? local('图片', 'Image') : local('文本', 'Text')}
@@ -210,7 +212,23 @@ export function RunInputManifest({
                     {handoff.projectInstructions && <> · {local('项目规则', 'Project instructions')}</>}
                     {handoff.taskGoal && <> · {local('任务目标', 'Task goal')}</>}
 
-                    {isText && (
+                    {firstResponses && (
+                      <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
+                        <p>{local('本轮首个有记录的 Responses 文本请求（本地 fetch 入口）', 'First recorded Responses text request this turn (local fetch entry)')}</p>
+                        <p>{firstResponses === 'retained'
+                          ? local('保留原编译输入项。', 'Original compiled input item retained.')
+                          : firstResponses === 'replaced' ? local('原编译输入项已被替换。', 'The original compiled input item was replaced.')
+                            : local('无法核对原编译输入项是否保留。', 'Retention of the original compiled input item could not be verified.')}</p>
+                        {firstResponses === 'retained' && (
+                          completeEdgeIds.length > 0
+                            ? <p>{local('完整编译片段的入边', 'Edges with complete compiled slices')}: {completeEdgeIds.join(', ')}</p>
+                            : <p>{local('没有可核对的完整编译片段。', 'No complete compiled slices can be identified.')}</p>
+                        )}
+                        <p>{local('只记录标准文本输入的本地组装，不证明续接状态、后续重试、请求发出、送达或使用。',
+                          'This records only local assembly of standard text input. It does not attest continuation state, later retries, transmission, receipt, or use.')}</p>
+                      </div>
+                    )}
+                    {isText && !firstResponses && (
                       first ? (
                         <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
                           <p>{local('本轮首个有记录的 Chat Completions 请求（本地 fetch 入口）', 'First recorded Chat Completions request this turn (local fetch entry)')}</p>
@@ -226,7 +244,7 @@ export function RunInputManifest({
                           <p>{local('不代表其他重试，也不证明请求已发出、被收到或使用。', 'This does not attest to other retries, transmission, receipt, or use.')}</p>
                         </div>
                       ) : (
-                        <p>{local('未记录可核对的本地 Chat Completions 请求。', 'No verifiable local Chat Completions request was recorded.')}</p>
+                        <p>{local('未记录可核对的本地文本请求。', 'No verifiable local text request was recorded.')}</p>
                       )
                     )}
                     {handoff.imageTextCoverage?.map((entry) => (

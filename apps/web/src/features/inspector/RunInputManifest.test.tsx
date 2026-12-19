@@ -122,7 +122,7 @@ describe('execution evidence selection', () => {
     expect(render('prior', true)).toContain('完整编译片段的入边: complete-ref');
     expect(render('latest')).toContain('The original compiled message was replaced.');
     expect(render('latest')).not.toContain('Edges with complete compiled slices');
-    expect(render('legacy')).toContain('No verifiable local Chat Completions request was recorded');
+    expect(render('legacy')).toContain('No verifiable local text request was recorded');
     expect(render('legacy')).not.toContain('Original compiled message retained');
     prior.inputManifest!.handoffs.push({ ...prior.inputManifest!.handoffs[0]! });
     expect(render('prior')).not.toContain('Original compiled message retained');
@@ -142,6 +142,60 @@ describe('execution evidence selection', () => {
     expect(render('prior', false, [prior, { ...prior }])).not.toContain('First recorded Chat Completions request');
     prior.compiledContext.nodeId = 'another-node';
     expect(render('prior')).not.toContain('First recorded Chat Completions request');
+  });
+
+  it('labels Responses separately, without inferring a protocol from older or contradictory records', () => {
+    const first = run('standard-responses', 'target', 1);
+    first.compiledContext.slices = [
+      { edgeId: 'full-edge', sourceNodeId: 'producer', sourceTitle: 'Saved source',
+        mode: 'files', content: 'compiled file display', tokens: 5, truncated: false },
+      { edgeId: 'partial-edge', sourceNodeId: 'other', sourceTitle: 'Other source',
+        mode: 'files', content: 'clipped', tokens: 2, truncated: true },
+    ];
+    first.inputManifest = {
+      version: 1, sent: 'not-instrumented', unlistedObservationCount: 0, observations: [],
+      declared: { nodeInstruction: true, inheritGoal: false, edges: first.compiledContext.slices.map(s => ({
+        edgeId: s.edgeId, sourceNodeId: s.sourceNodeId, requestedMode: 'files', kind: 'context',
+        enabled: true, consideredByCompiler: true,
+      })) },
+      resolved: first.compiledContext.slices.map(s => ({
+        edgeId: s.edgeId, projection: 'files', compiler: s.truncated ? 'budget-truncated' : 'included',
+      })),
+      handoffs: [{ turn: 1, adapter: 'text', adapterReturned: false, roleInstruction: true,
+        projectInstructions: false, taskGoal: true, edgeFormat: 'xml', firstResponsesRequest: 'retained' }],
+    };
+    const testRender = (isZh = false) => renderToStaticMarkup(createElement(RunInputManifest, {
+      attempts: [first], selectedRunId: first.id, isZh, onSelectRun: () => {},
+    }));
+    const title = 'First recorded Responses text request this turn (local fetch entry)';
+    let html = testRender();
+    expect(html).toContain(title);
+    expect(html).toContain('Original compiled input item retained.');
+    expect(html).toContain('Edges with complete compiled slices: full-edge');
+    expect(html).not.toContain('full-edge, partial-edge');
+    expect(html).not.toContain('First recorded Chat Completions');
+    expect(html).toContain('does not attest continuation state, later retries, transmission, receipt, or use');
+    expect(testRender(true)).toContain('本轮首个有记录的 Responses 文本请求（本地 fetch 入口）');
+
+    const saved = first.inputManifest.handoffs[0]!;
+    saved.firstResponsesRequest = 'replaced';
+    html = testRender();
+    expect(html).toContain('The original compiled input item was replaced.');
+    expect(html).not.toContain('Edges with complete compiled slices');
+    saved.firstResponsesRequest = 'unverifiable';
+    expect(testRender()).toContain('Retention of the original compiled input item could not be verified');
+    delete saved.firstResponsesRequest;
+    expect(testRender()).toContain('No verifiable local text request was recorded');
+    expect(testRender()).not.toContain(title);
+    Object.assign(saved, { firstResponsesRequest: 'invalid' });
+    expect(testRender()).not.toContain(title);
+
+    saved.firstResponsesRequest = 'retained';
+    saved.firstChatRequest = 'replaced';
+    html = testRender();
+    expect(html).not.toContain(title);
+    expect(html).not.toContain('First recorded Chat Completions');
+    expect(html).toContain('No verifiable local text request was recorded');
   });
 
   it('renders individual read outcomes separately from clipped working messages', () => {

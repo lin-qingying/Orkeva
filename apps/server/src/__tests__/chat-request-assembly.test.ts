@@ -119,6 +119,18 @@ function user(request: Record<string, unknown>) {
   return contents.find(m => m.role === 'user')?.content;
 }
 
+function responsesFrames(...events: object[]) {
+  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+}
+function responsesReply() {
+  return responsesFrames({ type: 'response.output_text.delta', delta: 'Synthetic answer' },
+    { type: 'response.completed', response: { status: 'completed' } });
+}
+function responsesText(request: Record<string, unknown>) {
+  const items = request.input as { role?: string; content?: string }[];
+  return items.find(m => m.role === 'user')?.content;
+}
+
 describe('Chat Completions: the first local assembly of a graph turn', () => {
   it('normal files edge reaches the actual adapter local JSON but the identical unconnected file does not', async () => {
     const run = await service().run();
@@ -207,12 +219,15 @@ describe('Chat Completions: the first local assembly of a graph turn', () => {
     expect(run.inputManifest?.sent).toBe('not-instrumented');
   });
 
-  it('does not backfill a graph run stopped while waiting for the provider slot', async () => {
-    const fixture = service();
+  it.each(['chat', 'responses'] as const)('does not backfill a %s run stopped while waiting for the provider slot', async (protocol) => {
+    const fixture = service({ protocol });
+    const field = protocol === 'chat' ? 'firstChatRequest' : 'firstResponsesRequest';
+    const answer = protocol === 'chat' ? reply : responsesReply;
+    gateway.mockImplementation(async () => answer());
     const calls = vi.spyOn(fixture.llm, 'streamTurn');
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
-    gateway.mockImplementationOnce(async () => { await held; return reply(); });
+    gateway.mockImplementationOnce(async () => { await held; return answer(); });
     const competingTurn = fixture.llm.streamTurn({
       target: fixture.llm.resolveTarget(), messages: [{ role: 'user', content: 'Synthetic slot holder' }],
     });
@@ -224,27 +239,15 @@ describe('Chat Completions: the first local assembly of a graph turn', () => {
       await vi.waitFor(async () => expect((await fixture.detail()).status).toBe('stale'));
       const stopped = await fixture.detail();
       expect(stopped.inputManifest?.handoffs[0]).toMatchObject({ adapter: 'text', adapterReturned: false });
-      expect(stopped.inputManifest?.handoffs[0]?.firstChatRequest).toBeUndefined();
+      expect(stopped.inputManifest?.handoffs[0]?.[field]).toBeUndefined();
       expect(gateway).toHaveBeenCalledTimes(1);
     } finally {
       release();
       await competingTurn;
     }
     const later = await fixture.run();
-    expect(later.inputManifest?.handoffs[0]?.firstChatRequest).toBe('retained');
+    expect(later.inputManifest?.handoffs[0]?.[field]).toBe('retained');
     expect(gateway).toHaveBeenCalledTimes(2);
-  });
-
-  it('keeps the observation unknown for the existing non-Chat Responses adapter', async () => {
-    const event = (data: object) => 'data: ' + JSON.stringify(data) + '\n\n';
-    gateway.mockResolvedValueOnce(new Response(
-      event({ type: 'response.output_text.delta', delta: 'Synthetic answer' }) +
-      event({ type: 'response.completed', response: { status: 'completed' } }),
-    ));
-    const run = await service({ protocol: 'responses' }).run();
-    expect(run.status).toBe('completed');
-    expect(JSON.stringify(body())).toContain('lunch-menu-with-long-name.txt');
-    expect(run.inputManifest?.handoffs[0]?.firstChatRequest).toBeUndefined();
   });
 
   it('keeps overlapping distinct graph runs separate even when the same provider ID is used', async () => {
@@ -282,5 +285,152 @@ describe('Chat Completions: the first local assembly of a graph turn', () => {
     }]);
     expect(user(body())).not.toContain('lunch-menu-with-long-name.txt');
     expect(run.inputManifest?.handoffs[0]?.firstChatRequest).toBe('retained');
+  });
+});
+
+describe('Responses local request structure (terminal fetch is inert)', () => {
+  it('passes the original compiled user item and an explicit files edge to the standard input array', async () => {
+    gateway.mockImplementation(async () => responsesReply());
+    const run = await service({ protocol: 'responses' }).run();
+    expect(run.status).toBe('completed');
+    expect(responsesText(body())).toContain(formatCompiledContextXml(run.compiledContext));
+    expect(responsesText(body())).toContain('// lunch-menu-with-long-name.txt [read]');
+    expect(responsesText(body())).not.toContain('node="duplicate"');
+    expect(body()).not.toHaveProperty('previous_response_id');
+    expect(run.inputManifest?.handoffs[0]?.firstChatRequest).toBeUndefined();
+    expect(run.inputManifest?.sent).toBe('not-instrumented');
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBe('retained');
+    expect(JSON.stringify(body())).not.toMatch(/responsesAssemblyProbe|firstResponsesRequest|requested-files/);
+  });
+
+  it('keeps the old files compilation when extraBody.input discards the actual user item', async () => {
+    gateway.mockImplementation(async () => responsesReply());
+    const replacement = [{ role: 'user', content: 'Synthetic Responses override' }];
+    const run = await service({ protocol: 'responses', extraBody: JSON.stringify({ input: replacement }) }).run();
+    expect(run.compiledContext.slices.map(s => s.edgeId)).toEqual(['requested-files']);
+    expect(body().input).toEqual(replacement);
+    expect(run.inputManifest?.handoffs[0]?.adapterReturned).toBe(true);
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBe('replaced');
+  });
+
+  it('can replace the original input array with identical serialized bytes', async () => {
+    gateway.mockImplementation(async () => responsesReply());
+    await service({ protocol: 'responses', taskId: 'response-a' }).run();
+    const copy = body().input;
+    const replaced = await service({ protocol: 'responses', taskId: 'response-b', extraBody: JSON.stringify({ input: copy }) }).run();
+    expect(replaced.inputManifest?.handoffs[0]?.firstResponsesRequest).toBe('replaced');
+    expect(gateway.mock.calls[1]?.[1]?.body).toBe(gateway.mock.calls[0]?.[1]?.body);
+  });
+
+  it('the standard adapter does not append paths omitted by the local compiler budget', async () => {
+    gateway.mockImplementation(async () => responsesReply());
+    const run = await service({ protocol: 'responses', budgetTokens: 1 }).run();
+    expect(run.compiledContext.slices).toEqual([]);
+    expect(responsesText(body())).not.toContain('lunch-menu-with-long-name.txt');
+    expect(run.inputManifest?.resolved[0]?.compiler).toBe('budget-omitted');
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBe('retained');
+  });
+
+  it('retains a budget-clipped packet as built, without asserting complete file material', async () => {
+    gateway.mockImplementation(async () => responsesReply());
+    const run = await service({ protocol: 'responses', budgetTokens: 10 }).run();
+    expect(run.compiledContext.slices[0]?.truncated).toBe(true);
+    expect(responsesText(body())).toContain(formatCompiledContextXml(run.compiledContext));
+    expect(responsesText(body())).not.toContain('lunch-menu-with-long-name.txt');
+    expect(run.inputManifest?.resolved[0]?.compiler).toBe('budget-truncated');
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBe('retained');
+  });
+
+  it.each([
+    { previous_response_id: 'synthetic-earlier-response' },
+    { conversation: 'synthetic-conversation' },
+    { truncation: 'auto' },
+    { prompt: { id: 'synthetic-template' } },
+    { store: false },
+    { input: [{ role: 'user', content: 'Plain override' }], previous_response_id: 'synthetic-earlier-response' },
+  ])('out-of-scope local requests forward configured options as-is (%j)', async (extra) => {
+    gateway.mockImplementation(async () => responsesReply());
+    const run = await service({ protocol: 'responses', extraBody: JSON.stringify(extra) }).run();
+    expect(run.status).toBe('completed');
+    expect(body()).toMatchObject(extra);
+    if (!extra.input) expect(responsesText(body())).toContain('lunch-menu-with-long-name.txt');
+    expect(run.inputManifest?.handoffs[0]?.firstChatRequest).toBeUndefined();
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBeUndefined();
+  });
+
+  it.each([
+    [{ type: 'item_reference', id: 'local-fixture-reference' }],
+    [{ role: 'user', content: [{ type: 'input_file', file_id: 'local-fixture-file' }] }],
+    [{ role: 'user', content: [{ type: 'input_text', text: 'Text in a different shape' }] }],
+  ])('does not record a non-whitelisted override item shape (%j)', async (inputItem) => {
+    gateway.mockImplementation(async () => responsesReply());
+    const input = [inputItem];
+    const run = await service({ protocol: 'responses', extraBody: JSON.stringify({ input }) }).run();
+    expect(run.status).toBe('completed');
+    expect(body().input).toEqual(input);
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBeUndefined();
+  });
+
+  it('does not backfill after an out-of-scope first request, even when its retry is supported', async () => {
+    const fixture = service({ protocol: 'responses', maxRetries: 1, extraBody: '{"previous_response_id":"fixture"}' });
+    gateway.mockImplementation(async () => responsesReply());
+    gateway.mockImplementationOnce(async () => {
+      fixture.provider.extraBody = '{}';
+      return new Response('', { status: 503 });
+    });
+    const run = await fixture.run();
+    expect(run.status).toBe('completed');
+    expect(gateway).toHaveBeenCalledTimes(2);
+    expect(body(0)).toHaveProperty('previous_response_id');
+    expect(body(1)).not.toHaveProperty('previous_response_id');
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBeUndefined();
+  });
+
+  it('allows evidence for a fresh run without rewriting a saved local preflight failure', async () => {
+    const fixture = service({ protocol: 'responses', maxRetries: 0, proxyUrl: 'socks5://fixture.invalid:1000' });
+    const run = await fixture.run();
+    expect(run.status).toBe('failed');
+    expect(gateway).not.toHaveBeenCalled();
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBeUndefined();
+    // A new permissible run has real local evidence; it must not update the bad one.
+    fixture.provider.proxyMode = 'direct';
+    gateway.mockImplementation(async () => responsesReply());
+    expect((await fixture.post('nodes/consumer/rerun')).status).toBe(200);
+    await fixture.settled();
+    expect((await fixture.detail()).inputManifest?.handoffs[0]?.firstResponsesRequest).toBe('retained');
+    expect(fixture.graphs.listRuns(fixture.graph.id)[run.id]).toEqual(run);
+  });
+
+  it('does not record a synchronous local invocation failure', async () => {
+    gateway.mockImplementationOnce(() => { throw new Error('Synthetic local startup failure'); });
+    const run = await service({ protocol: 'responses' }).run();
+    expect(run.status).toBe('failed');
+    expect(gateway).toHaveBeenCalledTimes(1);
+    expect(run.inputManifest?.handoffs[0]?.firstResponsesRequest).toBeUndefined();
+  });
+
+  it('distinguishes a normal local fetch call followed by rejection from delivery', async () => {
+    gateway.mockRejectedValueOnce(new Error('Synthetic local preparation then failure'));
+    const run = await service({ protocol: 'responses' }).run();
+    expect(run.status).toBe('failed');
+    expect(run.inputManifest?.handoffs[0]).toMatchObject({ adapterReturned: false, firstResponsesRequest: 'retained' });
+    expect(run.inputManifest?.sent).toBe('not-instrumented');
+  });
+
+  it('the later standard tool turn still assembles the full input list without a continuation ID', async () => {
+    gateway.mockImplementation(async () => responsesReply());
+    gateway.mockResolvedValueOnce(responsesFrames(
+      { type: 'response.output_item.done', item: { type: 'function_call',
+        name: 'fixture_unavailable', arguments: '{}', call_id: 'local-tool' } },
+      { type: 'response.completed', response: { status: 'completed', id: 'synthetic-first-id' } },
+    ));
+    const run = await service({ protocol: 'responses' }).run();
+    expect(run.status).toBe('completed');
+    expect(gateway).toHaveBeenCalledTimes(2);
+    expect(responsesText(body(1))).toBe(responsesText(body(0)));
+    expect(body(1)).not.toHaveProperty('previous_response_id');
+    expect(body(1).input).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'function_call_output' })]));
+    expect(run.inputManifest?.handoffs.map(h => [h.turn, h.firstResponsesRequest]))
+      .toEqual([[1, 'retained'], [2, 'retained']]);
   });
 });
