@@ -24,6 +24,7 @@ import type {
   PlacementHint,
   Run,
   TestResult,
+  ReviewProofFailure,
 } from '@orkeva/shared';
 import { isContextEdge } from '@orkeva/shared';
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
@@ -227,7 +228,7 @@ export interface NodeExecutionHooks {
   ownsNodeAttempt?: () => boolean;
   waitForGuard: (nodeId: string, action: string, reason: string) => Promise<boolean>;
   onProposeSubnodes: (parentNodeId: string, subnodes: ProposedSubnodeSpec[]) => void;
-  onPersist: (graph: Graph, run: Run) => void;
+  onPersist: (graph: Graph, run: Run, verifyFailure?: ReviewProofFailure['reason']) => void;
   abortSignal: { aborted: boolean };
 }
 
@@ -1111,7 +1112,8 @@ export class NodeRunner {
       run.output = artifact.summary;
       run.endedAt = endedAt;
 
-      hooks.onPersist(graph, run);
+      hooks.onPersist(graph, run, node.type === 'verify' && finalStatus === 'failed'
+        ? lastShellResult ? 'command-unsuccessful' : 'no-command-result' : undefined);
       if (morphed) {
         this.eventBus.emit({
           type: 'graph.patched',
@@ -1181,7 +1183,7 @@ export class NodeRunner {
       run.artifact = failArtifact;
       run.endedAt = endedAt;
 
-      hooks.onPersist(graph, run);
+      hooks.onPersist(graph, run, node.type === 'verify' ? 'execution-failed' : undefined);
       this.eventBus.emit({
         type: 'artifact.ready',
         taskId,
