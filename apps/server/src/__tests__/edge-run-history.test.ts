@@ -468,6 +468,74 @@ describe('fixed Review document route and execution', () => {
       binding: { ...location, materialIdentity } };
   }
 
+  const proof = { edgeId: 'verify-link', sourceNodeId: 'v', output: 'verification', port: 'proof' } as const;
+  function proofFixture(conn: ReturnType<typeof open>, producerStatus: 'completed' | 'pending') {
+    const graph = document(conn);
+    const verify: GraphNode = { ...structuredClone(graph.nodes[1]!), id: 'v', type: 'verify', title: 'Verify',
+      status: producerStatus, latestRunId: 'old-green', artifact: ArtifactSchema.parse({ summary: 'OLD GREEN',
+        testResult: { command: 'old', exitCode: 0, passed: 1, failed: 0, output: 'OLD PAYLOAD' } }) };
+    graph.nodes.push(verify);
+    graph.edges.push({ id: proof.edgeId, source: 'v', target: 'target', payloadMode: 'summary', edgeKind: 'context', enabled: true, tokenEstimate: 0 });
+    conn.graphs.saveGraph(graph);
+    return graph;
+  }
+
+  it('routes only the selected new Verify publication and archives its exact attempt independently of active output', async () => {
+    const conn = open(), graph = proofFixture(conn, 'pending');
+    const tools = new ToolRegistry();
+    tools.register({ name: 'run_shell', category: 'search', permission: 'read',
+      description: 'Inert result fixture', descriptionZh: '合成结果', summarizeArgs: () => 'PRIVATE TRACE',
+      inputSchema: z.object({ command: z.string() }),
+      execute: async () => ({ data: { exitCode: 0, stdout: 'NEW RESULT' }, preview: 'PRIVATE TRACE' }) });
+    const app = appFor(conn, { tools, firstTool: { id: 'fake-tool', name: 'run_shell', argumentsJson: '{"command":"private arguments"}' } });
+    expect((await app.request(lockRoute, 'PUT', { ...selection(graph), proof })).status).toBe(200);
+    expect((await app.request('graph/run')).status).toBe(409);
+    const revision = reviewedRevision((await app.detail()).graph!);
+    expect((await app.request('graph/run','POST',{ reviewedRevision: revision })).status).toBe(200);
+    await app.settled();
+    const detail = await app.detail();
+    const review = detail.runs[detail.graph!.nodes.find(n => n.id === 'target')!.latestRunId!]!;
+    const verify = detail.runs[detail.graph!.nodes.find(n => n.id === 'v')!.latestRunId!]!;
+    expect(verify.verificationPublication).toEqual({ batchId: expect.any(String), approvedRevision: revision, output: 'verification' });
+    expect(review.inputManifest?.resolved.find(r => r.edgeId === proof.edgeId)).toMatchObject({
+      projection: 'verification-result-v1', compiler: 'included', proof: { ...verify.verificationPublication, port: 'proof', sourceRunId: verify.id } });
+    const slice = review.compiledContext.slices.find(s => s.edgeId === proof.edgeId)!;
+    expect(JSON.parse(slice.content)).toEqual({ exitCode: 0, passedCommands: 1, failedCommands: 0, output: 'NEW RESULT' });
+    for (const fragment of review.compiledContext.slices) {
+      expect(app.events).toContainEqual(expect.objectContaining({ type:'edge.pulse', edgeId:fragment.edgeId, tokens:fragment.tokens }));
+    }
+    const packet = JSON.stringify(app.turns.mock.calls.at(-1)?.[0].messages);
+    expect(packet).toContain('NEW RESULT');
+    expect(packet).not.toMatch(/OLD PAYLOAD|PRIVATE TRACE|private arguments/);
+    expect(review.inputManifest?.sent).toBe('not-instrumented');
+    const attempt = (await app.detail()).graph!;
+    const oldRevision = reviewedRevision(attempt);
+    const eventIndex = app.events.length;
+    expect((await app.request('edges/verify-link', 'PATCH', { enabled: false })).status).toBe(200);
+    expect((await app.request('edges/verify-link', 'PATCH', { enabled: true })).status).toBe(200);
+    expect(reviewedRevision((await app.detail()).graph!)).not.toBe(oldRevision);
+    expect(app.events.slice(eventIndex).some((e) => e.type === 'edge.pulse')).toBe(false);
+    const cut = await app.request('edges/verify-link', 'DELETE');
+    expect(cut.status).toBe(200);
+    const token = (await cut.json() as {lockedReviewUndo?:string}).lockedReviewUndo;
+    expect(token).toEqual(expect.any(String));
+    const reopened = appFor(open());
+    expect((await reopened.detail()).runs[review.id]).toEqual(review);
+  });
+
+  it('rejects an old successful producer, a disabled connection and a different named output before dispatch', async () => {
+    const conn = open(), graph = proofFixture(conn, 'completed');
+    const app = appFor(conn);
+    expect((await app.request(lockRoute, 'PUT', { ...selection(graph), proof: { ...proof, output: 'other' } })).status).toBe(400);
+    expect((await app.request(lockRoute, 'PUT', { ...selection(graph), proof })).status).toBe(200);
+    const run = async () => app.request('graph/run', 'POST', { reviewedRevision: reviewedRevision((await app.detail()).graph!) });
+    expect((await run()).status).toBe(409);
+    expect(app.turns).not.toHaveBeenCalled();
+    expect((await app.request('edges/verify-link', 'PATCH', { enabled: false })).status).toBe(200);
+    expect((await run()).status).toBe(409);
+    expect(app.turns).not.toHaveBeenCalled();
+  });
+
   it('runs only the version explicitly locked through the task route, after reopen, and preserves the earlier active-version attempt', async () => {
     const conn = open();
     const graph = document(conn);

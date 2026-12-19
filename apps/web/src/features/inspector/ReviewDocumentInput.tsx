@@ -1,12 +1,15 @@
 import { useId, useLayoutEffect, useState, type MouseEvent } from 'react';
-import { compileNodeContext, reviewDocumentMaterialKey, type DocumentLocation } from '@orkeva/core';
-import type { Graph, GraphNode, ReviewDocumentIssue, Run } from '@orkeva/shared';
+import { compileNodeContext, reviewDocumentMaterialKey, validReviewProof, type DocumentLocation } from '@orkeva/core';
+import type { Graph, GraphNode, ReviewProofPort, ReviewDocumentIssue, Run } from '@orkeva/shared';
 import { Button } from '../../components/ui/Button';
 import { apiClient } from '../../services/api-client';
 import { isReviewModelStartBlock } from './review-input-inspection-scope';
 import { preserveInspectorDraftOnActivation, type ReadInspectorDraft } from './review-model-settings-navigation';
 
 const issueText: Record<ReviewDocumentIssue, { zh: string; en: string }> = {
+  'proof-connection-changed': { zh: '验证连线已变化；此配方只接受固定文档和一条验证摘要连线。', en: 'The inputs changed. This recipe requires a locked document and one verification summary edge.' },
+  'proof-not-produced': { zh: '本批次没有所选验证节点的成功结果。请将验证与审查一起排入新批次。', en: 'No successful result from the selected Verify in this batch. Queue Verify and Review together.' },
+  'proof-budget-insufficient': { zh: '固定文档和验证结果合计超出输入预算。', en: 'The locked document and verification result exceed the input budget.' },
   'unsupported-target': { zh: '当前卡片不能使用固定文档。', en: 'This node cannot use a fixed review document.' },
   'connection-changed': { zh: '文档连线已变更。恢复连线并重新选择版本。', en: 'The connection changed. Restore the connection and select the version again.' },
   'source-unavailable': { zh: '所选文档已不可用。', en: 'The chosen document is unavailable.' },
@@ -52,8 +55,8 @@ export function previewOtherReviewInputs(graph: Graph, node: GraphNode, runs: Re
   const model = {
     ...graph,
     nodes: graph.nodes.map((candidate) => candidate.id === node.id ? { ...candidate, reviewDocumentInput: undefined } : candidate),
-    edges: graph.edges.filter((edge) => edge.target !== node.id ||
-      (edge.id !== fixed.edgeId && edge.source !== fixed.sourceNodeId)),
+    edges: graph.edges.filter((edge) => edge.target !== node.id || (!fixed.proof &&
+      edge.id !== fixed.edgeId && edge.source !== fixed.sourceNodeId)),
   };
   return compileNodeContext(model, node.id, runs);
 }
@@ -174,7 +177,7 @@ export function ReviewDocumentInput({ graph, node, isZh }: { graph: Graph; node:
       } : null;
       await apiClient.setReviewDocumentInput(observed.taskId, observed.nodeId, {
         graphId: observed.graphId, graphCreatedAt: observed.graphCreatedAt,
-        expectedBindingRevision: observed.bindingRevision, binding,
+        expectedBindingRevision: observed.bindingRevision, binding, ...(!binding && fixed?.proof ? { proof: null } : {}),
       });
       setDraft(undefined);
       setMessage({ error: false, text: isZh ? '已保存，未启动运行。' : 'Saved. No run started.' });
@@ -223,12 +226,15 @@ export function ReviewDocumentInput({ graph, node, isZh }: { graph: Graph; node:
         {isZh ? '先用已启用的全文上下文连线把文档接到当前审查节点。'
           : 'Connect a document to this Review with an enabled full-context edge first.'}
       </p>}
+      {fixed && !clearing && <ReviewProofInput key={JSON.stringify([graph.taskId, graph.id, graph.createdAt, node.id, node.reviewDocumentBindingRevision])}
+        graph={graph} node={node} isZh={isZh} />}
       {fixed && !clearing && <Button size="xs" variant="ghost" disabled={busy} onClick={() => begin(null)}>
         {isZh ? '解除固定…' : 'Remove version lock…'}
       </Button>}
       {fixed && clearing && <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
         <span>{isZh ? `解除 V${draft.observed.lockedVersion} 后，普通连线可再次使用文档的活动版本。`
           : `After removing the V${draft.observed.lockedVersion} lock, ordinary edges can use the active version again.`}</span>
+        {fixed.proof && <span>{isZh ? '也将解除本批验证结果要求，连线恢复普通输入。' : 'This also removes the same-batch proof requirement and restores ordinary inputs.'}</span>}
         <Button size="xs" variant="secondary" disabled={busy} onClick={() => void persist()}>
           {isZh ? '确认解除' : 'Remove the lock'}
         </Button>
@@ -239,4 +245,48 @@ export function ReviewDocumentInput({ graph, node, isZh }: { graph: Graph; node:
       {message && <p role={message.error ? 'alert' : 'status'} className="text-[var(--text-secondary)]">{message.text}</p>}
     </section>
   );
+}
+
+function ReviewProofInput({graph, node, isZh}: { graph: Graph; node: GraphNode; isZh: boolean }) {
+  const fixed = node.reviewDocumentInput!;
+  const [choice, choose] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const choices = graph.edges.flatMap((edge) => {
+    const port: ReviewProofPort = { edgeId: edge.id, sourceNodeId: edge.source, output: 'verification', port: 'proof' };
+    return validReviewProof(graph, node, fixed.edgeId, port) ? [port] : [];
+  });
+  const selected = choices.find((port) => port.edgeId === choice);
+  if (!choices.length && !fixed.proof) return null;
+  const save = async (proof: ReviewProofPort | null) => {
+    if (busy) return;
+    const { edgeId, sourceNodeId, revisionId, revisionVersion, materialIdentity } = fixed;
+    setBusy(true);
+    try {
+      await apiClient.setReviewDocumentInput(graph.taskId, node.id, { graphId: graph.id, graphCreatedAt: graph.createdAt,
+        expectedBindingRevision: node.reviewDocumentBindingRevision ?? 0,
+        binding: { edgeId, sourceNodeId, revisionId, revisionVersion, materialIdentity }, proof });
+      setMessage(isZh ? '已保存，未启动。' : 'Saved. No run started.');
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not save'); }
+    finally { setBusy(false); }
+  };
+  return <fieldset className="space-y-1 border-t border-[var(--border-subtle)] pt-2">
+    <legend>{isZh ? '本批验证结果' : 'Same-batch verification result'}</legend>
+    <p>{isZh ? '仅从本次确认的计划读取指定验证节点的新结果，不使用历史结果。' :
+      'Use only a new result from the selected Verify in the approved batch, never a previous result.'}</p>
+    {fixed.proof ? <>
+      <p>{choices.some((p) => p.edgeId === fixed.proof?.edgeId) ? (isZh ? '已要求' : 'Required') :
+        (isZh ? '连线不可用' : 'Connection unavailable')} · {fixed.proof.sourceNodeId} · verification → proof</p>
+      <Button size="xs" variant="secondary" disabled={busy} onClick={() => void save(null)}>
+        {isZh ? '恢复普通连线输入' : 'Restore ordinary edge input'}</Button>
+    </> : <>
+      <label>{isZh ? '验证节点' : 'Verify node'} <select value={choice} disabled={busy} onChange={(event) => choose(event.target.value)}>
+        <option value="">{isZh ? '选择来源' : 'Choose a source'}</option>
+        {choices.map((p) => <option key={p.edgeId} value={p.edgeId}>{graph.nodes.find((n) => n.id === p.sourceNodeId)?.title} · {p.sourceNodeId}</option>)}
+      </select></label>
+      <Button size="xs" variant="secondary" disabled={!selected || busy} onClick={() => selected && void save(selected)}>
+        {isZh ? '要求本批结果' : 'Require same-batch result'}</Button>
+    </>}
+    {message && <p role="status">{message}</p>}
+  </fieldset>;
 }

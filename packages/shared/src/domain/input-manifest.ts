@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const projection = z.enum([
   'tool-snapshot', 'decision', 'entity-summary', 'entity-detail', 'goal',
-  'awaiting-artifact', 'summary', 'diff', 'files', 'error', 'full', 'summary-fallback',
+  'verification-result-v1', 'awaiting-artifact', 'summary', 'diff', 'files', 'error', 'full', 'summary-fallback',
 ]);
 
 const sourceResolution = z.object({
@@ -17,6 +17,7 @@ const sourceResolution = z.object({
   entityUsesUnversionedValue: z.boolean().optional(),
   entityProjectionClipped: z.boolean().optional(),
   fixedDocumentPort: z.literal('required-document').optional(),
+  proof: z.object({ sourceRunId: z.string().min(1), batchId: z.string().min(1), approvedRevision: z.string().min(1), output: z.literal('verification'), port: z.literal('proof') }).optional(),
   compiler: z.enum(['included', 'budget-truncated', 'budget-omitted']),
 });
 

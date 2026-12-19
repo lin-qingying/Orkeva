@@ -25,6 +25,7 @@ const projections: Record<NodeInputManifest['resolved'][number]['projection'], [
   files: ['文件资料', 'File evidence'],
   error: ['失败证据', 'Failure evidence'],
   full: ['完整视图', 'Full view'],
+  'verification-result-v1': ['本批验证结果', 'Same-batch verification result'],
   'summary-fallback': ['缺少所请求内容，使用摘要', 'Requested output unavailable; summary fallback'],
 };
 
@@ -121,6 +122,7 @@ export function RunInputManifest({
                       ) : null}
                       {resolved?.entityRevisionId && <> · v{resolved.entityRevisionVersion} ({resolved.entityRevisionId})</>}
                       {resolved?.entityUsesUnversionedValue && <> · {local('部分取自未分版字段', 'Includes unversioned fields')}</>}
+                      {resolved?.proof && <> · verification → proof · {local('批次', 'Batch')}: {resolved.proof.batchId} · {local('来源执行', 'Producer run')}: {resolved.proof.sourceRunId}</>}
                       {resolved?.traceRunId && <> · {local('轨迹来源', 'Trace from')}: {resolved.traceRunId}</>}
                       {resolved?.entityProjectionClipped && <> · {local('实体视图已裁剪', 'Entity view clipped')}</>}
                       {resolved?.compiler === 'budget-truncated' && <> · {local('预算裁剪', 'Clipped by budget')}</>}

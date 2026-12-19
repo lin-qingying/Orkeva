@@ -3,7 +3,7 @@ import { graphPlanInput, type AppSettings, type Graph } from '@orkeva/shared';
 
 export function needsPlanReview(graph: Graph | null, settings: AppSettings): boolean {
   return settings.canvas.executionMode === 'plan_first' ||
-    !!graph?.nodes.some((node) => node.meta?.planReviewRequired);
+    !!graph?.nodes.some((node) => node.meta?.planReviewRequired || node.reviewDocumentInput?.proof);
 }
 
 export function reviewedRevision(graph: Graph): string {
@@ -15,6 +15,7 @@ export function reviewedRevision(graph: Graph): string {
  * accepted from model arguments. The UI supplies the revision the user reviewed.
  */
 export class ReviewedWave {
+  readonly revision: string;
   private readonly ids: ReadonlySet<string>;
   private readonly input: string;
   private readonly reviewedArtifacts: ReadonlySet<string>;
@@ -22,6 +23,7 @@ export class ReviewedWave {
   private consumed = false;
 
   private constructor(graph: Graph) {
+    this.revision = reviewedRevision(graph);
     this.ids = new Set(graph.nodes.map((node) => node.id));
     this.pending = new Set(graph.nodes
       .filter((n) => n.status === 'pending' || n.status === 'stale')

@@ -2,6 +2,7 @@ import { fixedReviewEdgePreview, ReviewDocumentInputError } from './review-docum
 import crypto from 'node:crypto';
 import {
   extractEdgePayload,
+  publishVerification, type PublishedVerification,
   type EventBusPort,
   type GraphRepository,
   type ProjectRepository,
@@ -291,6 +292,11 @@ export class WaveScheduler {
     });
 
     const activePromises = new Set<Promise<void>>();
+    // Private to this one consumed grant/loop. A resumed/new loop cannot use saved green cards as publications.
+    const proofBatch = grant && graph.nodes.some((n) => n.reviewDocumentInput?.proof) ? {
+      id: crypto.randomUUID(), approvedRevision: grant.revision, publishing: new Set<string>(), publications: new Map<string, PublishedVerification>(),
+      producers: new Set(graph.nodes.flatMap((n) => n.reviewDocumentInput?.proof ? [n.reviewDocumentInput.proof.sourceNodeId] : [])),
+    } : undefined;
     const completedIds: string[] = [];
     const failedIds: string[] = [];
     const heldProposalIds = new Set<string>();
@@ -303,6 +309,8 @@ export class WaveScheduler {
     const launchNode = (node: GraphNode) => {
       // A new attempt owns the node even while it is waiting for its checkout.
       const attempt = Symbol();
+      let publication: PublishedVerification | undefined;
+      if (proofBatch?.producers.has(node.id)) proofBatch.publishing.add(node.id);
       this.nodeAttempts.set(node, attempt);
       const root = writerRoot(node);
       if (root) activeWriters.add(root);
@@ -341,6 +349,8 @@ export class WaveScheduler {
           hooks: {
             abortSignal: session.abortSignal,
             executionCurrent,
+            publishedProof: node.reviewDocumentInput?.proof && proofBatch
+              ? proofBatch.publications.get(node.reviewDocumentInput.proof.sourceNodeId) : undefined,
             ownsNodeAttempt: () => !lockEditedSinceLaunch() && this.sessions.get(taskId) === session &&
               this.nodeAttempts.get(node) === attempt,
             waitIfPaused,
@@ -390,6 +400,12 @@ export class WaveScheduler {
               }
             },
             onPersist: (g, run) => {
+              if (proofBatch?.producers.has(node.id) && node.type === 'verify' && this.nodeAttempts.get(node) === attempt &&
+                executionCurrent() && !lockEditedSinceLaunch() && graph.nodes.includes(node)) {
+                publication = publishVerification(proofBatch.id, proofBatch.approvedRevision, node.id, run);
+                if (publication) run.verificationPublication = { batchId: proofBatch.id,
+                  approvedRevision: proofBatch.approvedRevision, output: 'verification' };
+              }
               this.graphRepo.saveRun(g.id, run);
               if (lockEditedSinceLaunch()) {
                 // Publish only the finalized historical Run, never stale nodes.
@@ -418,7 +434,12 @@ export class WaveScheduler {
               type: 'graph.patched', taskId, graphId: graph.id, timestamp: Date.now(), upsertNodes: [node],
             });
           }
-          if (outcome === 'completed') completedIds.push(node.id);
+          if (outcome === 'completed') {
+            completedIds.push(node.id);
+            if (publication && executionCurrent() && this.nodeAttempts.get(node) === attempt) {
+              proofBatch?.publications.set(node.id, publication);
+            }
+          }
           else if (outcome === 'failed') failedIds.push(node.id);
         })
         .catch((err) => {
@@ -458,6 +479,7 @@ export class WaveScheduler {
           failedIds.push(node.id);
         })
         .finally(() => {
+          proofBatch?.publishing.delete(node.id);
           if (root) activeWriters.delete(root);
           activePromises.delete(p);
         });
@@ -473,7 +495,7 @@ export class WaveScheduler {
         if (session.abortSignal.aborted || session.generation !== gen) break;
 
         const readyNodes = !blockedDocument && reviewed()
-          ? this.findReadyNodes(graph).filter((n) => !heldProposalIds.has(n.id) && (!grant || grant.available(n.id)))
+          ? this.findReadyNodes(graph).filter((n) => !(n.reviewDocumentInput?.proof && proofBatch?.publishing.has(n.reviewDocumentInput.proof.sourceNodeId)) && !heldProposalIds.has(n.id) && (!grant || grant.available(n.id)))
           : [];
         for (const candidate of readyNodes) {
           if (activePromises.size >= 3) break;

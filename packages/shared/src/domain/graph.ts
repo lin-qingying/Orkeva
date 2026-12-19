@@ -108,9 +108,16 @@ export const ContextSliceSchema = z.object({
 });
 export type ContextSlice = z.infer<typeof ContextSliceSchema>;
 
+export const ReviewProofPortSchema = z.object({
+  edgeId: z.string().min(1), sourceNodeId: z.string().min(1),
+  output: z.literal('verification'), port: z.literal('proof'),
+}).strict();
+export type ReviewProofPort = z.infer<typeof ReviewProofPortSchema>;
+
 export const ReviewDocumentInputSchema = z.object({
   contract: z.literal('review-document-revision-v1'),
   port: z.literal('required-document'),
+  proof: ReviewProofPortSchema.optional(),
   edgeId: z.string().min(1),
   sourceNodeId: z.string().min(1),
   revisionId: z.string().min(1),
@@ -122,6 +129,7 @@ export type ReviewDocumentInput = z.infer<typeof ReviewDocumentInputSchema>;
 
 export const ReviewDocumentIssueSchema = z.enum([
   'unsupported-target', 'connection-changed', 'source-unavailable', 'revision-unavailable',
+  'proof-connection-changed', 'proof-not-produced', 'proof-budget-insufficient',
   'body-unrecorded', 'material-changed', 'verification-unavailable', 'budget-insufficient', 'adapter-input-overridden', 'model-unavailable',
 ]);
 export type ReviewDocumentIssue = z.infer<typeof ReviewDocumentIssueSchema>;
@@ -332,6 +340,9 @@ export const RunSchema = z.object({
   modelUsed: z.string().optional(),
   compiledContext: CompiledContextSchema,
   inputManifest: NodeInputManifestSchema.optional(),
+  verificationPublication: z.object({
+    batchId: z.string().min(1), approvedRevision: z.string().min(1), output: z.literal('verification'),
+  }).optional(),
   steps: z.array(RunStepSchema),
   output: z.string(),
   artifact: ArtifactSchema.optional(),
@@ -487,7 +498,7 @@ export function graphPlanInput(
       const input = n.reviewDocumentInput;
       return [n.id, n.reviewDocumentBindingRevision ?? 0,
         ...(input ? [input.contract, input.port, input.edgeId, input.sourceNodeId, input.revisionId,
-          input.revisionVersion, input.materialIdentity] : [])];
+          input.revisionVersion, input.materialIdentity, ...(input.proof ? [input.proof.edgeId, input.proof.sourceNodeId, input.proof.output, input.proof.port] : [])] : [])];
     });
   return JSON.stringify([
     graph.taskId, graph.id, graph.repoPath, graph.rootGoal,

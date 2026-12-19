@@ -24,6 +24,9 @@ function matchesProjection(mode: DeclaredEdge['requestedMode'], resolution: Reso
   if (hasEntityId !== hasEntityVersion || (!isEntity && (hasEntityId || resolution.entityUsesUnversionedValue))
     || (resolution.entityProjectionClipped && projection !== 'entity-summary')) return false;
 
+  if (projection === 'verification-result-v1') return mode === 'summary' && resolution.compiler === 'included' &&
+    !!resolution.proof?.batchId && !!resolution.proof.sourceRunId && resolution.proof.output === 'verification' && resolution.proof.port === 'proof';
+  if (resolution.proof !== undefined) return false;
   switch (projection) {
     case 'tool-snapshot':
     case 'decision':
@@ -75,6 +78,11 @@ export function savedInputProvenance(run: Run): Row[] {
     }
     if (!resolved) return { edgeId, state: 'not-recorded', declared };
     if (!matchesProjection(declared.requestedMode, resolved)) return unverifiable;
+    if (resolved.proof && (declared.kind !== 'context' || !declared.enabled ||
+      manifest.resolved.filter((entry) => entry.proof !== undefined).length !== 1 ||
+      manifest.resolved.filter((entry) => entry.fixedDocumentPort === 'required-document').length !== 1 ||
+      manifest.declared.edges.filter((e) => isContextEdge({edgeKind:e.kind,enabled:e.enabled})).length !== 2 ||
+      !resolved.proof.approvedRevision)) return unverifiable;
     if (resolved.fixedDocumentPort !== undefined) {
       // The owning Review has only one fixed input. Its compiler rejects another
       // active context-bearing route from this source to this target. Every

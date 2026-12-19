@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { compileNodeContext } from '@orkeva/core';
+import { estimateTokens, resolveReviewDocumentInput } from '@orkeva/core';
 import type { Graph, GraphEdge, ReviewDocumentIssue } from '@orkeva/shared';
 
 export const identifyReviewDocument = (material: string) => createHash('sha256').update(material).digest('hex');
 
 const message: Record<ReviewDocumentIssue, string> = {
+  'proof-not-produced': 'No successful verification result from this approved batch. Queue the selected Verify and Review together.',
+  'proof-connection-changed': 'The selected Verify connection or the two-input recipe changed.',
+  'proof-budget-insufficient': 'The document and verification result together exceed the input budget.',
   'unsupported-target': 'The chosen target no longer supports a fixed review document.',
   'connection-changed': 'The fixed document connection changed or was removed. Reconnect and select the saved version again.',
   'source-unavailable': 'The selected document is no longer available.',
@@ -27,11 +30,14 @@ export class ReviewDocumentInputError extends Error {
 /** For edge displays only. A null means this is an ordinary unchanged edge. */
 export function fixedReviewEdgePreview(graph: Graph, edge: GraphEdge): { tokens: number; preview?: string } | null {
   const input = graph.nodes.find((node) => node.id === edge.target)?.reviewDocumentInput;
+  if (input?.proof?.edgeId === edge.id) return { tokens: 0 };
   if (!input || input.edgeId !== edge.id) return null;
-  const compiled = compileNodeContext(graph, edge.target, {}, undefined, identifyReviewDocument);
-  const slice = compiled.slices.find((s) => s.edgeId === edge.id);
-  if (!slice) return { tokens: 0 };
+  const target = graph.nodes.find((n) => n.id === edge.target)!;
+  const document = resolveReviewDocumentInput(graph, target, input, identifyReviewDocument);
+  if ('issue' in document) return { tokens: 0 };
+  const tokens = estimateTokens(document.body);
+  if (tokens > target.config.budgetTokens) return { tokens: 0 };
   // GraphEdge is persisted and broadcast independently of a user's explicit
   // historical selection. Do not copy a locked revision's body into its preview.
-  return { tokens: slice.tokens };
+  return { tokens };
 }
