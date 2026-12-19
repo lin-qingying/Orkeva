@@ -41,6 +41,7 @@ function byEdge(manifest: NodeInputManifest) {
 function edgeFields({ declared: a, resolved: b }: EdgeRecord) {
   return [
     a.sourceNodeId, a.kind, a.enabled, a.consideredByCompiler, a.requestedMode,
+    a.orderRelease?.condition, a.orderRelease?.sourceNodeId, a.orderRelease?.sourceRunId, a.orderRelease?.batchId, a.orderRelease?.approvedRevision,
     b?.projection, b?.compiler, b?.traceRunId, b?.entityRevisionId, b?.entityRevisionVersion,
     b?.proof?.sourceRunId, b?.proof?.batchId, b?.proof?.approvedRevision, b?.proof?.output, b?.proof?.port,
     b?.entityUsesUnversionedValue, b?.entityProjectionClipped, b?.fixedDocumentPort,
@@ -116,6 +117,9 @@ export function compareAttemptInputs(baseline: Run, comparison: Run): AttemptInp
     return { state: 'unavailable', reason: 'unverifiable-fixed-port' };
   }
   for (const run of [baseline, comparison]) {
+    const orders = run.inputManifest!.declared.edges.filter(e => e.orderRelease !== undefined);
+    if (orders.length && (orders.length !== 1 || !savedInputProvenance(run).some(row =>
+      row.state === 'order-only' && row.declared === orders[0]))) return { state: 'unavailable', reason: 'ambiguous-record' };
     const marked = run.inputManifest!.resolved.filter((entry) => entry.proof || entry.projection === 'verification-result-v1');
     if (marked.length && (marked.length !== 1 || !savedInputProvenance(run).some((row) =>
       row.state === 'recorded' && row.resolved === marked[0]))) return { state: 'unavailable', reason: 'ambiguous-record' };

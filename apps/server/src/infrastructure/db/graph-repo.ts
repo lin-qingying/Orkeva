@@ -112,6 +112,8 @@ export class SqliteGraphRepository implements GraphRepository {
           (target.reviewDocumentBindingRevision ?? 0) !== patch.expectedRevision ||
           target.status === 'running' || target.status === 'waiting_guard' ||
           (patch.unchanged && (target.reviewDocumentInput?.materialIdentity !== patch.input?.materialIdentity ||
+            target.reviewDocumentInput?.waitFor?.edgeId !== patch.input?.waitFor?.edgeId ||
+            target.reviewDocumentInput?.waitFor?.sourceNodeId !== patch.input?.waitFor?.sourceNodeId ||
             target.reviewDocumentInput?.proof?.edgeId !== patch.input?.proof?.edgeId ||
             target.reviewDocumentInput?.proof?.sourceNodeId !== patch.input?.proof?.sourceNodeId)) ||
           !patch.verifyStoredMaterial(stored)) {

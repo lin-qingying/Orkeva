@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { NodeInputManifestSchema } from './input-manifest.js';
+import { NodeInputManifestSchema, VerifySuccessReceiptSchema } from './input-manifest.js';
 
 export const NodeTypeSchema = z.enum([
   'goal',
@@ -114,10 +114,15 @@ export const ReviewProofPortSchema = z.object({
 }).strict();
 export type ReviewProofPort = z.infer<typeof ReviewProofPortSchema>;
 
+export const ReviewSuccessGateSchema = z.object({
+  edgeId: z.string().min(1), sourceNodeId: z.string().min(1), condition: z.literal('success'),
+}).strict();
+export type ReviewSuccessGate = z.infer<typeof ReviewSuccessGateSchema>;
 export const ReviewDocumentInputSchema = z.object({
   contract: z.literal('review-document-revision-v1'),
   port: z.literal('required-document'),
   proof: ReviewProofPortSchema.optional(),
+  waitFor: ReviewSuccessGateSchema.optional(),
   edgeId: z.string().min(1),
   sourceNodeId: z.string().min(1),
   revisionId: z.string().min(1),
@@ -127,9 +132,11 @@ export const ReviewDocumentInputSchema = z.object({
 }).strict();
 export type ReviewDocumentInput = z.infer<typeof ReviewDocumentInputSchema>;
 
+export const reviewVerifyDependency = (input?: ReviewDocumentInput) => input?.proof ?? input?.waitFor;
+
 export const ReviewDocumentIssueSchema = z.enum([
   'unsupported-target', 'connection-changed', 'source-unavailable', 'revision-unavailable',
-  'proof-connection-changed', 'proof-not-produced', 'proof-budget-insufficient',
+  'proof-connection-changed', 'proof-not-produced', 'proof-budget-insufficient', 'wait-not-released', 'wait-connection-changed',
   'body-unrecorded', 'material-changed', 'verification-unavailable', 'budget-insufficient', 'adapter-input-overridden', 'model-unavailable',
 ]);
 export type ReviewDocumentIssue = z.infer<typeof ReviewDocumentIssueSchema>;
@@ -352,6 +359,8 @@ export const RunSchema = z.object({
   inputManifest: NodeInputManifestSchema.optional(),
   // A receipt on the real failed producer attempt, never an input or a synthetic Review run.
   reviewProofFailure: ReviewProofFailureSchema.optional(),
+  // This Verify succeeded in a batch with a success-only dependency. Not a data publication or proof of consumption.
+  verificationOrderSuccess: VerifySuccessReceiptSchema.optional(),
   verificationPublication: z.object({
     batchId: z.string().min(1), approvedRevision: z.string().min(1), output: z.literal('verification'),
   }).optional(),
@@ -510,7 +519,8 @@ export function graphPlanInput(
       const input = n.reviewDocumentInput;
       return [n.id, n.reviewDocumentBindingRevision ?? 0,
         ...(input ? [input.contract, input.port, input.edgeId, input.sourceNodeId, input.revisionId,
-          input.revisionVersion, input.materialIdentity, ...(input.proof ? [input.proof.edgeId, input.proof.sourceNodeId, input.proof.output, input.proof.port] : [])] : [])];
+          input.revisionVersion, input.materialIdentity, ...(input.proof ? [input.proof.edgeId, input.proof.sourceNodeId, input.proof.output, input.proof.port] : []),
+          ...(input.waitFor ? ['wait-only', input.waitFor.edgeId, input.waitFor.sourceNodeId, input.waitFor.condition] : [])] : [])];
     });
   return JSON.stringify([
     graph.taskId, graph.id, graph.repoPath, graph.rootGoal,

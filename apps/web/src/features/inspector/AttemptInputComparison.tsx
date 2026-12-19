@@ -32,6 +32,10 @@ function EdgeEvidence({ record, isZh, showFixedPort }: { record: Edge; isZh: boo
   const t = (zh: string, en: string) => isZh ? zh : en;
   if (!record) return <span>{t('这次未声明此连线', 'This edge was not declared')}</span>;
   const { declared, resolved } = record;
+  if (declared.orderRelease) return <span className="break-all">
+    {t('同批验证成功后放行，不传内容', 'Released by same-batch Verify success; no content')} · {declared.sourceNodeId} ·
+    {t('批次', 'Batch')}: {declared.orderRelease.batchId} · {t('来源执行', 'Producer run')}: {declared.orderRelease.sourceRunId}
+  </span>;
   return <>
     <span>{t('来源', 'Source')}: {declared.sourceNodeId} · {declared.kind} / {declared.requestedMode}</span>
     <span className="block">{!declared.enabled ? t('停用', 'Disabled')

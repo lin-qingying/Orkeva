@@ -14,7 +14,7 @@ import {
   PositionSchema,
   ProjectSchema,
   RunSchema,
-  ReviewProofPortSchema,
+  ReviewProofPortSchema, ReviewSuccessGateSchema,
   TaskSummarySchema,
   ToolNodeConfigSchema,
 } from '../domain/index.js';
@@ -95,6 +95,7 @@ export const SetReviewDocumentInputRequestSchema = z.object({
   graphCreatedAt: z.number(),
   expectedBindingRevision: z.number().int().nonnegative(),
   proof: ReviewProofPortSchema.nullable().optional(),
+  waitFor: ReviewSuccessGateSchema.nullable().optional(),
   binding: z.object({
     edgeId: z.string().min(1),
     sourceNodeId: z.string().min(1),

@@ -3,7 +3,7 @@ import { graphPlanInput, type AppSettings, type Graph } from '@orkeva/shared';
 
 export function needsPlanReview(graph: Graph | null, settings: AppSettings): boolean {
   return settings.canvas.executionMode === 'plan_first' ||
-    !!graph?.nodes.some((node) => node.meta?.planReviewRequired || node.reviewDocumentInput?.proof);
+    !!graph?.nodes.some((node) => node.meta?.planReviewRequired || node.reviewDocumentInput?.proof || node.reviewDocumentInput?.waitFor);
 }
 
 export function reviewedRevision(graph: Graph): string {

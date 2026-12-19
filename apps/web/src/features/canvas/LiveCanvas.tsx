@@ -14,7 +14,7 @@ import {
   type NodeChange,
   type Viewport,
 } from '@xyflow/react';
-import { getUpstreamContextChain } from '@orkeva/core';
+import { getUpstreamContextChain, validReviewWait } from '@orkeva/core';
 import type { NodeType } from '@orkeva/shared';
 import {
   AlertTriangle,
@@ -273,7 +273,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const upstreamChain = useMemo(() => {
     if (!graph || !selectedNodeId) return null;
-    return getUpstreamContextChain(graph.edges, selectedNodeId);
+    const orderEdges = new Set(graph.nodes.flatMap(n => n.reviewDocumentInput?.waitFor ? [n.reviewDocumentInput.waitFor.edgeId] : []));
+    return getUpstreamContextChain(graph.edges.filter(edge => !orderEdges.has(edge.id)), selectedNodeId);
   }, [graph, selectedNodeId]);
 
   const nodesById = useMemo(() => {
@@ -316,7 +317,13 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       }
       const targetNode = nodesById.get(e.target);
       const reviewDocument = reviewDocumentEdgePresentation(graph, e, targetNode, activeTaskId);
-      const reviewLabel = reviewDocument && reviewDocumentEdgeLabels(reviewDocument, isZh).description;
+      const pin = targetNode?.reviewDocumentInput, wait = pin?.waitFor;
+      const orderLabel = wait && targetNode && pin && wait.edgeId === e.id
+        ? validReviewWait(graph, targetNode, pin.edgeId, wait)
+          ? (isZh ? '只等本批验证成功，不传内容' : 'Wait for success in this batch; no content')
+          : (isZh ? '成功等待连线不可用' : 'Success-only link unavailable')
+        : undefined;
+      const reviewLabel = orderLabel ?? (reviewDocument && reviewDocumentEdgeLabels(reviewDocument, isZh).description);
       return {
         id: e.id,
         type: 'context',
@@ -328,6 +335,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         data: {
           edge: e,
           ...(reviewDocument && { reviewDocument }),
+          ...(orderLabel && { orderLabel }),
           highlightState,
           isTargetRunning: targetNode?.status === 'running',
           pulse: pulsingEdges[e.id],

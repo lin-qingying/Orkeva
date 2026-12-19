@@ -1,10 +1,10 @@
-import { isContextEdge, type NodeInputManifest, type Run } from '@orkeva/shared';
+import { VerifySuccessReceiptSchema, isContextEdge, type NodeInputManifest, type Run } from '@orkeva/shared';
 
 type DeclaredEdge = NodeInputManifest['declared']['edges'][number];
 type Resolution = NodeInputManifest['resolved'][number];
 type Row =
   | { edgeId: string; state: 'unverifiable'; declared?: DeclaredEdge }
-  | { edgeId: string; state: 'disabled' | 'lineage' | 'not-recorded'; declared: DeclaredEdge }
+  | { edgeId: string; state: 'disabled' | 'lineage' | 'not-recorded' | 'order-only'; declared: DeclaredEdge }
   | { edgeId: string; state: 'recorded'; declared: DeclaredEdge; resolved: Resolution; sourceTitle?: string };
 
 function indexUnique<T extends { edgeId: string }>(entries: readonly T[]): Map<string, T | null> {
@@ -66,6 +66,18 @@ export function savedInputProvenance(run: Run): Row[] {
     const resolved = resolutions.get(edgeId);
     const slice = slices.get(edgeId);
     const unverifiable = { edgeId, state: 'unverifiable' as const, declared };
+    if (declared.orderRelease !== undefined) {
+      const receipt = VerifySuccessReceiptSchema.safeParse(declared.orderRelease);
+      if (!receipt.success || receipt.data.sourceNodeId !== declared.sourceNodeId ||
+        receipt.data.sourceRunId === run.id || declared.sourceNodeId === run.nodeId || !declared.enabled ||
+        declared.kind !== 'context' || declared.requestedMode !== 'summary' || declared.consideredByCompiler ||
+        resolved !== undefined || slice !== undefined || run.compiledContext.nodeId !== run.nodeId || markedCount !== 1 ||
+        manifest.declared.edges.filter(e => e.orderRelease !== undefined).length !== 1 ||
+        manifest.declared.edges.filter(e => isContextEdge({edgeKind:e.kind, enabled:e.enabled})).length !== 2 ||
+        manifest.resolved.some(e => e.proof !== undefined) ||
+        run.compiledContext.slices.some(s => s.sourceNodeId === declared.sourceNodeId)) return unverifiable;
+      return { edgeId, state: 'order-only', declared };
+    }
     const considered = isContextEdge({ edgeKind: declared.kind, enabled: declared.enabled });
     if (resolved === null || slice === null || run.compiledContext.nodeId !== run.nodeId
       || declared.consideredByCompiler !== considered

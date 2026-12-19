@@ -235,3 +235,22 @@ it('compares saved verification attempts and retires confirmation when the same 
   b.inputManifest!.resolved.at(-1)!.proof!.sourceRunId='different';
   expect(attemptPairStillCurrent(confirmed,a,b)).toBe(false);
 });
+
+it('compares the success-only release without requiring or inventing a data slice', () => {
+  const make = (id: string) => {
+    const run = capturedDocumentRun(id, true);
+    run.inputManifest!.declared.edges.push({ ...edge('verify'), consideredByCompiler: false,
+      orderRelease: { condition:'success', sourceNodeId:'source-verify', sourceRunId:'run-verify-' + id,
+        batchId:'batch-' + id, approvedRevision:'approved-' + id } });
+    return run;
+  };
+  const a = make('a'), b = make('b');
+  expect(compareAttemptInputs(a,b)).toMatchObject({state:'compared',unchangedEdges:1,
+    edges:[{id:'verify',baseline:{declared:{orderRelease:{sourceRunId:'run-verify-a'}}},
+      comparison:{declared:{orderRelease:{sourceRunId:'run-verify-b'}}}}]});
+  const pair = prepareAttemptPair(a,b)!;
+  b.inputManifest!.declared.edges[1]!.orderRelease!.approvedRevision += '-changed';
+  expect(attemptPairStillCurrent(pair,a,b)).toBe(false);
+  b.inputManifest!.declared.edges[1]!.orderRelease!.sourceRunId = b.id;
+  expect(compareAttemptInputs(a,b)).toMatchObject({state:'unavailable'});
+});

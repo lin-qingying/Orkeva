@@ -1,10 +1,11 @@
+import { reviewVerifyDependency } from '@orkeva/shared';
 import crypto from 'node:crypto';
 import {
   compileNodeContext,
   estimateTokens,
   extractEdgePayload,
   getDownstreamChain,
-  pinReviewDocumentInput, validReviewProof,
+  pinReviewDocumentInput, validReviewProof, validReviewWait,
   resolveReviewDocumentInput,
   wouldCreateCycle,
   type EventBusPort,
@@ -113,14 +114,15 @@ type LockedEdgeUndo = {
 };
 
 function ownsReviewEdge(node: GraphNode | undefined, edgeId: string): boolean {
-  return node?.reviewDocumentInput?.edgeId === edgeId || node?.reviewDocumentInput?.proof?.edgeId === edgeId;
+  return node?.reviewDocumentInput?.edgeId === edgeId || reviewVerifyDependency(node?.reviewDocumentInput)?.edgeId === edgeId;
 }
 
 function sameReviewBinding(node: GraphNode | undefined, snapshot: LockedEdgeSnapshot): boolean {
   const pin = node?.reviewDocumentInput;
   const before = snapshot.binding;
   return !!pin && node?.id === snapshot.edge.target && node.reviewDocumentBindingRevision === snapshot.revision &&
-    pin.proof?.edgeId === before.proof?.edgeId && pin.proof?.sourceNodeId === before.proof?.sourceNodeId &&
+    pin.waitFor?.edgeId === before.waitFor?.edgeId && pin.waitFor?.sourceNodeId === before.waitFor?.sourceNodeId &&
+    pin.waitFor?.condition === before.waitFor?.condition && pin.proof?.edgeId === before.proof?.edgeId && pin.proof?.sourceNodeId === before.proof?.sourceNodeId &&
     pin.contract === before.contract && pin.port === before.port && pin.edgeId === before.edgeId &&
     pin.sourceNodeId === before.sourceNodeId && pin.revisionId === before.revisionId &&
     pin.revisionVersion === before.revisionVersion && pin.materialIdentity === before.materialIdentity;
@@ -222,8 +224,9 @@ export class GraphService {
       if (!node.reviewDocumentInput || !includes(node)) continue;
       const compiled = compileNodeContext(graph, node.id, {}, undefined, identifyReviewDocument);
       // The grant has not run the producer yet. Structural/material failures are not deferred.
-      if (compiled.reviewDocumentIssue === 'proof-not-produced' && node.reviewDocumentInput.proof) {
-        const source = graph.nodes.find((n) => n.id === node.reviewDocumentInput?.proof?.sourceNodeId);
+      const dependency = reviewVerifyDependency(node.reviewDocumentInput);
+      if (dependency && (compiled.reviewDocumentIssue === 'proof-not-produced' || compiled.reviewDocumentIssue === 'wait-not-released')) {
+        const source = graph.nodes.find((n) => n.id === dependency.sourceNodeId);
         if (source && (includes(source) || this.scheduler.hasActiveWave(graph.taskId))) continue;
       }
       if (compiled.reviewDocumentIssue) throw new ReviewDocumentInputError(node.id, compiled.reviewDocumentIssue);
@@ -249,15 +252,20 @@ export class GraphService {
         throw new ReviewDocumentInputError(nodeId, 'material-changed');
       }
       const proof = change.proof === undefined ? previous?.proof : change.proof;
+      const waitFor = change.waitFor === undefined ? previous?.waitFor : change.waitFor;
+      if (waitFor && (proof || !validReviewWait(current, currentNode, pin.input.edgeId, waitFor))) {
+        throw new ReviewDocumentInputError(nodeId, 'wait-connection-changed');
+      }
       if (proof && !validReviewProof(current, currentNode, pin.input.edgeId, proof)) {
         throw new ReviewDocumentInputError(nodeId, 'proof-connection-changed');
       }
-      next = proof ? { ...pin.input, proof } : pin.input;
-    } else if (change.proof || (previous?.proof && change.proof !== null)) {
+      next = proof ? { ...pin.input, proof } : waitFor ? { ...pin.input, waitFor } : pin.input;
+    } else if (change.proof || change.waitFor || (previous?.proof && change.proof !== null) || (previous?.waitFor && change.waitFor !== null)) {
       // Removing a document must not silently discard a mandatory producer.
       return { status: 'conflict' as const };
     }
     const unchanged = previous?.materialIdentity === next?.materialIdentity &&
+      previous?.waitFor?.edgeId === next?.waitFor?.edgeId && previous?.waitFor?.sourceNodeId === next?.waitFor?.sourceNodeId &&
       previous?.proof?.edgeId === next?.proof?.edgeId && previous?.proof?.sourceNodeId === next?.proof?.sourceNodeId;
 
     // Stage the intended lock fields and UI derivatives only. Do not replace
@@ -268,7 +276,7 @@ export class GraphService {
     if (next) target.reviewDocumentInput = next;
     else delete target.reviewDocumentInput;
     const runs = this.getRuns(taskId);
-    const edgePreviews = staged.edges.filter((edge) => edge.id === previous?.edgeId || edge.id === next?.edgeId || edge.id === previous?.proof?.edgeId || edge.id === next?.proof?.edgeId);
+    const edgePreviews = staged.edges.filter((edge) => edge.id === previous?.edgeId || edge.id === next?.edgeId || edge.id === reviewVerifyDependency(previous)?.edgeId || edge.id === reviewVerifyDependency(next)?.edgeId);
     for (const edge of edgePreviews) this.rehydrateEdge(staged, runs, edge);
     const { staleNodes, staleEdgeIds } = this.markSubgraphStale(staged, nodeId, true);
     const changedAt = Date.now();
@@ -281,7 +289,8 @@ export class GraphService {
         if (!storedTarget) return false;
         const checked = pinReviewDocumentInput(stored, storedTarget, next, identifyReviewDocument);
         return 'input' in checked && checked.input.materialIdentity === next.materialIdentity &&
-          (!next.proof || validReviewProof(stored, storedTarget, next.edgeId, next.proof));
+          (!next.proof || validReviewProof(stored, storedTarget, next.edgeId, next.proof)) &&
+          (!next.waitFor || validReviewWait(stored, storedTarget, next.edgeId, next.waitFor));
       },
     });
     if (!committed) return { status: 'conflict' as const };
@@ -922,7 +931,7 @@ export class GraphService {
     const isContext = isContextEdge(edge);
     const changedInput = wasContext !== isContext ||
       (isContext && (previousKind !== (edge.edgeKind ?? 'context') || previousMode !== edge.payloadMode));
-    const proofOwner = changedInput ? graph.nodes.find((n) => n.id === edge.target && n.reviewDocumentInput?.proof) : undefined;
+    const proofOwner = changedInput ? graph.nodes.find((n) => n.id === edge.target && reviewVerifyDependency(n.reviewDocumentInput)) : undefined;
     // Changing and then restoring an input on a bound Review is a new plan decision, not the old grant.
     if (proofOwner) proofOwner.reviewDocumentBindingRevision = (proofOwner.reviewDocumentBindingRevision ?? 0) + 1;
     this.rehydrateEdge(graph, runs, edge);
@@ -968,7 +977,7 @@ export class GraphService {
     if (idx === -1) return null;
 
     const prior = graph.edges[idx]!;
-    const fixedTarget = graph.nodes.find((node) => node.id === prior.target && (ownsReviewEdge(node, edgeId) || (node.reviewDocumentInput?.proof && isContextEdge(prior))));
+    const fixedTarget = graph.nodes.find((node) => node.id === prior.target && (ownsReviewEdge(node, edgeId) || (reviewVerifyDependency(node.reviewDocumentInput) && isContextEdge(prior))));
     if (fixedTarget) {
       const next = (fixedTarget.reviewDocumentBindingRevision ?? 0) + 1;
       if (!Number.isSafeInteger(next)) return null;
@@ -1170,7 +1179,8 @@ export class GraphService {
       if (!owner || owner.id !== graph.id || owner.createdAt !== graph.createdAt) continue;
       for (const node of owner.nodes) {
         if (node.reviewDocumentInput) reservedIds.add(node.reviewDocumentInput.edgeId);
-        if (node.reviewDocumentInput?.proof) reservedIds.add(node.reviewDocumentInput.proof.edgeId);
+        const dependency = reviewVerifyDependency(node.reviewDocumentInput);
+        if (dependency) reservedIds.add(dependency.edgeId);
       }
     }
     let edgeId = baseId;
@@ -1187,7 +1197,7 @@ export class GraphService {
     );
     graph.edges.push(edge);
     const isContext = isContextEdge(edge);
-    const proofOwner = isContext ? graph.nodes.find((n) => n.id === target && n.reviewDocumentInput?.proof) : undefined;
+    const proofOwner = isContext ? graph.nodes.find((n) => n.id === target && reviewVerifyDependency(n.reviewDocumentInput)) : undefined;
     if (proofOwner) proofOwner.reviewDocumentBindingRevision = (proofOwner.reviewDocumentBindingRevision ?? 0) + 1;
     const updatedRuns = isContext ? this.recompileTargetRun(graph, runs, target) : [];
     const { staleNodes, staleEdgeIds } = isContext

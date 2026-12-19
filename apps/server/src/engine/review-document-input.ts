@@ -5,6 +5,8 @@ import type { Graph, GraphEdge, ReviewDocumentIssue } from '@orkeva/shared';
 export const identifyReviewDocument = (material: string) => createHash('sha256').update(material).digest('hex');
 
 const message: Record<ReviewDocumentIssue, string> = {
+  'wait-not-released': 'The selected Verify has not completed successfully in this approved batch. Queue Verify and Review together.',
+  'wait-connection-changed': 'The selected success-only dependency or the fixed-document recipe changed.',
   'proof-not-produced': 'No successful verification result from this approved batch. Queue the selected Verify and Review together.',
   'proof-connection-changed': 'The selected Verify connection or the two-input recipe changed.',
   'proof-budget-insufficient': 'The document and verification result together exceed the input budget.',
@@ -30,7 +32,7 @@ export class ReviewDocumentInputError extends Error {
 /** For edge displays only. A null means this is an ordinary unchanged edge. */
 export function fixedReviewEdgePreview(graph: Graph, edge: GraphEdge): { tokens: number; preview?: string } | null {
   const input = graph.nodes.find((node) => node.id === edge.target)?.reviewDocumentInput;
-  if (input?.proof?.edgeId === edge.id) return { tokens: 0 };
+  if (input?.waitFor?.edgeId === edge.id || input?.proof?.edgeId === edge.id) return { tokens: 0 };
   if (!input || input.edgeId !== edge.id) return null;
   const target = graph.nodes.find((n) => n.id === edge.target)!;
   const document = resolveReviewDocumentInput(graph, target, input, identifyReviewDocument);

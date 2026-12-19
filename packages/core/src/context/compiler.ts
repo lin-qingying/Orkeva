@@ -6,7 +6,7 @@ import type {
   Graph,
   GraphNode,
   InputEdgeResolution,
-  ReviewDocumentIssue,
+  ReviewDocumentIssue, VerifySuccessReceipt,
   Run,
 } from '@orkeva/shared';
 import { resolveReviewDocumentInput, type PublishedVerification, type MaterialIdentifier } from './review-document-input.js';
@@ -284,6 +284,7 @@ export function compileNodeContext(
   recordResolution?: (resolution: InputEdgeResolution) => void,
   identifyRequiredDocument?: MaterialIdentifier,
   publishedProof?: PublishedVerification,
+  released?: VerifySuccessReceipt,
 ): CompiledContext {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const targetNode = nodeMap.get(nodeId);
@@ -299,6 +300,8 @@ export function compileNodeContext(
   if (requiredTokens > budgetTokens) return blocked('budget-insufficient');
 
 
+  const gate = binding?.waitFor;
+  if (gate && (released?.condition !== 'success' || released.sourceNodeId !== gate.sourceNodeId)) return blocked('wait-not-released');
   const proof = binding?.proof;
   let proofTokens = 0;
   if (proof) {
@@ -312,6 +315,7 @@ export function compileNodeContext(
   const projections: Projection[] = [];
 
   for (const edge of incomingEdges) {
+    if (gate && edge.id === gate.edgeId) continue; // No output, trace, placeholder or budget for an order-only link.
     if (proof && publishedProof && edge.id === proof.edgeId) {
       rawSlices.push({ edgeId: edge.id, sourceNodeId: edge.source, sourceTitle: nodeMap.get(edge.source)!.title,
         mode: edge.payloadMode, content: publishedProof.content, tokens: proofTokens, truncated: false });

@@ -1,4 +1,4 @@
-import { isContextEdge, ReviewDocumentInputSchema, type Graph, type GraphEdge, type GraphNode, type ReviewDocumentInput, type ReviewDocumentIssue, type ReviewProofPort, type Run } from '@orkeva/shared';
+import { isContextEdge, ReviewDocumentInputSchema, type Graph, type GraphEdge, type GraphNode, type ReviewDocumentInput, type ReviewDocumentIssue, type ReviewProofPort, type ReviewSuccessGate, type Run } from '@orkeva/shared';
 
 export type DocumentLocation = Pick<ReviewDocumentInput, 'edgeId' | 'sourceNodeId' | 'revisionId' | 'revisionVersion'>;
 export type MaterialIdentifier = (material: string) => string;
@@ -7,11 +7,19 @@ type InvalidDocument = { issue: ReviewDocumentIssue };
 
 /** A two-input recipe, never an implicit reinterpretation of additional legacy edges. */
 export function validReviewProof(graph: Graph, target: GraphNode, docEdgeId: string, proof: ReviewProofPort): boolean {
+  return proof.output === 'verification' && proof.port === 'proof' && validVerifyLink(graph, target, docEdgeId, proof);
+}
+
+export function validReviewWait(graph: Graph, target: GraphNode, docEdgeId: string, gate: ReviewSuccessGate): boolean {
+  return gate.condition === 'success' && validVerifyLink(graph, target, docEdgeId, gate);
+}
+
+function validVerifyLink(graph: Graph, target: GraphNode, docEdgeId: string, proof: Pick<ReviewProofPort, 'edgeId'|'sourceNodeId'>): boolean {
   const inputs = graph.edges.filter((e) => e.target === target.id && isContextEdge(e));
   const selected = inputs.find((e) => e.id === proof.edgeId);
   const sources = graph.nodes.filter((n) => n.id === proof.sourceNodeId);
   const source = sources[0];
-  return proof.output === 'verification' && proof.port === 'proof' && inputs.length === 2 &&
+  return inputs.length === 2 &&
     inputs.some((e) => e.id === docEdgeId) && proof.edgeId !== docEdgeId &&
     graph.edges.filter((e) => e.id === proof.edgeId).length === 1 &&
     selected?.source === proof.sourceNodeId && (selected.edgeKind ?? 'context') === 'context' &&
@@ -88,6 +96,7 @@ export function resolveReviewDocumentInput(
   if (!ReviewDocumentInputSchema.safeParse(input).success) return { issue: 'verification-unavailable' };
   const resolved = inspect(graph, target, input);
   if ('issue' in resolved) return resolved;
+  if (input.waitFor && (input.proof || !validReviewWait(graph, target, input.edgeId, input.waitFor))) return { issue: 'wait-connection-changed' };
   if (input.proof && !validReviewProof(graph, target, input.edgeId, input.proof)) return { issue: 'proof-connection-changed' };
   if (!identify) return { issue: 'verification-unavailable' };
   if (identify(reviewDocumentMaterialKey(graph, target, input, resolved.body)) !== input.materialIdentity) {

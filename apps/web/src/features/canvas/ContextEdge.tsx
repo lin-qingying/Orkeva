@@ -23,6 +23,7 @@ import { EDGE_KIND_META, EDGE_MODE_META, EDGE_MODES, formatTokens, NODE_TYPE_MET
 export interface ContextFlowEdgeData extends Record<string, unknown> {
   edge: GraphEdge;
   reviewDocument?: ReviewDocumentEdgePresentation;
+  orderLabel?: string;
   highlightState: 'normal' | 'direct-upstream' | 'ancestor' | 'selected' | 'dimmed';
   isTargetRunning: boolean;
   pulse?: EdgePulseVisual;
@@ -91,7 +92,8 @@ export const ContextEdge = memo(function ContextEdge({
   const pulse = data?.pulse;
   const isStaleRippling = data?.isStaleRippling ?? false;
   const isDisabled = edge?.enabled === false;
-  const carriesContext = edge ? isContextEdge(edge) : false;
+  const orderLabel = data?.orderLabel;
+  const carriesContext = !orderLabel && !!edge && isContextEdge(edge);
 
   // Compute omnidirectional floating perimeter coordinates from real measured node bounds
   let sx = sourceX;
@@ -317,7 +319,7 @@ export const ContextEdge = memo(function ContextEdge({
         />
       )}
 
-      {isStaleRippling && (
+      {isStaleRippling && !orderLabel && (
         <path
           d={edgePath}
           fill="none"
@@ -358,13 +360,13 @@ export const ContextEdge = memo(function ContextEdge({
                 onClick={(e) => {
                   e.stopPropagation();
                   selectEdge(id);
-                  setModeMenuOpen((v) => !v);
+                  if (!orderLabel) setModeMenuOpen((v) => !v);
                 }}
                 className="flex cursor-pointer items-center gap-1.5 font-mono"
               >
                 <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: strokeColor }} />
                 <span>
-                  {edge.label
+                  {orderLabel ? (edge.label ? edge.label + ' · ' + orderLabel : orderLabel) : edge.label
                     ? edge.label
                     : edgeKind !== 'context'
                       ? isZh
@@ -393,7 +395,7 @@ export const ContextEdge = memo(function ContextEdge({
               )}
             </div>
 
-            {modeMenuOpen && (
+            {modeMenuOpen && !orderLabel && (
               <div className="mt-1.5 w-[184px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]">
                 {EDGE_MODES.map((m) => (
                   <button
