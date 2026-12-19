@@ -5,7 +5,8 @@ import { useNotificationStore, type AppNotification } from './notificationStore'
 export function NotificationToast({ item, dismiss }: { item: AppNotification; dismiss: (id: string) => void }) {
   const { t } = useI18n();
   const scoped = item.canvasReadOnly;
-  const messageId = scoped ? `${item.id}-message` : undefined;
+  const announced = scoped || item.announce;
+  const messageId = announced ? `${item.id}-message` : undefined;
   return (
     <div
       data-canvas-read-only-preview={scoped}
@@ -15,7 +16,7 @@ export function NotificationToast({ item, dismiss }: { item: AppNotification; di
       {item.kind === 'error' && <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />}
       {item.kind === 'warning' && <AlertCircle className="h-4 w-4 shrink-0 text-amber-500" />}
       {item.kind === 'info' && <Info className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />}
-      <span id={messageId} role={scoped ? (item.kind === 'error' ? 'alert' : 'status') : undefined}
+      <span id={messageId} role={announced ? (item.kind === 'error' ? 'alert' : 'status') : undefined}
         className={scoped ? 'min-w-0 flex-1 break-words leading-snug' : 'flex-1 leading-snug'}>{item.message}</span>
 
       {item.actionLabel && item.onAction && (
@@ -34,7 +35,7 @@ export function NotificationToast({ item, dismiss }: { item: AppNotification; di
 
       <button
         type="button"
-        aria-label={scoped ? t('common.close') : undefined}
+        aria-label={announced ? t('common.close') : undefined}
         onClick={() => dismiss(item.id)}
         className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       >

@@ -105,6 +105,7 @@ export const enUS: Record<TranslationKey, string> = {
   'canvas.rerun': 'Rerun',
   'canvas.fork': 'Fork',
   'canvas.append': 'Append',
+  'canvas.groupSizeUnconfirmed': 'Could not confirm the group size was saved. Drag a resize handle again to retry.',
   'canvas.cutEdge': 'Disconnect',
   'canvas.switchMode': 'Payload mode',
   'canvas.guardTitle': 'Confirmation required',
