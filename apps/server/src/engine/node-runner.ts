@@ -759,6 +759,7 @@ export class NodeRunner {
           edgeFormat: 'xml' as const,
         };
         inputManifest.handoffs.push(handoff);
+        let responsesRequestObserved = false;
         const turnRes = await this.llmClient.streamTurn({
           target,
           messages,
@@ -769,6 +770,17 @@ export class NodeRunner {
               originalContent: userContent,
               observe: (state) => {
                 if (handoff.firstChatRequest === undefined && acceptsObservations()) handoff.firstChatRequest = state;
+              },
+            },
+          }),
+          ...(target.protocol === 'responses' && inputManifest.resolved.length > 0 && {
+            responsesAssemblyProbe: {
+              userMessage: graphMessage,
+              originalContent: userContent,
+              observe: (state) => {
+                if (responsesRequestObserved) return;
+                responsesRequestObserved = true;
+                if (state !== 'out-of-scope' && acceptsObservations()) handoff.firstResponsesRequest = state;
               },
             },
           }),

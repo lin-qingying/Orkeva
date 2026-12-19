@@ -1,7 +1,7 @@
 import type {
   AppSettings,
   AuthHeaderStrategy,
-  LocalChatAssembly,
+  LocalChatAssembly, LocalResponsesAssembly,
   NetworkSettings,
   ProviderConfig,
   ProviderKeyAccount,
@@ -61,6 +61,23 @@ interface ChatAssemblyProbe {
   readonly userMessage: Extract<LlmMessage, { role: 'user' }>;
   readonly originalContent: string;
   readonly observe: (state: LocalChatAssembly) => void;
+}
+
+interface ResponsesAssemblyProbe {
+  readonly userMessage: Extract<LlmMessage, { role: 'user' }>;
+  readonly originalContent: string;
+  readonly observe: (state: LocalResponsesAssembly | 'out-of-scope') => void;
+}
+
+function isPlainResponsesInputOverride(value: unknown): boolean {
+  // Coverage only, never request validation or rewriting. Leave explicit
+  // references, images and all other item shapes unrecorded.
+  return typeof value === 'string' || (Array.isArray(value) && value.length > 0 && value.every((part: unknown) => {
+    if (!part || typeof part !== 'object' || Array.isArray(part)) return false;
+    const item = part as Record<string, unknown>;
+    return Object.keys(item).length === 2 && Object.hasOwn(item, 'role') && Object.hasOwn(item, 'content') &&
+      item.role === 'user' && typeof item.content === 'string';
+  }));
 }
 
 export interface LlmTurnResult {
@@ -533,6 +550,7 @@ export class MultiProtocolLlmClient {
     target: ResolvedModelTarget;
     messages: LlmMessage[];
     chatAssemblyProbe?: ChatAssemblyProbe;
+    responsesAssemblyProbe?: ResponsesAssemblyProbe;
     preserveFixedReviewInput?: boolean;
     tools?: LlmToolSpec[];
     temperature?: number;
@@ -766,6 +784,7 @@ export class MultiProtocolLlmClient {
     params: {
       messages: LlmMessage[];
       chatAssemblyProbe?: ChatAssemblyProbe;
+      responsesAssemblyProbe?: ResponsesAssemblyProbe;
       tools?: LlmToolSpec[];
       temperature?: number;
       maxTokens?: number;
@@ -989,6 +1008,7 @@ export class MultiProtocolLlmClient {
     network: NetworkSettings,
     params: {
       messages: LlmMessage[];
+      responsesAssemblyProbe?: ResponsesAssemblyProbe;
       tools?: LlmToolSpec[];
       onThinkingDelta?: (d: string) => void;
       onTextDelta?: (d: string) => void;
@@ -1004,10 +1024,15 @@ export class MultiProtocolLlmClient {
       .join('\n\n');
 
     const inputItems: unknown[] = [];
+    const probe = params.responsesAssemblyProbe;
+    let sourceItem: { role: 'user'; content: string } | undefined;
+    let duplicateSource = false;
+    let includesImages = false;
     for (const m of params.messages) {
       if (m.role === 'system') continue;
       if (m.role === 'user') {
         if (m.images && m.images.length > 0) {
+          includesImages = true;
           inputItems.push({
             role: 'user',
             content: [
@@ -1019,7 +1044,13 @@ export class MultiProtocolLlmClient {
             ],
           });
         } else {
-          inputItems.push({ role: 'user', content: m.content });
+          const item = { role: 'user' as const, content: m.content };
+          inputItems.push(item);
+          // Track the item from this exact original message, not a later item's text.
+          if (m === probe?.userMessage) {
+            if (sourceItem) duplicateSource = true;
+            sourceItem = item;
+          }
         }
       } else if (m.role === 'assistant') {
         if (m.content) inputItems.push({ role: 'assistant', content: m.content });
@@ -1071,14 +1102,26 @@ export class MultiProtocolLlmClient {
     };
 
     const headers = this.buildHeaders('responses', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const serializedBody = JSON.stringify(body);
+    // Any other custom option may carry continuation, truncation or unknown
+    // semantics. Do not observe it, even when this body contains identical text.
+    const keys = probe ? Object.keys(extraBody) : [];
+    const supported = keys.length === 0 ||
+      (keys.length === 1 && keys[0] === 'input' && isPlainResponsesInputOverride(extraBody.input));
+    const firstState = !probe ? undefined
+      : includesImages || !supported ? 'out-of-scope'
+        : !sourceItem || duplicateSource || !inputItems.includes(sourceItem) ||
+          sourceItem.content !== probe.originalContent ? 'unverifiable'
+          : body.input === inputItems ? 'retained' : 'replaced';
     const { response } = await outboundFetch(
       url,
-      { method: 'POST', headers, body: JSON.stringify(body) },
+      { method: 'POST', headers, body: serializedBody },
       {
         globalNetwork: network,
         providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
         timeoutMs: target.provider.timeoutMs,
         abortSignal: params.abortSignal,
+        ...(probe && firstState && { onLocalFetchStart: () => probe.observe(firstState) }),
       },
     );
 

@@ -182,6 +182,15 @@ describe('separate first local Chat assembly observations', () => {
     });
   });
 
+  it('keeps the separate Responses observation outside the existing comparison', () => {
+    const a = local('selected', { ...handoff, firstResponsesRequest: 'retained' });
+    const b = local('peer', { ...handoff, firstResponsesRequest: 'replaced' });
+    expect(compareAttemptInputs(a, b)).toEqual({ state: 'compared', edges: [], unchangedEdges: 1, changedHandoffs: [] });
+    const pair = prepareAttemptPair(a, b)!;
+    b.inputManifest!.handoffs[0]!.firstResponsesRequest = 'unverifiable';
+    expect(attemptPairStillCurrent(pair, a, b)).toBe(true);
+  });
+
   it('matches exact saved turn numbers, sorts numerically, and keeps unknown distinct from an observed uncertainty', () => {
     const a = local('selected',
       { ...handoff, turn: 10, firstChatRequest: 'replaced' },
