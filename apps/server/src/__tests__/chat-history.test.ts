@@ -36,7 +36,7 @@ function openFixtureDatabase(dir: string) {
   vi.stubEnv('ORKEVA_DATA_DIR', dir);
   try { return openSqliteDatabase(); } finally { vi.unstubAllEnvs(); }
 }
-function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>) {
+function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>, taskGraph: ReturnType<typeof GraphSchema.parse> | null = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orkeva-history-fixture-'));
   const { db } = openFixtureDatabase(dir);
   destroy.push(() => {
@@ -71,8 +71,8 @@ function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>) {
     streamTurn,
   };
   const graph = {
-    requireWorkspace: () => ({ repoPath: dir, project: null, graph: null }),
-    getGraph: () => null,
+    requireWorkspace: () => ({ repoPath: dir, project: null, graph: taskGraph }),
+    getGraph: () => taskGraph,
     getRuns: () => ({}),
     cleanupTask: async () => {},
   } as unknown as GraphService;
@@ -113,6 +113,24 @@ function enqueueWave(f: ReturnType<typeof setup>) {
 }
 
 describe('editing and regenerating retain chat history', () => {
+  it('only an explicit node ID contributes a focus hint; ordinary chat still has task context', async () => {
+    const graph = GraphSchema.parse({ id: 'g', taskId: 'fixture', title: 'Task', rootGoal: 'Task goal', repoPath: '',
+      nodes: [{ id: 'node-a', type: 'explore', title: 'A', prompt: 'Graph snapshot marker',
+        position: { x: 0, y: 0 } }], edges: [], status: 'idle', createdAt: 1, updatedAt: 1 });
+    for (const selectedNodeId of [undefined, 'node-a']) {
+      const f = setup(undefined, graph);
+      const turn = f.post('', { content: 'Hello', ...(selectedNodeId ? { selectedNodeId } : {}) });
+      const request = await f.started;
+      const system = request.messages.find(m => m.role === 'system')!.content;
+      expect(system).toContain('Graph snapshot marker');
+      expect(system.includes('Node focus for this turn: node-a')).toBe(Boolean(selectedNodeId));
+      expect(request.messages.some(m => m.content === 'A later answer')).toBe(true);
+      f.model.resolve(response('Fixture reply'));
+      expect((await turn).status).toBe(200);
+      expect(f.repo.listMessages(f.task.id).slice(-2).map(m => m.content)).toEqual(['Hello', 'Fixture reply']);
+    }
+  });
+
   it.each(['revision', 'anchor'] as const)('rejects stale %s without interrupting the active background reply', async kind => {
     const f = setup();
     const delivered = enqueueWave(f);

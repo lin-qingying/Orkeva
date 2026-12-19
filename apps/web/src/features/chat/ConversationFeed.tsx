@@ -159,7 +159,6 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const chatRevision = useGraphStore((s) => s.chatRevision);
   const streamingMessages = useGraphStore((s) => s.streamingMessages);
   const sendingMessage = useGraphStore((s) => s.sendingMessage);
-  const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const selectNode = useGraphStore((s) => s.selectNode);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const setSendingMessage = useGraphStore((s) => s.setSendingMessage);
@@ -209,21 +208,30 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     else if (card.targetEdgeIds[0]) selectEdge(card.targetEdgeIds[0]);
   };
 
+  const guardTaskVisit = (taskId: string) => {
+    const visit = useGraphStore.getState().getTaskVisit();
+    return () => {
+      const state = useGraphStore.getState();
+      return state.activeTaskId === taskId && state.getTaskVisit() === visit;
+    };
+  };
+
   const handleSend = async (payload: ComposerSubmitPayload) => {
     const targetTaskId = activeTaskId;
     if (!targetTaskId) return;
+    const isCurrent = guardTaskVisit(targetTaskId);
     setSendingMessage(true);
     setAtBottom(true);
     try {
-      const res = await apiClient.sendChatMessage(targetTaskId, { ...payload, selectedNodeId });
-      if (useGraphStore.getState().activeTaskId === targetTaskId && res.messages) {
+      const res = await apiClient.sendChatMessage(targetTaskId, payload);
+      if (isCurrent() && res.messages) {
         replaceMessages(res.messages, res.chatRevision);
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
+      if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
       throw err;
     } finally {
-      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+      if (isCurrent()) {
         setSendingMessage(false);
       }
     }
@@ -249,20 +257,21 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const handleRegenerate = async (msg: ChatMessage) => {
     const targetTaskId = activeTaskId;
     if (!targetTaskId || sendingMessage || chatRevision < 0) return;
+    const isCurrent = guardTaskVisit(targetTaskId);
     setSendingMessage(true);
     setAtBottom(true);
     try {
       const res = await apiClient.regenerateChatMessage(targetTaskId, msg.id, { expectedChatRevision: chatRevision });
-      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+      if (isCurrent()) {
         replaceMessages(res.messages, res.chatRevision);
       }
     } catch (err) {
-      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+      if (isCurrent()) {
         void useGraphStore.getState().syncChatHistory();
+        notify(err instanceof Error ? err.message : 'Regenerate failed', { kind: 'error' });
       }
-      notify(err instanceof Error ? err.message : 'Regenerate failed', { kind: 'error' });
     } finally {
-      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+      if (isCurrent()) {
         setSendingMessage(false);
       }
     }
@@ -273,27 +282,28 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     const trimmed = editDraft.trim();
     if (!targetTaskId || !trimmed || sendingMessage || !editing || editing.taskId !== targetTaskId ||
         editing.messageId !== origMsg.id || editing.revision !== chatRevision) return;
+    const isCurrent = guardTaskVisit(targetTaskId);
     setSendingMessage(true);
     setAtBottom(true);
     try {
       const res = await apiClient.sendChatMessage(targetTaskId, {
         content: trimmed,
         attachments: origMsg.attachments,
-        selectedNodeId,
+        // An archived user message has no recorded canvas reference. Do not infer one on resend.
         replaceFromMessageId: origMsg.id,
         expectedChatRevision: editing.revision,
       });
-      if (useGraphStore.getState().activeTaskId === targetTaskId && res.messages) {
+      if (isCurrent() && res.messages) {
         replaceMessages(res.messages, res.chatRevision);
         setEditing((current) => current === editing ? null : current);
       }
     } catch (err) {
-      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+      if (isCurrent()) {
         void useGraphStore.getState().syncChatHistory();
+        notify(err instanceof Error ? err.message : 'Resend failed', { kind: 'error' });
       }
-      notify(err instanceof Error ? err.message : 'Resend failed', { kind: 'error' });
     } finally {
-      if (useGraphStore.getState().activeTaskId === targetTaskId) {
+      if (isCurrent()) {
         setSendingMessage(false);
       }
     }

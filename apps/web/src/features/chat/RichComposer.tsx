@@ -37,6 +37,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
+import { captureChatNode, resolveChatNode, remainingDraftAttachments, type ChatNodeReference } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
 
@@ -231,6 +232,7 @@ export interface ComposerSubmitPayload {
   executionMode?: 'autopilot' | 'plan_first';
   modeHint?: ComposerModeHint;
   attachments: ChatAttachment[];
+  selectedNodeId?: string;
 }
 
 interface RichComposerProps {
@@ -283,12 +285,30 @@ export function RichComposer({
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
-  const selectNode = useGraphStore((s) => s.selectNode);
+  const loadingTask = useGraphStore((s) => s.loadingTask);
+  const visit = useGraphStore((s) => s.getTaskVisit());
   const sending = useGraphStore((s) => s.sendingMessage);
   const setFilePreview = useLayoutStore((s) => s.setFilePreview);
 
   const activeProject: Project | undefined = projects.find((p) => p.id === projectId) ?? projects[0];
-  const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId);
+  const [nodeReference, setNodeReference] = useState<ChatNodeReference | null>(null);
+  const nodeScope = { activeTaskId, graph, loadingTask, visit };
+  const offered = size === 'compact' && taskModel?.id === activeTaskId
+    ? captureChatNode(nodeScope, selectedNodeId) : null;
+  const offeredNode = resolveChatNode(nodeScope, offered);
+  const boundNode = resolveChatNode(nodeScope, nodeReference);
+  // Deletion or task navigation retires a draft reference, including when store updates are batched.
+  useLayoutEffect(() => {
+    if (!nodeReference) return;
+    const check = () => {
+      const s = useGraphStore.getState();
+      if (!resolveChatNode({ ...s, visit: s.getTaskVisit() }, nodeReference)) {
+        setNodeReference(current => current === nodeReference ? null : current);
+      }
+    };
+    check();
+    return useGraphStore.subscribe(check);
+  }, [nodeReference]);
 
   const [value, setValue] = useState('');
   const [pickedModel, setPickedModel] = useState<{ scope: string; value: string }>();
@@ -709,6 +729,14 @@ export function RichComposer({
   const canSend = !sending && (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     if (!canSend) return;
+    const state = useGraphStore.getState();
+    if (state.sendingMessage) return;
+    if (taskModel && (state.activeTaskId !== taskModel.id || state.getTaskVisit() !== visit)) return;
+    const explicitNode = resolveChatNode({ ...state, visit: state.getTaskVisit() }, nodeReference);
+    if (nodeReference && !explicitNode) {
+      setNodeReference(null);
+      return;
+    }
     const trimmed = value.trim();
     const prevValue = value;
     const prevAttachments = attachments;
@@ -720,17 +748,33 @@ export function RichComposer({
       executionMode,
       modeHint: modeHint ?? undefined,
       attachments,
+      ...(explicitNode && { selectedNodeId: explicitNode.id }),
     };
-    setValue('');
-    setAttachments([]);
-    setModeHint(null);
+    const sameVisit = () => {
+      const now = useGraphStore.getState();
+      return !taskModel || (now.activeTaskId === taskModel.id && now.getTaskVisit() === visit);
+    };
+    // A referenced draft stays visible until success; a failure needs no rollback.
+    // Ordinary task chat keeps its existing optimistic clear.
+    const emptyAttachments: ChatAttachment[] = [];
+    if (!explicitNode) {
+      setValue('');
+      setAttachments(emptyAttachments);
+      setModeHint(null);
+    }
     try {
       await onSubmit(payload);
+      if (explicitNode && sameVisit()) {
+        setValue(current => current === prevValue ? '' : current);
+        setAttachments(current => remainingDraftAttachments(current, prevAttachments));
+        setModeHint(current => current === prevModeHint ? null : current);
+        setNodeReference(current => current === nodeReference ? null : current);
+      }
     } catch {
-      // Restore draft if submission threw synchronously or rejected
-      setValue(prevValue);
-      setAttachments(prevAttachments);
-      setModeHint(prevModeHint);
+      if (explicitNode || !sameVisit()) return;
+      setValue(current => current === '' ? prevValue : current);
+      setAttachments(current => current === emptyAttachments ? prevAttachments : current);
+      setModeHint(current => current ?? prevModeHint);
     }
   };
 
@@ -1006,21 +1050,28 @@ export function RichComposer({
             showTopShelf ? 'rounded-t-[18px] border-t border-[var(--border-subtle)]' : ''
           } ${size === 'hero' ? 'px-4 pt-3.5 pb-3' : 'px-3.5 pt-3 pb-2.5'}`}
         >
-          {/* Attachments, One-Shot Slash Hint & Focused Canvas Node Strip */}
-          {(attachments.length > 0 || activeHintMeta || (selectedNode && size === 'compact')) && (
+          {/* A canvas selection offers a reference; only an explicit choice attaches it to this message. */}
+          {(attachments.length > 0 || activeHintMeta || offeredNode || boundNode) && (
             <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-              {selectedNode && size === 'compact' && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]">
+              {boundNode ? (
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-[11px]">
                   <Layers className="h-3 w-3 text-[var(--accent)]" />
-                  <span className="max-w-[140px] truncate">{selectedNode.title}</span>
-                  <button
-                    type="button"
-                    onClick={() => selectNode(null)}
-                    className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-2.5 w-2.5" />
+                  <span>{isZh ? '本条消息引用：' : 'This message references:'}</span>
+                  <span className="max-w-[180px] truncate" title={boundNode.id}>{boundNode.title} ({boundNode.id})</span>
+                  <button type="button" disabled={sending}
+                    aria-label={isZh ? '移除节点引用' : 'Remove node reference'}
+                    onClick={() => setNodeReference(null)}>
+                    <X className="h-3 w-3" />
                   </button>
                 </span>
+              ) : offeredNode && (
+                <button type="button" disabled={sending}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                  onClick={() => setNodeReference(offered)}>
+                  <Layers className="h-3 w-3" />
+                  <span>{isZh ? '引用到本条消息：' : 'Reference in this message:'}</span>
+                  <span className="max-w-[180px] truncate" title={offeredNode.id}>{offeredNode.title} ({offeredNode.id})</span>
+                </button>
               )}
 
               {activeHintMeta && ActiveHintIcon && (
@@ -1086,6 +1137,7 @@ export function RichComposer({
           <textarea
             ref={textareaRef}
             value={value}
+            readOnly={sending && Boolean(nodeReference)}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}

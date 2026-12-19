@@ -882,7 +882,7 @@ export class ChatOrchestratorService {
           ? `<project_instructions>\n${params.projectInstructions.trim()}\n</project_instructions>`
           : '',
         allowAutoModels ? formatCandidatePoolForPrompt(candidates) : '',
-        params.selectedNodeId ? `Currently selected node in UI: ${params.selectedNodeId}` : '',
+        params.selectedNodeId ? `Node focus for this turn: ${params.selectedNodeId}` : '',
         `Current Graph State:\n${buildGraphSnapshot()}`,
       ]
         .filter(Boolean)
