@@ -1,5 +1,6 @@
 import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
-import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { savedLocalChatAssemblies } from './saved-local-chat-assembly';
+import type { LocalChatAssembly, NodeInputManifest, Run } from '@orkeva/shared';
 
 type Edge = NodeInputManifest['declared']['edges'][number];
 type Resolution = NodeInputManifest['resolved'][number];
@@ -7,12 +8,14 @@ type Handoff = NodeInputManifest['handoffs'][number];
 type EdgeRecord = { declared: Edge; resolved?: Resolution };
 type EdgeChange = { id: string; baseline?: EdgeRecord; comparison?: EdgeRecord };
 type ChangedHandoff = { turn: number; baseline?: Handoff; comparison?: Handoff };
+type ChangedLocalChatAssembly = { turn: number; baseline?: LocalChatAssembly; comparison?: LocalChatAssembly };
 type Unavailable = 'different-node' | 'same-run' | 'unfinished' | 'not-recorded' | 'ambiguous-record' | 'unverifiable-fixed-port';
 export type AttemptInputComparisonResult = { state: 'unavailable'; reason: Unavailable } | {
   state: 'compared';
   edges: EdgeChange[];
   unchangedEdges: number;
   changedHandoffs: ChangedHandoff[];
+  changedLocalChatAssemblies?: ChangedLocalChatAssembly[];
   inheritGoal?: { baseline: boolean; comparison: boolean };
 };
 
@@ -63,7 +66,7 @@ export type PreparedAttemptPair = Readonly<{
   baselineId: string; baselineEvidence: string; peerId: string; peerEvidence: string;
 }>;
 
-function evidenceIdentity(run: Run): string {
+function evidenceIdentity(run: Run, chat: ReadonlyMap<number, LocalChatAssembly>): string {
   const m = run.inputManifest;
   // Local participation/identity proof, not content identity. No prompts, slice
   // contents, discussion, tool results or graph reads are used.
@@ -78,29 +81,35 @@ function evidenceIdentity(run: Run): string {
     ]),
     m?.handoffs.map((h) => [h.turn, ...handoffFields(h)]),
     savedFixedDocumentPortStatus(run),
+    [...chat],
   ]);
 }
 
-export function prepareAttemptPair(baseline: Run, peer: Run): PreparedAttemptPair | undefined {
+export function prepareAttemptPair(baseline: Run, peer: Run, attempts?: readonly Run[]): PreparedAttemptPair | undefined {
   if (baseline.id === peer.id || baseline.nodeId !== peer.nodeId
     || !isFinalRecordedAttempt(baseline) || !isFinalRecordedAttempt(peer)) return undefined;
+  const a = savedLocalChatAssemblies(baseline);
+  const b = savedLocalChatAssemblies(peer);
+  // Only the new evidence requires checking the whole archive for ambiguous IDs.
+  if (attempts && (a.size || b.size) && (attempts.filter(run => run.id === baseline.id).length !== 1 ||
+    attempts.filter(run => run.id === peer.id).length !== 1)) return undefined;
   return {
-    baselineId: baseline.id, baselineEvidence: evidenceIdentity(baseline),
-    peerId: peer.id, peerEvidence: evidenceIdentity(peer),
+    baselineId: baseline.id, baselineEvidence: evidenceIdentity(baseline, a),
+    peerId: peer.id, peerEvidence: evidenceIdentity(peer, b),
   };
 }
 
 export type AttemptPairChoice = { stage: 'none' | 'retired' }
   | { stage: 'chosen' | 'confirmed'; pair: PreparedAttemptPair };
 
-export function attemptPairStillCurrent(pair: PreparedAttemptPair, baseline: Run, peer?: Run) {
+export function attemptPairStillCurrent(pair: PreparedAttemptPair, baseline: Run, peer?: Run, attempts?: readonly Run[]) {
   if (!peer || baseline.id !== pair.baselineId || peer.id !== pair.peerId) return false;
-  const current = prepareAttemptPair(baseline, peer);
+  const current = prepareAttemptPair(baseline, peer, attempts);
   return current?.baselineEvidence === pair.baselineEvidence && current.peerEvidence === pair.peerEvidence;
 }
 
-export function retireMissingAttemptPair(choice: AttemptPairChoice, baseline: Run, peer?: Run): AttemptPairChoice {
-  return 'pair' in choice && !attemptPairStillCurrent(choice.pair, baseline, peer) ? { stage: 'retired' } : choice;
+export function retireMissingAttemptPair(choice: AttemptPairChoice, baseline: Run, peer?: Run, attempts?: readonly Run[]): AttemptPairChoice {
+  return 'pair' in choice && !attemptPairStillCurrent(choice.pair, baseline, peer, attempts) ? { stage: 'retired' } : choice;
 }
 
 /** Compare only captured metadata of two explicitly chosen attempts of one node. */
@@ -144,8 +153,19 @@ export function compareAttemptInputs(baseline: Run, comparison: Run): AttemptInp
     const second = rightHandoffs.get(turn);
     if (!first || !second || !sameHandoff(first, second)) changedHandoffs.push({ turn, baseline: first, comparison: second });
   }
+  // Compare this local observation separately. A missing value describes
+  // only the archive, never how the adapter constructed or sent a request.
+  const localA = savedLocalChatAssemblies(baseline);
+  const localB = savedLocalChatAssemblies(comparison);
+  const changedLocalChatAssemblies: ChangedLocalChatAssembly[] = [];
+  for (const turn of [...new Set([...localA.keys(), ...localB.keys()])].sort((a, b) => a - b)) {
+    const first = localA.get(turn);
+    const second = localB.get(turn);
+    if (first !== second) changedLocalChatAssemblies.push({ turn, baseline: first, comparison: second });
+  }
   return {
     state: 'compared', edges, unchangedEdges, changedHandoffs,
+    ...(changedLocalChatAssemblies.length > 0 && { changedLocalChatAssemblies }),
     ...(a.declared.inheritGoal === b.declared.inheritGoal ? {}
       : { inheritGoal: { baseline: a.declared.inheritGoal, comparison: b.declared.inheritGoal } }),
   };

@@ -150,6 +150,92 @@ describe('historical input metadata foil', () => {
 });
 
 
+describe('separate first local Chat assembly observations', () => {
+  const local = (id: string, ...handoffs: readonly NodeInputManifest['handoffs'][number][]) => {
+    const m = manifest();
+    m.declared.edges[0]!.requestedMode = 'files';
+    m.resolved = [{ edgeId: 'document', projection: 'files', compiler: 'included' }];
+    m.handoffs = [...handoffs];
+    const archived = run(id, m);
+    archived.compiledContext.slices = [{
+      edgeId: 'document', sourceNodeId: 'source-document', sourceTitle: 'Same title',
+      mode: 'files', tokens: 3, truncated: false,
+      get content(): string { throw new Error('The comparison must not open the text'); },
+    }];
+    return archived;
+  };
+
+  it('does not add separate assembly differences to legacy edge or handoff results', () => {
+    const a = local('selected', { ...handoff, firstChatRequest: 'retained' });
+    const b = local('peer', { ...handoff, firstChatRequest: 'replaced' });
+    const legacyShape = { state: 'compared', edges: [], unchangedEdges: 1, changedHandoffs: [] };
+    expect(compareAttemptInputs(a, b)).toEqual({ ...legacyShape,
+      changedLocalChatAssemblies: [{ turn: 1, baseline: 'retained', comparison: 'replaced' }] });
+    expect(compareAttemptInputs(a, local('similar', { ...handoff, firstChatRequest: 'retained' }))).toEqual(legacyShape);
+    expect(compareAttemptInputs(local('old', handoff), local('older', handoff))).toEqual(legacyShape);
+    expect(compareAttemptInputs(a, local('legacy', handoff))).toEqual({ ...legacyShape,
+      changedLocalChatAssemblies: [{ turn: 1, baseline: 'retained', comparison: undefined }] });
+    const image = local('image', { ...handoff, adapter: 'image', edgeFormat: '1200-character-prefix', firstChatRequest: 'replaced' });
+    expect(compareAttemptInputs(a, image)).toMatchObject({
+      changedHandoffs: [{ turn: 1, comparison: { adapter: 'image' } }],
+      changedLocalChatAssemblies: [{ turn: 1, baseline: 'retained', comparison: undefined }],
+    });
+  });
+
+  it('matches exact saved turn numbers, sorts numerically, and keeps unknown distinct from an observed uncertainty', () => {
+    const a = local('selected',
+      { ...handoff, turn: 10, firstChatRequest: 'replaced' },
+      { ...handoff, turn: 2, firstChatRequest: 'unverifiable' },
+      { ...handoff, turn: 1.5, firstChatRequest: 'retained' });
+    const b = local('peer',
+      { ...handoff, turn: 3, firstChatRequest: 'retained' },
+      { ...handoff, turn: 2 },
+      { ...handoff, turn: 10, firstChatRequest: 'retained' });
+    expect(compareAttemptInputs(a, b)).toMatchObject({
+      changedLocalChatAssemblies: [
+        { turn: 2, baseline: 'unverifiable', comparison: undefined },
+        { turn: 3, baseline: undefined, comparison: 'retained' },
+        { turn: 10, baseline: 'replaced', comparison: 'retained' },
+      ],
+    });
+    Object.assign(b.inputManifest!.handoffs[1]!, { firstChatRequest: true });
+    Object.assign(b.inputManifest!.handoffs[2]!, { firstChatRequest: 'future' });
+    expect(compareAttemptInputs(a, b)).toMatchObject({
+      changedLocalChatAssemblies: [
+        { turn: 2, baseline: 'unverifiable', comparison: undefined },
+        { turn: 3, baseline: undefined, comparison: 'retained' },
+        { turn: 10, baseline: 'replaced', comparison: undefined },
+      ],
+    });
+    b.inputManifest!.handoffs.push({ ...b.inputManifest!.handoffs[0]! });
+    expect(compareAttemptInputs(a, b)).toEqual({ state: 'unavailable', reason: 'ambiguous-record' });
+  });
+
+  it('requires confirmation again after a saved observation changes, disappears or has ambiguous archive identity', () => {
+    const a = local('selected', { ...handoff, firstChatRequest: 'retained' });
+    const b = local('peer', { ...handoff, firstChatRequest: 'replaced' });
+    const pair = prepareAttemptPair(a, b, [a, b])!;
+    const choice: AttemptPairChoice = { stage: 'confirmed', pair };
+    expect(attemptPairStillCurrent(pair, a, b, [b, a])).toBe(true);
+    expect(attemptPairStillCurrent(pair, a, b, [a, b, local('new-run', { ...handoff, firstChatRequest: 'retained' })])).toBe(true);
+    for (const altered of [
+      local('peer', handoff),
+      local('peer', { ...handoff, firstChatRequest: 'unverifiable' }),
+      { ...b, compiledContext: { ...b.compiledContext, nodeId: 'not-the-saved-node' } },
+      { ...b, inputManifest: { ...b.inputManifest!, version: 2 } } as unknown as Run,
+    ]) {
+      expect(retireMissingAttemptPair(choice, a, altered, [a, altered])).toEqual({ stage: 'retired' });
+    }
+    const unsafe = [a, b, { ...b }];
+    const retired = retireMissingAttemptPair(choice, a, b, unsafe);
+    expect(retired).toEqual({ stage: 'retired' });
+    expect(prepareAttemptPair(a, b, unsafe)).toBeUndefined();
+    expect(retireMissingAttemptPair(retired, a, b, [a, b])).toEqual({ stage: 'retired' });
+    expect(prepareAttemptPair(a, b, [a, b])).toEqual(pair); // A new deliberate choice is still possible.
+  });
+});
+
+
 function capturedDocumentRun(id: string, fixed: boolean) {
   const m = manifest();
   m.declared.edges[0]!.requestedMode = 'full';

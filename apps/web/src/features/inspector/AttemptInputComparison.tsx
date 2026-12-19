@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import type { NodeInputManifest, Run } from '@orkeva/shared';
+import type { LocalChatAssembly, NodeInputManifest, Run } from '@orkeva/shared';
 import {
   attemptPairStillCurrent, compareAttemptInputs, isFinalRecordedAttempt, prepareAttemptPair, retireMissingAttemptPair,
   type AttemptInputComparisonResult, type AttemptPairChoice,
@@ -76,19 +76,27 @@ function HandoffEvidence({ record, isZh }: { record: Handoff; isZh: boolean }) {
   </>;
 }
 
+function localAssemblyLabel(state: LocalChatAssembly | undefined, isZh: boolean) {
+  if (state === 'retained') return isZh ? '原编译消息保留' : 'Original compiled message retained';
+  if (state === 'replaced') return isZh ? '原编译消息已被替换' : 'The original compiled message was replaced';
+  if (state === 'unverifiable') return isZh ? '有本地观测，无法核对是否保留' : 'Observed locally; retention could not be verified';
+  return isZh ? '未保存可核对的本地观测' : 'No verifiable local observation saved';
+}
+
 export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline: Run; attempts: Run[]; isZh: boolean }) {
   const id = useId();
   const [choice, setChoice] = useState<AttemptPairChoice>({ stage: 'none' });
   const pair = 'pair' in choice ? choice.pair : undefined;
   const candidates = attempts.filter((item) => item.id !== baseline.id && item.nodeId === baseline.nodeId && isFinalRecordedAttempt(item));
   const comparison = pair ? candidates.find((item) => item.id === pair.peerId) : undefined;
-  const pairCurrent = pair !== undefined && attemptPairStillCurrent(pair, baseline, comparison);
+  const pairCurrent = pair !== undefined && attemptPairStillCurrent(pair, baseline, comparison, attempts);
   const comparisonId = pairCurrent ? pair.peerId : '';
   useEffect(() => {
     if (pair && !pairCurrent) setChoice((previous) =>
-      'pair' in previous && previous.pair === pair ? retireMissingAttemptPair(previous, baseline, comparison) : previous);
-  }, [pair, pairCurrent, baseline, comparison]);
+      'pair' in previous && previous.pair === pair ? retireMissingAttemptPair(previous, baseline, comparison, attempts) : previous);
+  }, [pair, pairCurrent, baseline, comparison, attempts]);
   const result = comparison && pairCurrent && choice.stage === 'confirmed' ? compareAttemptInputs(baseline, comparison) : undefined;
+  const localChanges = result?.state === 'compared' ? result.changedLocalChatAssemblies : undefined;
   const t = (zh: string, en: string) => isZh ? zh : en;
   const left = t('当前所选', 'Selected run');
   const right = t('另一条记录', 'Compared run');
@@ -99,7 +107,7 @@ export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline:
       <label htmlFor={id}>{t('明确选择另一条历史执行', 'Choose another recorded run')}</label>
       <select id={id} value={comparisonId} onChange={(event) => {
         const peer = candidates.find((item) => item.id === event.target.value);
-        const next = peer ? prepareAttemptPair(baseline, peer) : undefined;
+        const next = peer ? prepareAttemptPair(baseline, peer, attempts) : undefined;
         setChoice(next ? { stage: 'chosen', pair: next } : { stage: 'none' });
       }}
         className="block w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1">
@@ -148,6 +156,18 @@ export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline:
               <span>{t('所存轮次', 'Saved turn')}: {turn}</span>
               <div><strong>{left}: </strong><HandoffEvidence record={a} isZh={isZh} /></div>
               <div><strong>{right}: </strong><HandoffEvidence record={b} isZh={isZh} /></div>
+            </div>
+          ))}
+        </section>}
+        {localChanges && <section>
+          <h6 className="font-medium">{t('首个本地 Chat Completions 观测差异', 'Changed first local Chat Completions observations')}</h6>
+          <p>{t('只比较各轮首个已保存的本地 fetch 入口观测；不代表后续重试，也不证明请求发出、送达或使用。',
+            'This compares only the first saved local fetch observation per turn. It does not describe later retries and does not prove transmission, receipt, or use.')}</p>
+          {localChanges.map(({ turn, baseline: a, comparison: b }) => (
+            <div key={turn} className="break-all rounded border border-[var(--border-subtle)] p-1.5">
+              <span>{t('所存轮次', 'Saved turn')}: {turn}</span>
+              <div><strong>{left}: </strong>{localAssemblyLabel(a, isZh)}</div>
+              <div><strong>{right}: </strong>{localAssemblyLabel(b, isZh)}</div>
             </div>
           ))}
         </section>}
