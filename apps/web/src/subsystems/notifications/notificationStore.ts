@@ -9,6 +9,7 @@ export interface AppNotification {
   actionLabel?: string;
   onAction?: () => void;
   canvasReadOnly?: true;
+  announce?: true;
   createdAt: number;
 }
 
@@ -16,7 +17,7 @@ interface NotificationState {
   items: AppNotification[];
   notify: (
     message: string,
-    options?: { kind?: NotificationKind; actionLabel?: string; onAction?: () => void; durationMs?: number; canvasReadOnly?: true },
+    options?: { kind?: NotificationKind; actionLabel?: string; onAction?: () => void; durationMs?: number; canvasReadOnly?: true; announce?: true },
   ) => string;
   dismiss: (id: string) => void;
 }
@@ -33,6 +34,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       actionLabel: options?.actionLabel,
       onAction: options?.onAction,
       ...(options?.canvasReadOnly ? { canvasReadOnly: true } : {}),
+      ...(options?.announce ? { announce: true } : {}),
       createdAt: Date.now(),
     };
     set((s) => ({ items: [...s.items.slice(-3), item] }));
