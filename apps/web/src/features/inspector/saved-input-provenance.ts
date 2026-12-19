@@ -1,4 +1,4 @@
-import { VerifySuccessReceiptSchema, isContextEdge, type NodeInputManifest, type Run } from '@orkeva/shared';
+import { ResolvedAutoFileReadsSchema, VerifySuccessReceiptSchema, isContextEdge, type NodeInputManifest, type Run } from '@orkeva/shared';
 
 type DeclaredEdge = NodeInputManifest['declared']['edges'][number];
 type Resolution = NodeInputManifest['resolved'][number];
@@ -90,6 +90,12 @@ export function savedInputProvenance(run: Run): Row[] {
     }
     if (!resolved) return { edgeId, state: 'not-recorded', declared };
     if (!matchesProjection(declared.requestedMode, resolved)) return unverifiable;
+    if (resolved.autoFileReads !== undefined) {
+      const refs = ResolvedAutoFileReadsSchema.safeParse(resolved.autoFileReads);
+      if (!refs.success || !refs.data.producerRunId.trim() || refs.data.producerRunId === run.id ||
+        refs.data.producerRunId.startsWith('run_preview_') || declared.sourceNodeId === run.nodeId ||
+        resolved.projection !== 'files' || resolved.compiler !== 'included') return unverifiable;
+    }
     if (resolved.proof && (declared.kind !== 'context' || !declared.enabled ||
       manifest.resolved.filter((entry) => entry.proof !== undefined).length !== 1 ||
       manifest.resolved.filter((entry) => entry.fixedDocumentPort === 'required-document').length !== 1 ||

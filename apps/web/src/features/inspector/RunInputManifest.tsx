@@ -166,6 +166,24 @@ export function RunInputManifest({
                       {resolved?.compiler === 'budget-truncated' && <> · {local('预算裁剪', 'Clipped by budget')}</>}
                       {resolved?.compiler === 'budget-omitted' && <> · {local('预算未纳入', 'Omitted by budget')}</>}
                     </span>
+                    {resolved?.projection === 'files' && (
+                      resolved.autoFileReads ? (
+                        <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
+                          <p>{local('自动文件清单的已保存引用', 'Saved references for the automatic file list')}</p>
+                          <p>{local('来源执行', 'Producer run')}: {resolved.autoFileReads.producerRunId}</p>
+                          <p>{local('只标明曾将文件加入清单的读取分项，不代表其他读取、文件版本或送达。', 'Each reference is the read item that added the file to the list. This does not attest other reads, a resource version, or delivery.')}</p>
+                          <ul>
+                            {resolved.autoFileReads.entries.map(({ file, stepIndex, item }) => (
+                              <li key={file}>
+                                {local('文件条目', 'File-list item')} {file} · {local('来源步骤', 'Producer step')} {stepIndex + 1} · {local('读取分项', 'Read item')} {item}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : (
+                        <p>{local('未记录可核对的内置读取引用。', 'No verifiable built-in read reference was saved.')}</p>
+                      )
+                    )}
                   </li>
                 );
               })}
@@ -202,7 +220,8 @@ export function RunInputManifest({
                 const step = run.steps[entry.stepIndex];
                 return (
                   <li className="break-all" key={entry.stepIndex}>
-                    {step?.kind === 'tool' && step.id === entry.stepId ? step.tool : entry.stepId}
+                    {step?.kind === 'tool' && step.id === entry.stepId
+                      ? <>{local('步骤', 'Step')} {entry.stepIndex + 1} · {step.tool}</> : entry.stepId}
                     {' · '}{entry.result !== 'ok' ? local('错误消息', 'Error message')
                       : entry.readFile ? local('工具已返回响应', 'Tool returned a response') : local('成功结果', 'Success result')}
                     {entry.truncatedBeforeAppend && <> · {local('工作消息已裁剪', 'Working message clipped')}</>}

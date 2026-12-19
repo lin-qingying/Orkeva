@@ -49,6 +49,38 @@ describe('execution evidence selection', () => {
     expect(html).toContain('provider receipt of any content is unverified');
   });
 
+  it('shows the saved producer and read ordinal only for the selected complete historical files projection', () => {
+    const saved = (id: string, producerRunId?: string): Run => {
+      const attempt = run(id, 'target', id === 'old' ? 1 : 2);
+      const edge = { edgeId: 'file-list', sourceNodeId: 'producer' };
+      attempt.compiledContext.slices = [{ ...edge, sourceTitle: 'Producer', mode: 'files',
+        content: '// menu.txt [read]', tokens: 5, truncated: false }];
+      attempt.inputManifest = {
+        version: 1, handoffs: [], sent: 'not-instrumented', observations: [], unlistedObservationCount: 0,
+        declared: { nodeInstruction: true, inheritGoal: false,
+          edges: [{ ...edge, requestedMode: 'files', kind: 'context', enabled: true, consideredByCompiler: true }] },
+        resolved: [{ edgeId: 'file-list', projection: 'files', compiler: 'included',
+          ...(producerRunId && { autoFileReads: { producerRunId, entries: [{ file: 1, stepIndex: 5, item: 2 }] } }) }],
+      };
+      return attempt;
+    };
+    const old = saved('old', 'p1');
+    const latest = saved('latest', 'p2');
+    const render = (selectedRunId: string, attempts = [latest, old], isZh = false) =>
+      renderToStaticMarkup(createElement(RunInputManifest, {
+        attempts, selectedRunId, latestRunId: latest.id, onSelectRun: () => {}, isZh,
+      }));
+    const en = render('old');
+    expect(en).toContain('Producer run: p1');
+    expect(en).not.toContain('Producer run: p2');
+    expect(en).toContain('File-list item 1 · Producer step 6 · Read item 2');
+    expect(en).toContain('does not attest other reads, a resource version, or delivery');
+    expect(render('old', [latest, old], true)).toContain('文件条目 1 · 来源步骤 6 · 读取分项 2');
+    expect(render('old', [latest])).not.toContain('Producer run: p2');
+    expect(render('legacy', [latest, saved('legacy')])).toContain('No verifiable built-in read reference was saved');
+    expect(render('invalid', [saved('invalid', 'invalid')])).not.toContain('Saved references for the automatic file list');
+  });
+
   it('renders individual read outcomes separately from clipped working messages', () => {
     const selected: Run = {
       ...run('read', 'target', 1),

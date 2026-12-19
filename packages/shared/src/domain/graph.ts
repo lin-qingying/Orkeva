@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { NodeInputManifestSchema, VerifySuccessReceiptSchema } from './input-manifest.js';
+import { AutoFileReadOriginsSchema, NodeInputManifestSchema, VerifySuccessReceiptSchema } from './input-manifest.js';
 
 export const NodeTypeSchema = z.enum([
   'goal',
@@ -357,6 +357,8 @@ export const RunSchema = z.object({
   modelUsed: z.string().optional(),
   compiledContext: CompiledContextSchema,
   inputManifest: NodeInputManifestSchema.optional(),
+  // First recorded built-in read that added each automatic artifact file, when known.
+  autoFileReadOrigins: AutoFileReadOriginsSchema.optional(),
   // A receipt on the real failed producer attempt, never an input or a synthetic Review run.
   reviewProofFailure: ReviewProofFailureSchema.optional(),
   // This Verify succeeded in a batch with a success-only dependency. Not a data publication or proof of consumption.

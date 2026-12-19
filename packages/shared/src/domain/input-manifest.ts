@@ -5,11 +5,28 @@ const projection = z.enum([
   'verification-result-v1', 'awaiting-artifact', 'summary', 'diff', 'files', 'error', 'full', 'summary-fallback',
 ]);
 
+// Ordinals only: never a repeated path, tool payload, or resource version.
+const AutoFileReadOriginSchema = z.object({
+  file: z.number().int().min(1).max(12),
+  stepIndex: z.number().int().nonnegative(),
+  item: z.number().int().min(1).max(12),
+}).strict();
+export type AutoFileReadOrigin = z.infer<typeof AutoFileReadOriginSchema>;
+
+export const AutoFileReadOriginsSchema = z.array(AutoFileReadOriginSchema).min(1).max(12)
+  .refine((entries) => entries.every((entry, i) => i === 0 || entry.file > entries[i - 1]!.file) &&
+    new Set(entries.map(({ stepIndex, item }) => `${stepIndex}:${item}`)).size === entries.length);
+export const ResolvedAutoFileReadsSchema = z.object({
+  producerRunId: z.string().min(1),
+  entries: AutoFileReadOriginsSchema,
+}).strict();
+
 const sourceResolution = z.object({
   edgeId: z.string(),
   projection,
   // Only use a run ID when the projection actually includes steps from that run.
   traceRunId: z.string().optional(),
+  autoFileReads: ResolvedAutoFileReadsSchema.optional(),
   entityRevisionId: z.string().optional(),
   entityRevisionVersion: z.number().int().positive().optional(),
   // An entity can also have unversioned values. The revision ID is not proof

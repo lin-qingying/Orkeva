@@ -41,7 +41,11 @@ export function imageTextCoverage(slices: CompiledContext['slices']) {
 export function recordInputObservation(
   manifest: NodeInputManifest,
   observation: NodeInputManifest['observations'][number],
-): void {
-  if (manifest.observations.length < MAX_OBSERVATIONS) manifest.observations.push(observation);
-  else manifest.unlistedObservationCount++;
+): boolean {
+  if (manifest.observations.length < MAX_OBSERVATIONS) {
+    manifest.observations.push(observation);
+    return true;
+  }
+  manifest.unlistedObservationCount++;
+  return false;
 }
