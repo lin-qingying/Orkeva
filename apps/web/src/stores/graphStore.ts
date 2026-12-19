@@ -11,6 +11,7 @@ import type {
   TaskSummary,
   WsServerEvent,
 } from '@orkeva/shared';
+import { retainedBoxMoveSelection, type BoxMoveSelection } from '../features/canvas/box-move-selection';
 import { createDragPositionNotice } from '../features/canvas/drag-position-notice';
 import { computeElkLayout } from '../features/canvas/layout';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
@@ -83,6 +84,7 @@ interface GraphWorkspaceState {
   // Selection & Inspector
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
+  boxMoveSelection: BoxMoveSelection | null;
   inspectorTab: InspectorTab;
   reviewInputInspection: ReviewInputInspection | null;
 
@@ -111,6 +113,9 @@ interface GraphWorkspaceState {
   applyEvent: (event: WsServerEvent) => void;
   selectNode: (nodeId: string | null) => void;
   selectEdge: (edgeId: string | null) => void;
+  beginBoxMoveSelection: () => BoxMoveSelection | null;
+  finishBoxMoveSelection: (opening: BoxMoveSelection, nodeIds: readonly string[]) => void;
+  clearBoxMoveSelection: () => void;
   setInspectorTab: (tab: InspectorTab) => void;
   getTaskVisit: () => number;
   inspectReviewInput: (request: ReviewInputInspection) => boolean;
@@ -266,6 +271,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
 
     selectedNodeId: null,
     selectedEdgeId: null,
+    boxMoveSelection: null,
     inspectorTab: 'context',
     reviewInputInspection: null,
 
@@ -363,6 +369,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         runs: {},
         selectedNodeId: null,
         selectedEdgeId: null,
+        boxMoveSelection: null,
         reviewInputInspection: null,
         layoutPositions: {},
         userPositions: {},
@@ -405,6 +412,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         sendingMessage: false,
         selectedNodeId: null,
         selectedEdgeId: null,
+        boxMoveSelection: null,
         reviewInputInspection: null,
         streamingMessages: {},
         layoutPositions: {},
@@ -501,7 +509,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           ...((detail.chatRevision ?? -1) >= state.chatRevision
             ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
             : {}),
-          ...(takeGraph ? { graph: detail.graph } : {}),
+          ...(takeGraph ? {
+            graph: detail.graph,
+            boxMoveSelection: retainedBoxMoveSelection(state.boxMoveSelection, taskId, detail.graph, visit),
+          } : {}),
           ...(!hasQueuedRun && take('runs') ? { runs: detail.runs } : {}),
           ...(take('drafts') ? { streamingMessages: {} } : {}),
         });
@@ -519,20 +530,40 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       set((s) => ({
         selectedNodeId: nodeId,
         selectedEdgeId: nodeId ? null : s.selectedEdgeId,
+        boxMoveSelection: null,
       })),
 
     selectEdge: (edgeId) =>
       set((s) => ({
         selectedEdgeId: edgeId,
         selectedNodeId: edgeId ? null : s.selectedNodeId,
+        boxMoveSelection: edgeId ? null : s.boxMoveSelection,
       })),
+
+    beginBoxMoveSelection: () => {
+      const { activeTaskId, graph, loadingTask } = get();
+      if (!activeTaskId || graph?.taskId !== activeTaskId || loadingTask) return null;
+      const opening: BoxMoveSelection = {
+        taskId: activeTaskId, graphId: graph.id, graphCreatedAt: graph.createdAt, visit: taskVisit, nodeIds: [],
+      };
+      set({ boxMoveSelection: opening, selectedNodeId: null, selectedEdgeId: null, reviewInputInspection: null });
+      return opening;
+    },
+    finishBoxMoveSelection: (opening, nodeIds) => set((state) => {
+      if (state.boxMoveSelection !== opening || state.loadingTask) return state;
+      const ids = [...new Set(nodeIds)];
+      return { boxMoveSelection: ids.length
+        ? retainedBoxMoveSelection({ ...opening, nodeIds: ids }, state.activeTaskId, state.graph, taskVisit)
+        : null };
+    }),
+    clearBoxMoveSelection: () => set((state) => state.boxMoveSelection ? { boxMoveSelection: null } : state),
 
     setInspectorTab: (inspectorTab) => set({ inspectorTab }),
     getTaskVisit: () => taskVisit,
     inspectReviewInput: (request) => {
       const state = get();
       if (state.loadingTask || !exactReviewForInspection(request, state.graph, state.activeTaskId, taskVisit)) return false;
-      set({ selectedNodeId: request.nodeId, selectedEdgeId: null, reviewInputInspection: request });
+      set({ selectedNodeId: request.nodeId, selectedEdgeId: null, boxMoveSelection: null, reviewInputInspection: request });
       return true;
     },
     consumeReviewInputInspection: (request) =>
@@ -843,6 +874,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
               userPositions: nextUserPositions,
               selectedNodeId: nextSelectedNode,
               selectedEdgeId: nextSelectedEdge,
+              boxMoveSelection: event.reset ? null : retainedBoxMoveSelection(state.boxMoveSelection, event.taskId, baseGraph, taskVisit),
               lastActiveNodeId: newestNodeId ?? state.lastActiveNodeId,
               planningPendingTaskId: nextPlanningPending,
             };
