@@ -1,6 +1,6 @@
 import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
-import { savedLocalChatAssemblies } from './saved-local-chat-assembly';
-import type { LocalChatAssembly, NodeInputManifest, Run } from '@orkeva/shared';
+import { savedLocalChatAssemblies, savedLocalResponsesAssemblies } from './saved-local-chat-assembly';
+import type { LocalChatAssembly, LocalResponsesAssembly, NodeInputManifest, Run } from '@orkeva/shared';
 
 type Edge = NodeInputManifest['declared']['edges'][number];
 type Resolution = NodeInputManifest['resolved'][number];
@@ -9,6 +9,26 @@ type EdgeRecord = { declared: Edge; resolved?: Resolution };
 type EdgeChange = { id: string; baseline?: EdgeRecord; comparison?: EdgeRecord };
 type ChangedHandoff = { turn: number; baseline?: Handoff; comparison?: Handoff };
 type ChangedLocalChatAssembly = { turn: number; baseline?: LocalChatAssembly; comparison?: LocalChatAssembly };
+type LocalResponsesComparison = { turn: number } & (
+  | { kind: 'changed'; baseline: LocalResponsesAssembly; comparison: LocalResponsesAssembly }
+  | { kind: 'missing'; baseline?: LocalResponsesAssembly; comparison?: LocalResponsesAssembly }
+);
+type ProtocolScope = { protocol: 'chat' | 'responses'; turns: number[] };
+type AssemblyEvidence =
+  | { kind: 'chat'; turns: ReadonlyMap<number, LocalChatAssembly> }
+  | { kind: 'responses'; turns: ReadonlyMap<number, LocalResponsesAssembly> }
+  | { kind: 'conflicting' | 'none' };
+
+function localAssemblyEvidence(run: Run): AssemblyEvidence {
+  const chat = savedLocalChatAssemblies(run);
+  const responses = savedLocalResponsesAssemblies(run);
+  // Execution uses one resolved target for the whole attempt. A malformed
+  // archive that marks both protocols cannot establish either label here.
+  if (chat.size && responses.size) return { kind: 'conflicting' };
+  if (chat.size) return { kind: 'chat', turns: chat };
+  if (responses.size) return { kind: 'responses', turns: responses };
+  return { kind: 'none' };
+}
 type Unavailable = 'different-node' | 'same-run' | 'unfinished' | 'not-recorded' | 'ambiguous-record' | 'unverifiable-fixed-port';
 export type AttemptInputComparisonResult = { state: 'unavailable'; reason: Unavailable } | {
   state: 'compared';
@@ -16,6 +36,8 @@ export type AttemptInputComparisonResult = { state: 'unavailable'; reason: Unava
   unchangedEdges: number;
   changedHandoffs: ChangedHandoff[];
   changedLocalChatAssemblies?: ChangedLocalChatAssembly[];
+  localResponsesComparisons?: LocalResponsesComparison[];
+  incomparableLocalProtocols?: { baseline: ProtocolScope; comparison: ProtocolScope };
   inheritGoal?: { baseline: boolean; comparison: boolean };
 };
 
@@ -66,7 +88,7 @@ export type PreparedAttemptPair = Readonly<{
   baselineId: string; baselineEvidence: string; peerId: string; peerEvidence: string;
 }>;
 
-function evidenceIdentity(run: Run, chat: ReadonlyMap<number, LocalChatAssembly>): string {
+function evidenceIdentity(run: Run, local: AssemblyEvidence): string {
   const m = run.inputManifest;
   // Local participation/identity proof, not content identity. No prompts, slice
   // contents, discussion, tool results or graph reads are used.
@@ -81,17 +103,17 @@ function evidenceIdentity(run: Run, chat: ReadonlyMap<number, LocalChatAssembly>
     ]),
     m?.handoffs.map((h) => [h.turn, ...handoffFields(h)]),
     savedFixedDocumentPortStatus(run),
-    [...chat],
+    ['turns' in local ? [...local.turns] : [], local.kind],
   ]);
 }
 
 export function prepareAttemptPair(baseline: Run, peer: Run, attempts?: readonly Run[]): PreparedAttemptPair | undefined {
   if (baseline.id === peer.id || baseline.nodeId !== peer.nodeId
     || !isFinalRecordedAttempt(baseline) || !isFinalRecordedAttempt(peer)) return undefined;
-  const a = savedLocalChatAssemblies(baseline);
-  const b = savedLocalChatAssemblies(peer);
-  // Only the new evidence requires checking the whole archive for ambiguous IDs.
-  if (attempts && (a.size || b.size) && (attempts.filter(run => run.id === baseline.id).length !== 1 ||
+  const a = localAssemblyEvidence(baseline);
+  const b = localAssemblyEvidence(peer);
+  // This local evidence requires checking the whole archive for ambiguous IDs.
+  if (attempts && (a.kind !== 'none' || b.kind !== 'none') && (attempts.filter(run => run.id === baseline.id).length !== 1 ||
     attempts.filter(run => run.id === peer.id).length !== 1)) return undefined;
   return {
     baselineId: baseline.id, baselineEvidence: evidenceIdentity(baseline, a),
@@ -153,19 +175,39 @@ export function compareAttemptInputs(baseline: Run, comparison: Run): AttemptInp
     const second = rightHandoffs.get(turn);
     if (!first || !second || !sameHandoff(first, second)) changedHandoffs.push({ turn, baseline: first, comparison: second });
   }
-  // Compare this local observation separately. A missing value describes
-  // only the archive, never how the adapter constructed or sent a request.
-  const localA = savedLocalChatAssemblies(baseline);
-  const localB = savedLocalChatAssemblies(comparison);
+  // Keep protocol-specific evidence apart from the original input/adapter
+  // comparison. A missing value describes only the archive, not a request.
+  const localA = localAssemblyEvidence(baseline);
+  const localB = localAssemblyEvidence(comparison);
   const changedLocalChatAssemblies: ChangedLocalChatAssembly[] = [];
-  for (const turn of [...new Set([...localA.keys(), ...localB.keys()])].sort((a, b) => a - b)) {
-    const first = localA.get(turn);
-    const second = localB.get(turn);
-    if (first !== second) changedLocalChatAssemblies.push({ turn, baseline: first, comparison: second });
+  const localResponsesComparisons: LocalResponsesComparison[] = [];
+  const crossProtocol = 'turns' in localA && 'turns' in localB && localA.kind !== localB.kind
+    ? {
+        baseline: { protocol: localA.kind, turns: [...localA.turns.keys()] },
+        comparison: { protocol: localB.kind, turns: [...localB.turns.keys()] },
+      }
+    : undefined;
+  if (!crossProtocol) {
+    const aTurns = 'turns' in localA ? localA.turns : undefined;
+    const bTurns = 'turns' in localB ? localB.turns : undefined;
+    const turns = new Set([...(aTurns?.keys() ?? []), ...(bTurns?.keys() ?? [])]);
+    for (const turn of [...turns].sort((a, b) => a - b)) {
+      const first = aTurns?.get(turn);
+      const second = bTurns?.get(turn);
+      if (first === second) continue;
+      if (localA.kind === 'responses' || localB.kind === 'responses') {
+        if (first && second) localResponsesComparisons.push({ turn, kind: 'changed', baseline: first, comparison: second });
+        else localResponsesComparisons.push({ turn, kind: 'missing', baseline: first, comparison: second });
+      } else {
+        changedLocalChatAssemblies.push({ turn, baseline: first, comparison: second });
+      }
+    }
   }
   return {
     state: 'compared', edges, unchangedEdges, changedHandoffs,
     ...(changedLocalChatAssemblies.length > 0 && { changedLocalChatAssemblies }),
+    ...(localResponsesComparisons.length > 0 && { localResponsesComparisons }),
+    ...(crossProtocol && { incomparableLocalProtocols: crossProtocol }),
     ...(a.declared.inheritGoal === b.declared.inheritGoal ? {}
       : { inheritGoal: { baseline: a.declared.inheritGoal, comparison: b.declared.inheritGoal } }),
   };

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import type { LocalChatAssembly, NodeInputManifest, Run } from '@orkeva/shared';
+import type { LocalChatAssembly, LocalResponsesAssembly, NodeInputManifest, Run } from '@orkeva/shared';
 import {
   attemptPairStillCurrent, compareAttemptInputs, isFinalRecordedAttempt, prepareAttemptPair, retireMissingAttemptPair,
   type AttemptInputComparisonResult, type AttemptPairChoice,
@@ -81,6 +81,13 @@ function localAssemblyLabel(state: LocalChatAssembly | undefined, isZh: boolean)
   if (state === 'replaced') return isZh ? '原编译消息已被替换' : 'The original compiled message was replaced';
   if (state === 'unverifiable') return isZh ? '有本地观测，无法核对是否保留' : 'Observed locally; retention could not be verified';
   return isZh ? '未保存可核对的本地观测' : 'No verifiable local observation saved';
+}
+
+function responsesAssemblyLabel(state: LocalResponsesAssembly | undefined, isZh: boolean) {
+  if (state === 'retained') return isZh ? '原编译输入项保留' : 'Original compiled input item retained';
+  if (state === 'replaced') return isZh ? '原编译输入项已被替换' : 'The original compiled input item was replaced';
+  if (state === 'unverifiable') return isZh ? '有本地观测，无法核对输入项是否保留' : 'Observed locally; input item retention could not be verified';
+  return isZh ? '未保存可核对的 Responses 观测，不能比较。' : 'No verifiable Responses observation saved; cannot compare.';
 }
 
 export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline: Run; attempts: Run[]; isZh: boolean }) {
@@ -168,6 +175,28 @@ export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline:
               <span>{t('所存轮次', 'Saved turn')}: {turn}</span>
               <div><strong>{left}: </strong>{localAssemblyLabel(a, isZh)}</div>
               <div><strong>{right}: </strong>{localAssemblyLabel(b, isZh)}</div>
+            </div>
+          ))}
+        </section>}
+        {(result.localResponsesComparisons || result.incomparableLocalProtocols) && <section>
+          <h6 className="font-medium">{t('首个本地 Responses 观测对照', 'First local Responses observations')}</h6>
+          <p>{t('只对照已保存的本地 fetch 入口观测，不比较协议间的状态；不代表后续重试，也不证明请求发出、送达或使用。',
+            'This compares only saved local fetch observations, never states across protocols. It does not describe later retries and does not prove transmission, receipt, or use.')}</p>
+          {result.incomparableLocalProtocols && (
+            <div className="break-all rounded border border-[var(--border-subtle)] p-1.5">
+              <p>{t('已记录的协议不同，不作同协议比较。', 'Different recorded protocols; no same-protocol comparison.')}</p>
+              {[result.incomparableLocalProtocols.baseline, result.incomparableLocalProtocols.comparison].map(({ protocol, turns }, i) => (
+                <div key={i}><strong>{i === 0 ? left : right}: </strong>{protocol === 'chat' ? 'Chat Completions' : 'Responses'}
+                  {' · '}{t('所存轮次', 'Saved turns')}: {turns.join(', ')}
+                </div>
+              ))}
+            </div>
+          )}
+          {result.localResponsesComparisons?.map((row) => (
+            <div key={row.turn} className="break-all rounded border border-[var(--border-subtle)] p-1.5">
+              <span>{t('所存轮次', 'Saved turn')}: {row.turn}</span>
+              <div><strong>{left}: </strong>{responsesAssemblyLabel(row.baseline, isZh)}</div>
+              <div><strong>{right}: </strong>{responsesAssemblyLabel(row.comparison, isZh)}</div>
             </div>
           ))}
         </section>}

@@ -182,13 +182,109 @@ describe('separate first local Chat assembly observations', () => {
     });
   });
 
-  it('keeps the separate Responses observation outside the existing comparison', () => {
+  it('compares same-protocol Responses separately without changing the old counts', () => {
     const a = local('selected', { ...handoff, firstResponsesRequest: 'retained' });
     const b = local('peer', { ...handoff, firstResponsesRequest: 'replaced' });
-    expect(compareAttemptInputs(a, b)).toEqual({ state: 'compared', edges: [], unchangedEdges: 1, changedHandoffs: [] });
-    const pair = prepareAttemptPair(a, b)!;
+    const unchangedInputs = { state: 'compared', edges: [], unchangedEdges: 1, changedHandoffs: [] };
+    expect(compareAttemptInputs(a, b)).toEqual({ ...unchangedInputs,
+      localResponsesComparisons: [{ turn: 1, kind: 'changed', baseline: 'retained', comparison: 'replaced' }],
+    });
+    const pair = prepareAttemptPair(a, b, [a, b])!;
     b.inputManifest!.handoffs[0]!.firstResponsesRequest = 'unverifiable';
-    expect(attemptPairStillCurrent(pair, a, b)).toBe(true);
+    expect(compareAttemptInputs(a, b)).toEqual({ ...unchangedInputs,
+      localResponsesComparisons: [{ turn: 1, kind: 'changed', baseline: 'retained', comparison: 'unverifiable' }],
+    });
+    expect(attemptPairStillCurrent(pair, a, b, [a, b])).toBe(false);
+    b.inputManifest!.handoffs[0]!.firstResponsesRequest = 'retained';
+    expect(compareAttemptInputs(a, b)).toEqual(unchangedInputs);
+    expect(compareAttemptInputs(local('old-left', handoff), local('old-right', handoff))).toEqual(unchangedInputs);
+  });
+
+  it('distinguishes absent Responses evidence from known different protocols without comparing their states', () => {
+    const a = local('selected', { ...handoff, firstResponsesRequest: 'retained' });
+    const unchangedInputs = { state: 'compared', edges: [], unchangedEdges: 1, changedHandoffs: [] };
+    const actualChat = local('chat', { ...handoff, firstChatRequest: 'replaced' });
+    expect(compareAttemptInputs(a, actualChat)).toEqual({ ...unchangedInputs,
+      incomparableLocalProtocols: { baseline: { protocol: 'responses', turns: [1] }, comparison: { protocol: 'chat', turns: [1] } },
+    });
+    expect(compareAttemptInputs(actualChat, a)).toEqual({ ...unchangedInputs,
+      incomparableLocalProtocols: { baseline: { protocol: 'chat', turns: [1] }, comparison: { protocol: 'responses', turns: [1] } },
+    });
+    const b = local('unknown', handoff);
+    const oneMissing = { ...unchangedInputs,
+      localResponsesComparisons: [{ turn: 1, kind: 'missing', baseline: 'retained', comparison: undefined }],
+    };
+    expect(compareAttemptInputs(a, b)).toEqual(oneMissing);
+    b.inputManifest!.handoffs[0] = { ...handoff, firstResponsesRequest: 'replaced', firstChatRequest: 'retained' };
+    expect(compareAttemptInputs(a, b)).toEqual(oneMissing);
+    b.inputManifest!.handoffs[0] = { ...handoff };
+    Object.assign(b.inputManifest!.handoffs[0]!, { firstResponsesRequest: true });
+    expect(compareAttemptInputs(a, b)).toEqual(oneMissing);
+    expect(compareAttemptInputs(a, run('really-old'))).toEqual({ state: 'unavailable', reason: 'not-recorded' });
+  });
+
+  it('compares only matching saved Responses turns and sorts numeric ordinals', () => {
+    const a = local('selected', { ...handoff, turn: 10, firstResponsesRequest: 'retained' },
+      { ...handoff, turn: 2, firstResponsesRequest: 'unverifiable' });
+    const b = local('peer', { ...handoff, turn: 10, firstResponsesRequest: 'replaced' },
+      { ...handoff, turn: 3, firstResponsesRequest: 'retained' });
+    const compiled = compareAttemptInputs(a, b);
+    expect(compiled).not.toHaveProperty('changedLocalChatAssemblies');
+    expect(compiled).toMatchObject({
+      localResponsesComparisons: [
+        { turn: 2, kind: 'missing', baseline: 'unverifiable', comparison: undefined },
+        { turn: 3, kind: 'missing', baseline: undefined, comparison: 'retained' },
+        { turn: 10, kind: 'changed', baseline: 'retained', comparison: 'replaced' },
+      ],
+    });
+  });
+
+  it('keeps cross-protocol turn ordinals separate and refuses mixed protocols on one archive', () => {
+    const a = local('selected', { ...handoff, turn: 10, firstResponsesRequest: 'retained' },
+      { ...handoff, turn: 4, firstResponsesRequest: 'unverifiable' });
+    const b = local('peer', { ...handoff, turn: 2, firstChatRequest: 'retained' });
+    const result = compareAttemptInputs(a, b);
+    expect(result).toMatchObject({ incomparableLocalProtocols: {
+      baseline: { protocol: 'responses', turns: [4, 10] },
+      comparison: { protocol: 'chat', turns: [2] },
+    } });
+    expect(result).not.toHaveProperty('localResponsesComparisons');
+    expect(result).not.toHaveProperty('changedLocalChatAssemblies');
+
+    const pair = prepareAttemptPair(a, b, [a, b])!;
+    const contradictory = local('peer', { ...handoff, turn: 2, firstChatRequest: 'retained' },
+      { ...handoff, turn: 4, firstResponsesRequest: 'replaced' });
+    const invalid = compareAttemptInputs(a, contradictory);
+    expect(invalid).not.toHaveProperty('incomparableLocalProtocols');
+    expect(invalid).not.toHaveProperty('changedLocalChatAssemblies');
+    expect(invalid).toMatchObject({
+      localResponsesComparisons: [
+        { turn: 4, kind: 'missing', baseline: 'unverifiable', comparison: undefined },
+        { turn: 10, kind: 'missing', baseline: 'retained', comparison: undefined },
+      ],
+    });
+    expect(attemptPairStillCurrent(pair, a, contradictory, [a, contradictory])).toBe(false);
+  });
+
+  it.each(['chosen', 'confirmed'] as const)('retires a %s Responses comparison on changed/ambiguous same-ID evidence', (stage) => {
+    const a = local('selected', { ...handoff, firstResponsesRequest: 'retained' });
+    const b = local('peer', { ...handoff, firstResponsesRequest: 'replaced' });
+    const pair = prepareAttemptPair(a, b, [a, b])!;
+    const saved: AttemptPairChoice = { stage, pair };
+    expect(attemptPairStillCurrent(pair, a, b, [b, local('not-selected'), a])).toBe(true);
+    for (const altered of [
+      local('peer', { ...handoff, firstChatRequest: 'replaced' }),
+      local('peer', handoff),
+      local('peer', { ...handoff, firstResponsesRequest: 'unverifiable' }),
+      { ...b, compiledContext: { ...b.compiledContext, nodeId: 'other' } },
+    ]) {
+      expect(retireMissingAttemptPair(saved, a, altered, [a, altered])).toEqual({ stage: 'retired' });
+    }
+    const duplicate = [a, b, { ...b }];
+    const retired = retireMissingAttemptPair(saved, a, b, duplicate);
+    expect(retired).toEqual({ stage: 'retired' });
+    expect(retireMissingAttemptPair(retired, a, b, [a, b])).toEqual({ stage: 'retired' });
+    expect(prepareAttemptPair(a, b, [a, b])).toEqual(pair); // Requires a new deliberate choice.
   });
 
   it('matches exact saved turn numbers, sorts numerically, and keeps unknown distinct from an observed uncertainty', () => {
