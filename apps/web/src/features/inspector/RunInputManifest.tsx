@@ -1,11 +1,12 @@
 import { useEffect, useId } from 'react';
 import { formatCompiledContextXml } from '@orkeva/core';
-import { LocalChatAssemblySchema, type NodeInputManifest, type Run } from '@orkeva/shared';
+import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
 import { ArchivedAttemptSteps } from './ArchivedAttemptSteps';
 import { AttemptInputComparison } from './AttemptInputComparison';
 import { ToolObservationTiming } from './ToolObservationTiming';
 import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
+import { savedLocalChatAssemblies } from './saved-local-chat-assembly';
 
 export function recordedAttempts(runs: Readonly<Record<string, Run>>, nodeId: string): Run[] {
   return Object.values(runs)
@@ -91,13 +92,10 @@ export function RunInputManifest({
   const m = run?.inputManifest;
   const local = (zh: string, en: string) => isZh ? zh : en;
   const provenance = run ? savedInputProvenance(run) : [];
-  const uniqueRecordedRun = run && typeof run.id === 'string' && Boolean(run.id.trim()) &&
-    !run.id.startsWith('run_preview_') && run.nodeId === run.compiledContext?.nodeId &&
-    attempts.filter(attempt => attempt.id === run.id).length === 1;
+  const uniqueRecordedRun = run && attempts.filter(attempt => attempt.id === run.id).length === 1;
+  const chatAssemblies = savedLocalChatAssemblies(uniqueRecordedRun ? run : undefined);
   const completeEdgeIds = provenance.flatMap(row =>
     row.state === 'recorded' && row.resolved.compiler === 'included' ? [row.edgeId] : []);
-  const turnCounts = new Map<number, number>();
-  for (const { turn } of m?.handoffs ?? []) turnCounts.set(turn, (turnCounts.get(turn) ?? 0) + 1);
   return (
     <section aria-labelledby={id + '-title'} className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11.5px] text-[var(--text-secondary)]">
       <h4 id={id + '-title'} className="font-medium text-[var(--text-primary)]">
@@ -202,9 +200,7 @@ export function RunInputManifest({
             <ul className="mt-1 space-y-1">
               {m.handoffs.map((handoff, index) => {
                 const isText = handoff.adapter === 'text' && handoff.edgeFormat === 'xml';
-                const savedAssembly = LocalChatAssemblySchema.safeParse(handoff.firstChatRequest);
-                const first = uniqueRecordedRun && m.version === 1 && isText && Number.isSafeInteger(handoff.turn) && handoff.turn > 0 &&
-                  turnCounts.get(handoff.turn) === 1 && savedAssembly.success ? savedAssembly.data : undefined;
+                const first = isText ? chatAssemblies.get(handoff.turn) : undefined;
                 return (
                   <li key={index} className="break-all">
                     {local('第', 'Turn ')}{handoff.turn}{local('轮', '')} · {handoff.adapter === 'image' ? local('图片', 'Image') : local('文本', 'Text')}
