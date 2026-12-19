@@ -63,7 +63,7 @@ export async function cutEdgeWithUndo(
   const original = useGraphStore.getState();
   const sameVisit = captureEdgeHistoryVisit(taskId);
   const knownLocked = original.graph?.taskId === taskId &&
-    original.graph.nodes.some((node) => node.reviewDocumentInput?.edgeId === edgeId);
+    original.graph.nodes.some((node) => node.reviewDocumentInput?.edgeId === edgeId || node.reviewDocumentInput?.proof?.edgeId === edgeId);
   const staleMessage = isZh ? '无法撤销或重做这条固定连线。画布没有被此次操作改动。'
     : 'This fixed connection can no longer be undone or redone. The canvas was not changed.';
   let result: Awaited<ReturnType<typeof apiClient.deleteEdge>>;

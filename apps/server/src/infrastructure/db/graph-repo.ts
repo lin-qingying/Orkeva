@@ -111,7 +111,9 @@ export class SqliteGraphRepository implements GraphRepository {
           !Number.isSafeInteger(patch.expectedRevision + 1) ||
           (target.reviewDocumentBindingRevision ?? 0) !== patch.expectedRevision ||
           target.status === 'running' || target.status === 'waiting_guard' ||
-          (patch.unchanged && target.reviewDocumentInput?.materialIdentity !== patch.input?.materialIdentity) ||
+          (patch.unchanged && (target.reviewDocumentInput?.materialIdentity !== patch.input?.materialIdentity ||
+            target.reviewDocumentInput?.proof?.edgeId !== patch.input?.proof?.edgeId ||
+            target.reviewDocumentInput?.proof?.sourceNodeId !== patch.input?.proof?.sourceNodeId)) ||
           !patch.verifyStoredMaterial(stored)) {
         this.db.exec('ROLLBACK');
         return false;

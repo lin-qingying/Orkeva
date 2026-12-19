@@ -62,7 +62,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
     : 'inspector.edgeLineageOnly');
   const fixed = dst?.reviewDocumentInput?.edgeId === edge.id ? dst.reviewDocumentInput : undefined;
   const reviewDocument = reviewDocumentEdgePresentation(graph, edge, dst, activeTaskId);
-  const extracted = src && carriesContext && !fixed ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
+  const reservedProof = dst?.reviewDocumentInput?.proof?.edgeId === edge.id;
+  const extracted = src && carriesContext && !fixed && !reservedProof ? extractEdgePayload(src, edge.payloadMode, srcRun) : null;
 
   const srcPos = src ? layoutPositions[src.id] ?? src.position : { x: 100, y: 100 };
   const dstPos = dst ? layoutPositions[dst.id] ?? dst.position : { x: 400, y: 100 };
@@ -215,6 +216,10 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           {reviewDocumentEdgeLabels(reviewDocument, isZh).notice}
         </p>}
 
+        {reservedProof && <p className="text-[11px] text-[var(--text-secondary)]">
+          {isZh ? '本批验证结果 → 审查：运行时按已确认计划绑定。此处不预览上次结果。'
+            : 'Verify result → Review: bound in the approved batch. No past result is previewed here.'}
+        </p>}
         {extracted && (
           <div>
             <div className="mb-1 flex justify-between text-[11px] text-[var(--text-muted)]">

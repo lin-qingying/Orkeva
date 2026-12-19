@@ -15,6 +15,7 @@ const projectionNames: Record<NodeInputManifest['resolved'][number]['projection'
   files: ['文件资料', 'File evidence'],
   error: ['失败证据', 'Failure evidence'],
   full: ['完整视图', 'Full view'],
+  'verification-result-v1': ['本批验证结果', 'Same-batch verification result'],
   'summary-fallback': ['所请求内容缺失，实际保存摘要', 'Requested output unavailable; saved a summary'],
 };
 

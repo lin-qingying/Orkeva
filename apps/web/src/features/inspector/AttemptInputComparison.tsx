@@ -20,6 +20,7 @@ const projections: Record<NodeInputManifest['resolved'][number]['projection'], [
   goal: ['任务目标', 'Task goal'], 'awaiting-artifact': ['尚无产物的提示', 'No-output placeholder'],
   summary: ['摘要', 'Summary'], diff: ['差异', 'Diff'], files: ['文件材料', 'File evidence'],
   error: ['错误材料', 'Error evidence'], full: ['完整视图', 'Full view'],
+  'verification-result-v1': ['本批验证结果', 'Same-batch verification result'],
   'summary-fallback': ['缺少所需内容，使用摘要', 'Requested material absent; summary fallback'],
 };
 
@@ -49,6 +50,7 @@ function EdgeEvidence({ record, isZh, showFixedPort }: { record: Edge; isZh: boo
       {resolved.entityRevisionId ? <>{t('实体修订', 'Entity revision')}: {resolved.entityRevisionVersion ? 'v' + resolved.entityRevisionVersion + ' · ' : ''}{resolved.entityRevisionId}</>
         : t('实体修订未记录', 'No entity revision recorded')}
       {resolved.entityUsesUnversionedValue && <> · {t('含未分版字段', 'Includes unversioned fields')}</>}
+      {resolved.proof && <> · verification → proof · {t('批次', 'Batch')}: {resolved.proof.batchId} · {t('来源执行', 'Producer run')}: {resolved.proof.sourceRunId}</>}
       {resolved.traceRunId && <> · {t('轨迹来源', 'Trace from')}: {resolved.traceRunId}</>}
     </span>}
   </>;

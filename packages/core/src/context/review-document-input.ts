@@ -1,9 +1,37 @@
-import { isContextEdge, ReviewDocumentInputSchema, type Graph, type GraphEdge, type GraphNode, type ReviewDocumentInput, type ReviewDocumentIssue } from '@orkeva/shared';
+import { isContextEdge, ReviewDocumentInputSchema, type Graph, type GraphEdge, type GraphNode, type ReviewDocumentInput, type ReviewDocumentIssue, type ReviewProofPort, type Run } from '@orkeva/shared';
 
 export type DocumentLocation = Pick<ReviewDocumentInput, 'edgeId' | 'sourceNodeId' | 'revisionId' | 'revisionVersion'>;
 export type MaterialIdentifier = (material: string) => string;
 type ResolvedDocument = { edge: GraphEdge; source: GraphNode; body: string };
 type InvalidDocument = { issue: ReviewDocumentIssue };
+
+/** A two-input recipe, never an implicit reinterpretation of additional legacy edges. */
+export function validReviewProof(graph: Graph, target: GraphNode, docEdgeId: string, proof: ReviewProofPort): boolean {
+  const inputs = graph.edges.filter((e) => e.target === target.id && isContextEdge(e));
+  const selected = inputs.find((e) => e.id === proof.edgeId);
+  const sources = graph.nodes.filter((n) => n.id === proof.sourceNodeId);
+  const source = sources[0];
+  return proof.output === 'verification' && proof.port === 'proof' && inputs.length === 2 &&
+    inputs.some((e) => e.id === docEdgeId) && proof.edgeId !== docEdgeId &&
+    graph.edges.filter((e) => e.id === proof.edgeId).length === 1 &&
+    selected?.source === proof.sourceNodeId && (selected.edgeKind ?? 'context') === 'context' &&
+    selected.payloadMode === 'summary' && sources.length === 1 && source?.type === 'verify' &&
+    (!source.nodeKind || source.nodeKind === 'process') && !source.artifactEntity && !source.toolConfig &&
+    !source.decisionState && source.config.lifecycleMode !== 'morph' && source.config.lifecycleMode !== 'dissolve';
+}
+
+export interface PublishedVerification {
+  batchId: string; approvedRevision: string; sourceNodeId: string; sourceRunId: string; content: string;
+}
+
+/** Invoked only on the result of the launched producer attempt, not the node's active output. */
+export function publishVerification(batchId: string, approvedRevision: string, sourceNodeId: string, run: Run): PublishedVerification | undefined {
+  const result = run.artifact?.testResult;
+  if (run.nodeId !== sourceNodeId || run.status !== 'completed' || !result || result.exitCode !== 0 ||
+    !Number.isSafeInteger(result.passed) || result.passed < 1 || result.failed !== 0 || typeof result.output !== 'string') return;
+  const content = JSON.stringify({ exitCode: 0, passedCommands: result.passed, failedCommands: 0, output: result.output });
+  return { batchId, approvedRevision, sourceNodeId, sourceRunId: run.id, content };
+}
 
 function inspect(graph: Graph, target: GraphNode, location: DocumentLocation): ResolvedDocument | InvalidDocument {
   if (graph.nodes.filter((node) => node.id === target.id).length !== 1 || target.type !== 'review' ||
@@ -60,6 +88,7 @@ export function resolveReviewDocumentInput(
   if (!ReviewDocumentInputSchema.safeParse(input).success) return { issue: 'verification-unavailable' };
   const resolved = inspect(graph, target, input);
   if ('issue' in resolved) return resolved;
+  if (input.proof && !validReviewProof(graph, target, input.edgeId, input.proof)) return { issue: 'proof-connection-changed' };
   if (!identify) return { issue: 'verification-unavailable' };
   if (identify(reviewDocumentMaterialKey(graph, target, input, resolved.body)) !== input.materialIdentity) {
     return { issue: 'material-changed' };

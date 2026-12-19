@@ -1,4 +1,4 @@
-import { savedFixedDocumentPortStatus } from './saved-input-provenance';
+import { savedFixedDocumentPortStatus, savedInputProvenance } from './saved-input-provenance';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 
 type Edge = NodeInputManifest['declared']['edges'][number];
@@ -42,6 +42,7 @@ function edgeFields({ declared: a, resolved: b }: EdgeRecord) {
   return [
     a.sourceNodeId, a.kind, a.enabled, a.consideredByCompiler, a.requestedMode,
     b?.projection, b?.compiler, b?.traceRunId, b?.entityRevisionId, b?.entityRevisionVersion,
+    b?.proof?.sourceRunId, b?.proof?.batchId, b?.proof?.approvedRevision, b?.proof?.output, b?.proof?.port,
     b?.entityUsesUnversionedValue, b?.entityProjectionClipped, b?.fixedDocumentPort,
   ];
 }
@@ -71,6 +72,7 @@ function evidenceIdentity(run: Run): string {
     m?.declared.edges.map((declared) => [declared.edgeId, ...edgeFields({ declared })]),
     m?.resolved.map((entry) => [
       entry.edgeId, entry.projection, entry.compiler, entry.traceRunId, entry.entityRevisionId,
+      entry.proof?.sourceRunId, entry.proof?.batchId, entry.proof?.approvedRevision, entry.proof?.output, entry.proof?.port,
       entry.entityRevisionVersion, entry.entityUsesUnversionedValue, entry.entityProjectionClipped, entry.fixedDocumentPort,
     ]),
     m?.handoffs.map((h) => [h.turn, ...handoffFields(h)]),
@@ -112,6 +114,11 @@ export function compareAttemptInputs(baseline: Run, comparison: Run): AttemptInp
   if (a?.version !== 1 || b?.version !== 1) return { state: 'unavailable', reason: 'not-recorded' };
   if (savedFixedDocumentPortStatus(baseline) === 'unverifiable' || savedFixedDocumentPortStatus(comparison) === 'unverifiable') {
     return { state: 'unavailable', reason: 'unverifiable-fixed-port' };
+  }
+  for (const run of [baseline, comparison]) {
+    const marked = run.inputManifest!.resolved.filter((entry) => entry.proof || entry.projection === 'verification-result-v1');
+    if (marked.length && (marked.length !== 1 || !savedInputProvenance(run).some((row) =>
+      row.state === 'recorded' && row.resolved === marked[0]))) return { state: 'unavailable', reason: 'ambiguous-record' };
   }
   const left = byEdge(a);
   const right = byEdge(b);

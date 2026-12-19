@@ -71,6 +71,23 @@ describe('fixed Review document controls', () => {
     expect(reviewDocumentConfirmationCurrent(removal, g, {...v1, reviewDocumentBindingRevision: 3})).toBe(false);
   });
 
+  it('offers the optional fresh proof on the compatible pair, but never previews its prior result', () => {
+    const g = graph(), target = g.nodes[1]!;
+    const fixed = { contract: 'review-document-revision-v1' as const, port: 'required-document' as const,
+      edgeId:'edge', sourceNodeId:'doc', revisionId:'r1', revisionVersion:1, materialIdentity:'1'.repeat(64) };
+    target.reviewDocumentInput = fixed;
+    g.nodes.push({...target, id:'verify1', type:'verify', title:'Verify', reviewDocumentInput:undefined, prompt:'STALE RESULT'});
+    g.edges.push({...g.edges[0]!, id:'verify1-review', source:'verify1', payloadMode:'summary'});
+    const render = (isZh: boolean) => renderToStaticMarkup(createElement(ReviewDocumentInput,{graph:g,node:target,isZh}));
+    expect(render(false)).toContain('Require same-batch result');
+    expect(render(true)).toContain('要求本批结果');
+    target.reviewDocumentInput = {...fixed, proof:{ edgeId:'verify1-review',sourceNodeId:'verify1',output:'verification',port:'proof' }};
+    expect(render(false)).toContain('verification → proof');
+    expect(previewOtherReviewInputs(g,target,{}).slices).toEqual([]);
+    g.edges[1]!.enabled=false;
+    expect(render(false)).toContain('Connection unavailable');
+  });
+
   it('keeps other incoming previews and keeps a Review start notice separate from planning', () => {
     const g = graph();
     const r = g.nodes[1]!;

@@ -9,7 +9,7 @@ import type {
   ReviewDocumentIssue,
   Run,
 } from '@orkeva/shared';
-import { resolveReviewDocumentInput, type MaterialIdentifier } from './review-document-input.js';
+import { resolveReviewDocumentInput, type PublishedVerification, type MaterialIdentifier } from './review-document-input.js';
 import { isLiveToolNode, projectToolSnapshotForModel } from './network-tool-diagnostics.js';
 
 const MODE_PRIORITY: Record<EdgePayloadMode, number> = {
@@ -283,6 +283,7 @@ export function compileNodeContext(
   runsById: Record<string, Run> = {},
   recordResolution?: (resolution: InputEdgeResolution) => void,
   identifyRequiredDocument?: MaterialIdentifier,
+  publishedProof?: PublishedVerification,
 ): CompiledContext {
   const nodeMap = new Map<string, GraphNode>(graph.nodes.map((n) => [n.id, n]));
   const targetNode = nodeMap.get(nodeId);
@@ -298,11 +299,27 @@ export function compileNodeContext(
   if (requiredTokens > budgetTokens) return blocked('budget-insufficient');
 
 
+  const proof = binding?.proof;
+  let proofTokens = 0;
+  if (proof) {
+    if (!publishedProof || publishedProof.sourceNodeId !== proof.sourceNodeId) return blocked('proof-not-produced');
+    proofTokens = estimateTokens(publishedProof.content);
+    if (requiredTokens + proofTokens > budgetTokens) return blocked('proof-budget-insufficient');
+  }
+
   const incomingEdges = graph.edges.filter((e) => e.target === nodeId && isContextEdge(e));
   const rawSlices: ContextSlice[] = [];
   const projections: Projection[] = [];
 
   for (const edge of incomingEdges) {
+    if (proof && publishedProof && edge.id === proof.edgeId) {
+      rawSlices.push({ edgeId: edge.id, sourceNodeId: edge.source, sourceTitle: nodeMap.get(edge.source)!.title,
+        mode: edge.payloadMode, content: publishedProof.content, tokens: proofTokens, truncated: false });
+      if (recordResolution) projections.push({ projection: 'verification-result-v1', proof: {
+        batchId: publishedProof.batchId, approvedRevision: publishedProof.approvedRevision, sourceRunId: publishedProof.sourceRunId, port: proof.port, output: proof.output,
+      } });
+      continue;
+    }
     if (required && binding && edge.id === required.edge.id) {
       // Entire saved document text only: no active revision metadata, unversioned
       // content or asset fallback, and no legacy truncated text projection.

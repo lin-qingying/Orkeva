@@ -219,3 +219,19 @@ describe('fixed port metadata in the historical comparison', () => {
       .toEqual({ state: 'unavailable', reason: 'unverifiable-fixed-port' });
   });
 });
+
+it('compares saved verification attempts and retires confirmation when the same peer changes publication', () => {
+  const withProof = (id: string) => {
+    const r = capturedDocumentRun(id, true);
+    const proof = { batchId: 'batch-' + id, sourceRunId: 'verify-' + id, approvedRevision: 'same-plan', output:'verification' as const, port:'proof' as const };
+    r.inputManifest!.declared.edges.push(edge('verify'));
+    r.inputManifest!.resolved.push({ edgeId:'verify', projection:'verification-result-v1', compiler:'included', proof });
+    r.compiledContext.slices.push({edgeId:'verify',sourceNodeId:'source-verify',sourceTitle:'Verify',mode:'summary',content:'same',tokens:1,truncated:false});
+    return r;
+  };
+  const a=withProof('one'), b=withProof('two');
+  expect(compareAttemptInputs(a,b)).toMatchObject({state:'compared',unchangedEdges:1,edges:[{id:'verify'}]});
+  const confirmed=prepareAttemptPair(a,b)!;
+  b.inputManifest!.resolved.at(-1)!.proof!.sourceRunId='different';
+  expect(attemptPairStillCurrent(confirmed,a,b)).toBe(false);
+});

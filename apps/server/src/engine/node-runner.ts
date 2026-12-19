@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
-  compileNodeContext,
+  compileNodeContext, type PublishedVerification,
   estimateTokens,
   formatCompiledContextXml,
   type EventBusPort,
@@ -220,6 +220,7 @@ interface StructuredReportData {
 }
 
 export interface NodeExecutionHooks {
+  publishedProof?: PublishedVerification;
   waitIfPaused: () => Promise<boolean>;
   executionCurrent?: () => boolean;
   /** A stop retains recovery ownership until another attempt claims or queues this node. */
@@ -263,7 +264,7 @@ export class NodeRunner {
     const inputManifest = createInputManifest(graph, node);
     const compiledContext = compileNodeContext(graph, node.id, runs, (resolution) => {
       inputManifest.resolved.push(resolution);
-    }, identifyReviewDocument);
+    }, identifyReviewDocument, hooks.publishedProof);
     if (compiledContext.reviewDocumentIssue) {
       throw new ReviewDocumentInputError(node.id, compiledContext.reviewDocumentIssue);
     }
@@ -309,7 +310,8 @@ export class NodeRunner {
         graphId: graph.id,
         timestamp: Date.now(),
         edgeId: edge.id,
-        tokens: edge.tokenEstimate,
+        tokens: node.reviewDocumentInput?.proof
+          ? compiledContext.slices.find((slice) => slice.edgeId === edge.id)?.tokens ?? 0 : edge.tokenEstimate,
         mode: edge.payloadMode,
       });
     }
