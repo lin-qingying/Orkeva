@@ -37,7 +37,12 @@ export class TaskService {
     if (!history) return null;
     const graph = this.graphService.getGraph(taskId);
     const runs = this.graphService.getRuns(taskId);
-    return { task, project, messages: history.messages, chatRevision: history.revision, graph, runs };
+    return {
+      // Project hydration may overlap a canvas edit. The summary's graph fields
+      // describe the graph in this response, not the earlier task lookup.
+      task: { ...task, nodeCount: graph?.nodes.length ?? 0, hasGraph: graph !== null },
+      project, messages: history.messages, chatRevision: history.revision, graph, runs,
+    };
   }
 
   public getChatHistory(taskId: string): ChatHistorySnapshot | null {
