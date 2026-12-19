@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
@@ -26,9 +26,17 @@ export function hasOpenPopovers(): boolean {
   return popoverStack.length > 0;
 }
 
+export type DialogLayer = { isTopmost: () => boolean };
+
+function ownsEscape(id: string) {
+  return !hasOpenPopovers() && dialogStack[dialogStack.length - 1] === id;
+}
+
 interface DialogProps {
   open: boolean;
   onClose: () => void;
+  onEscape?: (event: KeyboardEvent) => void;
+  layerRef?: Ref<DialogLayer>;
   title?: string;
   description?: string;
   maxWidthClass?: string;
@@ -39,6 +47,8 @@ interface DialogProps {
 export function Dialog({
   open,
   onClose,
+  onEscape,
+  layerRef,
   title,
   description,
   maxWidthClass = 'max-w-[540px]',
@@ -46,22 +56,21 @@ export function Dialog({
   hideHeader = false,
 }: DialogProps) {
   const id = useId();
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const handlers = useRef({ onClose, onEscape });
+  handlers.current = { onClose, onEscape };
+  useImperativeHandle(layerRef, () => ({ isTopmost: () => ownsEscape(id) }), [id]);
 
   useEffect(() => {
     if (!open) return;
     dialogStack.push(id);
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === 'Escape' &&
-        !hasOpenPopovers() &&
-        dialogStack[dialogStack.length - 1] === id
-      ) {
+      if (e.key === 'Escape' && ownsEscape(id)) {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onCloseRef.current();
+        const current = handlers.current;
+        if (current.onEscape) current.onEscape(e);
+        else current.onClose();
       }
     };
 
