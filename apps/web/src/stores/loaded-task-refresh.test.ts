@@ -146,6 +146,58 @@ describe('silent refresh of a loaded task', () => {
     expect([state().graph?.title, state().runs.r?.output]).toEqual(['latest', 'latest']);
   });
 
+  it.each(['open', 'silent'] as const)('ignores a cold %s from the previous visit, including layout and chat', async (kind) => {
+    const opening = pendingDetail(), recovery = pendingDetail();
+    const api = vi.spyOn(apiClient, 'getTaskDetail').mockReturnValueOnce(opening.promise);
+    const layout = vi.spyOn(canvasLayout, 'computeElkLayout').mockResolvedValue({ n: { x: 777, y: 13 } });
+    const write = vi.spyOn(apiClient, 'updateNodePositions').mockResolvedValue({ ok: true });
+    const oldOpen = state().openTask('a');
+    if (kind === 'silent') api.mockReturnValueOnce(recovery.promise);
+    const oldRefresh = kind === 'silent' ? state().syncActiveTaskSilently() : undefined;
+    api.mockResolvedValueOnce(detail('B', 'b')).mockResolvedValueOnce(detail('new A'));
+    await state().openTask('b');
+    await state().openTask('a');
+    state().applyEvent({ type: 'chat.delta', taskId: 'a', messageId: 'm', delta: 'new draft', timestamp: 1 });
+    state().applyEvent({ type: 'graph.patched', taskId: 'a', graphId: 'g', graphMeta: { title: 'new live A' }, timestamp: 1 });
+    const stale = detail('old A');
+    stale.chatRevision = 999;
+    stale.graph!.nodes[0]!.userPositioned = false;
+    stale.graph!.nodes.push({ ...stale.graph!.nodes[0]!, id: 'old-only' });
+    if (kind === 'silent') {
+      recovery.resolve(stale); await oldRefresh;
+      opening.reject(new Error('old connection closed'));
+    } else {
+      opening.resolve(stale);
+    }
+    await oldOpen;
+    expect(state().activeTask?.title).toBe('new A');
+    expect(state().graph?.title).toBe('new live A');
+    expect(state().graph?.nodes.map(n => n.id)).toEqual(['n']);
+    expect(state().runs.r?.output).toBe('new A');
+    expect(state().chatRevision).toBe(0);
+    expect(state().streamingMessages.m?.text).toBe('new draft');
+    expect(state().userPositions).toEqual({ n: { x: 1, y: 2 } });
+    expect(layout).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('only the current opening can settle its loading state, and a failed visit can be retried', async () => {
+    const old = pendingDetail(), current = pendingDetail();
+    const api = vi.spyOn(apiClient, 'getTaskDetail').mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(detail('B', 'b')).mockReturnValueOnce(current.promise);
+    const first = state().openTask('a');
+    await state().openTask('b');
+    const next = state().openTask('a');
+    old.reject(new Error('old connection closed')); await first;
+    expect(state().loadingTask).toBe(true);
+    current.reject(new Error('current connection closed')); await next;
+    expect(state().loadingTask).toBe(false);
+    expect(state().graph).toBeNull();
+    api.mockResolvedValueOnce(detail('recovered'));
+    await state().openTask('a');
+    expect(state().graph?.title).toBe('recovered');
+  });
+
   it.each([true, false])('leaves explicit cold-open layout intact (layout resolves first = %s)', async layoutFirst => {
     const opening = pendingDetail(), recovery = pendingDetail();
     vi.spyOn(apiClient, 'getTaskDetail').mockReturnValueOnce(opening.promise).mockReturnValueOnce(recovery.promise);

@@ -412,7 +412,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
 
       try {
         const detail = await apiClient.getTaskDetail(taskId);
-        if (get().activeTaskId !== taskId) return;
+        // A task ID can be selected again before its old request settles.
+        if (taskVisit !== visit || get().activeTaskId !== taskId) return;
 
         // Restore persisted user-dragged node positions from SQLite!
         const restoredUserPositions: Record<string, Position> = {};
@@ -424,7 +425,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           }
         }
 
-        if (taskVisit === visit) loadedVisit = visit;
+        loadedVisit = visit;
         set({
           activeTask: detail.task,
           activeProject: detail.project,
@@ -449,7 +450,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
           }
         }
       } catch {
-        if (get().activeTaskId === taskId) {
+        if (taskVisit === visit && get().activeTaskId === taskId) {
           set({ loadingTask: false });
         }
       }
@@ -466,7 +467,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get) => {
       try {
         const detail = await apiClient.getTaskDetail(taskId);
         const state = get();
-        if (state.activeTaskId !== taskId || (loaded && taskVisit !== visit)) return;
+        if (taskVisit !== visit || state.activeTaskId !== taskId) return;
 
         // Deltas already observed but not yet rendered also belong to the live state.
         const queued = loaded ? pendingStreamDeltas.filter(item => item.observed > request) : [];
