@@ -13,7 +13,7 @@ import {
   type ToolResult,
 } from '@orkeva/core';
 import type {
-  AppSettings, VerifySuccessReceipt,
+  AppSettings, VerifySuccessReceipt, NodeInputManifest,
   Artifact,
   ArtifactFile, AutoFileReadOrigin,
   EdgeKind,
@@ -674,9 +674,10 @@ export class NodeRunner {
         .filter(Boolean)
         .join('\n\n');
 
+      const graphMessage: Extract<LlmMessage, { role: 'user' }> = { role: 'user', content: userContent };
       const messages: LlmMessage[] = [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent },
+        graphMessage,
       ];
 
       const returnedTextFiles = new Map<string, ReadOrigin | undefined>();
@@ -748,7 +749,7 @@ export class NodeRunner {
           }
         };
 
-        const handoff = {
+        const handoff: NodeInputManifest['handoffs'][number] = {
           turn: turn + 1,
           adapter: 'text' as const,
           adapterReturned: false,
@@ -762,6 +763,15 @@ export class NodeRunner {
           target,
           messages,
           ...(preparedReviewTarget && { preserveFixedReviewInput: true }),
+          ...(target.protocol === 'chat' && inputManifest.resolved.length > 0 && {
+            chatAssemblyProbe: {
+              userMessage: graphMessage,
+              originalContent: userContent,
+              observe: (state) => {
+                if (handoff.firstChatRequest === undefined && acceptsObservations()) handoff.firstChatRequest = state;
+              },
+            },
+          }),
           tools: toolSpecs,
           reasoningEffortOverride: node.config.reasoningEffort || undefined,
           abortSignal: hooks.abortSignal,

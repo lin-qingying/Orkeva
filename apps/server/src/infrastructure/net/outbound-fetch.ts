@@ -115,6 +115,8 @@ export async function outboundFetch(
     providerOverride?: OutboundProxyOverride;
     timeoutMs?: number;
     abortSignal?: { aborted: boolean };
+    /** Observes only a normally invoked local fetch, before awaiting network response. */
+    onLocalFetchStart?: () => void;
     /** When true, keeps timeout + abort guard active through body read until caller invokes `clearGuard()`. */
     keepGuardForBody?: boolean;
   },
@@ -151,11 +153,19 @@ export async function outboundFetch(
 
   try {
     const dispatcher = getCachedDispatcher(effectiveProxy, Boolean(options.globalNetwork.tlsSkipVerify));
-    const response = await undiciFetch(targetUrl, {
+    const pending = undiciFetch(targetUrl, {
       ...init,
       dispatcher,
       signal: controller.signal,
     });
+    if (options.onLocalFetchStart && !options.abortSignal?.aborted) {
+      try {
+        options.onLocalFetchStart();
+      } catch {
+        // Optional local evidence cannot change dispatch, response or retries.
+      }
+    }
+    const response = await pending;
     if (!options.keepGuardForBody) clearGuard();
     return { response, effectiveProxy: effectiveProxy ? networkDiagnosticOrigin(effectiveProxy) : null, clearGuard };
   } catch (err) {
