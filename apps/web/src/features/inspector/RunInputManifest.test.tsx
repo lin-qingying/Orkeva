@@ -91,3 +91,43 @@ describe('execution evidence selection', () => {
     expect(failedBatchHtml).not.toContain('Success result');
   });
 });
+
+describe('selected Verify outcome', () => {
+  const saved = (id: string, exitCode: number): Run => ({
+    ...run(id, 'verify', 3), endedAt: 5, status: exitCode === 0 ? 'completed' : 'failed',
+    artifact: { summary: 'PRIVATE SUMMARY', decisions: [], openQuestions: [], files: [], filesChanged: 0,
+      insertions: 0, deletions: 0, testResult: { command: 'PRIVATE COMMAND', output: 'PRIVATE OUTPUT',
+        exitCode, passed: 0, failed: 0 } },
+  });
+  const display = (attempts: Run[], selectedRunId?: string, verifyNodeId: string | undefined = 'verify') =>
+    renderToStaticMarkup(createElement(RunInputManifest, { attempts, latestRunId: 'new',
+      selectedRunId, verifyNodeId, onSelectRun: () => {}, isZh: false }));
+
+  it('uses only the selected attempt, not the latest or inferred command results', () => {
+    const older = saved('old', 12);
+    const latest = saved('new', 0);
+    expect(display([latest, older], 'old')).toContain('Archived status: Failed');
+    expect(display([latest, older], 'old')).toContain('Exit code in the saved result: 12');
+    expect(display([latest, older], 'old')).not.toContain('PRIVATE');
+    expect(display([latest, older], 'new')).toContain('Archived status: Completed');
+    expect(display([latest, older], 'new')).toContain('Exit code in the saved result: 0');
+    expect(display([latest], 'old')).not.toContain('Archived status:');
+    expect(display([latest], undefined)).not.toContain('Selected run outcome');
+  });
+
+  it('does not infer terminal metadata on incomplete, ambiguous or mismatched evidence', () => {
+    const older = saved('old', 12);
+    for (const attempts of [
+      [older, { ...older }], [{ ...older, nodeId: 'other' }],
+      [{ ...older, compiledContext: { ...older.compiledContext, nodeId: 'other' } }],
+      [{ ...older, endedAt: undefined }], [{ ...older, endedAt: 1 }],
+      [{ ...older, status: 'running' as const }],
+    ]) {
+      const markup = display(attempts, 'old');
+      expect(markup).toContain('No verifiable final status');
+      expect(markup).not.toContain('Exit code in the saved result:');
+    }
+    expect(display([{ ...older, artifact: undefined }], 'old')).toContain('No verifiable exit code');
+    expect(display([{ ...older, artifact: undefined }], 'old')).toContain('Archived status: Failed');
+  });
+});
