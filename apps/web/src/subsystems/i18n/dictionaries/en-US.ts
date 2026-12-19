@@ -107,6 +107,7 @@ export const enUS: Record<TranslationKey, string> = {
   'canvas.append': 'Append',
   'canvas.dragPositionUnconfirmed': 'Could not confirm the position was saved. The position on the canvas may be unsaved. Drag the node again to retry.',
   'canvas.groupSizeUnconfirmed': 'Could not confirm the group size was saved. Drag a resize handle again to retry.',
+  'canvas.boxMoveCount': 'Selected for moving: {count}. Drag a selected node.',
   'canvas.cutEdge': 'Disconnect',
   'canvas.switchMode': 'Payload mode',
   'canvas.guardTitle': 'Confirmation required',

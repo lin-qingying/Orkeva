@@ -103,6 +103,15 @@
   outline-offset: 2px;
 }
 
+/* The move outline does not swallow clicks on cards or edges. */
+.orkeva-box-move .react-flow__nodesselection-rect {
+  pointer-events: none;
+}
+.orkeva-box-move-node {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
 .react-flow__node.selectable:focus-visible,
 .react-flow__node:focus-visible {
   outline: 2px dashed var(--text-primary);

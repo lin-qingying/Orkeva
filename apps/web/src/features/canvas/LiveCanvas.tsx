@@ -1,3 +1,5 @@
+import { captureBoxMoveDrag, completedBoxMoves, isCurrentBoxMoveDrag, type BoxMoveDrag } from './box-move-drag';
+import { boxedMoveNodeIds, type BoxMoveSelection } from './box-move-selection';
 import { captureEdgeHistoryVisit, recordCreatedEdgeUndo } from './cut-edge-with-undo';
 import { ReviewDocumentStartNotice } from '../inspector/ReviewDocumentInput';
 import { captureBlockedReviewModelInspection, reviewInspectionTitle } from '../inspector/review-input-inspection-scope';
@@ -10,12 +12,13 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStoreApi,
   type Connection,
   type NodeChange,
   type Viewport,
 } from '@xyflow/react';
 import { getUpstreamContextChain, validReviewWait } from '@orkeva/core';
-import type { NodeType } from '@orkeva/shared';
+import type { NodeType, Position } from '@orkeva/shared';
 import {
   AlertTriangle,
   Crosshair,
@@ -104,6 +107,16 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const { setCenter, getZoom, zoomIn, zoomOut, fitView, setViewport, screenToFlowPosition } =
     useReactFlow();
 
+  const flowStore = useStoreApi<SemanticFlowNode, ContextFlowEdge>();
+  const marquee = useRef<{
+    opening: BoxMoveSelection;
+    pointerId: number | null;
+    frame?: { rect: { x: number; y: number; width: number; height: number }; transform: [number, number, number] };
+  } | null>(null);
+  const lastPointer = useRef<number | null>(null);
+  const boxDrag = useRef<BoxMoveDrag | null>(null);
+  const singleArrow = useRef<{ event: KeyboardEvent; nodeId: string } | null>(null);
+  const [boxPreview, setBoxPreview] = useState<Record<string, Position> | null>(null);
   const openSettings = useLayoutStore((s) => s.openSettings);
   const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
 
@@ -128,6 +141,85 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const loadingTask = useGraphStore((s) => s.loadingTask);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
+  const boxMoveSelection = useGraphStore((s) => s.boxMoveSelection);
+  const moveNodeIds = useMemo(() => new Set(
+    selectedNodeId || selectedEdgeId ? [] : boxMoveSelection?.nodeIds ?? [],
+  ), [boxMoveSelection, selectedNodeId, selectedEdgeId]);
+  const hasMoveSelection = moveNodeIds.size > 0;
+
+  const currentBoxDrag = useCallback((drag: BoxMoveDrag) => {
+    const { route } = useLayoutStore.getState();
+    const state = useGraphStore.getState();
+    return route.kind === 'task' && route.taskId === drag.opening.taskId &&
+      isCurrentBoxMoveDrag(drag, state.boxMoveSelection, state.activeTaskId, state.graph, state.getTaskVisit(), state.layoutPositions);
+  }, []);
+
+  const retireBoxDrag = useCallback(() => {
+    const drag = boxDrag.current;
+    if (!drag || drag.retired) return;
+    // Keep the retired SDK member IDs until release so cached drag items
+    // cannot fall through to the ordinary node-position writer.
+    drag.retired = true;
+    setBoxPreview(null);
+  }, []);
+
+  const cancelMarquee = useCallback(() => {
+    if (!marquee.current) return;
+    marquee.current = null;
+    flowStore.setState({ userSelectionActive: false, userSelectionRect: null, nodesSelectionActive: false });
+  }, [flowStore]);
+
+  useEffect(() => useGraphStore.subscribe((state, previous) => {
+    if (marquee.current && state.boxMoveSelection !== marquee.current.opening) cancelMarquee();
+    const drag = boxDrag.current;
+    if (drag && !drag.retired && (state.boxMoveSelection !== previous.boxMoveSelection ||
+        state.graph !== previous.graph || state.layoutPositions !== previous.layoutPositions ||
+        state.activeTaskId !== previous.activeTaskId) && !currentBoxDrag(drag)) retireBoxDrag();
+  }), [cancelMarquee, currentBoxDrag, retireBoxDrag]);
+
+  useEffect(() => {
+    const cancelOwnedPointer = (pointerId?: number) => {
+      const draft = marquee.current;
+      const drag = boxDrag.current;
+      const ownsMarquee = draft && (pointerId === undefined || draft.pointerId === pointerId);
+      const ownsDrag = drag && (pointerId === undefined || drag.pointerId === pointerId);
+      const state = useGraphStore.getState();
+      if (ownsMarquee) cancelMarquee();
+      if (ownsDrag) retireBoxDrag();
+      if ((ownsMarquee && state.boxMoveSelection === draft.opening) ||
+          (ownsDrag && state.boxMoveSelection === drag.opening)) {
+        state.clearBoxMoveSelection();
+        flowStore.setState({ userSelectionActive: false, userSelectionRect: null, nodesSelectionActive: false });
+      }
+    };
+    const cancel = (event: PointerEvent) => cancelOwnedPointer(event.pointerId);
+    const blur = () => cancelOwnedPointer();
+    window.addEventListener('pointercancel', cancel, true);
+    window.addEventListener('blur', blur);
+    return () => {
+      window.removeEventListener('pointercancel', cancel, true);
+      window.removeEventListener('blur', blur);
+    };
+  }, [cancelMarquee, flowStore, retireBoxDrag]);
+
+  useEffect(() => flowStore.subscribe((state, previous) => {
+    // React Flow resets its marquee before onSelectionEnd. Keep the last
+    // rendered frame with its matching zoom/pan, independent of select deltas.
+    if (marquee.current && state.userSelectionActive && state.userSelectionRect &&
+        state.userSelectionRect !== previous.userSelectionRect) {
+      marquee.current.frame = { rect: state.userSelectionRect, transform: state.transform };
+    }
+  }), [flowStore]);
+
+  useEffect(() => useLayoutStore.subscribe((state, previous) => {
+    const from = previous.route;
+    const to = state.route;
+    if (from.kind === 'task' && (to.kind !== 'task' || to.taskId !== from.taskId)) {
+      cancelMarquee();
+      retireBoxDrag();
+      useGraphStore.getState().clearBoxMoveSelection();
+    }
+  }), [cancelMarquee, retireBoxDrag]);
   const followActive = useGraphStore((s) => s.followActive);
   const lastActiveNodeId = useGraphStore((s) => s.lastActiveNodeId);
   const pulsingEdges = useGraphStore((s) => s.pulsingEdges);
@@ -299,13 +391,14 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       return {
         id: n.id,
         type: 'orkeva',
-        position: layoutPositions[n.id] ?? n.position,
-        selected: n.id === selectedNodeId,
+        position: boxPreview?.[n.id] ?? layoutPositions[n.id] ?? n.position,
+        selected: n.id === selectedNodeId || moveNodeIds.has(n.id),
+        className: moveNodeIds.has(n.id) ? 'orkeva-box-move-node' : undefined,
         zIndex: isGroup ? -1 : 0,
         data: { node: n, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
       };
     });
-  }, [graph, layoutPositions, selectedNodeId, upstreamChain, shakingNodes]);
+  }, [graph, boxPreview, layoutPositions, selectedNodeId, moveNodeIds, upstreamChain, shakingNodes]);
 
   const flowEdges: ContextFlowEdge[] = useMemo(() => {
     if (!graph) return [];
@@ -349,13 +442,35 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SemanticFlowNode>[]) => {
+      const drag = boxDrag.current;
+      if (drag && !drag.retired && !currentBoxDrag(drag)) retireBoxDrag();
+      const arrow = singleArrow.current;
+      const state = useGraphStore.getState();
+      // XYDrag can abort without a stop callback. React Flow emits the same
+      // dragging:false flag for its Arrow handler, but does so synchronously
+      // within the trusted key dispatch, for the current ordinary selection.
+      const ordinaryArrow = drag?.retired && arrow && arrow.event.eventPhase !== Event.NONE &&
+        arrow.event.defaultPrevented && !state.boxMoveSelection && state.selectedNodeId === arrow.nodeId &&
+        changes.length === 1 && changes[0]?.type === 'position' && changes[0].dragging === false &&
+        changes[0].id === arrow.nodeId;
+      if (ordinaryArrow) singleArrow.current = null;
+      let previewChanged = false;
       for (const change of changes) {
-        if (change.type === 'position' && change.position) {
+        if (change.type !== 'position' || !change.position) continue;
+        if (drag && !ordinaryArrow && change.dragging !== undefined && drag.memberIds.has(change.id)) {
+          // Only a new multi-node movement stays local until a valid release.
+          // Resize-generated position changes do not have a dragging flag.
+          if (!drag.retired) {
+            drag.preview[change.id] = { ...change.position };
+            previewChanged = true;
+          }
+        } else {
           setNodeUserPosition(change.id, change.position, change.dragging);
         }
       }
+      if (drag && previewChanged) setBoxPreview({ ...drag.preview });
     },
-    [setNodeUserPosition],
+    [currentBoxDrag, retireBoxDrag, setNodeUserPosition],
   );
 
   const handleConnect = useCallback(
@@ -701,12 +816,37 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     <div
       ref={containerRef}
       data-canvas-workspace-surface
+      onPointerDownCapture={(event) => {
+        if (event.isPrimary) lastPointer.current = event.pointerId;
+      }}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => void handleDropFiles(e, false)}
       onKeyDownCapture={(event) => {
         const target = event.target;
+        if (target instanceof HTMLElement &&
+            ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+          if (hasMoveSelection && target.matches('.react-flow__node[data-id], .react-flow__nodesselection-rect')) {
+            // Box selection is a pointer move set, not a new group keyboard command.
+            event.stopPropagation();
+            return;
+          }
+          const nodeId = target.closest<HTMLElement>('.react-flow__node[data-id]')?.dataset.id;
+          const retired = boxDrag.current;
+          if (retired?.retired && nodeId && retired.memberIds.has(nodeId) &&
+              useGraphStore.getState().selectedNodeId === nodeId &&
+              !target.closest('input, select, textarea, [contenteditable], .nokey')) {
+            if (!event.nativeEvent.isTrusted) {
+              // React Flow moves its internal node before emitting the change.
+              // Avoid leaving a rejected synthetic move underneath the next real one.
+              event.stopPropagation();
+              return;
+            }
+            // Let React Flow own the key unchanged; identify only its synchronous result.
+            singleArrow.current = { event: event.nativeEvent, nodeId };
+          }
+        }
         if (
           !isNodeInspectionKey(event.nativeEvent) || event.defaultPrevented ||
           !(target instanceof HTMLElement) || !target.matches('.react-flow__node[data-id]')
@@ -736,7 +876,53 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={handleNodesChange}
-        onNodeDragStop={() => flushPersistedPositions()}
+        className={hasMoveSelection ? 'orkeva-box-move' : undefined}
+        multiSelectionKeyCode={hasMoveSelection ? null : undefined}
+        onSelectionStart={(event) => {
+          // Use the existing Shift marquee only. Do not define new modifier
+          // clicks, inspector focus, edge selection, or graph commands.
+          if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+          marquee.current = null;
+          const opening = useGraphStore.getState().beginBoxMoveSelection();
+          marquee.current = opening ? { opening, pointerId: lastPointer.current } : null;
+          setNodeMenu(null);
+          setPaneCreateMenu(null);
+        }}
+        onSelectionEnd={() => {
+          const draft = marquee.current;
+          marquee.current = null;
+          if (!draft) return;
+          const { opening, frame } = draft;
+          useGraphStore.getState().finishBoxMoveSelection(opening, frame
+            ? boxedMoveNodeIds(frame.rect, frame.transform, flowStore.getState().nodeLookup.values())
+            : []);
+        }}
+        onNodeDragStart={(_, node, draggedNodes) => {
+          const state = useGraphStore.getState();
+          const selection = state.boxMoveSelection;
+          boxDrag.current = selection && selection.nodeIds.length > 1 && selection.nodeIds.includes(node.id)
+            ? captureBoxMoveDrag(selection, node.id, lastPointer.current, draggedNodes.map((n) => n.id), state.graph, state.layoutPositions)
+            : null;
+          setBoxPreview(null);
+          if (selection && !selection.nodeIds.includes(node.id)) state.clearBoxMoveSelection();
+        }}
+        onNodeDragStop={(_, node) => {
+          const drag = boxDrag.current;
+          if (!drag) {
+            flushPersistedPositions();
+            return;
+          }
+          boxDrag.current = null;
+          setBoxPreview(null);
+          if (node?.id !== drag.primaryId || !currentBoxDrag(drag)) return;
+          const moves = completedBoxMoves(drag);
+          if (!moves.length) return;
+          for (const { id, position } of moves) {
+            setNodeUserPosition(id, position, true);
+            setNodeUserPosition(id, position, false);
+          }
+          flushPersistedPositions();
+        }}
         onConnect={handleConnect}
         onNodeClick={(_, node) => {
           keyboardInspection.current = null;
@@ -921,6 +1107,12 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {hasMoveSelection && (
+        <div role="status" className="pointer-events-none absolute bottom-16 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)]">
+          {t('canvas.boxMoveCount', { count: moveNodeIds.size })}
         </div>
       )}
 

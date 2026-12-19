@@ -105,6 +105,7 @@ export const zhCN = {
   'canvas.append': '追加下游',
   'canvas.dragPositionUnconfirmed': '未能确认位置已保存。画布上的位置可能尚未保存，可重新拖动节点重试。',
   'canvas.groupSizeUnconfirmed': '未能确认分组尺寸已保存。可再次拖动缩放手柄重试。',
+  'canvas.boxMoveCount': '已框选 {count} 个节点。拖动其中一个可一起移动。',
   'canvas.cutEdge': '断开连线',
   'canvas.switchMode': '载荷模式',
   'canvas.guardTitle': '高危操作确认',
