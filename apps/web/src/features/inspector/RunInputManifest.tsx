@@ -1,6 +1,6 @@
 import { useEffect, useId } from 'react';
 import { formatCompiledContextXml } from '@orkeva/core';
-import type { NodeInputManifest, Run } from '@orkeva/shared';
+import { LocalChatAssemblySchema, type NodeInputManifest, type Run } from '@orkeva/shared';
 import { RecordedEvidenceScope } from '../node-inquiry/RecordedEvidenceScope';
 import { ArchivedAttemptSteps } from './ArchivedAttemptSteps';
 import { AttemptInputComparison } from './AttemptInputComparison';
@@ -91,6 +91,13 @@ export function RunInputManifest({
   const m = run?.inputManifest;
   const local = (zh: string, en: string) => isZh ? zh : en;
   const provenance = run ? savedInputProvenance(run) : [];
+  const uniqueRecordedRun = run && typeof run.id === 'string' && Boolean(run.id.trim()) &&
+    !run.id.startsWith('run_preview_') && run.nodeId === run.compiledContext?.nodeId &&
+    attempts.filter(attempt => attempt.id === run.id).length === 1;
+  const completeEdgeIds = provenance.flatMap(row =>
+    row.state === 'recorded' && row.resolved.compiler === 'included' ? [row.edgeId] : []);
+  const turnCounts = new Map<number, number>();
+  for (const { turn } of m?.handoffs ?? []) turnCounts.set(turn, (turnCounts.get(turn) ?? 0) + 1);
   return (
     <section aria-labelledby={id + '-title'} className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11.5px] text-[var(--text-secondary)]">
       <h4 id={id + '-title'} className="font-medium text-[var(--text-primary)]">
@@ -193,22 +200,48 @@ export function RunInputManifest({
             <summary className="cursor-pointer font-medium">{local('已保存的本地适配器记录', 'Saved local adapter records')} ({m.handoffs.length})</summary>
             <p>{local('不记录最终发出的请求，不能确认提供商收到哪些内容。', 'The final transport request is not recorded; provider receipt of any content is unverified.')}</p>
             <ul className="mt-1 space-y-1">
-              {m.handoffs.map((handoff) => (
-                <li key={handoff.turn} className="break-all">
-                  {local('第', 'Turn ')}{handoff.turn}{local('轮', '')} · {handoff.adapter === 'image' ? local('图片', 'Image') : local('文本', 'Text')}
-                  {' · '}{handoff.adapterReturned ? local('有本地返回', 'Adapter returned') : local('未记录返回', 'No recorded return')}
-                  {' · '}{handoff.edgeFormat === 'xml' ? local('XML 编译包', 'Compiled XML') : local('正文前 1200 个 UTF-16 代码单元', 'First 1,200 UTF-16 code units of slice text')}
-                  {handoff.roleInstruction && <> · {local('角色指令', 'Role instruction')}</>}
-                  {handoff.projectInstructions && <> · {local('项目规则', 'Project instructions')}</>}
-                  {handoff.taskGoal && <> · {local('任务目标', 'Task goal')}</>}
-                  {handoff.imageTextCoverage?.map((entry) => (
-                    <span key={entry.edgeId} className="block">
-                      {entry.edgeId}: {entry.coverage === 'complete' ? local('全文', 'Complete')
-                        : entry.coverage === 'prefix' ? local('仅前缀', 'Prefix only') : local('未纳入', 'Omitted')}
-                    </span>
-                  ))}
-                </li>
-              ))}
+              {m.handoffs.map((handoff, index) => {
+                const isText = handoff.adapter === 'text' && handoff.edgeFormat === 'xml';
+                const savedAssembly = LocalChatAssemblySchema.safeParse(handoff.firstChatRequest);
+                const first = uniqueRecordedRun && m.version === 1 && isText && Number.isSafeInteger(handoff.turn) && handoff.turn > 0 &&
+                  turnCounts.get(handoff.turn) === 1 && savedAssembly.success ? savedAssembly.data : undefined;
+                return (
+                  <li key={index} className="break-all">
+                    {local('第', 'Turn ')}{handoff.turn}{local('轮', '')} · {handoff.adapter === 'image' ? local('图片', 'Image') : local('文本', 'Text')}
+                    {' · '}{handoff.adapterReturned ? local('有本地返回', 'Adapter returned') : local('未记录返回', 'No recorded return')}
+                    {' · '}{handoff.edgeFormat === 'xml' ? local('XML 编译包', 'Compiled XML') : local('正文前 1200 个 UTF-16 代码单元', 'First 1,200 UTF-16 code units of slice text')}
+                    {handoff.roleInstruction && <> · {local('角色指令', 'Role instruction')}</>}
+                    {handoff.projectInstructions && <> · {local('项目规则', 'Project instructions')}</>}
+                    {handoff.taskGoal && <> · {local('任务目标', 'Task goal')}</>}
+
+                    {isText && (
+                      first ? (
+                        <div className="mt-1 border-l border-[var(--border-subtle)] pl-1.5">
+                          <p>{local('本轮首个有记录的 Chat Completions 请求（本地 fetch 入口）', 'First recorded Chat Completions request this turn (local fetch entry)')}</p>
+                          <p>{first === 'retained'
+                            ? local('保留原编译消息。', 'Original compiled message retained.')
+                            : first === 'replaced' ? local('原编译消息已被替换。', 'The original compiled message was replaced.')
+                              : local('无法核对原编译消息是否保留。', 'Retention of the original compiled message could not be verified.')}</p>
+                          {first === 'retained' && (
+                            completeEdgeIds.length > 0
+                              ? <p>{local('完整编译片段的入边', 'Edges with complete compiled slices')}: {completeEdgeIds.join(', ')}</p>
+                              : <p>{local('没有可核对的完整编译片段。', 'No complete compiled slices can be identified.')}</p>
+                          )}
+                          <p>{local('不代表其他重试，也不证明请求已发出、被收到或使用。', 'This does not attest to other retries, transmission, receipt, or use.')}</p>
+                        </div>
+                      ) : (
+                        <p>{local('未记录可核对的本地 Chat Completions 请求。', 'No verifiable local Chat Completions request was recorded.')}</p>
+                      )
+                    )}
+                    {handoff.imageTextCoverage?.map((entry) => (
+                      <span key={entry.edgeId} className="block">
+                        {entry.edgeId}: {entry.coverage === 'complete' ? local('全文', 'Complete')
+                          : entry.coverage === 'prefix' ? local('仅前缀', 'Prefix only') : local('未纳入', 'Omitted')}
+                      </span>
+                    ))}
+                  </li>
+                );
+              })}
             </ul>
           </details>
           <details>

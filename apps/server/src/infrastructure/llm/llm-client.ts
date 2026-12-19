@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   AuthHeaderStrategy,
+  LocalChatAssembly,
   NetworkSettings,
   ProviderConfig,
   ProviderKeyAccount,
@@ -55,6 +56,12 @@ export type LlmMessage =
       [geminiContinuation]?: GeminiContinuation;
     }
   | { role: 'tool'; toolCallId: string; toolName: string; content: string };
+
+interface ChatAssemblyProbe {
+  readonly userMessage: Extract<LlmMessage, { role: 'user' }>;
+  readonly originalContent: string;
+  readonly observe: (state: LocalChatAssembly) => void;
+}
 
 export interface LlmTurnResult {
   text: string;
@@ -525,6 +532,7 @@ export class MultiProtocolLlmClient {
   public async streamTurn(params: {
     target: ResolvedModelTarget;
     messages: LlmMessage[];
+    chatAssemblyProbe?: ChatAssemblyProbe;
     preserveFixedReviewInput?: boolean;
     tools?: LlmToolSpec[];
     temperature?: number;
@@ -757,6 +765,7 @@ export class MultiProtocolLlmClient {
     network: NetworkSettings,
     params: {
       messages: LlmMessage[];
+      chatAssemblyProbe?: ChatAssemblyProbe;
       tools?: LlmToolSpec[];
       temperature?: number;
       maxTokens?: number;
@@ -794,6 +803,7 @@ export class MultiProtocolLlmClient {
     network: NetworkSettings,
     params: {
       messages: LlmMessage[];
+      chatAssemblyProbe?: ChatAssemblyProbe;
       tools?: LlmToolSpec[];
       onThinkingDelta?: (d: string) => void;
       onTextDelta?: (d: string) => void;
@@ -862,14 +872,27 @@ export class MultiProtocolLlmClient {
     };
 
     const headers = this.buildHeaders('chat', apiKey, target.provider.authHeader, target.provider.customHeaders);
+    const serializedBody = JSON.stringify(body);
+    const probe = params.chatAssemblyProbe;
+    let state: LocalChatAssembly | undefined;
+    if (probe) {
+      // Inspect the very array just serialized, and the slot we mapped from the
+      // original message object. An equal string in an override isn't that slot.
+      const index = params.messages.indexOf(probe.userMessage);
+      state = body.messages !== wireMessages ? 'replaced'
+        : index >= 0 && params.messages.lastIndexOf(probe.userMessage) === index &&
+          wireMessages[index]?.role === 'user' && !probe.userMessage.images?.length &&
+          wireMessages[index]?.content === probe.originalContent ? 'retained' : 'unverifiable';
+    }
     const { response } = await outboundFetch(
       url,
-      { method: 'POST', headers, body: JSON.stringify(body) },
+      { method: 'POST', headers, body: serializedBody },
       {
         globalNetwork: network,
         providerOverride: { proxyMode: target.provider.proxyMode, proxyUrl: target.provider.proxyUrl },
         timeoutMs: target.provider.timeoutMs,
         abortSignal: params.abortSignal,
+        ...(probe && state && { onLocalFetchStart: () => probe.observe(state) }),
       },
     );
 

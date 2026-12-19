@@ -81,6 +81,69 @@ describe('execution evidence selection', () => {
     expect(render('invalid', [saved('invalid', 'invalid')])).not.toContain('Saved references for the automatic file list');
   });
 
+  it('shows only the first local Chat request of the selected turn and exactly the complete saved edge', () => {
+    function attempt(id: string, first?: 'retained' | 'replaced') {
+      const result = run(id, 'target', 1);
+      const edges = [
+        { edgeId: 'complete-ref', sourceNodeId: 'a', compiler: 'included' as const },
+        { edgeId: 'clipped-ref', sourceNodeId: 'b', compiler: 'budget-truncated' as const },
+        { edgeId: 'omitted-ref', sourceNodeId: 'c', compiler: 'budget-omitted' as const },
+      ];
+      result.compiledContext.slices = edges.slice(0, 2).map((e, i) => ({
+        edgeId: e.edgeId, sourceNodeId: e.sourceNodeId, sourceTitle: 'Same title', mode: 'files',
+        content: 'same path', tokens: 2, truncated: i === 1,
+      }));
+      result.inputManifest = {
+        version: 1, sent: 'not-instrumented', observations: [], unlistedObservationCount: 0,
+        declared: { nodeInstruction: true, inheritGoal: false, edges: edges.map(e => ({
+          edgeId: e.edgeId, sourceNodeId: e.sourceNodeId, requestedMode: 'files', kind: 'context',
+          enabled: true, consideredByCompiler: true,
+        })) },
+        resolved: edges.map(e => ({ edgeId: e.edgeId, projection: 'files', compiler: e.compiler })),
+        handoffs: [{ turn: 1, adapter: 'text', adapterReturned: false, roleInstruction: true,
+          projectInstructions: false, taskGoal: false, edgeFormat: 'xml', ...(first && { firstChatRequest: first }) }],
+      };
+      return result;
+    }
+    const prior = attempt('prior', 'retained');
+    const latest = attempt('latest', 'replaced');
+    const legacy = attempt('legacy');
+    const render = (selectedRunId: string, isZh = false, attempts = [latest, prior, legacy]) =>
+      renderToStaticMarkup(createElement(RunInputManifest, {
+        attempts, latestRunId: latest.id, selectedRunId, onSelectRun: () => {}, isZh,
+      }));
+    const en = render('prior');
+    expect(en).toContain('First recorded Chat Completions request this turn (local fetch entry)');
+    expect(en).toContain('Original compiled message retained.');
+    expect(en).toContain('Edges with complete compiled slices: complete-ref');
+    expect(en).not.toMatch(/complete-ref,|complete compiled slices: clipped|complete compiled slices: omitted/);
+    expect(en).toContain('No recorded return');
+    expect(en).toContain('does not attest to other retries, transmission, receipt, or use');
+    expect(render('prior', true)).toContain('完整编译片段的入边: complete-ref');
+    expect(render('latest')).toContain('The original compiled message was replaced.');
+    expect(render('latest')).not.toContain('Edges with complete compiled slices');
+    expect(render('legacy')).toContain('No verifiable local Chat Completions request was recorded');
+    expect(render('legacy')).not.toContain('Original compiled message retained');
+    prior.inputManifest!.handoffs.push({ ...prior.inputManifest!.handoffs[0]! });
+    expect(render('prior')).not.toContain('Original compiled message retained');
+    prior.inputManifest!.handoffs.pop();
+    prior.inputManifest!.handoffs[0]!.turn = -1;
+    expect(render('prior')).not.toContain('First recorded Chat Completions request');
+    prior.inputManifest!.handoffs[0]!.turn = 1;
+    // The panel can receive previously saved JSON without a new-schema decode.
+    for (const raw of ['future-value', true]) {
+      Object.assign(prior.inputManifest!.handoffs[0]!, { firstChatRequest: raw });
+      expect(render('prior')).not.toContain('First recorded Chat Completions request');
+    }
+    prior.inputManifest!.handoffs[0]!.firstChatRequest = 'retained';
+    Object.assign(prior.inputManifest!, { version: 2 });
+    expect(render('prior')).not.toContain('First recorded Chat Completions request');
+    prior.inputManifest!.version = 1;
+    expect(render('prior', false, [prior, { ...prior }])).not.toContain('First recorded Chat Completions request');
+    prior.compiledContext.nodeId = 'another-node';
+    expect(render('prior')).not.toContain('First recorded Chat Completions request');
+  });
+
   it('renders individual read outcomes separately from clipped working messages', () => {
     const selected: Run = {
       ...run('read', 'target', 1),

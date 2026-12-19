@@ -67,6 +67,9 @@ export const VerifySuccessReceiptSchema = z.object({
 }).strict();
 export type VerifySuccessReceipt = z.infer<typeof VerifySuccessReceiptSchema>;
 
+export const LocalChatAssemblySchema = z.enum(['retained', 'replaced', 'unverifiable']);
+export type LocalChatAssembly = z.infer<typeof LocalChatAssemblySchema>;
+
 export const NodeInputManifestSchema = z.object({
   version: z.literal(1),
   declared: z.object({
@@ -89,6 +92,9 @@ export const NodeInputManifestSchema = z.object({
     turn: z.number().int().positive(),
     adapter: z.enum(['text', 'image']),
     adapterReturned: z.boolean(),
+    // The first observed body passed to the local Chat Completions fetch entry
+    // for this turn. Not a statement about later retries or transport delivery.
+    firstChatRequest: LocalChatAssemblySchema.optional(),
     roleInstruction: z.boolean(),
     projectInstructions: z.boolean(),
     taskGoal: z.boolean(),
