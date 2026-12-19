@@ -56,6 +56,7 @@ import {
 } from '../canvas/theme';
 import { DiffViewer } from './DiffViewer';
 import { recordedAttempts, RunInputManifest } from './RunInputManifest';
+import { useExpandedInspectorFocus } from './expanded-inspector-focus';
 
 type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 
@@ -157,7 +158,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
   const [tabByNode, setTabByNode] = useState<Record<string, PopoverTab>>({});
   const [inputRunByScope, setInputRunByScope] = useState<Record<string, string>>({});
-  const [expandedFocus, setExpandedFocus] = useState(false);
+  const expandedInspector = useExpandedInspectorFocus();
   const [appendMenuOpen, setAppendMenuOpen] = useState(false);
   const [appendMenuPos, setAppendMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
@@ -175,9 +176,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const editedBudgetField = useRef<HTMLInputElement | null>(null);
   const appendPopoverId = useId();
 
-  // Reset modal focus & append menu whenever node selection changes or clears
+  // Reset the append menu whenever node selection changes or clears
   useEffect(() => {
-    setExpandedFocus(false);
     setAppendMenuOpen(false);
   }, [selectedNodeId]);
 
@@ -427,7 +427,10 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               <button
                 type="button"
                 aria-label={isZh ? '放大查看完整内容' : 'Expand focus view'}
-                onClick={() => setExpandedFocus(true)}
+                ref={expandedInspector.expandButtonRef}
+                onClick={(event) => expandedInspector.openFrom(event.currentTarget, event.detail, {
+                  taskId: activeTaskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: node.id,
+                })}
                 className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Maximize2 className="h-3.5 w-3.5" />
@@ -439,12 +442,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             aria-label={inFocusModal
               ? (isZh ? '关闭放大视图' : 'Close focus view')
               : (isZh ? '关闭节点详情' : 'Close node details')}
+            ref={inFocusModal ? expandedInspector.closeButtonRef : undefined}
             onClick={(event) => {
+              const button = event.currentTarget;
               if (inFocusModal) {
-                setExpandedFocus(false);
+                expandedInspector.closeFrom(button, event.detail);
                 return;
               }
-              const button = event.currentTarget;
               if (event.detail === 0 && button.ownerDocument.activeElement === button) onBeforeKeyboardClose?.(button);
               selectNode(null);
             }}
@@ -1138,7 +1142,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
   return (
     <>
-      {!expandedFocus && (
+      {!expandedInspector.open && (
         <div
           ref={focusTargetRef}
           role={focusTargetRef ? 'region' : undefined}
@@ -1156,12 +1160,16 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
       )}
 
       <Dialog
-        open={expandedFocus}
-        onClose={() => setExpandedFocus(false)}
+        open={expandedInspector.open}
+        layerRef={expandedInspector.layerRef}
+        onClose={() => expandedInspector.close()}
+        onEscape={(event) => expandedInspector.close(event.isComposing || event.repeat ? null : event.target)}
         hideHeader
         maxWidthClass="max-w-[820px]"
       >
-        <div className="h-[640px] max-h-[84vh] bg-[var(--bg-panel)]">{renderContent(true)}</div>
+        <div ref={expandedInspector.expandedRegionRef} className="h-[640px] max-h-[84vh] bg-[var(--bg-panel)]">
+          {renderContent(true)}
+        </div>
       </Dialog>
 
       <ConfirmDialog
@@ -1174,7 +1182,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         onClose={() => setConfirmDeleteOpen(false)}
         onConfirm={() => {
           setConfirmDeleteOpen(false);
-          setExpandedFocus(false);
+          expandedInspector.close();
           void apiClient
             .deleteNode(activeTaskId, node.id)
             .then(() => {
