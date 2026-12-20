@@ -745,7 +745,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* CONTEXT IN TAB */}
         {activeTab === 'context' && compiledContext && (
           <div className="space-y-3">
-            <RunInputManifest attempts={attempts} latestRunId={node.latestRunId}
+            <RunInputManifest attempts={attempts} latestRunId={node.latestRunId} historyNodeId={node.id}
               selectedRunId={inputRunByScope[inputScope]} verifyNodeId={node.type === 'verify' ? node.id : undefined}
               evidencePanelScope={JSON.stringify([activeTaskId, graph.id, graph.createdAt, node.id])}
               onSelectRun={selectInputRun} isZh={isZh} allowLocalStepEscape={!inFocusModal} />

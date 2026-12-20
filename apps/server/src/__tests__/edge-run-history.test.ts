@@ -157,6 +157,49 @@ function initialRun(graph: Graph, id = 'fixture-run'): Run {
 }
 
 describe('immutable recorded run inputs', () => {
+  it.each(['edit', 'edit-then-stop', 'stop', 'no-edit'] as const)(
+    'records the approved-plan interruption only for its still-owned archived run: %s', async (action) => {
+      const conn = open();
+      const graph = seed(conn);
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      const app = appFor(conn, { planFirst: true, onTurn: () => hold });
+      const revision = reviewedRevision(graph);
+      expect((await app.request('graph/run', 'POST', { reviewedRevision: revision })).status).toBe(200);
+      let id = '';
+      try {
+        await vi.waitFor(() => expect(app.turns).toHaveBeenCalledOnce());
+        id = (await app.detail()).graph!.nodes.find(n => n.id === 'target')!.latestRunId!;
+        if (action.startsWith('edit')) {
+          expect((await app.request('edges/source-link', 'PATCH', { enabled: false })).status).toBe(200);
+        }
+        if (action.includes('stop')) expect((await app.request('graph/stop')).status).toBe(200);
+      } finally {
+        release();
+      }
+      await vi.waitFor(() => expect(conn.graphs.listRuns(graph.id)[id]?.endedAt).toBeTypeOf('number'));
+      await app.settled();
+      const after = await app.detail();
+      expect(after.runs[id]?.status).toBe(action === 'no-edit' ? 'completed' : 'stale');
+      const tagged = (runs: Run[]) => runs.filter(r => r.interruptionReason === 'approved-plan-changed').map(r => r.id);
+      const ids = action === 'edit' ? [id] : [];
+      expect(tagged(Object.values(after.runs))).toEqual(ids);
+      expect(tagged(app.events.flatMap(e => e.type === 'graph.patched'
+        ? (WsServerEventSchema.parse(e) as typeof e).upsertRuns ?? [] : []))).toEqual(ids);
+      if (action === 'edit') {
+        expect(after.graph!.status).toBe('paused');
+        expect((await app.request('graph/resume', 'POST', { reviewedRevision: revision })).status).toBe(409);
+        expect(app.turns).toHaveBeenCalledOnce();
+        expect((await app.request('graph/resume', 'POST', { reviewedRevision: reviewedRevision(after.graph!) })).status).toBe(200);
+        await app.settled();
+        expect(app.turns).toHaveBeenCalledTimes(2);
+        expect((await app.detail()).runs[id]).toEqual(after.runs[id]);
+      }
+      conn.close();
+      expect(tagged(Object.values((await appFor(open()).detail()).runs))).toEqual(ids);
+    },
+  );
+
   it('records the local image adapter projection without asserting a final provider payload', async () => {
     const conn = open();
     const graph = seed(conn, { upstream: 'b'.repeat(1290) + ' Synthetic tail should not be sent here.' });

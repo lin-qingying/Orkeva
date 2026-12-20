@@ -257,9 +257,13 @@ export class WaveScheduler {
     if (session.runningLoop || graph.taskId !== taskId) return;
     if (grant ? !grant.consume(graph) : needsPlanReview(graph, this.getSettings())) return;
     let valid = true;
+    let approvedPlanChanged = false;
     let blockedDocument: ReviewDocumentInputError | undefined;
     const reviewed = () => {
-      if (valid) valid = grant ? grant.current(graph) : !needsPlanReview(graph, this.getSettings());
+      if (valid) {
+        valid = grant ? grant.current(graph) : !needsPlanReview(graph, this.getSettings());
+        if (grant && !valid) approvedPlanChanged = true;
+      }
       return valid;
     };
     session.currentReview = reviewed;
@@ -431,6 +435,13 @@ export class WaveScheduler {
                     sourceRunId: run.id, reason: verifyFailure, waiting };
                 }
               }
+              // Only explain an already-started attempt retired by the existing plan check.
+              // Do not infer a cause from stale status alone or from the current graph on reload.
+              const recordPlanInterruption = approvedPlanChanged && run.status === 'stale' &&
+                run.endedAt !== undefined && !cancelled() && this.sessions.get(taskId) === session &&
+                this.nodeAttempts.get(node) === attempt && g.nodes.includes(node) &&
+                node.latestRunId === run.id && run.nodeId === node.id && runs[run.id] === run;
+              if (recordPlanInterruption) run.interruptionReason = 'approved-plan-changed';
               this.graphRepo.saveRun(g.id, run);
               if (lockEditedSinceLaunch()) {
                 // Publish only the finalized historical Run, never stale nodes.
@@ -439,6 +450,8 @@ export class WaveScheduler {
                 return;
               }
               this.persistGraph(taskId, g);
+              if (recordPlanInterruption) this.eventBus.emit({ type: 'graph.patched', taskId, graphId: g.id,
+                timestamp: Date.now(), upsertRuns: [run] });
             },
           },
         });
