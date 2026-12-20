@@ -108,9 +108,11 @@ describe('workspace writers across tasks', () => {
   });
 
   it('permits independent checkouts and read-only work while a writer is active', async () => {
-    const { run, held, seen, active } = holdFirst();
     const checkout = path.join(temp, 'separate');
     fs.mkdirSync(checkout);
+    // The temp directory itself may live inside a checkout.
+    for (const cwd of [root, checkout]) execFileSync('git', ['init', '-q'], { cwd });
+    const { run, held, seen, active } = holdFirst();
     const parallel = [run(graph('other', checkout)), run(graph('read', root, 'review', 'read-only'))];
     await setImmediate();
     const beforeRelease = seen.slice();
