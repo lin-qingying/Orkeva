@@ -18,9 +18,6 @@ export function heldKeyToken(key: string, mac: boolean = isMacPlatform()): strin
       return key;
     case 'OS':
       return 'Meta';
-    case 'Backspace':
-      // Match the legacy Delete binding on platforms whose delete key emits Backspace.
-      return 'Delete';
     default:
       return key === ' ' ? 'Space' : key.length === 1 ? key.toUpperCase() : key;
   }
@@ -86,7 +83,7 @@ const EMPTY: readonly string[] = [];
 const listeners = new Set<Listener>();
 let rawHeld: string[] = [];
 let canonicalHeld: readonly string[] = EMPTY;
-let trackingStarted = false;
+let trackingUsers = 0;
 
 function sameTokens(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((token, i) => token === b[i]);
@@ -105,7 +102,28 @@ function resetHeld() {
   publish();
 }
 
+type HintEvent = Pick<KeyboardEvent, 'key' | 'keyCode' | 'isComposing' | 'target'> &
+  Partial<Pick<KeyboardEvent, 'getModifierState' | 'composedPath'>>;
+
+function belongsToEditable(target: EventTarget | null): boolean {
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+  const editable = target.closest('input, textarea, select, [contenteditable], [role="textbox"]');
+  if (!editable) return false;
+  return editable.getAttribute('contenteditable') !== 'false';
+}
+
+/** Hint state is not a second keyboard input stream for fields or IME. */
+export function isHintCaptureBlocked(event: HintEvent): boolean {
+  if (event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return true;
+  if (/^(Dead|Process|Unidentified|AltGraph|Compose)$/i.test(event.key)) return true;
+  return event.composedPath?.().some(belongsToEditable) || belongsToEditable(event.target);
+}
+
 function onKeyDown(e: KeyboardEvent) {
+  if (isHintCaptureBlocked(e)) {
+    resetHeld();
+    return;
+  }
   const token = heldKeyToken(e.key);
   if (!token || rawHeld.includes(token)) return;
   rawHeld = [...rawHeld, token];
@@ -113,6 +131,10 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 function onKeyUp(e: KeyboardEvent) {
+  if (isHintCaptureBlocked(e)) {
+    resetHeld();
+    return;
+  }
   const token = heldKeyToken(e.key);
   if (!token || !rawHeld.includes(token)) return;
   rawHeld = rawHeld.filter((t) => t !== token);
@@ -123,23 +145,39 @@ function onVisibilityChange() {
   if (document.visibilityState === 'hidden') resetHeld();
 }
 
-/**
- * Starts global held-key tracking once. Safe to call repeatedly and on the server.
- */
-export function startHeldKeyTracking(): void {
-  if (trackingStarted || typeof window === 'undefined') return;
-  trackingStarted = true;
-  window.addEventListener('keydown', onKeyDown, true);
-  window.addEventListener('keyup', onKeyUp, true);
-  window.addEventListener('blur', resetHeld);
-  document.addEventListener('visibilitychange', onVisibilityChange);
+/** Track only while at least one hint surface is subscribed. */
+export function startHeldKeyTracking(): () => void {
+  if (typeof window === 'undefined') return () => {};
+  if (++trackingUsers === 1) {
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('focusout', resetHeld, true);
+    window.addEventListener('compositionstart', resetHeld, true);
+    window.addEventListener('blur', resetHeld);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    if (--trackingUsers === 0) {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('focusout', resetHeld, true);
+      window.removeEventListener('compositionstart', resetHeld, true);
+      window.removeEventListener('blur', resetHeld);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      resetHeld();
+    }
+  };
 }
 
 function subscribeHeldKeys(listener: Listener): () => void {
   listeners.add(listener);
-  startHeldKeyTracking();
+  const stopTracking = startHeldKeyTracking();
   return () => {
     listeners.delete(listener);
+    stopTracking();
   };
 }
 

@@ -5,6 +5,7 @@ import {
   getRevealProgress,
   hasBaseKey,
   heldKeyToken,
+  isHintCaptureBlocked,
 } from './reveal';
 import { canonicalCombo } from './registry';
 
@@ -19,7 +20,7 @@ describe('held shortcut key tokens', () => {
     expect(heldKeyToken('n', false)).toBe('N');
     expect(heldKeyToken(' ', false)).toBe('Space');
     expect(heldKeyToken('Delete', false)).toBe('Delete');
-    expect(heldKeyToken('Backspace', false)).toBe('Delete');
+    expect(heldKeyToken('Backspace', false)).toBe('Backspace');
     expect(heldKeyToken('', false)).toBeNull();
   });
 
@@ -85,5 +86,16 @@ describe('canonical combo comparison', () => {
     expect(canonicalCombo('Mod+Shift+K')).toBe('Mod+Shift+K');
     expect(canonicalCombo('alt+mod+ArrowUp')).toBe('Mod+Alt+ArrowUp');
     expect(canonicalCombo('Delete')).toBe('Delete');
+  });
+});
+
+describe('shortcut hint protection', () => {
+  it('does not observe composition, dead keys, or AltGraph', () => {
+    const event = { key: 'K', target: null, isComposing: false, keyCode: 0 };
+    expect(isHintCaptureBlocked(event)).toBe(false);
+    expect(isHintCaptureBlocked({ ...event, isComposing: true })).toBe(true);
+    expect(isHintCaptureBlocked({ ...event, keyCode: 229 })).toBe(true);
+    expect(isHintCaptureBlocked({ ...event, key: 'Dead' })).toBe(true);
+    expect(isHintCaptureBlocked({ ...event, getModifierState: state => state === 'AltGraph' })).toBe(true);
   });
 });
