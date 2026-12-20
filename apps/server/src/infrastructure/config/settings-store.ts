@@ -35,6 +35,7 @@ export class LocalSettingsStore {
       appearance: defaults.appearance,
       network: defaults.network,
       keybindings: defaults.keybindings,
+      keymap: defaults.keymap,
     });
   }
 

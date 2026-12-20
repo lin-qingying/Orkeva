@@ -120,7 +120,7 @@ export function parseGestureExpression(raw: string): GestureExpression | null {
     const steps: GestureChord[] = [];
     for (const rawStep of rawSteps) {
       const step = chord(rawStep);
-      if (!step || step.tokens.some((token) => token.startsWith('Mouse:'))) return null;
+      if (!step) return null;
       steps.push(step);
     }
     return { kind: 'sequence', steps, canonical: `Seq:${steps.map((step) => step.canonical).join('>>')}` };

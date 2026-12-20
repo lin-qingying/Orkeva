@@ -277,6 +277,111 @@ export const AppearanceSettingsSchema = z.object({
 });
 export type AppearanceSettings = z.infer<typeof AppearanceSettingsSchema>;
 
+// Keymap documents have their own version, independent of app settings.
+export type KeymapJson = null | boolean | number | string | KeymapJson[] | { [key: string]: KeymapJson };
+const unsafeKeymapKeys = new Set(['__proto__', 'prototype', 'constructor']);
+
+export function isKeymapJson(value: unknown): value is KeymapJson {
+  const pending: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
+  let visited = 0;
+  while (pending.length) {
+    const { value: node, depth } = pending.pop()!;
+    if (++visited > 1024 || depth > 12) return false;
+    if (node === null || typeof node === 'boolean') continue;
+    if (typeof node === 'number' && Number.isFinite(node)) continue;
+    if (typeof node === 'string' && node.length <= 4096) continue;
+    if (!node || typeof node !== 'object') return false;
+    if (Array.isArray(node) && node.length > 128) return false;
+    if (!Array.isArray(node) && Object.getPrototypeOf(node) !== Object.prototype &&
+        Object.getPrototypeOf(node) !== null) return false;
+    const entries = Object.entries(node);
+    if (entries.length > 128) return false;
+    for (const [key, child] of entries) {
+      if (key.length > 128 || unsafeKeymapKeys.has(key)) return false;
+      pending.push({ value: child, depth: depth + 1 });
+    }
+  }
+  return true;
+}
+
+const keymapId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:/-]+$/)
+  .refine((id) => !unsafeKeymapKeys.has(id), 'Invalid keymap identifier');
+const keymapCombo = z.string().min(1).max(256);
+export const KeymapPresetIdSchema = z.enum(['default', 'intellij', 'vscode']);
+export type KeymapPresetId = z.infer<typeof KeymapPresetIdSchema>;
+export const KeymapBindingSchema = z.object({
+  id: keymapId,
+  commandId: keymapId,
+  combo: keymapCombo,
+  scope: keymapId,
+  when: z.string().min(1).max(512).optional(),
+  priority: z.number().int().min(-1000).max(1000).optional(),
+  args: z.custom<KeymapJson>(isKeymapJson, 'Invalid keymap arguments').optional(),
+  allowWhileTyping: z.boolean().optional(),
+  allowWithModal: z.boolean().optional(),
+  platformCombos: z.object({
+    mac: keymapCombo.optional(),
+    windows: keymapCombo.optional(),
+    linux: keymapCombo.optional(),
+  }).strict().optional(),
+}).strict();
+export type KeymapBinding = z.infer<typeof KeymapBindingSchema>;
+
+export const KeymapPatchSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('bind'), binding: KeymapBindingSchema }).strict(),
+  z.object({ op: z.literal('disable'), id: keymapId }).strict(),
+]);
+export type KeymapPatch = z.infer<typeof KeymapPatchSchema>;
+const keymapPatches = z.array(KeymapPatchSchema).max(512).default([]).refine((patches) => {
+  const ids = patches.map((patch) => patch.op === 'bind' ? patch.binding.id : patch.id);
+  return new Set(ids).size === ids.length;
+}, 'Duplicate keymap binding');
+export const KeymapProfileSchema = z.object({
+  id: keymapId,
+  name: z.string().trim().min(1).max(120),
+  presetId: KeymapPresetIdSchema.optional(),
+  patches: keymapPatches,
+}).strict();
+export type KeymapProfile = z.infer<typeof KeymapProfileSchema>;
+export const RUN_KEYMAP_MACRO_COMMAND_ID = 'shortcut.runMacro';
+export const KeymapMacroSchema = z.object({
+  id: keymapId,
+  name: z.string().trim().min(1).max(120),
+  steps: z.array(z.object({
+    id: keymapId.refine((id) => id !== RUN_KEYMAP_MACRO_COMMAND_ID, 'Macros cannot nest'),
+    args: z.custom<KeymapJson>(isKeymapJson, 'Invalid macro arguments').optional(),
+    when: z.string().min(1).max(512).optional(),
+  }).strict()).min(1).max(100),
+}).strict();
+export type KeymapMacro = z.infer<typeof KeymapMacroSchema>;
+export const KeymapSettingsSchema = z.object({
+  version: z.literal(1),
+  presetId: KeymapPresetIdSchema.optional(),
+  activeProfileId: keymapId.optional(),
+  user: keymapPatches,
+  profiles: z.array(KeymapProfileSchema).max(24).default([]),
+  macros: z.array(KeymapMacroSchema).max(24).optional(),
+  workspaces: z.array(z.object({
+    workspaceId: z.string().min(1).max(1024),
+    patches: keymapPatches,
+  }).strict()).max(64).default([]),
+}).strict().superRefine((settings, ctx) => {
+  const profileIds = new Set(settings.profiles.map((profile) => profile.id));
+  const duplicate = (field: string) =>
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: 'Duplicate keymap identifier' });
+  if (settings.macros && new Set(settings.macros.map((macro) => macro.id)).size !== settings.macros.length) {
+    duplicate('macros');
+  }
+  if (profileIds.size !== settings.profiles.length) duplicate('profiles');
+  if (settings.activeProfileId && !profileIds.has(settings.activeProfileId)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['activeProfileId'], message: 'Unknown profile' });
+  }
+  if (new Set(settings.workspaces.map((entry) => entry.workspaceId)).size !== settings.workspaces.length) {
+    duplicate('workspaces');
+  }
+});
+export type KeymapSettings = z.infer<typeof KeymapSettingsSchema>;
+
 export const AppSettingsSchema = z.object({
   locale: LocalePreferenceSchema.default('system'),
   appearance: AppearanceSettingsSchema.default({}),
@@ -287,6 +392,7 @@ export const AppSettingsSchema = z.object({
   guardrails: GuardrailSettingsSchema.default({}),
   mcpServers: z.array(McpServerConfigSchema).default([]),
   keybindings: z.record(z.string(), z.string()).default({}),
+  keymap: KeymapSettingsSchema.default({ version: 1 }),
   keybindingTapIntervalMs: z.number().int().min(150).max(1500).default(400),
   dataDir: z.string().optional(),
 });
@@ -315,6 +421,7 @@ export function applySettingsPatch(current: AppSettings, patch: AppSettingsPatch
     assistantRouting: { ...current.assistantRouting, ...patch.assistantRouting },
     guardrails: { ...current.guardrails, ...patch.guardrails },
     keybindings: patch.keybindings ?? current.keybindings,
+    keymap: patch.keymap ?? current.keymap,
     keybindingTapIntervalMs: patch.keybindingTapIntervalMs ?? current.keybindingTapIntervalMs,
     mcpServers: patch.mcpServers ?? current.mcpServers,
   };

@@ -11,6 +11,7 @@ describe('gesture expression grammar', () => {
     ['tap:03:space', 'Tap:3:Space'],
     ['seq:Mod+k >> Ctrl+Code:keyC', 'Seq:Mod+K>>Ctrl+Code:KeyC'],
     ['mod+mouse:middle', 'Mod+Mouse:Middle'],
+    ['seq:a >> mouse:back', 'Seq:A>>Mouse:Back'],
     ['rightcontrol+numpadenter', 'RightCtrl+NumpadEnter'],
     ['k+j', 'J+K'],
     ['up:shiftleft', 'Up:LeftShift'],
@@ -25,7 +26,7 @@ describe('gesture expression grammar', () => {
   });
 
   it.each([
-    ' ', 'J+J', 'J++K', 'Seq:Mod+K', 'Seq:A>>>>B', 'Seq:A>>Up:B', 'Seq:A>>Mouse:Back',
+    ' ', 'J+J', 'J++K', 'Seq:Mod+K', 'Seq:A>>>>B', 'Seq:A>>Up:B',
     'Up:', 'Tap:0:A', 'Tap:999:A', 'Tap:2:A+B', 'Mouse:Left', 'Mouse:Middle+Mouse:Right',
     'A+Mouse:Right', 'Hold:49:A', 'Hold:10001:A', 'Code:', 'Code:keyAA', 'Dead', 'not a key',
   ])('rejects malformed or unsupported %j', (raw) => {

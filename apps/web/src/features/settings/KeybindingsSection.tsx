@@ -1,595 +1,223 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, RotateCcw, Search, Upload } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Download, Upload } from 'lucide-react';
+import { KeymapSettingsSchema, type AppSettings, type AppSettingsPatch, type KeymapBinding, type KeymapPatch, type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
 import { Button } from '../../components/ui/Button';
 import { Kbd } from '../../components/ui/Kbd';
 import { SectionCard } from '../../components/ui/SectionCard';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useI18n } from '../../subsystems/i18n';
-import {
-  buildPresetOverrides,
-  canonicalCombo,
-  findBindingConflict,
-  getEffectiveCombo,
-  KEYBINDING_DEFINITIONS,
-  KEYBINDING_PRESETS,
-  mouseChordTokens,
-  normalizeBindingValue,
-  sequenceCombo,
-  UNBOUND_COMBO,
-  type CommandId,
-  type KeybindingDefinition,
-  type KeybindingPreset,
-  type KeybindingScope,
-} from '../../subsystems/keybindings/registry';
+import { useGraphStore } from '../../stores/graphStore';
+import { useLayoutStore } from '../../stores/layoutStore';
+import { useTaskStore } from '../../stores/taskStore';
+import { useI18n, type TranslationKey } from '../../subsystems/i18n';
+import { KEYBINDING_DEFINITIONS, KEYBINDING_PRESETS } from '../../subsystems/keybindings/registry';
+import { canonicalGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
-import { MultiTapDetector } from '../../subsystems/keybindings/multi-tap';
-import { setShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 import {
-  canonicalizeHeld,
-  hasBaseKey,
-  heldKeyToken,
-} from '../../subsystems/keybindings/reveal';
+  EMPTY_KEYMAP, exportKeymap, importKeymap, resolveKeymap, upsertKeymapPatch, resetKeymapPatch,
+} from '../../subsystems/keybindings/keymap';
+import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands } from '../../subsystems/keybindings/runtime';
+import { BindingCaptureButton } from './BindingCaptureButton';
+import { BindingEditor, kbInput } from './BindingEditor';
+import { CommandMacroPanel } from './CommandMacroPanel';
+import { ShortcutDiagnostics } from './ShortcutDiagnostics';
+import { belongsTo, matchesSearch, readLayer, validCondition, writeLayer, type Layer } from './keybinding-settings-model';
 
-const SCOPE_ORDER: KeybindingScope[] = ['global', 'canvas', 'settings'];
-const IMPORT_FORMAT = 'orkeva-keybindings';
-const TAP_INTERVAL_MIN = 150;
-const TAP_INTERVAL_MAX = 1500;
-const DEFAULT_TAP_INTERVAL = 400;
-
-function clampTapInterval(value: number): number {
-  return Math.max(TAP_INTERVAL_MIN, Math.min(TAP_INTERVAL_MAX, Math.round(value)));
-}
-
-interface ConflictState {
-  message: string;
-  targetId: CommandId;
-  normalized: string;
-  conflictId: CommandId;
-}
+const knownSources = {
+  default: 'kb.source.default', platform: 'kb.source.platform', preset: 'kb.source.preset', plugin: 'kb.source.plugin',
+  legacy: 'kb.source.legacy', user: 'kb.source.user', profile: 'kb.source.profile', workspace: 'kb.source.workspace',
+  temporary: 'kb.source.temporary', unbound: 'kb.source.unbound',
+} as const;
+type Row = { binding: KeymapBinding; source: string; title: string; category: string; registered: boolean; editable: boolean };
 
 export function KeybindingsSection() {
+  const settings = useSettingsStore(s => s.settings);
+  return settings ? <KeybindingPreferences settings={settings} /> : null;
+}
+
+function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const { t } = useI18n();
-  const settings = useSettingsStore((s) => s.settings);
-  const patchSettings = useSettingsStore((s) => s.patchSettings);
-
-  const [recordingId, setRecordingId] = useState<CommandId | null>(null);
-  const [recordingLive, setRecordingLive] = useState('');
-  const [conflict, setConflict] = useState<ConflictState | null>(null);
-  const [importMsg, setImportMsg] = useState<'ok' | 'error' | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sequenceMode, setSequenceMode] = useState(false);
-  const [seqSteps, setSeqSteps] = useState<string[]>([]);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const keybindings = settings?.keybindings ?? {};
-  const tapInterval = settings?.keybindingTapIntervalMs ?? DEFAULT_TAP_INTERVAL;
-  const [intervalDraft, setIntervalDraft] = useState(String(tapInterval));
-  useEffect(() => {
-    setIntervalDraft(String(tapInterval));
-  }, [tapInterval]);
-
-  const finalizeBinding = useCallback(
-    (normalized: string) => {
-      if (!recordingId) return;
-      const recordingDef = KEYBINDING_DEFINITIONS.find((d) => d.id === recordingId);
-      if (!recordingDef) {
-        setRecordingId(null);
-        setSeqSteps([]);
-        return;
-      }
-      const conflictDef = findBindingConflict(recordingDef.id, normalized, keybindings);
-      if (conflictDef) {
-        setConflict({
-          message: `${t('settings.conflict')}: ${formatComboLabel(normalized, t)} (${t(conflictDef.labelKey)})`,
-          targetId: recordingDef.id,
-          normalized,
-          conflictId: conflictDef.id,
-        });
-        setRecordingId(null);
-        setSeqSteps([]);
-        return;
-      }
-      setConflict(null);
-      setImportMsg(null);
-      const next = { ...keybindings };
-      if (normalized === canonicalCombo(recordingDef.defaultCombo)) {
-        delete next[recordingDef.id];
-      } else {
-        next[recordingDef.id] = normalized;
-      }
-      void patchSettings({ keybindings: next });
-      setRecordingId(null);
-      setSeqSteps([]);
-    },
-    [keybindings, patchSettings, recordingId, t],
-  );
-
-  useEffect(() => {
-    if (!recordingId) return;
-    setShortcutCaptureActive(true);
-    setRecordingLive('');
-
-    // Modifier chords record on release; bare taps go through the multi-tap detector;
-    // mouse buttons (optionally with modifiers) record immediately. In sequence mode each
-    // detected step is appended to the pending sequence instead of being committed.
-    let rawHeld: string[] = [];
-    let lastChord: string[] | null = null;
-
-    const pushRecordedStep = (chord: string[]) => {
-      const normalized = canonicalCombo(chord.join('+'));
-      if (!normalized) return;
-      if (sequenceMode) {
-        setSeqSteps((prev) => [...prev, normalized]);
-        setRecordingLive('');
-        return;
-      }
-      finalizeBinding(normalized);
+  const patchSettings = useSettingsStore(s => s.patchSettings);
+  const route = useLayoutStore(s => s.route);
+  const taskProject = useTaskStore(s => route.kind === 'task' ? s.tasks.find(task => task.id === route.taskId)?.projectId : null);
+  const active = useGraphStore(s => s.activeTask);
+  const workspaceId = route.kind === 'new_task' ? route.projectId : active?.id === route.taskId ? active.projectId : taskProject ?? null;
+  const catalog = useShortcutCommands();
+  const extensions = useShortcutExtensions();
+  const map = settings.keymap ?? EMPTY_KEYMAP;
+  const activeProfile = map.profiles.find(p => p.id === map.activeProfileId);
+  const [layerChoice, setLayer] = useState<Layer>('user');
+  const layer = layerChoice === 'profile' && !activeProfile || layerChoice === 'workspace' && !workspaceId ? 'user' : layerChoice;
+  const [query, setQuery] = useState('');
+  const [name, setName] = useState('');
+  const [editor, setEditor] = useState<KeymapBinding | null>(null);
+  const [message, setMessage] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const interval = settings.keybindingTapIntervalMs;
+  const [delayDraft, setDelayDraft] = useState(String(interval));
+  useEffect(() => setDelayDraft(String(interval)), [interval]);
+  useEffect(() => { setEditor(null); setConfirmReset(false); }, [layer, workspaceId, map.activeProfileId]);
+  const sourceLabel = (v: string) => knownSources[v as keyof typeof knownSources] ? t(knownSources[v as keyof typeof knownSources]) : v;
+  const scopeLabel = (s: string) => ['global', 'canvas', 'settings'].includes(s) ? t(('keybinding.scope.' + s) as TranslationKey) : s;
+  const patches = readLayer(map, layer, workspaceId);
+  const effective = resolveKeymap({
+    settings: map, legacy: settings.keybindings, workspaceId: workspaceId ?? undefined, platform: shortcutPlatform(), platformPatches: shortcutPlatformPatches(),
+    pluginPatches: extensions.pluginPatches, temporaryPatches: extensions.temporaryPatches
+  });
+  const catalogById = new Map(catalog.map(c => [c.id, c]));
+  const defaults = new Map<string, typeof KEYBINDING_DEFINITIONS[number]>(KEYBINDING_DEFINITIONS.map(d => [d.id, d]));
+  const rows = new Map<string, Row>();
+  const rowFor = (binding: KeymapBinding, source: string) => {
+    const meta = catalogById.get(binding.commandId), def = defaults.get(binding.commandId);
+    // Do not serialize effective-only source metadata into a strict persisted binding.
+    const { id, commandId, scope, combo, when, priority, args, allowWhileTyping, allowWithModal, platformCombos } = binding;
+    const macroId = commandId === 'shortcut.runMacro' && args && typeof args === 'object' && !Array.isArray(args) ? args.id : undefined;
+    const macroName = map.macros?.find(m => m.id === macroId)?.name;
+    return {
+      binding: { id, commandId, scope, combo, when, priority, args, allowWhileTyping, allowWithModal, platformCombos }, source, title: macroName ?? (def ? t(def.labelKey) : meta?.title ?? binding.commandId),
+      category: meta?.category ?? binding.scope, registered: Boolean(def || meta),
+      editable: def?.customizable !== false
     };
-
-    const multiTap = new MultiTapDetector({
-      intervalMs: tapInterval,
-      emitSingleTap: true,
-      shouldWaitForMore: () => true,
-      onGesture: (combo) => {
-        setRecordingLive('');
-        pushRecordedStep([combo]);
-      },
-    });
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      // Swallow the recorded key before any other window/document listener runs.
-      e.stopImmediatePropagation();
-      if (e.isComposing || e.key === 'Process') return;
-      if (e.key === 'Escape') {
-        multiTap.reset();
-        setSeqSteps([]);
-        setRecordingId(null);
-        return;
-      }
-      multiTap.handleKeyDown(e, performance.now());
-      const token = heldKeyToken(e.key);
-      if (!token || rawHeld.includes(token)) return;
-      rawHeld = [...rawHeld, token];
-      const canonical = canonicalizeHeld(rawHeld);
-      setRecordingLive(canonical.join('+'));
-      if (hasBaseKey(canonical)) {
-        lastChord = canonical;
-      }
-    };
-
-    const onKeyUp = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      const token = heldKeyToken(e.key);
-      if (!token || !rawHeld.includes(token)) return;
-      rawHeld = rawHeld.filter((t) => t !== token);
-      if (rawHeld.length > 0) return;
-
-      const chord = lastChord;
-      lastChord = null;
-      // A lone key is owned by the multi-tap detector (double/triple/… or single tap).
-      if (!chord || chord.length === 1) return;
-      setRecordingLive('');
-      pushRecordedStep(chord);
-    };
-
-    const onMouseDown = (e: MouseEvent) => {
-      const tokens = mouseChordTokens(e.button, e);
-      // Left click stays available so other UI controls remain clickable while recording.
-      if (!tokens) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      multiTap.reset();
-      setRecordingLive('');
-      pushRecordedStep(tokens);
-    };
-
-    // Losing focus mid-recording should not leave the next unrelated keypress captured.
-    const onBlur = () => setRecordingId(null);
-
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('mousedown', onMouseDown, true);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keyup', onKeyUp, true);
-      window.removeEventListener('mousedown', onMouseDown, true);
-      window.removeEventListener('blur', onBlur);
-      multiTap.reset();
-      setShortcutCaptureActive(false);
-      setRecordingLive('');
-    };
-  }, [finalizeBinding, recordingId, sequenceMode, tapInterval]);
-
-  if (!settings) return null;
-
-  const replaceConflict = () => {
-    if (!conflict) return;
-    const { targetId, normalized, conflictId } = conflict;
-    const next = { ...keybindings };
-    const targetDef = KEYBINDING_DEFINITIONS.find((d) => d.id === targetId);
-    if (targetDef && normalized === canonicalCombo(targetDef.defaultCombo)) {
-      delete next[targetId];
-    } else {
-      next[targetId] = normalized;
+  };
+  // Recover labels for disabled rules, without propagating their old gestures as active.
+  for (const def of KEYBINDING_DEFINITIONS) {
+    const binding = { id: def.id, commandId: def.id, scope: def.scope, combo: '', allowWhileTyping: def.allowWhileTyping, allowWithModal: def.allowWithModal };
+    rows.set(binding.id, rowFor(binding, 'unbound'));
+  }
+  for (const p of [...map.user, ...(activeProfile?.patches ?? []), ...(map.workspaces.find(w => w.workspaceId === workspaceId)?.patches ?? [])]) {
+    if (p.op === 'bind' && !rows.has(p.binding.id)) rows.set(p.binding.id, rowFor({ ...p.binding, combo: '' }, 'unbound'));
+  }
+  for (const binding of effective) rows.set(binding.id, rowFor(binding, binding.source));
+  for (const cmd of catalog) {
+    if (![...rows.values()].some(row => row.binding.commandId === cmd.id)) {
+      const binding = { id: cmd.id, commandId: cmd.id, scope: 'global', combo: '' };
+      rows.set(binding.id, rowFor(binding, 'unbound'));
     }
-    const conflictDef = KEYBINDING_DEFINITIONS.find((d) => d.id === conflictId);
-    if (conflictDef && canonicalCombo(conflictDef.defaultCombo) === normalized) {
-      next[conflictId] = UNBOUND_COMBO;
-    } else {
-      delete next[conflictId];
-    }
-    setConflict(null);
-    setImportMsg(null);
-    void patchSettings({ keybindings: next });
-  };
-
-  const finishSequence = () => {
-    if (seqSteps.length === 0) return;
-    const token = canonicalCombo(sequenceCombo(seqSteps));
-    setSeqSteps([]);
-    finalizeBinding(token);
-  };
-
-  const effectiveOverrides = (): Record<string, string> => {
-    const current: Record<string, string> = {};
-    for (const def of KEYBINDING_DEFINITIONS) {
-      const eff = canonicalCombo(getEffectiveCombo(def.id, keybindings));
-      if (eff !== canonicalCombo(def.defaultCombo)) current[def.id] = eff;
-    }
-    return current;
-  };
-
-  const isPresetActive = (preset: KeybindingPreset): boolean => {
-    const target = buildPresetOverrides(preset);
-    return JSON.stringify(Object.entries(effectiveOverrides()).sort()) ===
-      JSON.stringify(Object.entries(target).sort());
-  };
-
-  const applyPreset = (preset: KeybindingPreset) => {
-    setConflict(null);
-    setImportMsg(null);
-    void patchSettings({ keybindings: buildPresetOverrides(preset) });
-  };
-
-  const commitTapInterval = () => {
-    const parsed = Number.parseInt(intervalDraft, 10);
-    if (!Number.isFinite(parsed)) {
-      setIntervalDraft(String(tapInterval));
-      return;
-    }
-    const clamped = clampTapInterval(parsed);
-    setIntervalDraft(String(clamped));
-    if (clamped !== tapInterval) void patchSettings({ keybindingTapIntervalMs: clamped });
-  };
-
-  const handleExport = () => {
-    const doc = {
-      format: IMPORT_FORMAT,
-      version: 1,
-      preset: KEYBINDING_PRESETS.find((preset) => isPresetActive(preset))?.id ?? 'custom',
-      keybindings,
-      keybindingTapIntervalMs: tapInterval,
-    };
-    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'orkeva-keybindings.json';
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleImportFile = async (file: File) => {
+  }
+  const visible = [...rows.values()].filter(row => matchesSearch(query, [row.title, row.binding.id, row.binding.commandId, row.category, row.source,
+  sourceLabel(row.source), row.binding.when, row.binding.scope, scopeLabel(row.binding.scope), row.binding.combo,
+  formatComboLabel(row.binding.combo, t)])).sort((a, b) => a.binding.scope.localeCompare(b.binding.scope) || a.title.localeCompare(b.title));
+  const persist = async (patch: AppSettingsPatch): Promise<boolean> => {
     try {
-      const parsed = JSON.parse(await file.text()) as {
-        format?: unknown;
-        keybindings?: unknown;
-        keybindingTapIntervalMs?: unknown;
-      };
-      if (
-        parsed.format !== IMPORT_FORMAT ||
-        !parsed.keybindings ||
-        typeof parsed.keybindings !== 'object' ||
-        Array.isArray(parsed.keybindings)
-      ) {
-        throw new Error('invalid');
-      }
-      const validIds = new Set<string>(KEYBINDING_DEFINITIONS.map((d) => d.id));
-      const next: Record<string, string> = {};
-      for (const [id, rawValue] of Object.entries(parsed.keybindings as Record<string, unknown>)) {
-        if (!validIds.has(id) || typeof rawValue !== 'string') throw new Error('invalid');
-        const normalized = normalizeBindingValue(rawValue);
-        if (normalized === null) throw new Error('invalid');
-        const definition = KEYBINDING_DEFINITIONS.find((d) => d.id === id)!;
-        if (normalized === canonicalCombo(definition.defaultCombo)) continue;
-        next[id] = normalized;
-      }
-      // Reject imports that would leave conflicting or prefix-clashing bindings.
-      for (const [id, value] of Object.entries(next)) {
-        if (!value) continue;
-        if (findBindingConflict(id as CommandId, value, next)) throw new Error('conflict');
-      }
-      const patch: { keybindings: Record<string, string>; keybindingTapIntervalMs?: number } = {
-        keybindings: next,
-      };
-      if (typeof parsed.keybindingTapIntervalMs === 'number' && Number.isFinite(parsed.keybindingTapIntervalMs)) {
-        patch.keybindingTapIntervalMs = clampTapInterval(parsed.keybindingTapIntervalMs);
-      }
-      setConflict(null);
-      await patchSettings(patch);
-      setImportMsg('ok');
-    } catch {
-      setImportMsg('error');
+      if (patch.keymap) KeymapSettingsSchema.parse(patch.keymap);
+      if (await patchSettings(patch)) return true;
+    } catch { /* Show the failed save without dismissing the editor. */ }
+    setMessage(t('kb.saveFailed')); return false;
+  };
+  const saveMap = (next: KeymapSettings) => persist({ keymap: next });
+  const currentMap = () => useSettingsStore.getState().settings?.keymap ?? EMPTY_KEYMAP;
+  const apply = (fn: (current: KeymapPatch[]) => KeymapPatch[], legacyIds: string[] = []) => {
+    const current = currentMap(), nextLayer = fn(readLayer(current, layer, workspaceId));
+    const next = writeLayer(current, layer, workspaceId, nextLayer);
+    const patch: AppSettingsPatch = { keymap: next };
+    if (layer === 'user' && legacyIds.length) {
+      const legacy = { ...useSettingsStore.getState().settings?.keybindings };
+      for (const id of legacyIds) delete legacy[id];
+      patch.keybindings = legacy;
     }
+    return persist(patch);
   };
-
-  const query = searchQuery.trim().toLowerCase();
-  const matchesQuery = (def: KeybindingDefinition): boolean => {
-    if (!query) return true;
-    const combo = getEffectiveCombo(def.id, keybindings);
-    return (
-      t(def.labelKey).toLowerCase().includes(query) ||
-      formatComboLabel(combo, t).toLowerCase().includes(query) ||
-      combo.toLowerCase().includes(query)
-    );
+  const saveRule = (binding: KeymapBinding, disable: string[]) => {
+    const conflicting = disable.filter(id => rows.get(id)?.editable);
+    return apply(current => {
+      let next = upsertKeymapPatch(current, { op: 'bind', binding });
+      for (const id of conflicting) next = upsertKeymapPatch(next, { op: 'disable', id });
+      return next;
+    });
   };
-
-  const renderRow = (def: KeybindingDefinition) => {
-    const combo = getEffectiveCombo(def.id, keybindings);
-    const comboLabel = formatComboLabel(combo, t);
-    const isRecording = recordingId === def.id;
-    const isOverridden = Object.prototype.hasOwnProperty.call(keybindings, def.id);
-
-    return (
-      <div key={def.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
-        <span className="text-[12.5px] text-[var(--text-primary)]">{t(def.labelKey)}</span>
-        <div className="flex items-center gap-2">
-          {def.customizable && combo !== UNBOUND_COMBO && (
-            <button
-              type="button"
-              onClick={() => {
-                setConflict(null);
-                setImportMsg(null);
-                void patchSettings({ keybindings: { ...keybindings, [def.id]: UNBOUND_COMBO } });
-              }}
-              className="cursor-pointer text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              {t('settings.keybindings.unbind')}
-            </button>
-          )}
-          {isOverridden && (
-            <button
-              type="button"
-              onClick={() => {
-                const next = { ...keybindings };
-                delete next[def.id];
-                void patchSettings({ keybindings: next });
-              }}
-              className="cursor-pointer text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              {t('common.reset')}
-            </button>
-          )}
-
-          {def.customizable ? (
-            <button
-              type="button"
-              onClick={() => {
-                setConflict(null);
-                setSeqSteps([]);
-                setRecordingId(isRecording ? null : def.id);
-              }}
-              className={`cursor-pointer rounded-lg px-2 py-1 text-[11.5px] transition ${
-                isRecording
-                  ? 'border border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                  : 'border border-transparent hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              {isRecording ? (
-                recordingLive ? <Kbd>{formatComboLabel(recordingLive, t)}</Kbd> : t('settings.pressKeys')
-              ) : (
-                <Kbd>{comboLabel}</Kbd>
-              )}
-            </button>
-          ) : (
-            <Kbd>{comboLabel}</Kbd>
-          )}
-        </div>
-      </div>
-    );
+  const selectProfile = (id: string) => {
+    setEditor(null); setLayer(id ? 'profile' : 'user');
+    void saveMap({ ...currentMap(), activeProfileId: id || undefined });
   };
-
-  const visibleScopes = SCOPE_ORDER.map((scope) => ({
-    scope,
-    defs: KEYBINDING_DEFINITIONS.filter((d) => d.scope === scope && matchesQuery(d)),
-  })).filter((entry) => entry.defs.length > 0);
-
-  return (
-    <div className="space-y-4">
-      {conflict && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[12px] text-amber-600 dark:text-amber-300">
-          <span>{conflict.message}</span>
-          <Button variant="ghost" size="xs" onClick={replaceConflict}>
-            {t('settings.keybindings.replaceConflict')}
-          </Button>
-        </div>
-      )}
-
-      {importMsg && (
-        <div
-          className={`rounded-xl border px-3.5 py-2.5 text-[12px] ${
-            importMsg === 'ok'
-              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-              : 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
-          }`}
-        >
-          {importMsg === 'ok'
-            ? t('settings.keybindings.importSuccess')
-            : t('settings.keybindings.importError')}
-        </div>
-      )}
-
-      {recordingId && (
-        <div className="space-y-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3.5 py-2.5 text-[12px] text-[var(--text-secondary)]">
-          <div>
-            {sequenceMode
-              ? t('settings.keybindings.sequenceHint')
-              : t('settings.keybindings.recordingHint')}
-          </div>
-          {sequenceMode && (
-            <div className="flex flex-wrap items-center gap-2">
-              {seqSteps.map((step, index) => (
-                <Kbd key={`${step}-${index}`}>{formatComboLabel(step, t)}</Kbd>
-              ))}
-              {seqSteps.length > 0 && (
-                <Button variant="ghost" size="xs" onClick={finishSequence}>
-                  {t('settings.keybindings.finishSequence')}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      <p className="px-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-        {t('settings.keybindings.contextHint')}
-      </p>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[180px] flex-1">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t('settings.keybindings.searchPlaceholder')}
-            className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] py-1.5 pr-2.5 pl-8 text-[12px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
-          />
-        </div>
-
-        <label
-          className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]"
-          title={t('settings.keybindings.tapIntervalHint')}
-        >
-          <span>{t('settings.keybindings.tapInterval')}</span>
-          <input
-            type="number"
-            min={TAP_INTERVAL_MIN}
-            max={TAP_INTERVAL_MAX}
-            step={10}
-            value={intervalDraft}
-            onChange={(e) => setIntervalDraft(e.target.value)}
-            onBlur={commitTapInterval}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
-            }}
-            className="w-16 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-          />
-        </label>
-
-        <button
-          type="button"
-          onClick={() => {
-            setSequenceMode((v) => !v);
-            setSeqSteps([]);
-          }}
-          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] transition ${
-            sequenceMode
-              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-              : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          {sequenceMode
-            ? t('settings.keybindings.sequenceModeActive')
-            : t('settings.keybindings.sequenceMode')}
-        </button>
-
-        <Button variant="ghost" size="xs" onClick={handleExport}>
-          <Download className="h-3 w-3" />
-          <span>{t('settings.keybindings.export')}</span>
-        </Button>
-        <Button variant="ghost" size="xs" onClick={() => fileInputRef.current?.click()}>
-          <Upload className="h-3 w-3" />
-          <span>{t('settings.keybindings.import')}</span>
-        </Button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="application/json,.json"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (file) void handleImportFile(file);
-          }}
-        />
+  const createProfile = () => {
+    const title = name.trim(), current = currentMap();
+    if (!title || current.profiles.some(p => p.name === title)) { setMessage(t('kb.enterName')); return; }
+    const id = 'profile.' + crypto.randomUUID();
+    setName(''); setLayer('profile');
+    void saveMap({ ...current, activeProfileId: id, profiles: [...current.profiles, { id, name: title, patches: [] }] });
+  };
+  const choosePreset = (id: KeymapPresetId) => {
+    const current = currentMap();
+    void saveMap(activeProfile ? { ...current, profiles: current.profiles.map(p => p.id === activeProfile.id ? { ...p, presetId: id } : p) }
+      : { ...current, presetId: id });
+  };
+  const upload = async (input: File) => {
+    try {
+      if (input.size > 256 * 1024) throw new Error('size');
+      const patch = importKeymap(await input.text(), { normalizeCombo: canonicalGestureExpression, validateWhen: validCondition });
+      if (await persist(patch)) { setEditor(null); setLayer('user'); setMessage(t('settings.keybindings.importSuccess')); }
+    } catch { setMessage(t('kb.invalidFile')); }
+  };
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([exportKeymap(settings)], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'orkeva-keybindings.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+  const delayCommit = () => {
+    const n = Number(delayDraft);
+    if (!Number.isFinite(n) || !delayDraft) { setDelayDraft(String(interval)); return; }
+    const val = Math.min(1500, Math.max(150, Math.round(n))); setDelayDraft(String(val));
+    if (val !== interval) void persist({ keybindingTapIntervalMs: val });
+  };
+  return <div className="space-y-4 text-[var(--text-primary)]">
+    <div className="space-y-1"><p className="text-xs">{t('settings.keybindings.contextHint')}</p>
+      <p className="text-[11px] text-[var(--text-muted)]">{t('kb.boundary')}</p></div>
+    {message && <p role="status" className="rounded-md bg-[var(--bg-input)] px-3 py-2 text-xs">{message}</p>}
+    <details className="rounded-lg border border-[var(--border-subtle)] p-3">
+      <summary className="cursor-pointer text-xs font-medium">{t('kb.disclosure')} · {activeProfile?.name ?? t('kb.base')}</summary>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <label className="grid gap-1 text-xs">{t('kb.profile')}<select className={kbInput} value={activeProfile?.id ?? ''} onChange={e => selectProfile(e.target.value)}>
+          <option value="">{t('kb.base')}</option>{map.profiles.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
+        <label className="grid gap-1 text-xs">{t('kb.newProfile')}<input className={kbInput} value={name} maxLength={64} onChange={e => setName(e.target.value)} /></label>
+        <Button size="xs" disabled={!name.trim()} onClick={createProfile}>{t('common.create')}</Button>
+        <label className="grid gap-1 text-xs">{t('kb.preset')}<select className={kbInput} value={activeProfile?.presetId ?? map.presetId ?? 'default'} onChange={e => choosePreset(e.target.value as KeymapPresetId)}>
+          {KEYBINDING_PRESETS.map(p => <option value={p.id} key={p.id}>{t(p.labelKey)}</option>)}</select></label>
       </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11.5px] text-[var(--text-muted)]">
-          {t('settings.keybindings.presets')}
-        </span>
-        {KEYBINDING_PRESETS.map((preset) => {
-          const active = isPresetActive(preset);
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => applyPreset(preset)}
-              className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] transition ${
-                active
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              {t(preset.labelKey)}
-            </button>
-          );
-        })}
-      </div>
-
-      <SectionCard
-        title={t('settings.keybindings.sectionTitle')}
-        action={
-          Object.keys(keybindings).length > 0 ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                setConflict(null);
-                setImportMsg(null);
-                void patchSettings({ keybindings: {}, keybindingTapIntervalMs: DEFAULT_TAP_INTERVAL });
-              }}
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>{t('settings.resetKeybindings')}</span>
-            </Button>
-          ) : null
-        }
-      >
-        {visibleScopes.length === 0 && (
-          <div className="px-4 py-6 text-center text-[12px] text-[var(--text-muted)]">
-            {t('settings.keybindings.noMatches')}
-          </div>
-        )}
-        {visibleScopes.map(({ scope, defs }) => {
-          const scopeKey = `keybinding.scope.${scope}` as const;
-          return (
-            <div key={scope}>
-              <div className="bg-[var(--bg-input)]/60 px-4 py-1.5 text-[10.5px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
-                {t(scopeKey)}
-              </div>
-              {defs.map(renderRow)}
-            </div>
-          );
-        })}
-      </SectionCard>
+      <p className="mt-2 text-[11px] text-[var(--text-muted)]">{t('kb.presetHint')}</p>
+    </details>
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="grid gap-1 text-xs">{t('kb.editing')}<select className={kbInput} value={layer} onChange={e => setLayer(e.target.value as Layer)}>
+        <option value="user">{t('kb.layerUser')}</option>{activeProfile && <option value="profile">{t('kb.layerProfile')}: {activeProfile.name}</option>}
+        {workspaceId && <option value="workspace">{t('kb.layerWorkspace')}: {workspaceId}</option>}</select></label>
+      <label className="grid gap-1 text-xs">{t('settings.keybindings.tapInterval')}<input className={kbInput + ' w-24'} type="number" min={150} max={1500}
+        value={delayDraft} onChange={e => setDelayDraft(e.target.value)} onBlur={delayCommit} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur(); }} /></label>
+      <Button size="xs" onClick={download}><Download size={12} />{t('settings.keybindings.export')}</Button>
+      <Button size="xs" onClick={() => file.current?.click()}><Upload size={12} />{t('settings.keybindings.import')}</Button>
+      <input ref={file} type="file" className="hidden" accept=".json,application/json" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload(f); }} />
     </div>
-  );
+    <div className="flex flex-wrap items-center gap-2">
+      <input className={kbInput + ' min-w-48 flex-1'} type="search" aria-label={t('kb.search')} placeholder={t('kb.search')} value={query} onChange={e => setQuery(e.target.value)} />
+      <BindingCaptureButton interval={interval} onCapture={setQuery} label={t('kb.recordSearch')} />
+    </div>
+    {editor && <BindingEditor key={editor.id} initial={editor} siblings={effective} interval={interval} onSave={saveRule} onClose={() => setEditor(null)} />}
+    <SectionCard title={t('kb.shortcutList')} action={<Button size="xs" variant="ghost" disabled={!patches.length && !(layer === 'user' && Object.keys(settings.keybindings).length)} onClick={() => setConfirmReset(!confirmReset)}>{t('kb.layerReset')}</Button>}>
+      {confirmReset && <div className="flex flex-wrap items-center gap-2 p-2 text-xs" role="group">
+        {t('kb.layerResetConfirm')}<Button size="xs" onClick={() => { void apply(() => [], Object.keys(settings.keybindings)); setConfirmReset(false); setEditor(null); }}>{t('common.reset')}</Button>
+        <Button size="xs" onClick={() => setConfirmReset(false)}>{t('common.cancel')}</Button></div>}
+      {!visible.length && <p className="p-3 text-xs">{t('settings.keybindings.noMatches')}</p>}
+      {visible.map(row => {
+        const b = row.binding, id = b.id;
+        const overridden = patches.some(p => belongsTo(p, id)) || (layer === 'user' && Object.hasOwn(settings.keybindings, id));
+        return <div key={id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
+          <div className="min-w-40 flex-1 space-y-1"><strong className="text-[13px] font-medium">{row.title}</strong>
+            {!row.registered && <span className="pl-2 text-[10px] text-amber-600">{t('kb.inactive')}</span>}
+            <div className="break-words text-[11px] text-[var(--text-muted)]"><code>{b.commandId}</code> · {scopeLabel(b.scope)} · {sourceLabel(row.source)}
+              {b.when && <> · <code>{b.when}</code></>}</div>
+          </div>
+          <Kbd>{formatComboLabel(b.combo, t)}</Kbd>
+          {row.editable && <>
+            <Button size="xs" aria-label={t('common.edit') + ': ' + row.title} onClick={() => setEditor({ ...b })}>{t('common.edit')}</Button>
+            <Button size="xs" variant="ghost" aria-label={t('kb.alternative') + ': ' + row.title} onClick={() => setEditor({ ...b, id: 'binding.' + crypto.randomUUID(), combo: '' })}>+</Button>
+            {b.combo && <Button size="xs" variant="ghost" onClick={() => { void apply(current => upsertKeymapPatch(current, { op: 'disable', id })); }}>{t('settings.keybindings.unbind')}</Button>}
+          </>}
+          {overridden && <Button size="xs" variant="ghost" onClick={() => { void apply(current => resetKeymapPatch(current, id), [id]); }}>{t('kb.resetLayer')}</Button>}
+        </div>;
+      })}
+    </SectionCard>
+    <CommandMacroPanel macros={map.macros ?? []} bind={setEditor} save={macro => {
+      const current = currentMap();
+      return saveMap({ ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] });
+    }} />
+    <ShortcutDiagnostics />
+  </div>;
 }

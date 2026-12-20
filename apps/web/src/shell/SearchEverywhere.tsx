@@ -12,17 +12,18 @@ import {
   Settings,
   Square,
   Undo2,
+  Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { Dialog } from '../components/ui/Dialog';
 import { Kbd } from '../components/ui/Kbd';
-import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
-import { getEffectiveCombo } from '../subsystems/keybindings/registry';
+import { invokeShortcutCommand, useEffectiveShortcutCombos, useShortcutCommands } from '../subsystems/keybindings/runtime';
+import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import { formatComboLabel } from '../subsystems/keybindings/label';
 import { filterSearchItems, nodeSearchText, type SearchableItem } from './search-everywhere-search';
 
@@ -35,15 +36,13 @@ interface SearchItem extends SearchableItem {
 
 export function SearchEverywhere() {
   const { t, locale } = useI18n();
-  const keybindings = useSettingsStore((s) => s.settings?.keybindings);
+  const shortcutCombos = useEffectiveShortcutCombos();
+  const shortcutCommands = useShortcutCommands();
+  const savedMacros = useSettingsStore(s => s.settings?.keymap?.macros);
 
   const open = useLayoutStore((s) => s.searchEverywhereOpen);
   const setOpen = useLayoutStore((s) => s.setSearchEverywhereOpen);
   const setRoute = useLayoutStore((s) => s.setRoute);
-  const toggleAssistant = useLayoutStore((s) => s.toggleAssistant);
-  const openSettings = useLayoutStore((s) => s.openSettings);
-  const setNewProjectOpen = useLayoutStore((s) => s.setNewProjectOpen);
-  const setChangesDrawerOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
 
   const projects = useProjectStore((s) => s.projects);
   const tasks = useTaskStore((s) => s.tasks);
@@ -51,12 +50,8 @@ export function SearchEverywhere() {
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
   const openTask = useGraphStore((s) => s.openTask);
-  const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
   const selectNode = useGraphStore((s) => s.selectNode);
-  const runAutoLayout = useGraphStore((s) => s.runAutoLayout);
-  const undoCanvas = useGraphStore((s) => s.undoCanvas);
-  const redoCanvas = useGraphStore((s) => s.redoCanvas);
   const undoCount = useGraphStore((s) => s.undoStack.length);
   const redoCount = useGraphStore((s) => s.redoStack.length);
 
@@ -66,48 +61,52 @@ export function SearchEverywhere() {
 
   const allItems = useMemo<SearchItem[]>(() => {
     const cmdGroup = t('cmd.group.commands');
+    const dispatch = (id: string, args?: unknown) => {
+      void invokeShortcutCommand(id, { args }).then(result => {
+        if (result.status === 'failed') {
+          useNotificationStore.getState().notify(result.error instanceof Error ? result.error.message : String(result.error), { kind: 'error' });
+        }
+      });
+    };
     const list: SearchItem[] = [
       {
         id: 'act-new-task',
         group: cmdGroup,
         label: t('keybinding.newTask'),
-        shortcut: formatComboLabel(getEffectiveCombo('newTask', keybindings), t),
+        shortcut: formatComboLabel(shortcutCombos.get('newTask') ?? '', t),
         icon: Plus,
-        action: () => {
-          clearActiveTask();
-          setRoute({ kind: 'new_task', projectId: null });
-        },
+        action: () => dispatch('newTask'),
       },
       {
         id: 'act-new-project',
         group: cmdGroup,
         label: t('sidebar.newProject'),
         icon: FolderPlus,
-        action: () => setNewProjectOpen(true),
+        action: () => dispatch('newProject'),
       },
       {
         id: 'act-assistant',
         group: cmdGroup,
         label: t('keybinding.toggleAssistant'),
-        shortcut: formatComboLabel(getEffectiveCombo('toggleAssistant', keybindings), t),
+        shortcut: formatComboLabel(shortcutCombos.get('toggleAssistant') ?? '', t),
         icon: MessageSquare,
-        action: () => toggleAssistant(),
+        action: () => dispatch('toggleAssistant'),
       },
       {
         id: 'act-layout',
         group: cmdGroup,
         label: t('keybinding.autoLayout'),
-        shortcut: formatComboLabel(getEffectiveCombo('autoLayout', keybindings), t),
+        shortcut: formatComboLabel(shortcutCombos.get('autoLayout') ?? '', t),
         icon: LayoutGrid,
-        action: () => void runAutoLayout(true),
+        action: () => dispatch('autoLayout'),
       },
       {
         id: 'act-settings',
         group: cmdGroup,
         label: t('keybinding.openSettings'),
-        shortcut: formatComboLabel(getEffectiveCombo('openSettings', keybindings), t),
+        shortcut: formatComboLabel(shortcutCombos.get('openSettings') ?? '', t),
         icon: Settings,
-        action: () => openSettings(),
+        action: () => dispatch('openSettings'),
       },
     ];
 
@@ -117,7 +116,7 @@ export function SearchEverywhere() {
         group: cmdGroup,
         label: t('changes.title'),
         icon: FileDiff,
-        action: () => setChangesDrawerOpen(true),
+        action: () => dispatch('showChanges'),
       });
       if (graph.status === 'running' || graph.status === 'paused' || graph.status === 'planning') {
         list.push({
@@ -125,7 +124,7 @@ export function SearchEverywhere() {
           group: cmdGroup,
           label: t('titlebar.stop'),
           icon: Square,
-          action: () => void apiClient.stopGraph(activeTaskId),
+          action: () => dispatch('stopGraph'),
         });
       }
       if (undoCount > 0) {
@@ -133,12 +132,9 @@ export function SearchEverywhere() {
           id: 'act-undo',
           group: cmdGroup,
           label: t('canvas.undo'),
-          shortcut: 'Ctrl+Z',
+          shortcut: formatComboLabel(shortcutCombos.get('undoCanvas') ?? '', t),
           icon: Undo2,
-          action: () =>
-            void undoCanvas().catch((err) =>
-              console.error('Undo failed:', err),
-            ),
+          action: () => dispatch('undoCanvas'),
         });
       }
       if (redoCount > 0) {
@@ -146,14 +142,26 @@ export function SearchEverywhere() {
           id: 'act-redo',
           group: cmdGroup,
           label: t('canvas.redo'),
-          shortcut: 'Ctrl+Shift+Z',
+          shortcut: formatComboLabel(shortcutCombos.get('redoCanvas') ?? '', t),
           icon: Redo2,
-          action: () =>
-            void redoCanvas().catch((err) =>
-              console.error('Redo failed:', err),
-            ),
+          action: () => dispatch('redoCanvas'),
         });
       }
+    }
+
+    const alreadyShown = new Set([
+      'newTask', 'newProject', 'searchEverywhere', 'toggleAssistant', 'autoLayout', 'openSettings', 'showChanges',
+      'stopGraph', 'undoCanvas', 'redoCanvas', 'deleteEdge', 'closeOverlay', 'shortcut.runMacro',
+    ]);
+    for (const command of shortcutCommands) {
+      if (alreadyShown.has(command.id)) continue;
+      list.push({ id: 'command-' + command.id, group: cmdGroup, label: command.title, sublabel: command.id,
+        shortcut: shortcutCombos.has(command.id) ? formatComboLabel(shortcutCombos.get(command.id)!, t) : undefined,
+        icon: Settings, action: () => dispatch(command.id) });
+    }
+    for (const macro of savedMacros ?? []) {
+      list.push({ id: 'macro-' + macro.id, group: cmdGroup, label: macro.name, icon: WorkflowIcon,
+        action: () => dispatch('shortcut.runMacro', { id: macro.id }) });
     }
 
     for (const p of projects) {
@@ -163,10 +171,7 @@ export function SearchEverywhere() {
         label: p.name,
         sublabel: p.repoPath,
         icon: FolderGit2,
-        action: () => {
-          clearActiveTask();
-          setRoute({ kind: 'new_task', projectId: p.id });
-        },
+        action: () => dispatch('newTask', { projectId: p.id }),
       });
     }
 
@@ -205,24 +210,18 @@ export function SearchEverywhere() {
     return list;
   }, [
     activeTaskId,
-    clearActiveTask,
+    shortcutCombos,
+    shortcutCommands,
+    savedMacros,
     graph,
-    keybindings,
     locale,
-    openSettings,
     openTask,
     projects,
-    redoCanvas,
     redoCount,
-    runAutoLayout,
     selectNode,
-    setChangesDrawerOpen,
-    setNewProjectOpen,
     setRoute,
     t,
     tasks,
-    toggleAssistant,
-    undoCanvas,
     undoCount,
   ]);
 
@@ -244,7 +243,7 @@ export function SearchEverywhere() {
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (filtered.length === 0) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229 || filtered.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setActiveIndex((i) => (i + 1) % filtered.length);

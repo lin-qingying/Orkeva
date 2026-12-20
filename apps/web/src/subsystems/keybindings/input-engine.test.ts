@@ -206,4 +206,14 @@ describe('input engine', () => {
     expect(engine.handle({ kind: 'mouse', at: 0, button: 0, ...ctrl }, bindings).consumed).toBe(false);
     expect(engine.handle({ kind: 'mouse', at: 1, button: 3, ...ctrl }, bindings).matched).toEqual(['browse']);
   });
+  it('supports legacy mixed keyboard and mouse sequences in both directions', () => {
+    const engine = createInputEngine({ platform: 'other' });
+    const bindings = bind({ forward: 'Seq:K>>Mouse:Middle', reverse: 'Seq:Mouse:Right>>J' });
+    expect(engine.handle(down('k', 0), bindings).pending?.next).toEqual(['Mouse:Middle']);
+    engine.handle(up('k', 1), bindings);
+    expect(engine.handle({ kind: 'mouse', button: 1, at: 2 }, bindings).matched).toEqual(['forward']);
+    expect(engine.handle({ kind: 'mouse', button: 2, at: 3 }, bindings).pending?.next).toEqual(['J']);
+    expect(engine.handle(down('j', 4), bindings).matched).toEqual(['reverse']);
+  });
+
 });

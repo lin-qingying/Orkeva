@@ -367,6 +367,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   }
   function handle(event: InputEvent, bindings: readonly InputBinding[]): InputResult {
     ensureProgram(bindings);
+    if (!program.source.length) { cancel(); return result(false, []); }
     if (event.altGraph || event.isComposing || (event.kind === 'key' && unsafeKeys.has(event.key.toLowerCase()))) {
       cancel();
       return result(false, []);
@@ -380,10 +381,14 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
     if (event.kind === 'mouse') {
       syncModifiers(event);
       const name = mouseNames[event.button];
-      clearGestures();
-      if (!name) return result(false, matched);
+      tap = null;
+      hold = null;
+      if (!name) { sequence = null; return result(false, matched); }
       const current = { aliases: new Set([`Mouse:${name}`]), modifier: null };
-      return result(accept(descend([program.trie], current, active(current)), event.at, matched), matched);
+      const keys = active(current);
+      if (sequence && accept(descend(sequence.nodes, current, keys), event.at, matched)) return result(true, matched);
+      sequence = null;
+      return result(accept(descend([program.trie], current, keys), event.at, matched), matched);
     }
 
     const id = event.code && event.code !== 'Unidentified'

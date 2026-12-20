@@ -66,6 +66,7 @@ export function Dialog({
     dialogStack.push(id);
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && ownsEscape(id)) {
         // Recording a shortcut owns Escape (cancel recording), not dialog closing.
         if (isShortcutCaptureActive()) return;

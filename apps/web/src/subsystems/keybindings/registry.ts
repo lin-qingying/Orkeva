@@ -7,6 +7,8 @@ export type CommandId =
   | 'newTask'
   | 'openSettings'
   | 'autoLayout'
+  | 'undoCanvas'
+  | 'redoCanvas'
   | 'deleteEdge'
   | 'closeOverlay';
 
@@ -260,8 +262,10 @@ export const KEYBINDING_DEFINITIONS: KeybindingDefinition[] = [
   { id: 'newTask', scope: 'global', labelKey: 'keybinding.newTask', defaultCombo: 'Mod+N', allowWhileTyping: true, customizable: true },
   { id: 'openSettings', scope: 'global', labelKey: 'keybinding.openSettings', defaultCombo: 'Mod+,', allowWhileTyping: true, customizable: true },
   { id: 'autoLayout', scope: 'canvas', labelKey: 'keybinding.autoLayout', defaultCombo: 'Mod+L', allowWhileTyping: false, customizable: true },
+  { id: 'undoCanvas', scope: 'canvas', labelKey: 'canvas.undo', defaultCombo: 'Mod+Z', customizable: true },
+  { id: 'redoCanvas', scope: 'canvas', labelKey: 'canvas.redo', defaultCombo: 'Mod+Shift+Z', customizable: true },
   { id: 'deleteEdge', scope: 'canvas', labelKey: 'keybinding.deleteEdge', defaultCombo: 'Delete', allowWhileTyping: false, customizable: false },
-  { id: 'closeOverlay', scope: 'canvas', labelKey: 'keybinding.closeOverlay', defaultCombo: 'Escape', allowWhileTyping: true, customizable: false },
+  { id: 'closeOverlay', scope: 'canvas', labelKey: 'keybinding.closeOverlay', defaultCombo: 'Escape', allowWhileTyping: true, allowWithModal: true, customizable: false },
 ];
 
 export interface KeybindingPreset {
