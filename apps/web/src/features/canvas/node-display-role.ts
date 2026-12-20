@@ -14,3 +14,8 @@ export function getNodeDisplayRole<T extends string>(node: NodeDisplayShape<T>):
   if (node.nodeKind === 'artifact' || node.type === 'artifact' || node.artifactEntity) return 'artifact';
   return node.type;
 }
+
+/** Spatial frames do not run. Keep the regular action for the other existing roles. */
+export function showsGenericNodeRerun(node: NodeDisplayShape<string>): boolean {
+  return node.type !== 'goal' && getNodeDisplayRole(node) !== 'group';
+}

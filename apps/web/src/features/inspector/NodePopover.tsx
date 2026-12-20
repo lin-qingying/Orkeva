@@ -43,6 +43,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
+import { showsGenericNodeRerun } from '../canvas/node-display-role';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
 import {
@@ -464,16 +465,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         <div className="flex items-center gap-1.5">
           {!isGoal && (
             <>
-              <Button
-                variant={node.status === 'pending' ? 'primary' : 'secondary'}
-                size="xs"
-                onClick={() => void handleRerunWithFlush()}
-              >
-                <Play className="h-3 w-3" />
-                <span>
-                  {node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')}
-                </span>
-              </Button>
+              {showsGenericNodeRerun(node) && (
+                <Button
+                  variant={node.status === 'pending' ? 'primary' : 'secondary'}
+                  size="xs"
+                  onClick={() => void handleRerunWithFlush()}
+                >
+                  <Play className="h-3 w-3" />
+                  <span>
+                    {node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')}
+                  </span>
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="xs"
