@@ -22,17 +22,14 @@ import type { NodeType, Position } from '@orkeva/shared';
 import {
   AlertTriangle,
   Crosshair,
-  GitBranch,
   LayoutGrid,
   Loader2,
   Maximize2,
   MessageSquare,
   Minus,
-  Play,
   Plus,
   RotateCcw,
   Settings2,
-  Trash2,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -44,7 +41,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgePopover } from '../inspector/EdgePopover';
-import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from '../inspector/review-document-start-notice';
+import { canvasNodeContextMenuItems } from './node-context-menu-items';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
@@ -522,51 +519,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     if (!nodeMenu || !activeTaskId) return [];
     const target = nodesById.get(nodeMenu.nodeId);
     if (!target) return [];
-    const items: ContextMenuItem[] = [];
-    if (target.type !== 'goal') {
-      items.push({
-        id: 'rerun',
-        label: t('canvas.rerun'),
-        icon: <Play className="h-3.5 w-3.5" />,
-        onSelect: () => void rerunWithReviewInputFeedback(
-          activeTaskId, target.id, captureReviewStartAttempt(activeTaskId, graph), isZh,
-        ),
-      });
-    }
-    items.push({
-      id: 'fork',
-      label: t('canvas.fork'),
-      icon: <GitBranch className="h-3.5 w-3.5" />,
-      onSelect: () => void apiClient.forkNode(activeTaskId, target.id),
+    return canvasNodeContextMenuItems({
+      activeTaskId, graph, target, isZh, t, openNodeComposer, onDelete: setPendingDeleteNodeId,
     });
-    items.push({
-      id: 'append',
-      label: t('canvas.append'),
-      icon: <Plus className="h-3.5 w-3.5" />,
-      onSelect: () =>
-        openNodeComposer({
-          mode: 'append',
-          parentNodeId: target.id,
-          defaultType: target.type === 'verify' ? 'fix' : target.type === 'explore' ? 'code' : 'verify',
-          defaultPayloadMode:
-            target.type === 'code' || target.type === 'test' || target.type === 'fix'
-              ? 'diff'
-              : target.type === 'verify'
-                ? 'error'
-                : 'summary',
-        }),
-    });
-    if (target.type !== 'goal') {
-      items.push({
-        id: 'delete',
-        label: t('canvas.deleteNode'),
-        icon: <Trash2 className="h-3.5 w-3.5" />,
-        danger: true,
-        dividerAbove: true,
-        onSelect: () => setPendingDeleteNodeId(target.id),
-      });
-    }
-    return items;
   }, [activeTaskId, graph, isZh, nodeMenu, nodesById, openNodeComposer, t]);
 
   const isPlanning =
