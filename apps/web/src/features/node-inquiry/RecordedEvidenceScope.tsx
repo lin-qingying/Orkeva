@@ -27,7 +27,8 @@ function uniqueByEdge<T extends { edgeId: string }>(rows: readonly T[]): Map<str
 
 type EvidenceRow = {
   edgeId: string;
-  label: string;
+  sourceNodeId: string;
+  sourceTitle?: string;
   projection: NodeInputManifest['resolved'][number]['projection'];
   characters: number;
   clipped: boolean;
@@ -51,7 +52,7 @@ export function recordedEvidenceView(run: Run) {
       view.conflicting++;
       continue;
     }
-    if (proof?.state !== 'recorded') {
+    if (proof?.state !== 'recorded' || typeof proof.declared.sourceNodeId !== 'string' || !proof.declared.sourceNodeId.trim()) {
       view.missingProvenance++;
       continue;
     }
@@ -62,7 +63,8 @@ export function recordedEvidenceView(run: Run) {
     for (const _ of slice.content) characters++;
     view.rows.push({
       edgeId,
-      label: proof.sourceTitle || proof.declared.sourceNodeId,
+      sourceNodeId: proof.declared.sourceNodeId,
+      sourceTitle: proof.sourceTitle,
       projection: source.projection,
       characters,
       clipped: slice.truncated || source.entityProjectionClipped === true,
@@ -75,6 +77,27 @@ export function recordedEvidenceView(run: Run) {
 
 export function recordedEvidenceRows(run: Run) {
   return recordedEvidenceView(run).rows;
+}
+
+/** Visible in the expanded scope only. Both the name and ID are archived, not live graph lookups. */
+export function RecordedEvidenceList({ rows, isZh }: { rows: EvidenceRow[]; isZh: boolean }) {
+  if (!rows.length) return null;
+  return (
+    <ul className="mt-1 space-y-1">
+      {rows.map((row) => (
+        <li key={row.edgeId} className="break-words rounded border border-[var(--border-subtle)] p-1.5">
+          <span className="block font-medium">{row.sourceTitle && <>{row.sourceTitle} · </>}{projectionNames[row.projection][isZh ? 0 : 1]}</span>
+          <span className="block">{isZh ? '来源节点 ID：' : 'Source node ID: '}<code className="break-all">{row.sourceNodeId}</code></span>
+          <span>
+            {isZh ? `${row.characters} 个字符` : `${row.characters} characters`}
+            {row.clipped && (isZh ? ' · 材料已裁剪' : ' · Clipped')}
+            {row.selectedVersion !== undefined && (isZh ? ` · 所选实体 v${row.selectedVersion}` : ` · Selected entity v${row.selectedVersion}`)}
+            {row.mixesUnversionedValues && (isZh ? ' · 含未分版字段' : ' · Includes unversioned fields')}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /** Explain why the archived scope does not list every stored fragment. */
@@ -126,19 +149,7 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
             : 'This list shows saved evidence with matching source records, not what the model received. Viewing it does not send a message or start a run.'}
         </p>
         {recordedEvidenceNotices(view, isZh).map(({ kind, text }) => <p key={kind}>{text}</p>)}
-        {rows.length > 0 && <ul className="mt-1 space-y-1">
-          {rows.map((row) => (
-            <li key={row.edgeId} className="break-words rounded border border-[var(--border-subtle)] p-1.5">
-              <span className="block font-medium">{row.label} · {projectionNames[row.projection][isZh ? 0 : 1]}</span>
-              <span>
-                {isZh ? `${row.characters} 个字符` : `${row.characters} characters`}
-                {row.clipped && (isZh ? ' · 材料已裁剪' : ' · Clipped')}
-                {row.selectedVersion !== undefined && (isZh ? ` · 所选实体 v${row.selectedVersion}` : ` · Selected entity v${row.selectedVersion}`)}
-                {row.mixesUnversionedValues && (isZh ? ' · 含未分版字段' : ' · Includes unversioned fields')}
-              </span>
-            </li>
-          ))}
-        </ul>}
+        <RecordedEvidenceList rows={rows} isZh={isZh} />
         <ArchivedInputExcerpts key={JSON.stringify([run.id, run.endedAt, run.compiledContext.compiledAt])} run={run} isZh={isZh} />
       </section>}
     </div>

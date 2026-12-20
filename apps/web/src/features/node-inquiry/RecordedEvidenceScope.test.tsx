@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { Run } from '@orkeva/shared';
 import { RunInputManifest } from '../inspector/RunInputManifest';
-import { RecordedEvidenceScope, recordedEvidenceNotices, recordedEvidenceRows, recordedEvidenceView } from './RecordedEvidenceScope';
+import { RecordedEvidenceList, RecordedEvidenceScope, recordedEvidenceNotices, recordedEvidenceRows, recordedEvidenceView } from './RecordedEvidenceScope';
 
 const slice = {
   edgeId: 'e-doc', sourceNodeId: 'doc', sourceTitle: '保存时的菜单', mode: 'summary' as const,
@@ -31,7 +31,7 @@ const run: Run = {
 describe('recorded evidence scope', () => {
   it('represents only the provided snapshot, clipped and mixed source honestly, not raw text', () => {
     expect(recordedEvidenceRows(run)).toEqual([{
-      edgeId: 'e-doc', label: '保存时的菜单', projection: 'entity-summary', characters: 3, clipped: true,
+      edgeId: 'e-doc', sourceNodeId: 'doc', sourceTitle: '保存时的菜单', projection: 'entity-summary', characters: 3, clipped: true,
       selectedVersion: 3, mixesUnversionedValues: true,
     }]);
     for (const [isZh, label] of [[true, '查看执行 run_real 的证据范围（只读）'], [false, 'View evidence scope for run run_real (read-only)']] as const) {
@@ -42,6 +42,54 @@ describe('recorded evidence scope', () => {
       expect(markup).not.toContain('保存时的菜单');
       expect(markup).toContain('aria-expanded="false"');
       expect(markup).not.toMatch(/苹果|secret goal|private attempt output|<textarea|<section/);
+    }
+  });
+
+  it.each([true, false])('identifies the exact archived source even when titles coincide or change (%s)', (isZh) => {
+    const archived = (sourceNodeId: string, sourceTitle: string): Run => ({
+      ...run,
+      compiledContext: { ...run.compiledContext, slices: [{ ...slice, sourceNodeId, sourceTitle }] },
+      inputManifest: { ...run.inputManifest!, declared: { ...run.inputManifest!.declared,
+        edges: [{ ...run.inputManifest!.declared.edges[0]!, sourceNodeId }] } },
+    });
+    const display = (record: Run) => renderToStaticMarkup(
+      <RecordedEvidenceList rows={recordedEvidenceRows(record)} isZh={isZh} />,
+    );
+    const oldA = archived('node-A', 'Menu');
+    const oldC = archived('node-C', 'Menu');
+    const newA = archived('node-A', 'Renamed menu');
+    // Two different saved inputs can even have the same title in one attempt.
+    const one = oldA.inputManifest!;
+    const secondEdge = 'e-other-doc';
+    const both: Run = { ...oldA,
+      compiledContext: { ...oldA.compiledContext, slices: [
+        ...oldA.compiledContext.slices, { ...oldC.compiledContext.slices[0]!, edgeId: secondEdge },
+      ] },
+      inputManifest: { ...one, declared: { ...one.declared, edges: [
+        ...one.declared.edges, { ...oldC.inputManifest!.declared.edges[0]!, edgeId: secondEdge },
+      ] }, resolved: [...one.resolved, { ...one.resolved[0]!, edgeId: secondEdge }] },
+    };
+    const items = display(both).match(/<li\b[^>]*>[\s\S]*?<\/li>/g);
+    expect(items).toHaveLength(2);
+    expect(items![0]).toMatch(/Menu[\s\S]+>node-A<\/code>/);
+    expect(items![1]).toMatch(/Menu[\s\S]+>node-C<\/code>/);
+    for (const [record, expectedId, title] of [[oldA, 'node-A', 'Menu'], [oldC, 'node-C', 'Menu'],
+      [newA, 'node-A', 'Renamed menu']] as const) {
+      const html = display(record);
+      expect(html).toContain(isZh ? '来源节点 ID：' : 'Source node ID: ');
+      expect(html).toContain(`>${expectedId}</code>`);
+      expect(html).toContain(title);
+      expect(html).not.toContain('苹果');
+    }
+    expect(display(oldA)).not.toMatch(/node-C|Renamed menu/);
+    expect(display(oldC)).not.toContain('node-A');
+    // A legacy row with no title can still identify the corroborated node once, by ID.
+    expect(display(archived('node-A', '')).match(/node-A/g)).toHaveLength(1);
+    // Matching blank IDs do not corroborate an identity, even when the title matches.
+    for (const absent of ['', '   ']) {
+      const record = archived(absent, 'Menu');
+      expect(recordedEvidenceView(record)).toEqual({ rows: [], conflicting: 0, missingProvenance: 1 });
+      expect(display(record)).toBe('');
     }
   });
 
