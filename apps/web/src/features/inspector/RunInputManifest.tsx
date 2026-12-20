@@ -69,6 +69,7 @@ type Props = {
   selectedRunId?: string;
   evidencePanelScope?: string;
   verifyNodeId?: string;
+  historyNodeId?: string;
   allowLocalStepEscape?: boolean;
   onSelectRun: (id: string) => void;
   isZh: boolean;
@@ -80,7 +81,7 @@ export function selectRecordedAttempt(attempts: Run[], selectedRunId?: string, l
 }
 
 export function RunInputManifest({
-  attempts, latestRunId, selectedRunId, evidencePanelScope, verifyNodeId, onSelectRun, isZh, allowLocalStepEscape = true,
+  attempts, latestRunId, selectedRunId, evidencePanelScope, verifyNodeId, historyNodeId, onSelectRun, isZh, allowLocalStepEscape = true,
 }: Props) {
   const id = useId();
   const run = selectRecordedAttempt(attempts, selectedRunId, latestRunId);
@@ -116,6 +117,13 @@ export function RunInputManifest({
           </option>
         ))}
       </select>
+      {uniqueRecordedRun && run && run.id === selectedRunId && !run.id.startsWith('run_preview_') &&
+        historyNodeId && run.nodeId === historyNodeId && run.compiledContext?.nodeId === historyNodeId &&
+        run.status === 'stale' && run.interruptionReason === 'approved-plan-changed' &&
+        Number.isFinite(run.startedAt) && typeof run.endedAt === 'number' &&
+        Number.isFinite(run.endedAt) && run.endedAt >= run.startedAt && (
+          <p>{local('已批准的计划发生了变化，这次执行已中断。', 'The approved plan changed, so this run was interrupted.')}</p>
+      )}
       {run && selectedRunId && verifyNodeId && (
         <SelectedVerifyOutcome attempts={attempts} run={run} selectedId={selectedRunId} nodeId={verifyNodeId} isZh={isZh} />
       )}

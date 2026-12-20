@@ -13,6 +13,25 @@ function run(id: string, nodeId: string, startedAt: number): Run {
 }
 
 describe('execution evidence selection', () => {
+  it.each([false, true])('shows the interruption reason only on a matching archived selection (zh=%s)', isZh => {
+    const old: Run = { ...run('old', 'target', 1), status: 'stale', endedAt: 2, interruptionReason: 'approved-plan-changed' };
+    const latest = run('new', 'target', 3);
+    const render = (attempts: Run[], selectedRunId: string, owner = 'target') => renderToStaticMarkup(
+      createElement(RunInputManifest, { attempts, selectedRunId, latestRunId: latest.id, historyNodeId: owner,
+        onSelectRun: () => {}, isZh }),
+    );
+    const notice = isZh ? '已批准的计划发生了变化' : 'The approved plan changed';
+    expect(render([old, latest], old.id)).toContain(notice);
+    expect(render([old, latest], latest.id)).not.toContain(notice);
+    expect(render([latest], old.id)).not.toContain(notice);
+    expect(render([old, old], old.id)).not.toContain(notice);
+    expect(render([old], old.id, 'other')).not.toContain(notice);
+    for (const invalid of [{ interruptionReason: undefined }, { status: 'failed' as const }, { endedAt: 0 },
+      { compiledContext: { ...old.compiledContext, nodeId: 'other' } }]) {
+      expect(render([{ ...old, ...invalid }], old.id)).not.toContain(notice);
+    }
+  });
+
   it('filters out preview and other-node records', () => {
     const first = run('one', 'target', 1);
     const actual = recordedAttempts({

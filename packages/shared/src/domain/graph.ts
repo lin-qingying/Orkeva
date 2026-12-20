@@ -352,6 +352,7 @@ export type ReviewProofFailure = z.infer<typeof ReviewProofFailureSchema>;
 
 export const RunSchema = z.object({
   id: z.string(),
+  interruptionReason: z.literal('approved-plan-changed').optional(),
   nodeId: z.string(),
   status: NodeStatusSchema,
   modelUsed: z.string().optional(),
