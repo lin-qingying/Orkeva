@@ -10,7 +10,7 @@ const task = (id: string, updatedAt: number) => TaskSummarySchema.parse({
 describe('authenticated task list refresh', () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    useTaskStore.setState({ tasks: [], loading: false });
+    useTaskStore.setState({ tasks: [], archivedTasks: [], loading: false });
   });
 
   it('updates the background summary while preserving a newer active task event', async () => {
@@ -35,5 +35,43 @@ describe('authenticated task list refresh', () => {
     complete({ tasks: [task('a', 1)] });
     await older;
     expect(useTaskStore.getState().tasks).toEqual([task('a', 4)]);
+  });
+});
+
+describe('task archiving', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useTaskStore.setState({ tasks: [], archivedTasks: [], loading: false });
+  });
+
+  it('moves an archived task out of the active list and back on restore', async () => {
+    const active = task('a', 5);
+    useTaskStore.setState({ tasks: [active], archivedTasks: [] });
+    vi.spyOn(apiClient, 'updateTask').mockResolvedValueOnce({
+      task: TaskSummarySchema.parse({ ...active, archived: true }),
+    });
+
+    await useTaskStore.getState().updateTask('a', { archived: true });
+    expect(useTaskStore.getState().tasks).toEqual([]);
+    expect(useTaskStore.getState().archivedTasks.map((t) => t.id)).toEqual(['a']);
+
+    vi.spyOn(apiClient, 'updateTask').mockResolvedValueOnce({ task: active });
+    await useTaskStore.getState().updateTask('a', { archived: false });
+    expect(useTaskStore.getState().tasks.map((t) => t.id)).toEqual(['a']);
+    expect(useTaskStore.getState().archivedTasks).toEqual([]);
+  });
+
+  it('loads archived tasks through the archived query', async () => {
+    const archived = TaskSummarySchema.parse({
+      ...task('b', 3),
+      archived: true,
+    });
+    const spy = vi.spyOn(apiClient, 'listTasks').mockResolvedValue({ tasks: [archived] });
+
+    await useTaskStore.getState().loadArchivedTasks();
+
+    expect(spy).toHaveBeenCalledWith(undefined, { archived: true });
+    expect(useTaskStore.getState().archivedTasks).toEqual([archived]);
+    expect(useTaskStore.getState().tasks).toEqual([]);
   });
 });

@@ -4,8 +4,10 @@ import { apiClient } from '../services/api-client';
 
 interface TaskState {
   tasks: TaskSummary[];
+  archivedTasks: TaskSummary[];
   loading: boolean;
   loadTasks: () => Promise<TaskSummary[]>;
+  loadArchivedTasks: () => Promise<TaskSummary[]>;
   createTask: (input: CreateTaskRequest) => Promise<TaskSummary>;
   updateTask: (taskId: string, patch: UpdateTaskRequest) => Promise<TaskSummary>;
   deleteTask: (taskId: string) => Promise<void>;
@@ -15,9 +17,15 @@ interface TaskState {
 const taskOrder = (a: TaskSummary, b: TaskSummary) =>
   Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt;
 
+const withTask = (list: TaskSummary[], task: TaskSummary, include: boolean) =>
+  (include ? [task, ...list.filter((t) => t.id !== task.id)] : list.filter((t) => t.id !== task.id))
+    .sort(taskOrder);
+
 let listRequest = 0;
+let archivedListRequest = 0;
 export const useTaskStore = create<TaskState>((set, get) => ({
   tasks: [],
+  archivedTasks: [],
   loading: false,
 
   loadTasks: async () => {
@@ -46,6 +54,19 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     }
   },
 
+  loadArchivedTasks: async () => {
+    const request = ++archivedListRequest;
+    try {
+      const { tasks } = await apiClient.listTasks(undefined, { archived: true });
+      if (request !== archivedListRequest) return get().archivedTasks;
+      const next = [...tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+      set({ archivedTasks: next });
+      return next;
+    } catch {
+      return get().archivedTasks;
+    }
+  },
+
   createTask: async (input) => {
     const { task } = await apiClient.createTask(input);
     set((s) => ({
@@ -57,9 +78,8 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   updateTask: async (taskId, patch) => {
     const { task } = await apiClient.updateTask(taskId, patch);
     set((s) => ({
-      tasks: s.tasks
-        .map((t) => (t.id === taskId ? task : t))
-        .sort(taskOrder),
+      tasks: withTask(s.tasks, task, !task.archived),
+      archivedTasks: withTask(s.archivedTasks, task, task.archived),
     }));
     return task;
   },
@@ -68,6 +88,7 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     await apiClient.deleteTask(taskId);
     set((s) => ({
       tasks: s.tasks.filter((t) => t.id !== taskId),
+      archivedTasks: s.archivedTasks.filter((t) => t.id !== taskId),
     }));
   },
 
@@ -78,7 +99,13 @@ export const useTaskStore = create<TaskState>((set, get) => ({
       const next = existing
         ? s.tasks.map((t) => (t.id === task.id ? task : t))
         : [task, ...s.tasks];
-      return { tasks: next.sort(taskOrder) };
+      const archivedNext = s.archivedTasks.some((t) => t.id === task.id)
+        ? s.archivedTasks
+            .map((t) => (t.id === task.id ? task : t))
+            .filter((t) => t.archived)
+            .sort(taskOrder)
+        : s.archivedTasks;
+      return { tasks: next.filter((t) => !t.archived).sort(taskOrder), archivedTasks: archivedNext };
     });
   },
 }));

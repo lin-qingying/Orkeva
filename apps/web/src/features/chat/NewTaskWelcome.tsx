@@ -31,23 +31,26 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const setRoute = useLayoutStore((s) => s.setRoute);
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(
-    initialProjectId ?? projects[0]?.id ?? null,
-  );
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId ?? null);
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
   const submittingRef = useRef(false);
 
   useEffect(() => {
-    if (initialProjectId !== undefined) {
-      setSelectedProjectId(initialProjectId ?? projects[0]?.id ?? null);
-    }
-  }, [initialProjectId, projects]);
+    setSelectedProjectId(initialProjectId ?? null);
+  }, [initialProjectId]);
 
-  const effectiveProjectId = selectedProjectId ?? projects[0]?.id ?? null;
+  const effectiveProjectId = selectedProjectId;
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
   const dirtyCount = activeProject?.gitStatus?.dirtyCount ?? 0;
 
+  const ensureProject = () => {
+    if (effectiveProjectId) return true;
+    notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error' });
+    return false;
+  };
+
   const handleOpenBlankCanvas = async () => {
+    if (!ensureProject()) return;
     try {
       const task = await createTask({
         projectId: effectiveProjectId,
@@ -62,6 +65,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
+    if (!ensureProject()) return;
     try {
       const task = await createTask({
         projectId: effectiveProjectId,
@@ -79,7 +83,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   const handleSubmit = async (payload: ComposerSubmitPayload) => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || !ensureProject()) return;
     submittingRef.current = true;
     setSendingMessage(true);
     try {

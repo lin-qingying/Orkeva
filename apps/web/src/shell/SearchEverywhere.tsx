@@ -22,22 +22,23 @@ import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
-import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
-import { filterPaletteItems, nodePaletteText, type PaletteSearchItem } from './command-palette-search';
+import { getEffectiveCombo } from '../subsystems/keybindings/registry';
+import { formatComboLabel } from '../subsystems/keybindings/label';
+import { filterSearchItems, nodeSearchText, type SearchableItem } from './search-everywhere-search';
 
-interface PaletteItem extends PaletteSearchItem {
+interface SearchItem extends SearchableItem {
   id: string;
   shortcut?: string;
   icon: typeof Search;
   action: () => void;
 }
 
-export function CommandPalette() {
+export function SearchEverywhere() {
   const { t, locale } = useI18n();
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
 
-  const open = useLayoutStore((s) => s.commandPaletteOpen);
-  const setOpen = useLayoutStore((s) => s.setCommandPaletteOpen);
+  const open = useLayoutStore((s) => s.searchEverywhereOpen);
+  const setOpen = useLayoutStore((s) => s.setSearchEverywhereOpen);
   const setRoute = useLayoutStore((s) => s.setRoute);
   const toggleAssistant = useLayoutStore((s) => s.toggleAssistant);
   const openSettings = useLayoutStore((s) => s.openSettings);
@@ -63,18 +64,18 @@ export function CommandPalette() {
   const [activeIndex, setActiveIndex] = useState(0);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const allItems = useMemo<PaletteItem[]>(() => {
+  const allItems = useMemo<SearchItem[]>(() => {
     const cmdGroup = t('cmd.group.commands');
-    const list: PaletteItem[] = [
+    const list: SearchItem[] = [
       {
         id: 'act-new-task',
         group: cmdGroup,
         label: t('keybinding.newTask'),
-        shortcut: formatCombo(getEffectiveCombo('newTask', keybindings)),
+        shortcut: formatComboLabel(getEffectiveCombo('newTask', keybindings), t),
         icon: Plus,
         action: () => {
           clearActiveTask();
-          setRoute({ kind: 'new_task', projectId: projects[0]?.id ?? null });
+          setRoute({ kind: 'new_task', projectId: null });
         },
       },
       {
@@ -88,7 +89,7 @@ export function CommandPalette() {
         id: 'act-assistant',
         group: cmdGroup,
         label: t('keybinding.toggleAssistant'),
-        shortcut: formatCombo(getEffectiveCombo('toggleAssistant', keybindings)),
+        shortcut: formatComboLabel(getEffectiveCombo('toggleAssistant', keybindings), t),
         icon: MessageSquare,
         action: () => toggleAssistant(),
       },
@@ -96,7 +97,7 @@ export function CommandPalette() {
         id: 'act-layout',
         group: cmdGroup,
         label: t('keybinding.autoLayout'),
-        shortcut: formatCombo(getEffectiveCombo('autoLayout', keybindings)),
+        shortcut: formatComboLabel(getEffectiveCombo('autoLayout', keybindings), t),
         icon: LayoutGrid,
         action: () => void runAutoLayout(true),
       },
@@ -104,7 +105,7 @@ export function CommandPalette() {
         id: 'act-settings',
         group: cmdGroup,
         label: t('keybinding.openSettings'),
-        shortcut: formatCombo(getEffectiveCombo('openSettings', keybindings)),
+        shortcut: formatComboLabel(getEffectiveCombo('openSettings', keybindings), t),
         icon: Settings,
         action: () => openSettings(),
       },
@@ -162,11 +163,14 @@ export function CommandPalette() {
         label: p.name,
         sublabel: p.repoPath,
         icon: FolderGit2,
-        action: () => setRoute({ kind: 'project', projectId: p.id }),
+        action: () => {
+          clearActiveTask();
+          setRoute({ kind: 'new_task', projectId: p.id });
+        },
       });
     }
 
-    // Index ALL tasks so older tasks remain searchable via Command Palette
+    // Index ALL tasks so older tasks remain searchable via Search Everywhere
     for (const task of tasks) {
       list.push({
         id: `task-${task.id}`,
@@ -186,7 +190,7 @@ export function CommandPalette() {
         id: `node-${n.id}`,
         group: t('cmd.group.nodes'),
         label: n.title,
-        ...nodePaletteText(n, locale),
+        ...nodeSearchText(n, locale),
         icon: Layers,
         action: () => {
           if (activeTaskId) {
@@ -222,7 +226,7 @@ export function CommandPalette() {
     undoCount,
   ]);
 
-  const filtered = useMemo(() => filterPaletteItems(allItems, query), [allItems, query]);
+  const filtered = useMemo(() => filterSearchItems(allItems, query), [allItems, query]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -232,7 +236,7 @@ export function CommandPalette() {
     itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex]);
 
-  const executeItem = (item: PaletteItem | undefined) => {
+  const executeItem = (item: SearchItem | undefined) => {
     if (!item) return;
     setOpen(false);
     setQuery('');

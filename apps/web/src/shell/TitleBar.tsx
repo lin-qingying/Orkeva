@@ -16,7 +16,6 @@ import { captureReviewStartAttempt, reportReviewDocumentStartError } from '../fe
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
-import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
@@ -44,12 +43,11 @@ export function TitleBar() {
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const toggleSidebar = useLayoutStore((s) => s.toggleSidebar);
   const route = useLayoutStore((s) => s.route);
-  const setRoute = useLayoutStore((s) => s.setRoute);
+  const openProjectSettings = useLayoutStore((s) => s.openProjectSettings);
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
   const toggleAssistant = useLayoutStore((s) => s.toggleAssistant);
   const setChangesDrawerOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
 
-  const projects = useProjectStore((s) => s.projects);
   const updateTask = useTaskStore((s) => s.updateTask);
 
   const activeTask = useGraphStore((s) => s.activeTask);
@@ -83,11 +81,7 @@ export function TitleBar() {
     return { insertions, deletions, files, totalTokens, totalCostUsd, runnableNodes };
   }, [graph]);
 
-  const currentProject =
-    route.kind === 'project'
-      ? projects.find((p) => p.id === route.projectId)
-      : activeProject ??
-        projects.find((p) => p.id === (route.kind === 'new_task' ? route.projectId : null));
+  const currentProject = activeProject;
 
   const commitTitle = async () => {
     setEditingTitle(false);
@@ -133,7 +127,7 @@ export function TitleBar() {
           {currentProject && (
             <button
               type="button"
-              onClick={() => setRoute({ kind: 'project', projectId: currentProject.id })}
+              onClick={() => openProjectSettings(currentProject.id)}
               className="max-w-[160px] shrink-0 cursor-pointer truncate rounded-md px-1.5 py-0.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               {currentProject.name}
@@ -168,15 +162,6 @@ export function TitleBar() {
                   {activeTask.title}
                 </button>
               )}
-            </>
-          )}
-
-          {route.kind === 'new_task' && (
-            <>
-              {currentProject && <span className="text-[var(--text-muted)]">/</span>}
-              <span className="px-1 font-medium text-[var(--text-primary)]">
-                {t('titlebar.newTask')}
-              </span>
             </>
           )}
         </div>

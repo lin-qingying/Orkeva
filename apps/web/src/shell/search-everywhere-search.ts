@@ -3,14 +3,14 @@ import { getNodeDisplayRole, type NodeDisplayShape } from '../features/canvas/no
 import { NODE_TYPE_META } from '../features/canvas/theme';
 import { translate, type ResolvedLocale } from '../subsystems/i18n';
 
-export interface PaletteSearchItem {
+export interface SearchableItem {
   label: string;
   group: string;
   sublabel?: string;
   nodeSearchAliases?: readonly string[];
 }
 
-export function nodePaletteText(node: NodeDisplayShape<string> & Pick<GraphNode, 'status' | 'meta'>, locale: ResolvedLocale) {
+export function nodeSearchText(node: NodeDisplayShape<string> & Pick<GraphNode, 'status' | 'meta'>, locale: ResolvedLocale) {
   const displayRole = getNodeDisplayRole(node);
   const role = Object.hasOwn(NODE_TYPE_META, displayRole)
     ? NODE_TYPE_META[displayRole as NodeType]
@@ -32,7 +32,7 @@ export function nodePaletteText(node: NodeDisplayShape<string> & Pick<GraphNode,
   };
 }
 
-export function filterPaletteItems<T extends PaletteSearchItem>(items: readonly T[], query: string): T[] {
+export function filterSearchItems<T extends SearchableItem>(items: readonly T[], query: string): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return items.slice(0, 14);
   const terms = q.split(/\s+/u);

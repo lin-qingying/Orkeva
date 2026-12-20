@@ -25,8 +25,8 @@ export class TaskService {
     this.beforeDeleteHook = hook;
   }
 
-  public listTasks(projectId?: string | null): TaskSummary[] {
-    return this.taskRepo.list(projectId);
+  public listTasks(projectId?: string | null, options?: { archived?: boolean }): TaskSummary[] {
+    return this.taskRepo.list(projectId, options);
   }
 
   public async getTaskDetail(taskId: string): Promise<TaskDetailResponse | null> {

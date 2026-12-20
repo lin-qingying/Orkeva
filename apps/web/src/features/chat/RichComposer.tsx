@@ -290,7 +290,7 @@ export function RichComposer({
   const sending = useGraphStore((s) => s.sendingMessage);
   const setFilePreview = useLayoutStore((s) => s.setFilePreview);
 
-  const activeProject: Project | undefined = projects.find((p) => p.id === projectId) ?? projects[0];
+  const activeProject: Project | undefined = projects.find((p) => p.id === projectId);
   const [nodeReference, setNodeReference] = useState<ChatNodeReference | null>(null);
   const nodeScope = { activeTaskId, graph, loadingTask, visit };
   const offered = size === 'compact' && taskModel?.id === activeTaskId
@@ -981,12 +981,14 @@ export function RichComposer({
                   className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition outline-none ${
                     projectMenuOpen
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                      : 'font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                      : activeProject
+                        ? 'font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.85} />
                   <span className="max-w-[160px] truncate">
-                    {activeProject?.name ?? (isZh ? '选择项目' : 'Project')}
+                    {activeProject?.name ?? (isZh ? '选择项目…' : 'Select project…')}
                   </span>
                   <ChevronDown
                     className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${

@@ -55,7 +55,10 @@ export function createTaskRoutes(
 
   router.get('/', (c) => {
     const projectId = c.req.query('projectId');
-    const tasks = taskService.listTasks(projectId ?? undefined);
+    const archived = c.req.query('archived');
+    const tasks = taskService.listTasks(projectId ?? undefined, {
+      archived: archived === '1' || archived === 'true',
+    });
     return c.json({ tasks });
   });
 

@@ -5,10 +5,8 @@ import { useLayoutStore } from '../../../stores/layoutStore';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
 import { saveGroupSize, supersedeGroupSizeNotice } from './save-group-size';
 
-const { sessionFetch, hasLocalSession } = vi.hoisted(() => ({
-  sessionFetch: vi.fn<typeof fetch>(), hasLocalSession: vi.fn(() => true),
-}));
-vi.mock('../../../services/local-session', () => ({ sessionFetch, hasLocalSession }));
+const sessionFetch = vi.hoisted(() => vi.fn<typeof fetch>());
+vi.mock('../../../services/local-session', () => ({ sessionFetch }));
 
 const message = 'Could not confirm the group size was saved. Drag a resize handle again to retry.';
 const initial = { width: 460, height: 300 };
@@ -49,7 +47,6 @@ describe('group size save confirmation', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     sessionFetch.mockReset();
-    hasLocalSession.mockReturnValue(true);
     useNotificationStore.setState({ items: [] });
     show();
   });
@@ -157,7 +154,7 @@ describe('group size save confirmation', () => {
     expect(useGraphStore.getState().graph?.nodes[1]?.groupSize?.width).toBe(900);
   });
 
-  it.each(['other task', 'same task reentry', 'project view', 'reset', 'deletion', 'pairing expired'])('suppresses an obsolete error after %s', async (change) => {
+  it.each(['other task', 'same task reentry', 'project view', 'reset', 'deletion'])('suppresses an obsolete error after %s', async (change) => {
     const pending = deferredResponse();
     const saving = resize();
     if (change === 'other task') show('b');
@@ -166,7 +163,7 @@ describe('group size save confirmation', () => {
       show();
     }
     if (change === 'project view') {
-      useLayoutStore.getState().setRoute({ kind: 'project', projectId: 'p' });
+      useLayoutStore.getState().setRoute({ kind: 'new_task', projectId: 'p' });
       useLayoutStore.getState().setRoute({ kind: 'task', taskId: 'a' });
     }
     if (change === 'reset') show('a', 42);
@@ -175,7 +172,6 @@ describe('group size save confirmation', () => {
         type: 'graph.patched', taskId: 'a', graphId: 'graph-a', timestamp: 23, removeNodeIds: ['g'],
       });
     }
-    if (change === 'pairing expired') hasLocalSession.mockReturnValue(false);
     pending.resolve(fail());
     await saving;
     expect(notices()).toEqual([]);

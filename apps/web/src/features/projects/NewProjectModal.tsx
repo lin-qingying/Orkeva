@@ -4,6 +4,7 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { apiClient } from '../../services/api-client';
+import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -17,6 +18,7 @@ export function NewProjectModal() {
   const setOpen = useLayoutStore((s) => s.setNewProjectOpen);
   const setRoute = useLayoutStore((s) => s.setRoute);
   const createProject = useProjectStore((s) => s.createProject);
+  const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
 
   const [repoPath, setRepoPath] = useState('');
   const [name, setName] = useState('');
@@ -63,7 +65,8 @@ export function NewProjectModal() {
       setOpen(false);
       setName('');
       setDescription('');
-      setRoute({ kind: 'project', projectId: project.id });
+      clearActiveTask();
+      setRoute({ kind: 'new_task', projectId: project.id });
       notify(project.name, { kind: 'success' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed');

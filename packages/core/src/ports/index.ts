@@ -21,8 +21,13 @@ export interface ProjectRepository {
   delete(id: string): boolean;
 }
 
+export interface TaskListOptions {
+  /** When true, return archived tasks instead of active ones. */
+  archived?: boolean;
+}
+
 export interface TaskRepository {
-  list(projectId?: string | null): TaskSummary[];
+  list(projectId?: string | null, options?: TaskListOptions): TaskSummary[];
   getById(id: string): TaskSummary | null;
   save(task: TaskSummary): void;
   delete(id: string): boolean;

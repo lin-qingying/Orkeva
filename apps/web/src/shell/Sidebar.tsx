@@ -1,12 +1,18 @@
-import { useMemo, useState } from 'react';
-import type { TaskSummary } from '@orkeva/shared';
+import { useMemo, useState, type ReactNode } from 'react';
+import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
+  Archive,
   ChevronDown,
   ChevronRight,
-  FolderGit2,
+  CircleAlert,
+  CirclePause,
+  Folder,
   FolderInput,
+  FolderOpen,
   FolderPlus,
+  GitBranch,
   Layers,
+  LoaderCircle,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
@@ -18,11 +24,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../components/ui/ContextMenu';
+import {
+  ContextMenu,
+  dismissContextMenu,
+  type ContextMenuItem,
+  type ContextMenuOpening,
+} from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
-import { Kbd } from '../components/ui/Kbd';
+import { ShortcutHint } from '../components/ui/ShortcutHint';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { Tooltip } from '../components/ui/Tooltip';
+import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -32,41 +44,38 @@ import { useI18n, type TranslationKey } from '../subsystems/i18n';
 import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
-interface TaskGroup {
+const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
+
+interface StatusMeta {
   labelKey: TranslationKey;
-  items: TaskSummary[];
+  icon: typeof LoaderCircle;
+  className: string;
+  spin?: boolean;
 }
 
-function groupTasksByRecency(tasks: TaskSummary[]): TaskGroup[] {
-  const pinned: TaskSummary[] = [];
-  const today: TaskSummary[] = [];
-  const yesterday: TaskSummary[] = [];
-  const last7Days: TaskSummary[] = [];
-  const older: TaskSummary[] = [];
+const STATUS_META: Partial<Record<GraphStatus, StatusMeta>> = {
+  running: { labelKey: 'sidebar.statusRunning', icon: LoaderCircle, className: 'text-[var(--accent)]', spin: true },
+  planning: { labelKey: 'sidebar.statusRunning', icon: LoaderCircle, className: 'text-[var(--accent)]', spin: true },
+  paused: { labelKey: 'sidebar.statusPaused', icon: CirclePause, className: 'text-amber-600 dark:text-amber-400' },
+  failed: { labelKey: 'sidebar.statusFailed', icon: CircleAlert, className: 'text-rose-600 dark:text-rose-400' },
+};
 
+function formatTaskTime(timestamp: number): string {
+  const date = new Date(timestamp);
   const now = new Date();
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const startOfYesterday = startOfToday - 86_400_000;
-  const startOf7Days = startOfToday - 7 * 86_400_000;
-
-  for (const t of tasks) {
-    if (t.pinned) pinned.push(t);
-    else if (t.updatedAt >= startOfToday) today.push(t);
-    else if (t.updatedAt >= startOfYesterday) yesterday.push(t);
-    else if (t.updatedAt >= startOf7Days) last7Days.push(t);
-    else older.push(t);
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  if (sameDay) {
+    return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
   }
-
-  return (
-    [
-      { labelKey: 'sidebar.pinned' as const, items: pinned },
-      { labelKey: 'sidebar.today' as const, items: today },
-      { labelKey: 'sidebar.yesterday' as const, items: yesterday },
-      { labelKey: 'sidebar.last7Days' as const, items: last7Days },
-      { labelKey: 'sidebar.older' as const, items: older },
-    ] satisfies TaskGroup[]
-  ).filter((g) => g.items.length > 0);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
+
+type MenuState =
+  | (ContextMenuOpening & { kind: 'task'; task: TaskSummary })
+  | (ContextMenuOpening & { kind: 'project'; project: Project });
 
 export function Sidebar() {
   const { t } = useI18n();
@@ -77,14 +86,19 @@ export function Sidebar() {
   const route = useLayoutStore((s) => s.route);
   const setRoute = useLayoutStore((s) => s.setRoute);
   const toggleSidebar = useLayoutStore((s) => s.toggleSidebar);
-  const setCommandPaletteOpen = useLayoutStore((s) => s.setCommandPaletteOpen);
+  const setSearchEverywhereOpen = useLayoutStore((s) => s.setSearchEverywhereOpen);
   const openSettings = useLayoutStore((s) => s.openSettings);
   const setNewProjectOpen = useLayoutStore((s) => s.setNewProjectOpen);
+  const openProjectSettings = useLayoutStore((s) => s.openProjectSettings);
 
   const projects = useProjectStore((s) => s.projects);
+  const updateProject = useProjectStore((s) => s.updateProject);
+  const deleteProject = useProjectStore((s) => s.deleteProject);
+
   const tasks = useTaskStore((s) => s.tasks);
   const updateTask = useTaskStore((s) => s.updateTask);
   const deleteTask = useTaskStore((s) => s.deleteTask);
+  const loadTasks = useTaskStore((s) => s.loadTasks);
 
   const openTask = useGraphStore((s) => s.openTask);
   const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
@@ -93,20 +107,27 @@ export function Sidebar() {
 
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
-  const [menuState, setMenuState] = useState<(ContextMenuOpening & { task: TaskSummary }) | null>(null);
+  const [menuState, setMenuState] = useState<MenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
+  const [projectRenameDraft, setProjectRenameDraft] = useState('');
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
+  const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
   const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
 
-  const groupedTasks = useMemo(() => groupTasksByRecency(tasks), [tasks]);
+  const activeProjectId = useMemo(() => {
+    if (route.kind !== 'task') return null;
+    return tasks.find((task) => task.id === route.taskId)?.projectId ?? null;
+  }, [route, tasks]);
 
-  const cmdPaletteKey = formatCombo(getEffectiveCombo('commandPalette', keybindings));
-  const settingsKey = formatCombo(getEffectiveCombo('openSettings', keybindings));
+
+  const newTaskKey = formatCombo(getEffectiveCombo('newTask', keybindings));
+  const sidebarKey = formatCombo(getEffectiveCombo('toggleSidebar', keybindings));
 
   const handleNewTask = (projectId: string | null = null) => {
     clearActiveTask();
-    setRoute({ kind: 'new_task', projectId: projectId ?? projects[0]?.id ?? null });
+    setRoute({ kind: 'new_task', projectId: projectId ?? null });
   };
 
   const handleOpenTask = (task: TaskSummary) => {
@@ -125,71 +146,247 @@ export function Sidebar() {
     }
   };
 
-  const contextMenuItems: ContextMenuItem[] = menuState
-    ? [
-        {
-          id: 'pin',
-          label: menuState.task.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
-          icon: menuState.task.pinned ? (
-            <PinOff className="h-3.5 w-3.5" />
-          ) : (
-            <Pin className="h-3.5 w-3.5" />
-          ),
-          onSelect: () =>
-            void updateTask(menuState.task.id, { pinned: !menuState.task.pinned }).catch((err) =>
-              notify(err instanceof Error ? err.message : 'Update failed', { kind: 'error' }),
-            ),
-        },
-        {
-          id: 'rename',
-          label: t('common.rename'),
-          icon: <Pencil className="h-3.5 w-3.5" />,
-          onSelect: () => {
-            setRenamingId(menuState.task.id);
-            setRenameDraft(menuState.task.title);
-          },
-        },
-        {
-          id: 'move',
-          label: t('sidebar.moveToProject'),
-          icon: <FolderInput className="h-3.5 w-3.5" />,
-          onSelect: () => setMovingTask(menuState.task),
-        },
-        {
-          id: 'delete',
-          label: t('common.delete'),
-          icon: <Trash2 className="h-3.5 w-3.5" />,
-          danger: true,
-          dividerAbove: true,
-          onSelect: () => setPendingDeleteTask(menuState.task),
-        },
-      ]
-    : [];
+  const commitProjectRename = async (projectId: string) => {
+    const trimmed = projectRenameDraft.trim();
+    setRenamingProjectId(null);
+    if (!trimmed) return;
+    const project = projects.find((p) => p.id === projectId);
+    if (!project || project.name === trimmed) return;
+    try {
+      await updateProject(projectId, { name: trimmed });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
+    }
+  };
+
+  const handleArchive = async (task: TaskSummary) => {
+    try {
+      await updateTask(task.id, { archived: true });
+      notify(t('sidebar.archivedNotice', { title: task.title }), { kind: 'info' });
+      if (route.kind === 'task' && route.taskId === task.id) {
+        handleNewTask(task.projectId);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Archive failed', { kind: 'error' });
+    }
+  };
+
+  const menuItems: ContextMenuItem[] = !menuState
+    ? []
+    : menuState.kind === 'task'
+      ? (() => {
+          const task = menuState.task;
+          return [
+            {
+              id: 'pin',
+              label: task.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
+              icon: task.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />,
+              onSelect: () =>
+                void updateTask(task.id, { pinned: !task.pinned }).catch((err) =>
+                  notify(err instanceof Error ? err.message : 'Update failed', { kind: 'error' }),
+                ),
+            },
+            {
+              id: 'rename',
+              label: t('common.rename'),
+              icon: <Pencil className="h-3.5 w-3.5" />,
+              onSelect: () => {
+                setRenamingId(task.id);
+                setRenameDraft(task.title);
+              },
+            },
+            {
+              id: 'move',
+              label: t('sidebar.moveToProject'),
+              icon: <FolderInput className="h-3.5 w-3.5" />,
+              onSelect: () => setMovingTask(task),
+            },
+            {
+              id: 'archive',
+              label: t('sidebar.archive'),
+              icon: <Archive className="h-3.5 w-3.5" />,
+              onSelect: () => void handleArchive(task),
+            },
+            {
+              id: 'delete',
+              label: t('common.delete'),
+              icon: <Trash2 className="h-3.5 w-3.5" />,
+              danger: true,
+              dividerAbove: true,
+              onSelect: () => setPendingDeleteTask(task),
+            },
+          ];
+        })()
+      : (() => {
+          const project = menuState.project;
+          return [
+            {
+              id: 'settings',
+              label: t('project.settings'),
+              icon: <Settings className="h-3.5 w-3.5" />,
+              onSelect: () => openProjectSettings(project.id),
+            },
+            {
+              id: 'open-folder',
+              label: t('sidebar.openInExplorer'),
+              icon: <FolderOpen className="h-3.5 w-3.5" />,
+              onSelect: () => {
+                void apiClient.openProjectFolder(project.id).catch((err) =>
+                  notify(err instanceof Error ? err.message : 'Failed to open folder', {
+                    kind: 'error',
+                  }),
+                );
+              },
+            },
+            {
+              id: 'rename',
+              label: t('common.rename'),
+              icon: <Pencil className="h-3.5 w-3.5" />,
+              onSelect: () => {
+                setRenamingProjectId(project.id);
+                setProjectRenameDraft(project.name);
+              },
+            },
+            {
+              id: 'remove',
+              label: t('common.remove'),
+              icon: <Trash2 className="h-3.5 w-3.5" />,
+              danger: true,
+              dividerAbove: true,
+              onSelect: () => setPendingDeleteProject(project),
+            },
+          ];
+        })();
+
+  const renderTaskRow = (task: TaskSummary): ReactNode => {
+    const active = route.kind === 'task' && route.taskId === task.id;
+    const isRenaming = renamingId === task.id;
+    const status = STATUS_META[task.status];
+    const StatusIcon = status?.icon;
+
+    return (
+      <div
+        key={task.id}
+        style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
+        onClick={() => {
+          if (!isRenaming) handleOpenTask(task);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuState({ kind: 'task', x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, task });
+        }}
+        className={`group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
+          active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+        }`}
+      >
+        {isRenaming ? (
+          <input
+            type="text"
+            autoFocus
+            value={renameDraft}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onFocus={(e) => e.currentTarget.select()}
+            onBlur={() => void commitRename(task.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void commitRename(task.id);
+              if (e.key === 'Escape') setRenamingId(null);
+            }}
+            className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
+          />
+        ) : (
+          <button
+            type="button"
+            aria-current={active ? 'page' : undefined}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          >
+            <span
+              aria-hidden
+              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)]"
+            >
+              <Layers className="h-3.5 w-3.5" />
+            </span>
+            <span className="truncate text-[12.5px]">{task.title}</span>
+          </button>
+        )}
+
+        {!isRenaming && (
+          <span className="relative flex h-6 w-12 shrink-0 items-center justify-end">
+            {status && StatusIcon ? (
+              <span
+                role="img"
+                aria-label={t(status.labelKey)}
+                title={t(status.labelKey)}
+                className="flex items-center justify-end transition group-hover:opacity-0 group-focus-within:opacity-0"
+              >
+                <StatusIcon
+                  className={`h-3.5 w-3.5 ${status.className} ${status.spin ? 'animate-spin' : ''}`}
+                />
+              </span>
+            ) : (
+              <span className="text-[11px] tabular-nums text-[var(--text-muted)] transition group-hover:opacity-0 group-focus-within:opacity-0">
+                {formatTaskTime(task.updatedAt)}
+              </span>
+            )}
+            <button
+              type="button"
+              aria-label={t('sidebar.archive')}
+              title={t('sidebar.archive')}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleArchive(task);
+              }}
+              className="absolute right-6 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            >
+              <Archive className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={t('sidebar.taskActions')}
+              title={t('sidebar.taskActions')}
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setMenuState({
+                  kind: 'task',
+                  x: rect.right - 184,
+                  y: rect.bottom + 4,
+                  openingEvent: e.nativeEvent,
+                  task,
+                });
+              }}
+              className="absolute right-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const isNewTaskRoute = route.kind === 'new_task';
 
   return (
     <aside
       style={{ width: sidebarWidth }}
-      className="flex h-full shrink-0 flex-col bg-[var(--bg-sidebar)] select-none"
+      className="flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none"
     >
       {/* Top Brand Row */}
       <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
-        <button
-          type="button"
-          onClick={() => handleNewTask()}
-          className="flex cursor-pointer items-center gap-2 rounded-xl px-1.5 py-1 transition hover:bg-[var(--bg-hover)]"
-        >
+        <div className="flex items-center gap-2 px-1.5 py-1">
           <OrkevaMark size={22} className="shrink-0 shadow-xs" />
           <span className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
             {t('app.name')}
           </span>
-        </button>
+        </div>
 
-        <Tooltip content={t('sidebar.collapse')}>
+        <Tooltip content={`${t('sidebar.collapse')} (${sidebarKey})`}>
           <button
             type="button"
             onClick={toggleSidebar}
             aria-label={t('sidebar.collapse')}
-            className="cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
@@ -201,45 +398,46 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => handleNewTask()}
-          className={`flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12.5px] font-medium transition ${
-            route.kind === 'new_task'
-              ? 'border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-panel)]/70 text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-panel)]'
+          title={`${t('sidebar.newTask')} (${newTaskKey})`}
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
+            isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
           }`}
         >
-          <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={2} />
-          <span>{t('sidebar.newTask')}</span>
+          <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+          <span className="truncate">{t('sidebar.newTask')}</span>
+          <ShortcutHint commandId="newTask" className="ml-auto" />
         </button>
 
         <button
           type="button"
-          onClick={() => setCommandPaletteOpen(true)}
-          className="flex w-full cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          onClick={() => setSearchEverywhereOpen(true)}
+          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <span className="flex items-center gap-2">
             <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             <span>{t('sidebar.search')}</span>
           </span>
-          <Kbd>{cmdPaletteKey}</Kbd>
+          <ShortcutHint commandId="searchEverywhere" />
         </button>
       </div>
 
       {/* Scrollable Navigation */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4">
+      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4 [scrollbar-gutter:stable]">
         {/* Projects */}
         <div>
-          <div className="mb-1 flex items-center justify-between px-2">
+          <div className="group/header mb-1 flex h-7 items-center justify-between pr-1 pl-1.5">
             <button
               type="button"
               onClick={() => setProjectsExpanded((v) => !v)}
-              className="flex cursor-pointer items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+              aria-expanded={projectsExpanded}
+              className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
             >
-              {projectsExpanded ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
-              )}
               <span>{t('sidebar.projects')}</span>
+              {projectsExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover/header:opacity-100" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover/header:opacity-100" />
+              )}
             </button>
 
             <Tooltip content={t('sidebar.newProject')}>
@@ -247,7 +445,7 @@ export function Sidebar() {
                 type="button"
                 onClick={() => setNewProjectOpen(true)}
                 aria-label={t('sidebar.newProject')}
-                className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover/header:opacity-100"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
               </button>
@@ -257,85 +455,131 @@ export function Sidebar() {
           {projectsExpanded && (
             <div className="space-y-0.5">
               {projects.map((proj) => {
-                const isProjectActive = route.kind === 'project' && route.projectId === proj.id;
                 const isExpanded = expandedProjectIds[proj.id] ?? false;
+                const isRenamingProject = renamingProjectId === proj.id;
                 const projTasks = tasks.filter((x) => x.projectId === proj.id).slice(0, 6);
+                const gitBranch = proj.gitStatus?.branch ?? '';
+                const gitDirty = proj.gitStatus?.dirtyCount ?? 0;
+                const hasGit = Boolean(proj.gitStatus?.isGitRepo && gitBranch);
 
                 return (
                   <div key={proj.id}>
                     <div
-                      style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
-                      className={`group flex items-center gap-1 rounded-lg px-1.5 transition ${
-                        isProjectActive
-                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                      }`}
+                      style={{
+                        paddingTop: 'var(--list-item-py)',
+                        paddingBottom: 'var(--list-item-py)',
+                      }}
+                      onClick={() =>
+                        setExpandedProjectIds((p) => ({ ...p, [proj.id]: !isExpanded }))
+                      }
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setMenuState({
+                          kind: 'project',
+                          project: proj,
+                          x: e.clientX,
+                          y: e.clientY,
+                          openingEvent: e.nativeEvent,
+                        });
+                      }}
+                      className="group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedProjectIds((p) => ({ ...p, [proj.id]: !isExpanded }))
-                        }
-                        className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      <span
+                        aria-hidden
+                        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center text-[var(--text-muted)]"
                       >
                         {isExpanded ? (
-                          <ChevronDown className="h-3 w-3" />
+                          <FolderOpen className="h-3.5 w-3.5" />
                         ) : (
-                          <ChevronRight className="h-3 w-3" />
+                          <Folder className="h-3.5 w-3.5" />
                         )}
-                      </button>
+                      </span>
 
-                      <button
-                        type="button"
-                        onClick={() => setRoute({ kind: 'project', projectId: proj.id })}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-                      >
-                        <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
-                      </button>
+                      {isRenamingProject ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={projectRenameDraft}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setProjectRenameDraft(e.target.value)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onBlur={() => void commitProjectRename(proj.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void commitProjectRename(proj.id);
+                            if (e.key === 'Escape') setRenamingProjectId(null);
+                          }}
+                          className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center text-left"
+                        >
+                          <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
+                        </button>
+                      )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleNewTask(proj.id)}
-                        className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        <Plus className="h-3 w-3" />
-                      </button>
+                      <span className="relative flex h-6 shrink-0 items-center justify-end">
+                        {hasGit && (
+                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-[11px] text-[var(--text-muted)] transition group-hover:opacity-0 group-focus-within:opacity-0">
+                            <GitBranch className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{gitBranch}</span>
+                            {gitDirty > 0 && (
+                              <span
+                                title={t('sidebar.dirtyCount', { count: gitDirty })}
+                                className="flex shrink-0 items-center gap-0.5 tabular-nums text-amber-600 dark:text-amber-400"
+                              >
+                                <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-current" />
+                                {gitDirty}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        <span className="absolute top-0 right-0 h-6 w-6">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleNewTask(proj.id);
+                            }}
+                            aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
+                            title={t('sidebar.newTask')}
+                            className="absolute top-0 right-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition-all duration-150 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setMenuState({
+                                kind: 'project',
+                                project: proj,
+                                x: rect.right - 184,
+                                y: rect.bottom + 4,
+                                openingEvent: e.nativeEvent,
+                              });
+                            }}
+                            aria-label={t('sidebar.projectActions')}
+                            title={t('sidebar.projectActions')}
+                            className="absolute top-0 right-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition-all duration-150 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:-translate-x-[22px] group-hover:opacity-100 group-focus-within:-translate-x-[22px] group-focus-within:opacity-100"
+                          >
+                            <MoreHorizontal className="h-3.5 w-3.5" />
+                          </button>
+                        </span>
+                      </span>
                     </div>
 
                     {isExpanded && (
-                      <div className="mt-0.5 ml-4 space-y-0.5 border-l border-[var(--border-subtle)] pl-2">
+                      <div className="mt-0.5 ml-4 space-y-0.5 pl-1.5">
                         {projTasks.length === 0 ? (
                           <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
                             {t('sidebar.noProjectTasks')}
                           </div>
                         ) : (
-                          projTasks.map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => handleOpenTask(item)}
-                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[12px] transition ${
-                                route.kind === 'task' && route.taskId === item.id
-                                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                              }`}
-                            >
-                              <span className="truncate">{item.title}</span>
-                              {(item.status === 'running' || item.status === 'planning') && (
-                                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
-                              )}
-                              {item.status === 'failed' && (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
-                              )}
-                              {item.status === 'paused' && (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                              )}
-                              {item.status === 'completed' && (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/80" />
-                              )}
-                            </button>
-                          ))
+                          projTasks.map((item) => renderTaskRow(item))
                         )}
                       </div>
                     )}
@@ -346,98 +590,6 @@ export function Sidebar() {
           )}
         </div>
 
-        {/* Recent Tasks */}
-        <div>
-          <div className="mb-1.5 px-2 text-[11px] font-medium text-[var(--text-muted)]">
-            {t('sidebar.recents')}
-          </div>
-
-          {groupedTasks.length === 0 ? (
-            <div className="px-2 py-2 text-[11.5px] text-[var(--text-muted)]">
-              {t('sidebar.noTasks')}
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {groupedTasks.map((group) => (
-                <div key={group.labelKey}>
-                  <div className="mb-1 px-2 text-[10.5px] text-[var(--text-muted)]">
-                    {t(group.labelKey)}
-                  </div>
-                  <div className="space-y-0.5">
-                    {group.items.map((task) => {
-                      const active = route.kind === 'task' && route.taskId === task.id;
-                      const isRenaming = renamingId === task.id;
-
-                      return (
-                        <div
-                          key={task.id}
-                          style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            setMenuState({ x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, task });
-                          }}
-                          className={`group flex items-center justify-between gap-1.5 rounded-lg px-2 transition ${
-                            active
-                              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {isRenaming ? (
-                            <input
-                              type="text"
-                              autoFocus
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              onBlur={() => void commitRename(task.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') void commitRename(task.id);
-                                if (e.key === 'Escape') setRenamingId(null);
-                              }}
-                              className="w-full rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-                            />
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenTask(task)}
-                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-                            >
-                              {task.status === 'running' || task.status === 'planning' ? (
-                                <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
-                              ) : task.status === 'failed' ? (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-rose-500" />
-                              ) : task.status === 'paused' ? (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
-                              ) : task.status === 'completed' ? (
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/80" />
-                              ) : (
-                                <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                              )}
-                              <span className="truncate text-[12.5px]">{task.title}</span>
-                            </button>
-                          )}
-
-                          {!isRenaming && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                setMenuState({ x: rect.left, y: rect.bottom + 4, openingEvent: e.nativeEvent, task });
-                              }}
-                              className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            >
-                              <MoreHorizontal className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
       </div>
 
       {/* Calm Utility Footer */}
@@ -445,7 +597,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => openSettings()}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <span className="flex items-center gap-2">
             <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
@@ -453,9 +605,14 @@ export function Sidebar() {
           </span>
           <span className="flex items-center gap-1.5">
             {!wsConnected && (
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+              <span
+                role="status"
+                aria-label={t('sidebar.disconnected')}
+                title={t('sidebar.disconnected')}
+                className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"
+              />
             )}
-            <Kbd>{settingsKey}</Kbd>
+            <ShortcutHint commandId="openSettings" />
           </span>
         </button>
       </div>
@@ -465,7 +622,7 @@ export function Sidebar() {
           x={menuState.x}
           y={menuState.y}
           openingEvent={menuState.openingEvent}
-          items={contextMenuItems}
+          items={menuItems}
           onClose={() => setMenuState((current) => dismissContextMenu(current, menuState))}
         />
       )}
@@ -505,7 +662,7 @@ export function Sidebar() {
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                   <span className="truncate font-medium">{proj.name}</span>
                 </span>
                 {isCurrent && (
@@ -552,7 +709,8 @@ export function Sidebar() {
         onClose={() => setPendingDeleteTask(null)}
         onConfirm={() => {
           if (!pendingDeleteTask) return;
-          const id = pendingDeleteTask.id;
+          const { id } = pendingDeleteTask;
+          setPendingDeleteTask(null);
           void deleteTask(id)
             .then(() => {
               if (route.kind === 'task' && route.taskId === id) handleNewTask();
@@ -560,6 +718,35 @@ export function Sidebar() {
             })
             .catch((err) =>
               notify(err instanceof Error ? err.message : 'Delete failed', { kind: 'error' }),
+            );
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteProject)}
+        title={t('project.deleteTitle')}
+        description={t('project.deleteDesc')}
+        confirmLabel={t('common.remove')}
+        cancelLabel={t('common.cancel')}
+        danger
+        onClose={() => setPendingDeleteProject(null)}
+        onConfirm={() => {
+          if (!pendingDeleteProject) return;
+          const project = pendingDeleteProject;
+          setPendingDeleteProject(null);
+          void deleteProject(project.id)
+            .then(() => {
+              if (activeProjectId === project.id) {
+                clearActiveTask();
+                setRoute({ kind: 'new_task', projectId: null });
+              }
+              void loadTasks();
+              notify(t('common.remove'), { kind: 'info' });
+            })
+            .catch((err) =>
+              notify(err instanceof Error ? err.message : 'Failed to delete project', {
+                kind: 'error',
+              }),
             );
         }}
       />

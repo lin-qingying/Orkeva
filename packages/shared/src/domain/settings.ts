@@ -287,6 +287,7 @@ export const AppSettingsSchema = z.object({
   guardrails: GuardrailSettingsSchema.default({}),
   mcpServers: z.array(McpServerConfigSchema).default([]),
   keybindings: z.record(z.string(), z.string()).default({}),
+  keybindingTapIntervalMs: z.number().int().min(150).max(1500).default(400),
   dataDir: z.string().optional(),
 });
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
@@ -314,6 +315,7 @@ export function applySettingsPatch(current: AppSettings, patch: AppSettingsPatch
     assistantRouting: { ...current.assistantRouting, ...patch.assistantRouting },
     guardrails: { ...current.guardrails, ...patch.guardrails },
     keybindings: patch.keybindings ?? current.keybindings,
+    keybindingTapIntervalMs: patch.keybindingTapIntervalMs ?? current.keybindingTapIntervalMs,
     mcpServers: patch.mcpServers ?? current.mcpServers,
   };
 }

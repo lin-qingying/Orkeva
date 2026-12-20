@@ -1,6 +1,7 @@
 import { useEffect, useId, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 
 /**
  * Tracks nested open dialogs & popovers so pressing Escape ONLY closes the topmost
@@ -66,6 +67,8 @@ export function Dialog({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && ownsEscape(id)) {
+        // Recording a shortcut owns Escape (cancel recording), not dialog closing.
+        if (isShortcutCaptureActive()) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         const current = handlers.current;

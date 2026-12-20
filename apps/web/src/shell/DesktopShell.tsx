@@ -9,10 +9,9 @@ import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
 import { FilePreviewModal } from '../features/projects/FilePreviewModal';
 import { NewProjectModal } from '../features/projects/NewProjectModal';
-import { ProjectHome } from '../features/projects/ProjectHome';
+import { ProjectSettingsDialog } from '../features/projects/ProjectSettingsDialog';
 import { SettingsView } from '../features/settings/SettingsView';
 import { apiClient } from '../services/api-client';
-import { hasLocalSession, takeResumeTask } from '../services/local-session';
 import { wsClient } from '../services/ws-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -22,15 +21,14 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
 import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
-import {
-  getEffectiveCombo,
-  KEYBINDING_DEFINITIONS,
-  matchesKeyEvent,
-} from '../subsystems/keybindings/registry';
+import { MultiTapDetector } from '../subsystems/keybindings/multi-tap';
+import { canonicalCombo, hasHigherTapBinding, mouseChordTokens } from '../subsystems/keybindings/registry';
+import { getActiveScopes, matchesAnyBinding, resolveKeybinding, resolveSequence, type ResolvedKeybinding } from '../subsystems/keybindings/resolve';
+import { getHeldKeyTokens, startHeldKeyTracking } from '../subsystems/keybindings/reveal';
 import { NotificationCenter } from '../subsystems/notifications/NotificationCenter';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import { useThemeSynchronizer } from '../subsystems/theme';
-import { CommandPalette } from './CommandPalette';
+import { SearchEverywhere } from './SearchEverywhere';
 import { Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
 
@@ -56,7 +54,7 @@ export function DesktopShell() {
   const toggleAssistant = useLayoutStore((s) => s.toggleAssistant);
   const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
   const setRoute = useLayoutStore((s) => s.setRoute);
-  const setCommandPaletteOpen = useLayoutStore((s) => s.setCommandPaletteOpen);
+  const setSearchEverywhereOpen = useLayoutStore((s) => s.setSearchEverywhereOpen);
   const openSettings = useLayoutStore((s) => s.openSettings);
   const closeSettings = useLayoutStore((s) => s.closeSettings);
 
@@ -66,6 +64,7 @@ export function DesktopShell() {
   const loadSettings = useSettingsStore((s) => s.loadSettings);
   const loadProviders = useProviderStore((s) => s.loadProviders);
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
+  const tapIntervalMs = useSettingsStore((s) => s.settings?.keybindingTapIntervalMs ?? 400);
 
   const applyEvent = useGraphStore((s) => s.applyEvent);
   const openTask = useGraphStore((s) => s.openTask);
@@ -86,11 +85,10 @@ export function DesktopShell() {
   const redoCanvas = useGraphStore((s) => s.redoCanvas);
   const notify = useNotificationStore((s) => s.notify);
 
-  // WS is deliberately scoped to the active task. Keep the other sidebar
-  // summaries current via authenticated reads, not cross-task broadcasts.
+  // WS is scoped to the active task; periodic reads refresh the other summaries.
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState !== 'visible' || !hasLocalSession()) return;
+      if (document.visibilityState !== 'visible') return;
       if (!useGraphStore.getState().wsConnected || useTaskStore.getState().loading) return;
       void loadTasks();
     };
@@ -112,7 +110,7 @@ export function DesktopShell() {
     // The model catalog must not delay selecting the startup project or task.
     void loadProviders();
     void (async () => {
-      const [projects, tasks] = await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
+      const [, tasks] = await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
 
       if (cancelled) return;
       const settings = useSettingsStore.getState().settings;
@@ -120,17 +118,12 @@ export function DesktopShell() {
         setFollowActive(settings.canvas.autoFollowActive);
       }
 
-      const resumeId = takeResumeTask();
       // Do not replace navigation the user made while these reads were pending.
       if (useLayoutStore.getState().route === startupRoute && startupRoute.kind === 'new_task') {
-        const initial = resumeId
-          ? tasks.find((task) => task.id === resumeId)
-          : settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
+        const initial = settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
         if (initial) {
           setRoute({ kind: 'task', taskId: initial.id });
           void openTask(initial.id);
-        } else if (projects[0]) {
-          setRoute({ kind: 'new_task', projectId: projects[0].id });
         }
       }
       // Only mount an editable new-task draft after any automatic navigation.
@@ -180,20 +173,145 @@ export function DesktopShell() {
   ]);
 
   useEffect(() => {
+    startHeldKeyTracking();
+    const dispatchResolved = (
+      resolved: ResolvedKeybinding,
+      layout: ReturnType<typeof useLayoutStore.getState>,
+      modalBlocked: boolean,
+      previewOwnsFocus: boolean,
+      e?: KeyboardEvent,
+    ) => {
+      switch (resolved.definition.id) {
+        case 'searchEverywhere':
+          e?.preventDefault();
+          setSearchEverywhereOpen(!useLayoutStore.getState().searchEverywhereOpen);
+          return;
+        case 'toggleSidebar':
+          if (modalBlocked) return;
+          e?.preventDefault();
+          toggleSidebar();
+          return;
+        case 'toggleAssistant':
+          if (modalBlocked) return;
+          if (layout.route.kind === 'task') {
+            e?.preventDefault();
+            toggleAssistant();
+          }
+          return;
+        case 'newTask':
+          if (modalBlocked) return;
+          e?.preventDefault();
+          clearActiveTask();
+          setRoute({
+            kind: 'new_task',
+            projectId: null,
+          });
+          return;
+        case 'openSettings':
+          e?.preventDefault();
+          if (useLayoutStore.getState().settingsOpen) closeSettings();
+          else openSettings();
+          return;
+        case 'autoLayout':
+          if (previewOwnsFocus) return;
+          if (modalBlocked) return;
+          if (layout.route.kind === 'task') {
+            e?.preventDefault();
+            void runAutoLayout(true);
+          }
+          return;
+        case 'deleteEdge':
+          if (previewOwnsFocus) return;
+          if (modalBlocked || layout.route.kind !== 'task') return;
+          if (selectedEdgeId && activeTaskId) {
+            e?.preventDefault();
+            const edge = graph?.edges.find((x) => x.id === selectedEdgeId);
+            const edgeId = selectedEdgeId;
+            void cutEdgeWithUndo(activeTaskId, edgeId, edge ? { ...edge } : null, t('canvas.cutEdge'), locale === 'zh-CN')
+              .then(() => {
+                selectEdge(null);
+                notify(t('canvas.edgeDisconnected'));
+              })
+              .catch((err) =>
+                notify(err instanceof Error ? err.message : 'Failed to cut edge', { kind: 'error' }),
+              );
+          } else if (selectedNodeId && activeTaskId) {
+            const targetNode = graph?.nodes.find((n) => n.id === selectedNodeId);
+            if (targetNode && targetNode.type !== 'goal') {
+              e?.preventDefault();
+              setPendingDeleteNode({
+                taskId: activeTaskId,
+                id: targetNode.id,
+                title: targetNode.title,
+              });
+            }
+          }
+          return;
+        case 'closeOverlay':
+          if (hasOpenDialogs() || hasOpenPopovers()) return;
+          if (useLayoutStore.getState().changesDrawerOpen) {
+            e?.preventDefault();
+            setChangesDrawerOpen(false);
+            return;
+          }
+          selectNode(null);
+          selectEdge(null);
+          if (!useLayoutStore.getState().assistantDocked && useLayoutStore.getState().assistantOpen) {
+            setAssistantOpen(false);
+          }
+          return;
+      }
+    };
+
+    // Timed multi-tap gestures (e.g. Triple F when a higher tap count is configured)
+    // fire after the burst interval instead of on a keydown.
+    let pendingSequence: string[] = [];
+    const dispatchGesture = (gestureCombo: string) => {
+      pendingSequence = [];
+      const layout = useLayoutStore.getState();
+      const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || layout.changesDrawerOpen;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isTyping =
+        activeEl?.tagName === 'INPUT' ||
+        activeEl?.tagName === 'TEXTAREA' ||
+        Boolean(activeEl?.isContentEditable);
+      const settingsOpen = layout.settingsOpen;
+      const resolved = resolveKeybinding({
+        activeScopes: getActiveScopes({ settingsOpen, routeKind: layout.route.kind }),
+        heldTokens: [],
+        gesture: gestureCombo,
+        overrides: keybindings,
+        isTyping,
+        modalBlocked: !settingsOpen && modalBlocked,
+      });
+      if (resolved) dispatchResolved(resolved, layout, modalBlocked, false);
+    };
+
+    const multiTap = new MultiTapDetector({
+      intervalMs: tapIntervalMs,
+      shouldWaitForMore: (keyToken, count) => hasHigherTapBinding(keyToken, count, keybindings),
+      onGesture: (gestureCombo) => dispatchGesture(gestureCombo),
+    });
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      // IME composition keydowns must never trigger shortcuts or gestures.
+      if (e.isComposing || e.key === 'Process') return;
+      const gesture = multiTap.handleKeyDown(e, Date.now());
+      if (gesture) pendingSequence = [];
       const target = e.target as HTMLElement | null;
       const isTyping =
         target?.tagName === 'INPUT' ||
         target?.tagName === 'TEXTAREA' ||
         target?.isContentEditable;
 
-      const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || useLayoutStore.getState().changesDrawerOpen;
+      const layout = useLayoutStore.getState();
+      const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || layout.changesDrawerOpen;
       // Controls in a read-only canvas preview own focus, not the real graph.
       // Keep other shortcuts (in particular Escape) and native keys available.
       const previewOwnsFocus = target instanceof Element && target.closest('[data-canvas-read-only-preview]') !== null;
 
       // Canvas Undo / Redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y)
-      if (!isTyping && !modalBlocked && !previewOwnsFocus && useLayoutStore.getState().route.kind === 'task') {
+      if (!isTyping && !modalBlocked && !previewOwnsFocus && layout.route.kind === 'task') {
         const mod = e.ctrlKey || e.metaKey;
         const keyLower = e.key.toLowerCase();
         if (mod && keyLower === 'z' && !e.shiftKey) {
@@ -220,96 +338,153 @@ export function DesktopShell() {
         }
       }
 
-      for (const def of KEYBINDING_DEFINITIONS) {
-        if (isTyping && !def.allowWhileTyping) continue;
-        const combo = getEffectiveCombo(def.id, keybindings);
-        if (!matchesKeyEvent(e, combo)) continue;
+      const heldTokens = getHeldKeyTokens();
+      if (heldTokens.length === 0 && !gesture) return;
 
-        switch (def.id) {
-          case 'commandPalette':
-            e.preventDefault();
-            setCommandPaletteOpen(!useLayoutStore.getState().commandPaletteOpen);
-            return;
-          case 'toggleSidebar':
-            if (modalBlocked) return;
-            e.preventDefault();
-            toggleSidebar();
-            return;
-          case 'toggleAssistant':
-            if (modalBlocked) return;
-            if (useLayoutStore.getState().route.kind === 'task') {
-              e.preventDefault();
-              toggleAssistant();
-            }
-            return;
-          case 'newTask':
-            if (modalBlocked) return;
-            e.preventDefault();
-            clearActiveTask();
-            setRoute({
-              kind: 'new_task',
-              projectId: useProjectStore.getState().projects[0]?.id ?? null,
-            });
-            return;
-          case 'openSettings':
-            e.preventDefault();
-            if (useLayoutStore.getState().settingsOpen) closeSettings();
-            else openSettings();
-            return;
-          case 'autoLayout':
-            if (previewOwnsFocus) continue;
-            if (modalBlocked) return;
-            if (useLayoutStore.getState().route.kind === 'task') {
-              e.preventDefault();
-              void runAutoLayout(true);
-            }
-            return;
-          case 'deleteEdge':
-            if (previewOwnsFocus) continue;
-            if (modalBlocked || useLayoutStore.getState().route.kind !== 'task') return;
-            if (selectedEdgeId && activeTaskId) {
-              e.preventDefault();
-              const edge = graph?.edges.find((x) => x.id === selectedEdgeId);
-              const edgeId = selectedEdgeId;
-              void cutEdgeWithUndo(activeTaskId, edgeId, edge ? { ...edge } : null, t('canvas.cutEdge'), locale === 'zh-CN')
-                .then(() => {
-                  selectEdge(null);
-                  notify(t('canvas.edgeDisconnected'));
-                })
-                .catch((err) =>
-                  notify(err instanceof Error ? err.message : 'Failed to cut edge', { kind: 'error' }),
-                );
-            } else if (selectedNodeId && activeTaskId) {
-              const targetNode = graph?.nodes.find((n) => n.id === selectedNodeId);
-              if (targetNode && targetNode.type !== 'goal') {
-                e.preventDefault();
-                setPendingDeleteNode({
-                  taskId: activeTaskId,
-                  id: targetNode.id,
-                  title: targetNode.title,
-                });
-              }
-            }
-            return;
-          case 'closeOverlay':
-            if (hasOpenDialogs() || hasOpenPopovers()) return;
-            if (useLayoutStore.getState().changesDrawerOpen) {
-              e.preventDefault();
-              setChangesDrawerOpen(false);
-              return;
-            }
-            selectNode(null);
-            selectEdge(null);
-            if (!useLayoutStore.getState().assistantDocked && useLayoutStore.getState().assistantOpen) {
-              setAssistantOpen(false);
-            }
-            return;
+      const settingsOpen = layout.settingsOpen;
+      const activeScopes = getActiveScopes({ settingsOpen, routeKind: layout.route.kind });
+      // The settings dialog dismisses itself; other modals yield only to explicit commands.
+      const modalBlockedForResolve = !settingsOpen && modalBlocked;
+
+      // Multi-step key sequences (e.g. Ctrl+K then Ctrl+S) take precedence while in progress.
+      if (!gesture && heldTokens.length > 0) {
+        const stepCombo = canonicalCombo(heldTokens.join('+'));
+        if (pendingSequence.length > 0 && stepCombo === 'Escape') {
+          pendingSequence = [];
+          e.preventDefault();
+          return;
         }
+        const sequence = resolveSequence({
+          activeScopes,
+          stepCombo,
+          pendingSteps: pendingSequence,
+          overrides: keybindings,
+          isTyping,
+          modalBlocked: modalBlockedForResolve,
+        });
+        if (sequence?.kind === 'pending') {
+          pendingSequence = sequence.steps;
+          e.preventDefault();
+          return;
+        }
+        if (sequence?.kind === 'fired') {
+          pendingSequence = [];
+          e.preventDefault();
+          dispatchResolved(
+            { definition: sequence.definition, combo: sequence.combo },
+            layout,
+            modalBlocked,
+            previewOwnsFocus,
+            e,
+          );
+          return;
+        }
+        pendingSequence = [];
       }
+
+      const resolved = resolveKeybinding({
+        activeScopes,
+        heldTokens,
+        gesture,
+        overrides: keybindings,
+        isTyping,
+        modalBlocked: modalBlockedForResolve,
+      });
+
+      if (!resolved) {
+        // Swallow combos the app owns but has disabled in this context (e.g. while typing
+        // or while settings is open) so they do not trigger browser-level defaults.
+        if (!isTyping && matchesAnyBinding(heldTokens, keybindings)) e.preventDefault();
+        return;
+      }
+
+      dispatchResolved(resolved, layout, modalBlocked, previewOwnsFocus, e);
+    };
+
+    // Mouse bindings (standalone or with Ctrl/Shift/Alt) and mouse sequence steps.
+    let suppressContextMenu = false;
+    const onMouseDown = (e: MouseEvent) => {
+      const tokens = mouseChordTokens(e.button, e);
+      if (!tokens) return;
+      const layout = useLayoutStore.getState();
+      const modalBlocked = hasOpenDialogs() || hasOpenPopovers() || layout.changesDrawerOpen;
+      const settingsOpen = layout.settingsOpen;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        Boolean(target?.isContentEditable);
+      const previewOwnsFocus =
+        target instanceof Element && target.closest('[data-canvas-read-only-preview]') !== null;
+      const activeScopes = getActiveScopes({ settingsOpen, routeKind: layout.route.kind });
+      const modalBlockedForResolve = !settingsOpen && modalBlocked;
+      const stepCombo = canonicalCombo(tokens.join('+'));
+
+      const sequence = resolveSequence({
+        activeScopes,
+        stepCombo,
+        pendingSteps: pendingSequence,
+        overrides: keybindings,
+        isTyping,
+        modalBlocked: modalBlockedForResolve,
+      });
+      if (sequence?.kind === 'pending') {
+        pendingSequence = sequence.steps;
+        e.preventDefault();
+        return;
+      }
+      if (sequence?.kind === 'fired') {
+        pendingSequence = [];
+        e.preventDefault();
+        if (tokens.includes('Mouse:Right')) suppressContextMenu = true;
+        dispatchResolved(
+          { definition: sequence.definition, combo: sequence.combo },
+          layout,
+          modalBlocked,
+          previewOwnsFocus,
+        );
+        return;
+      }
+      pendingSequence = [];
+
+      const resolved = resolveKeybinding({
+        activeScopes,
+        heldTokens: tokens,
+        overrides: keybindings,
+        isTyping,
+        modalBlocked: modalBlockedForResolve,
+      });
+      if (!resolved) return;
+      if (e.cancelable) e.preventDefault();
+      if (tokens.includes('Mouse:Right')) suppressContextMenu = true;
+      dispatchResolved(resolved, layout, modalBlocked, previewOwnsFocus);
+    };
+    const onBlurClear = () => {
+      pendingSequence = [];
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (!suppressContextMenu) return;
+      suppressContextMenu = false;
+      e.preventDefault();
+    };
+    const clearSuppress = () => {
+      suppressContextMenu = false;
     };
 
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('contextmenu', onContextMenu, true);
+    window.addEventListener('mouseup', clearSuppress);
+    window.addEventListener('blur', onBlurClear);
+    return () => {
+      multiTap.reset();
+      pendingSequence = [];
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('contextmenu', onContextMenu, true);
+      window.removeEventListener('mouseup', clearSuppress);
+      window.removeEventListener('blur', onBlurClear);
+    };
   }, [
     activeTaskId,
     clearActiveTask,
@@ -326,8 +501,9 @@ export function DesktopShell() {
     selectedEdgeId,
     selectedNodeId,
     setAssistantOpen,
-    setCommandPaletteOpen,
+    setSearchEverywhereOpen,
     setRoute,
+    tapIntervalMs,
     t,
     toggleAssistant,
     toggleSidebar,
@@ -344,7 +520,7 @@ export function DesktopShell() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TitleBar />
+        {route.kind !== 'new_task' && <TitleBar />}
 
         <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (
@@ -354,8 +530,6 @@ export function DesktopShell() {
               {t('composer.loadingWorkspace')}
             </div>
           ))}
-
-          {route.kind === 'project' && <ProjectHome projectId={route.projectId} />}
 
           {route.kind === 'task' && (
             !((graph && graph.nodes.length > 0) || (activeTaskId && forceCanvasTaskId === activeTaskId)) ? (
@@ -403,8 +577,9 @@ export function DesktopShell() {
       </div>
 
       <SettingsView />
-      <CommandPalette />
+      <SearchEverywhere />
       <NewProjectModal />
+      <ProjectSettingsDialog />
       <ChangesDrawer />
       <FilePreviewModal />
       <NotificationCenter />

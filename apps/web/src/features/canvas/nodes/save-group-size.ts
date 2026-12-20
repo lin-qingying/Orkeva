@@ -1,6 +1,5 @@
 import type { GraphNode } from '@orkeva/shared';
 import { apiClient } from '../../../services/api-client';
-import { hasLocalSession } from '../../../services/local-session';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useLayoutStore } from '../../../stores/layoutStore';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
@@ -61,7 +60,7 @@ export async function saveGroupSize(taskId: string, nodeId: string, groupSize: G
   } catch (error) {
     // No rollback or retry: the server may have saved this size before the
     // response was lost. Only report missing confirmation for the current edit.
-    if (relevant && hasLocalSession() && !(error instanceof Error && error.name === 'AbortError')) {
+    if (relevant && !(error instanceof Error && error.name === 'AbortError')) {
       useNotificationStore.getState().notify(unconfirmed, { kind: 'error', announce: true });
     }
   } finally {

@@ -12,8 +12,7 @@ export type SettingsSectionId =
 
 export type MainRoute =
   | { kind: 'new_task'; projectId: string | null }
-  | { kind: 'task'; taskId: string }
-  | { kind: 'project'; projectId: string };
+  | { kind: 'task'; taskId: string };
 
 const STORAGE_KEY = 'orkeva.desktop.layout.v3';
 
@@ -71,8 +70,9 @@ interface LayoutState extends PersistedLayout {
   settingsSection: SettingsSectionId;
   hasUnsavedSettingsDraft: boolean;
   pendingSettingsNav: PendingSettingsNavigation | null;
-  commandPaletteOpen: boolean;
+  searchEverywhereOpen: boolean;
   newProjectOpen: boolean;
+  projectSettingsId: string | null;
   changesDrawerOpen: boolean;
   filePreview: { projectId: string; path: string; content?: string } | null;
 
@@ -93,8 +93,10 @@ interface LayoutState extends PersistedLayout {
   adjustAssistantWidth: (delta: number) => void;
   adjustAssistantDockedRatio: (deltaPx: number, containerWidth: number) => void;
   resetAssistantDockedRatio: () => void;
-  setCommandPaletteOpen: (open: boolean) => void;
+  setSearchEverywhereOpen: (open: boolean) => void;
   setNewProjectOpen: (open: boolean) => void;
+  openProjectSettings: (projectId: string) => void;
+  closeProjectSettings: () => void;
   setChangesDrawerOpen: (open: boolean) => void;
   setFilePreview: (file: { projectId: string; path: string; content?: string } | null) => void;
 }
@@ -108,8 +110,9 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   settingsSection: 'general',
   hasUnsavedSettingsDraft: false,
   pendingSettingsNav: null,
-  commandPaletteOpen: false,
+  searchEverywhereOpen: false,
   newProjectOpen: false,
+  projectSettingsId: null,
   changesDrawerOpen: false,
   filePreview: null,
 
@@ -229,8 +232,10 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       return { assistantDockedRatio: 0.5 };
     }),
 
-  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  setSearchEverywhereOpen: (searchEverywhereOpen) => set({ searchEverywhereOpen }),
   setNewProjectOpen: (newProjectOpen) => set({ newProjectOpen }),
+  openProjectSettings: (projectSettingsId) => set({ projectSettingsId }),
+  closeProjectSettings: () => set({ projectSettingsId: null }),
   setChangesDrawerOpen: (changesDrawerOpen) => set({ changesDrawerOpen }),
   setFilePreview: (filePreview) => set({ filePreview }),
 }));

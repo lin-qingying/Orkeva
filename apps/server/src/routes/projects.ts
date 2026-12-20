@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { Hono } from 'hono';
 import { CreateProjectRequestSchema, UpdateProjectRequestSchema } from '@orkeva/shared';
 import type { ProjectService } from '../services/project-service.js';
@@ -51,6 +52,19 @@ export function createProjectRoutes(
     const deleted = projectService.deleteProject(c.req.param('id'));
     if (!deleted) return c.json({ error: 'Project not found' }, 404);
     return c.json({ ok: true });
+  });
+
+  router.post('/:id/open-folder', async (c) => {
+    const project = await projectService.getProject(c.req.param('id'));
+    if (!project) return c.json({ error: 'Project not found' }, 404);
+    try {
+      if (process.platform === 'win32') execFile('explorer.exe', [project.repoPath]);
+      else if (process.platform === 'darwin') execFile('open', [project.repoPath]);
+      else execFile('xdg-open', [project.repoPath]);
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Failed to open folder' }, 500);
+    }
   });
 
   // Search files inside a project for `@file` mentions in Rich Composer

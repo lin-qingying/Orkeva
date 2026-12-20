@@ -1,5 +1,4 @@
 import type { Graph, Position } from '@orkeva/shared';
-import { hasLocalSession } from '../../services/local-session';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { resolveLocale, translate } from '../../subsystems/i18n';
@@ -83,7 +82,7 @@ export function createDragPositionNotice<State extends PositionNoticeState>(
       detach();
       // Do not re-send or roll back. This API may have saved before a dropped
       // reply, and its response is not a committed position/readback token.
-      if (failed && unconfirmed && hasLocalSession() && !(error instanceof Error && error.name === 'AbortError')) {
+      if (failed && unconfirmed && !(error instanceof Error && error.name === 'AbortError')) {
         const locale = resolveLocale(useSettingsStore.getState().settings?.locale);
         useNotificationStore.getState().notify(translate(locale, 'canvas.dragPositionUnconfirmed'), { kind: 'error', announce: true });
       }

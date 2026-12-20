@@ -16,9 +16,9 @@ pnpm build
 pnpm dev
 ```
 
-开发时打开终端显示的 `workbench` 地址（默认 `http://127.0.0.1:5173/`）。找到同一终端打印的 `pairing code file` 路径，打开文件并在页面输入其中的配对码。文件内容每次配对后或每 10 分钟自动更新。
+开发时打开终端显示的 `workbench` 地址（默认 `http://127.0.0.1:5173/`），无需配对。
 
-构建后也可以用 `pnpm --filter @orkeva/server start` 直接托管前端、API 和 WebSocket（默认 `http://127.0.0.1:3210/`）。仅限本机单用户，不要公开端口。自定义端口与重新连接见[启动与配对说明](docs/local-control-plane.md)。
+构建后也可以用 `pnpm --filter @orkeva/server start` 直接托管前端、API 和 WebSocket（默认 `http://127.0.0.1:3210/`）。仅限本机单用户，不要公开端口。自定义端口见[本机启动说明](docs/local-control-plane.md)。
 
 ## 核心理念
 
@@ -37,7 +37,7 @@ pnpm dev
 
 | 文档 | 内容摘要 |
 |---|---|
-| [本机启动与浏览器配对](docs/local-control-plane.md) | 开发、构建后启动、自定义端口、连接与重新配对 |
+| [本机启动](docs/local-control-plane.md) | 开发、构建后启动、自定义端口 |
 | [开发计划与实施流程.md](开发计划与实施流程.md) | 项目重构总纲：定位、核心决策摘要与执行入口 |
 | [docs/01-产品愿景与核心概念.md](docs/01-产品愿景与核心概念.md) | 为什么干掉聊天框、两大支柱、5 个核心领域概念、明确的反目标 |
 | [docs/02-技术选型与语言对比.md](docs/02-技术选型与语言对比.md) | **全栈 TS vs Rust+React vs Python+React** 横向对比、执行底座与载体选型结论 |

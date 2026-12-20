@@ -88,6 +88,8 @@ export const apiClient = {
     }),
   deleteProject: (id: string) =>
     request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  openProjectFolder: (id: string) =>
+    request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}/open-folder`, { method: 'POST' }),
   searchProjectFiles: (id: string, query: string) =>
     request<{ files: string[] }>(
       `/api/projects/${encodeURIComponent(id)}/files?q=${encodeURIComponent(query)}`,
@@ -111,10 +113,13 @@ export const apiClient = {
     }>(`/api/workspace/folders${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
 
   // Tasks
-  listTasks: (projectId?: string) =>
-    request<{ tasks: TaskSummary[] }>(
-      `/api/tasks${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`,
-    ),
+  listTasks: (projectId?: string, options?: { archived?: boolean }) => {
+    const params = new URLSearchParams();
+    if (projectId) params.set('projectId', projectId);
+    if (options?.archived) params.set('archived', '1');
+    const query = params.toString();
+    return request<{ tasks: TaskSummary[] }>(`/api/tasks${query ? `?${query}` : ''}`);
+  },
   createTask: (body: CreateTaskRequest) =>
     request<{ task: TaskSummary }>('/api/tasks', {
       method: 'POST',

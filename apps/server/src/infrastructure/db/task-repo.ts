@@ -49,13 +49,13 @@ interface StoredMessageMeta {
 export class SqliteTaskRepository implements TaskRepository {
   constructor(private readonly db: DatabaseSync) {}
 
-  public list(projectId?: string | null): TaskSummary[] {
+  public list(projectId?: string | null, options?: { archived?: boolean }): TaskSummary[] {
     const baseSql = `
       SELECT t.*,
              COALESCE((SELECT COUNT(*) FROM nodes n JOIN graphs g ON g.id = n.graph_id WHERE g.task_id = t.id), 0) AS node_count,
              EXISTS(SELECT 1 FROM graphs g WHERE g.task_id = t.id) AS has_graph
       FROM tasks t
-      WHERE t.archived = 0
+      WHERE t.archived = ${options?.archived ? 1 : 0}
     `;
     const rows = (
       projectId

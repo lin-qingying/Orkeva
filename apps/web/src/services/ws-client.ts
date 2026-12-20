@@ -1,4 +1,3 @@
-import { sessionFetch } from './local-session';
 import { WsServerEventSchema, type WsServerEvent } from '@orkeva/shared';
 
 type EventListener = (event: WsServerEvent) => void;
@@ -25,25 +24,15 @@ class OrkevaWsClient {
     if (this.pending) return;
     this.disposed = false;
     this.pending = new AbortController();
-    void this.open(this.pending.signal);
+    this.open(this.pending.signal);
   }
 
-  private async open(signal: AbortSignal) {
-    let ws: WebSocket;
-    try {
-      const response = await sessionFetch('/api/session/ws-ticket', { method: 'POST', signal });
-      if (!response.ok) throw new Error('Unable to obtain a socket ticket');
-      const { ticket }: { ticket: string } = await response.json();
-      if (signal.aborted) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${protocol}//${window.location.host}/ws`, ['orkeva.v1', ticket]);
-      this.ws = ws;
-    } catch {
-      if (!signal.aborted) this.reconnect();
-      return;
-    } finally {
-      if (this.pending?.signal === signal) this.pending = null;
-    }
+  private open(signal: AbortSignal) {
+    this.pending = null;
+    if (signal.aborted) return;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${protocol}//${window.location.host}/ws`, ['orkeva.v1']);
+    this.ws = ws;
 
     ws.onopen = () => {
       if (this.ws !== ws) return;

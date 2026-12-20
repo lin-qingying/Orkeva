@@ -5,10 +5,8 @@ import { useNotificationStore } from '../subsystems/notifications/notificationSt
 import { useGraphStore } from './graphStore';
 import { useLayoutStore } from './layoutStore';
 
-const { sessionFetch, hasLocalSession } = vi.hoisted(() => ({
-  sessionFetch: vi.fn<typeof fetch>(), hasLocalSession: vi.fn(() => true),
-}));
-vi.mock('../services/local-session', () => ({ sessionFetch, hasLocalSession }));
+const sessionFetch = vi.hoisted(() => vi.fn<typeof fetch>());
+vi.mock('../services/local-session', () => ({ sessionFetch }));
 const graph = useGraphStore.getState;
 const notifications = () => useNotificationStore.getState().items;
 const fail = () => Response.json({ error: 'private synthetic disk information' }, { status: 500 });
@@ -53,7 +51,6 @@ describe('ordinary drag-position save feedback', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     sessionFetch.mockReset();
-    hasLocalSession.mockReturnValue(true);
     useNotificationStore.setState({ items: [] });
     start();
   });
@@ -268,13 +265,13 @@ describe('ordinary drag-position save feedback', () => {
     expect(positions()[1]?.body.positions).toEqual([{ nodeId: 'g', x: 190, y: 200, userPositioned: true }]);
   });
 
-  it.each(['different task', 'same ID reentry', 'project route', 'reset', 'delete and re-add', 'session expired', 'abort'])('does not report an obsolete or already handled failure: %s', async (kind) => {
+  it.each(['different task', 'same ID reentry', 'project route', 'reset', 'delete and re-add', 'abort'])('does not report an obsolete or already handled failure: %s', async (kind) => {
     const pending = defer();
     drop('g', 180, 200); flush();
     if (kind === 'different task') start('b');
     if (kind === 'same ID reentry') { graph().clearActiveTask(); start(); }
     if (kind === 'project route') {
-      useLayoutStore.getState().setRoute({ kind: 'project', projectId: 'p' });
+      useLayoutStore.getState().setRoute({ kind: 'new_task', projectId: 'p' });
       useLayoutStore.getState().setRoute({ kind: 'task', taskId: 'a' });
     }
     if (kind === 'reset') start('a', 9);
@@ -283,7 +280,6 @@ describe('ordinary drag-position save feedback', () => {
       graph().applyEvent({ type: 'graph.patched', graphId: 'graph-a', taskId: 'a', timestamp: 1, removeNodeIds: ['g'] });
       graph().applyEvent({ type: 'graph.patched', graphId: 'graph-a', taskId: 'a', timestamp: 2, upsertNodes: [node] });
     }
-    if (kind === 'session expired') hasLocalSession.mockReturnValue(false);
     if (kind === 'abort') pending.reject(new DOMException('already handled', 'AbortError'));
     else pending.resolve(fail());
     await tick();
