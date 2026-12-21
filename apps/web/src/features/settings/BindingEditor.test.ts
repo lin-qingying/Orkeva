@@ -60,6 +60,10 @@ describe('desktop shortcut dialog presentation', () => {
     expect(first).toBeGreaterThan(0);
     expect(second).toBeGreaterThan(first);
     expect(footer).toBeGreaterThan(second);
+    const firstStatus = /aria-label="First stroke" aria-describedby="([^"]+)" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
+    expect(firstStatus?.[1]).toBeDefined();
+    expect(html).toContain(`id="${firstStatus?.[1]}" role="status" title="Click to record"`);
+    expect(html).not.toContain('title="Recording"');
     expect(html).toContain('aria-label="Special keys for first stroke"');
     expect(html).toContain('aria-label="Special keys for second stroke"');
     expect(html).not.toContain('aria-label="Second stroke"');
@@ -81,6 +85,7 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('在 编辑器操作 中');
     expect(html).toContain('aria-label="第二次按下"');
     expect(html).toContain('aria-label="第二次按下的特殊键"');
+    expect(html.match(/role="status" title="点击录入"/g)).toHaveLength(2);
     expect(html).toContain('>D</kbd>');
     expect(html).toContain('已分配给：');
     expect(html).toContain('删除选区');

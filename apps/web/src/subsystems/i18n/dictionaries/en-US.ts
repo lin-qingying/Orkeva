@@ -356,6 +356,9 @@ export const enUS: Record<TranslationKey, string> = {
   'settings.saved': 'Saved',
 
   'settings.pressKeys': 'Press keys…',
+  'kb.captureIdle': 'Click to record',
+  'kb.captureListening': 'Recording',
+  'kb.capturePreview': 'Preview',
   'settings.resetKeybindings': 'Reset all keybindings',
   'settings.conflict': 'Shortcut conflict',
   "kb.editing": "Edit layer",

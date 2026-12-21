@@ -354,6 +354,9 @@ export const zhCN = {
   'settings.saved': '已保存',
 
   'settings.pressKeys': '请按下组合键…',
+  'kb.captureIdle': '点击录入',
+  'kb.captureListening': '正在录入',
+  'kb.capturePreview': '按键预览',
   'settings.resetKeybindings': '恢复全部默认快捷键',
   'settings.conflict': '快捷键冲突',
   "kb.editing": "编辑层",

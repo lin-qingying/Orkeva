@@ -217,17 +217,17 @@ export function BindingEditor({
     const pickerLabel = zh ? label + '的特殊键' : 'Special keys for ' + label.toLowerCase();
     return (
       <div className="min-w-0">
-        <div className="relative">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] gap-1">
           {enabled ? <ShortcutCaptureField ref={element => { captureFields.current[index] = element; }}
             label={label} value={visibleSteps[index] ?? ''} autoFocus={index === 0} interval={interval}
-            physical={physical} allowRepeat={index === 0 && !secondEnabled} className="pr-9"
+            physical={physical} allowRepeat={index === 0 && !secondEnabled} showStatus
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
             <div aria-hidden="true" className="min-h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] opacity-50" />}
           <button ref={element => { specialButtons.current[index] = element; }}
             type="button" disabled={!enabled || saving} title={pickerLabel} aria-label={pickerLabel}
             aria-expanded={expanded} aria-controls={expanded ? pickerId : undefined}
             onClick={() => setSpecial(previous => previous === index ? null : index)}
-            className="absolute inset-y-1 right-1 grid w-7 place-items-center rounded border-l border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:opacity-35">
+            className="grid min-h-8 cursor-pointer place-items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-35">
             <Plus size={14} aria-hidden="true" />
           </button>
         </div>
