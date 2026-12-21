@@ -7,7 +7,7 @@ const MAX_REQUEST_BYTES = 32 * 1024;
 const loopbackHost = /^(?:127\.0\.0\.1|localhost)(?::([1-9]\d{0,4}))?$/i;
 const jsonContentType = /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i;
 
-type PickPath = (request: WorkspacePickerRequest, projectRoot?: string) => Promise<WorkspacePickerResponse>;
+type PickPath = (request: WorkspacePickerRequest, projectRoot?: string, signal?: AbortSignal) => Promise<WorkspacePickerResponse>;
 interface RegisteredProjects {
   requireRegisteredProject(id: string): { repoPath: string };
 }
@@ -86,7 +86,7 @@ export function createWorkspaceRoutes(projects: RegisteredProjects, pick: PickPa
 
     try {
       const projectRoot = request.projectId ? projects.requireRegisteredProject(request.projectId).repoPath : undefined;
-      return c.json(await pick(request, projectRoot));
+      return c.json(await pick(request, projectRoot, c.req.raw.signal));
     } catch (error) {
       const reason = error instanceof WorkspaceBindingError && error.status === 404 ? 'not-found' : 'unavailable';
       return c.json<WorkspacePickerResponse>({ status: 'error', reason });

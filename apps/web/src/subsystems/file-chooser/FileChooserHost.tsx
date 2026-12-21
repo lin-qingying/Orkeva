@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderOpen, HardDrive, Info } from 'lucide-react';
+import { Folder, FolderOpen, HardDrive } from 'lucide-react';
 import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -9,7 +9,7 @@ import { suspendWorkbenchShortcutInput } from '../keybindings/recording';
 import { createGrantedDirectorySource } from './browser-directory-source';
 import {
   canGrantBrowserDirectory, cancelChoice, changeGrantedFolder, grantBrowserFolder, isActiveChooser,
-  startOrkevaPicker, startSystemFiles, useChooserSession, validateChosenFiles, type ChooserSession,
+  startSystemFiles, useChooserSession, validateChosenFiles, type ChooserSession,
 } from './choose-file';
 import type { FileChoiceError } from './types';
 
@@ -42,23 +42,6 @@ function InteractiveSession({ session }: { session: ChooserSession }) {
   useLayoutEffect(() => suspendWorkbenchShortcutInput(), []);
 
   const close = () => cancelChoice(session);
-
-  if (phase === 'path-fallback') {
-    const title = t(request.kind === 'directory' ? 'workspacePicker.selectFolder' : 'workspacePicker.selectFile');
-    return <Dialog open onClose={close} title={title} ariaLabel={title} trapFocus nested={session.nested}
-      returnFocus={session.anchor} closeLabel={t('common.close')} maxWidthClass="max-w-[440px]">
-      <div className="flex gap-3 px-5 py-5 text-[13px] text-[var(--text-secondary)]">
-        <Info size={17} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-muted)]" />
-        <p>{t('fileChooser.pathUnavailable')}</p>
-      </div>
-      <footer className="flex justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
-        <Button variant="ghost" data-dialog-initial-focus="" onClick={close}>{t('common.cancel')}</Button>
-        <Button variant="primary" onClick={() => startOrkevaPicker(session)}>
-          <FolderOpen size={14} aria-hidden />{t('fileChooser.useOrkeva')}
-        </Button>
-      </footer>
-    </Dialog>;
-  }
 
   if (request.kind === 'open-files' && (phase === 'grant' || !grantedSource)) {
     const supported = canGrantBrowserDirectory();

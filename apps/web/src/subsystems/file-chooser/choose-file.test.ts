@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { AppSettingsSchema, applySettingsPatch } from '@orkeva/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { chooseFile, grantBrowserFolder, startOrkevaPicker, useChooserSession, validateChosenFiles } from './choose-file';
+import { chooseFile, grantBrowserFolder, useChooserSession, validateChosenFiles } from './choose-file';
 import type { OpenFilesChoiceRequest } from './types';
 
 const { systemFiles, browserDirectory, workspacePath } = vi.hoisted(() => ({
@@ -42,20 +42,20 @@ describe('central file chooser contract', () => {
     expect(applySettingsPatch(settings, { filePickerProvider: 'system' })).toMatchObject({ filePickerProvider: 'system', locale: 'zh-CN' });
   });
 
-  it('routes normal directory requests centrally and requires affirmative fallback in browser System mode', async () => {
+  it('opens a verified-path picker directly even when System is preferred', async () => {
     setProvider('system');
-    const first = chooseFile({ kind: 'directory' });
-    expect(session().phase).toBe('path-fallback');
+    const directory = chooseFile({ kind: 'directory', initialPath: '/work' });
+    expect(session()).toMatchObject({ phase: 'browsing', request: { initialPath: '/work' } });
     expect(systemFiles).not.toHaveBeenCalled();
     expect(workspacePath).not.toHaveBeenCalled();
-    session().settle({ status: 'cancelled' });
-    await expect(first).resolves.toEqual({ status: 'cancelled' });
-
-    const second = chooseFile({ kind: 'directory', initialPath: '/work' });
-    startOrkevaPicker(session());
-    expect(session()).toMatchObject({ phase: 'browsing', request: { initialPath: '/work' } });
     session().settle({ status: 'selected', path: '/work' });
-    await expect(second).resolves.toEqual({ status: 'selected', path: '/work' });
+    await expect(directory).resolves.toEqual({ status: 'selected', path: '/work' });
+
+    const project = chooseFile({ kind: 'project-file', projectId: 'registered' });
+    expect(session()).toMatchObject({ phase: 'browsing', request: { projectId: 'registered' } });
+    expect(systemFiles).not.toHaveBeenCalled();
+    session().settle({ status: 'cancelled' });
+    await expect(project).resolves.toEqual({ status: 'cancelled' });
   });
 
   it('opens the actual native-file provider synchronously and never falls back after cancel', async () => {

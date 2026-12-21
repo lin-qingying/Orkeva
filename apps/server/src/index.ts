@@ -5,11 +5,13 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { localPorts } from '@orkeva/shared';
 import { WebSocketServer } from 'ws';
 import { createServerApp } from './app.js';
+import { closeWorkspacePicker, warmWorkspacePicker } from './infrastructure/fs/workspace-picker.js';
 
 async function main() {
   const dev = process.argv.includes('--dev');
   const ports = localPorts(process.env, dev);
   const { app, wsHub, db, dbPath, mcpManager, terminalManager } = await createServerApp();
+  void warmWorkspacePicker();
 
   if (!dev) {
     const root = fileURLToPath(new URL('../../web/dist/', import.meta.url));
@@ -51,6 +53,7 @@ async function main() {
     shuttingDown = true;
     terminalManager.shutdownAll();
     mcpManager.shutdown();
+    closeWorkspacePicker();
     for (const client of wss.clients) client.terminate();
     wss.close();
     server.close();

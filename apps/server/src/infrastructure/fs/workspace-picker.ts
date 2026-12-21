@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
-import { isWorkspacePickerRelativePath, type WorkspacePickerRequest, type WorkspacePickerResponse } from '@orkeva/shared';
+import { isWorkspacePickerRelativePath, WorkspacePickerErrorReasonSchema, type WorkspacePickerRequest, type WorkspacePickerResponse } from '@orkeva/shared';
+import { WindowsPickerWorker } from './windows-picker-worker.js';
 
 type Listing = Extract<WorkspacePickerResponse, { status: 'listing' }>;
 type Reason = Extract<WorkspacePickerResponse, { status: 'error' }>['reason'];
@@ -123,106 +124,144 @@ $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-function WriteResult($result) {
-  [Console]::Write((ConvertTo-Json -InputObject $result -Depth 5 -Compress))
-}
-try {
-  $request = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
-  $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed } |
-    ForEach-Object { $_.Name } | Sort-Object)
-  $target = $request.path
-  if (-not $target -or $drives -notcontains [IO.Path]::GetPathRoot($target)) {
-    if (-not $request.fallback -or $drives.Count -eq 0) {
-      WriteResult @{ reason = 'unsupported-location' }
-      exit 0
-    }
-    $target = $drives[0]
-  }
-  $part = [IO.Path]::GetPathRoot($target)
-  $attributes = [IO.File]::GetAttributes($part)
-  foreach ($segment in $target.Substring($part.Length).Split([char[]]'\', [StringSplitOptions]::RemoveEmptyEntries)) {
-    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-      WriteResult @{ reason = 'unsupported-location' }
-      exit 0
-    }
-    if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
-      WriteResult @{ reason = 'not-directory' }
-      exit 0
-    }
-    $part = [IO.Path]::Combine($part, $segment)
-    $attributes = [IO.File]::GetAttributes($part)
-  }
-  if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    WriteResult @{ reason = 'unsupported-location' }
-    exit 0
-  }
-  $isDirectory = ($attributes -band [IO.FileAttributes]::Directory) -ne 0
-  $kind = if ($isDirectory) { 'directory' } else { 'file' }
-  $entries = [Collections.Generic.List[object]]::new()
-  $truncated = $false
-  if ($request.browse) {
-    if (-not $isDirectory) {
-      WriteResult @{ reason = 'not-directory' }
-      exit 0
-    }
-    $count = 0
-    # EnumerateFileSystemInfos prepopulates Attributes. Avoid a second metadata
-    # lookup per name; selection still checks every component afresh above.
-    # Drive the enumerator explicitly: PowerShell foreach may collect its RHS.
-    $iterator = ([IO.DirectoryInfo]::new($target)).EnumerateFileSystemInfos().GetEnumerator()
-    try {
-      while ($iterator.MoveNext()) {
-        $entry = $iterator.Current
-        $count++
-        if ($count -gt 10000) { $truncated = $true; break }
-        try { $attr = $entry.Attributes }
-        catch { continue }
-        if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-        $dir = ($attr -band [IO.FileAttributes]::Directory) -ne 0
-        if (-not $dir -and $request.mode -ne 'file') { continue }
-        $name = $entry.Name
-        $itemKind = if ($dir) { 'directory' } else { 'file' }
-        $hidden = $name.StartsWith('.') -or ($attr -band [IO.FileAttributes]::Hidden) -ne 0
-        $entries.Add(@{ name = $name; kind = $itemKind; hidden = $hidden })
+function ReadMetadata($request) {
+  try {
+    $drives = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq [IO.DriveType]::Fixed } |
+      ForEach-Object { $_.Name } | Sort-Object)
+    $target = $request.path
+    if (-not $target -or $drives -notcontains [IO.Path]::GetPathRoot($target)) {
+      if (-not $request.fallback -or $drives.Count -eq 0) {
+        return @{ reason = 'unsupported-location' }
       }
-    } finally { $iterator.Dispose() }
+      $target = $drives[0]
+    }
+    $part = [IO.Path]::GetPathRoot($target)
+    $attributes = [IO.File]::GetAttributes($part)
+    foreach ($segment in $target.Substring($part.Length).Split([char[]]'\', [StringSplitOptions]::RemoveEmptyEntries)) {
+      if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        return @{ reason = 'unsupported-location' }
+      }
+      if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) {
+        return @{ reason = 'not-directory' }
+      }
+      $part = [IO.Path]::Combine($part, $segment)
+      $attributes = [IO.File]::GetAttributes($part)
+    }
+    if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      return @{ reason = 'unsupported-location' }
+    }
+    $isDirectory = ($attributes -band [IO.FileAttributes]::Directory) -ne 0
+    $kind = if ($isDirectory) { 'directory' } else { 'file' }
+    $entries = [Collections.Generic.List[object]]::new()
+    $truncated = $false
+    if ($request.browse) {
+      if (-not $isDirectory) {
+        return @{ reason = 'not-directory' }
+      }
+      $count = 0
+      # EnumerateFileSystemInfos prepopulates Attributes. Avoid a second metadata
+      # lookup per name; selection still checks every component afresh above.
+      # Drive the enumerator explicitly: PowerShell foreach may collect its RHS.
+      $iterator = ([IO.DirectoryInfo]::new($target)).EnumerateFileSystemInfos().GetEnumerator()
+      try {
+        while ($iterator.MoveNext()) {
+          $entry = $iterator.Current
+          $count++
+          if ($count -gt 10000) { $truncated = $true; break }
+          try { $attr = $entry.Attributes }
+          catch { continue }
+          if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+          $dir = ($attr -band [IO.FileAttributes]::Directory) -ne 0
+          if (-not $dir -and $request.mode -ne 'file') { continue }
+          $name = $entry.Name
+          $itemKind = if ($dir) { 'directory' } else { 'file' }
+          $hidden = $name.StartsWith('.') -or ($attr -band [IO.FileAttributes]::Hidden) -ne 0
+          $entries.Add(@{ name = $name; kind = $itemKind; hidden = $hidden })
+        }
+      } finally { $iterator.Dispose() }
+    }
+    return @{ path = $target; kind = $kind; drives = $drives; entries = $entries.ToArray(); truncated = $truncated }
+  } catch {
+    $cause = $_.Exception.GetBaseException()
+    if ($cause -is [UnauthorizedAccessException] -or $cause -is [Security.SecurityException]) {
+      return @{ reason = 'permission' }
+    } elseif ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException]) {
+      return @{ reason = 'not-found' }
+    } else {
+      return @{ reason = 'unavailable' }
+    }
   }
-  WriteResult @{ path = $target; kind = $kind; drives = $drives; entries = $entries.ToArray(); truncated = $truncated }
-} catch {
-  $cause = $_.Exception.GetBaseException()
-  if ($cause -is [UnauthorizedAccessException] -or $cause -is [Security.SecurityException]) {
-    WriteResult @{ reason = 'permission' }
-  } elseif ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException]) {
-    WriteResult @{ reason = 'not-found' }
-  } else {
-    WriteResult @{ reason = 'unavailable' }
-  }
+}
+
+# Initialize both serializers before advertising readiness. Fixed script; only
+# inert JSON path data travels over the private pipe, one request per line.
+$null = ConvertFrom-Json -InputObject '{"id":0}'
+$null = ConvertTo-Json -InputObject @{ id = 0 } -Compress
+[Console]::WriteLine('{"ready":true}')
+while ($null -ne ($line = [Console]::ReadLine())) {
+  $request = ConvertFrom-Json -InputObject $line
+  $result = ReadMetadata $request.payload
+  [Console]::WriteLine((ConvertTo-Json -InputObject @{ id = $request.id; body = $result } -Depth 6 -Compress))
 }
 `;
 
-function inspectWindows(path: string | undefined, browse: boolean, mode: Kind, fallback: boolean): Promise<Snapshot> {
-  const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? '';
-  const root = parsePath(systemRoot);
-  if ('reason' in root) return Promise.reject(new PickerError('unavailable'));
-  const executable = win32.join(root.path, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  return new Promise((resolve, reject) => {
-    const child = execFile(executable, ['-NoProfile', '-NonInteractive', '-NoLogo', '-EncodedCommand',
-      Buffer.from(windowsMetadataScript, 'utf16le').toString('base64')], {
-      cwd: win32.dirname(executable), windowsHide: true, shell: false, encoding: 'utf8',
-      maxBuffer: 12 * 1024 * 1024, timeout: 15_000, killSignal: 'SIGKILL',
-    }, (error, stdout) => {
-      if (error) { reject(new PickerError('unavailable')); return; }
-      try {
-        const snapshot = JSON.parse(stdout) as Snapshot | { reason: Reason };
-        if ('reason' in snapshot) { reject(new PickerError(snapshot.reason)); return; }
-        resolve(snapshot);
-      } catch { reject(new PickerError('unavailable')); }
-    });
-    child.stdin?.on('error', () => { /* execFile reports a failed helper. */ });
-    child.stdin?.end(JSON.stringify({ path, browse, mode, fallback }), 'utf8');
-  });
+type WindowsReply = (Snapshot & { drives: string[] }) | { reason: Reason };
+let windowsWorker: WindowsPickerWorker<WindowsReply> | undefined;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isWindowsReply(value: unknown): value is WindowsReply {
+  if (!isRecord(value)) return false;
+  if ('reason' in value) return Object.keys(value).length === 1 && WorkspacePickerErrorReasonSchema.safeParse(value.reason).success;
+  return typeof value.path === 'string' && value.path.length <= MAX_PATH &&
+    (value.kind === 'directory' || value.kind === 'file') && typeof value.truncated === 'boolean' &&
+    Array.isArray(value.drives) && value.drives.length <= 26 &&
+    value.drives.every(drive => typeof drive === 'string' && /^[A-Z]:\\$/i.test(drive)) &&
+    Array.isArray(value.entries) && value.entries.length <= SCAN_LIMIT &&
+    value.entries.every(entry => isRecord(entry) && typeof entry.name === 'string' &&
+      entry.name.length > 0 && entry.name.length <= MAX_PATH && !/[/\\\0]/.test(entry.name) &&
+      entry.name !== '.' && entry.name !== '..' &&
+      (entry.kind === 'directory' || entry.kind === 'file') && typeof entry.hidden === 'boolean');
+}
+
+function getWindowsWorker(): WindowsPickerWorker<WindowsReply> {
+  if (windowsWorker) return windowsWorker;
+  const root = parsePath(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? '');
+  if ('reason' in root) throw new PickerError('unavailable');
+  const executable = win32.join(root.path, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = Buffer.from(windowsMetadataScript, 'utf16le').toString('base64');
+  windowsWorker = new WindowsPickerWorker(() => spawn(executable, [
+    '-NoProfile', '-NonInteractive', '-NoLogo', '-EncodedCommand', script,
+  ], { cwd: win32.dirname(executable), windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'] }), isWindowsReply);
+  return windowsWorker;
+}
+
+/** Start the helper without browsing any path. Best-effort; later requests can retry. */
+export async function warmWorkspacePicker(): Promise<number | undefined> {
+  if (!windows) return undefined;
+  try { return await getWindowsWorker().warm(); }
+  catch { return undefined; }
+}
+
+export function closeWorkspacePicker(): void {
+  windowsWorker?.close();
+  windowsWorker = undefined;
+}
+
+async function inspectWindows(
+  path: string | undefined, browse: boolean, mode: Kind, fallback: boolean, signal?: AbortSignal,
+): Promise<Snapshot> {
+  const reply = await getWindowsWorker().request({ path, browse, mode, fallback }, signal);
+  if ('reason' in reply) throw new PickerError(reply.reason);
+  // A result may differ from the requested path only for the special initial
+  // Home lookup, when the worker falls back to an actual vetted fixed drive.
+  const selected = requirePath(reply.path).path;
+  if (!reply.drives.includes(win32.parse(selected).root) ||
+      (selected !== path && (!fallback || !reply.drives.includes(selected)))) throw new PickerError('unavailable');
+  return reply;
+}
 
 // Only the names from a successfully checked listing are reusable. Its entries
 // are never evidence that a path still exists or is still safe to select.
@@ -276,8 +315,10 @@ async function readListing(
   evict(key);
   if (pending.size >= MAX_PENDING_LISTINGS) throw new PickerError('unavailable');
   const result = (async () => {
-    if (activeListings >= MAX_ACTIVE_LISTINGS) await new Promise<void>(resolve => waiters.push(resolve));
-    else activeListings++;
+    if (!windows) {
+      if (activeListings >= MAX_ACTIVE_LISTINGS) await new Promise<void>(resolve => waiters.push(resolve));
+      else activeListings++;
+    } // Windows uses the worker's own bounded queue and end-to-end deadline.
     try {
       const snapshot = await load();
       snapshot.entries.sort((a, b) => a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) :
@@ -285,14 +326,37 @@ async function readListing(
       storeListing(resultKey(snapshot), snapshot);
       return snapshot;
     } finally {
-      const next = waiters.shift();
-      if (next) next(); // hand over our reserved slot
-      else activeListings--;
+      if (!windows) {
+        const next = waiters.shift();
+        if (next) next(); // hand over our reserved slot
+        else activeListings--;
+      }
     }
   })();
   pending.set(loadingKey, result);
   try { return await result; }
   finally { pending.delete(loadingKey); }
+}
+
+function observeListing<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  // The same scan can serve several requests. Cancel this waiter, not the scan
+  // or a different client waiting on it.
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort);
+      reject(new PickerError('unavailable'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    void work.then(value => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(value);
+    }, error => {
+      signal.removeEventListener('abort', onAbort);
+      reject(error);
+    });
+  });
 }
 
 function crumbTrail(base: string, target: string, baseName?: string): Listing['breadcrumbs'] {
@@ -312,8 +376,10 @@ function supportsFile(name: string, extensions: readonly string[]) {
 export async function pickWorkspacePath(
   request: WorkspacePickerRequest,
   projectRoot?: string,
+  signal?: AbortSignal,
 ): Promise<WorkspacePickerResponse> {
   try {
+    if (signal?.aborted) return { status: 'error', reason: 'unavailable' };
     if (request.mode === 'file' && !projectRoot) return { status: 'error', reason: 'not-selectable' };
     if (request.action === 'select' && !request.path && request.relativePath === undefined) return { status: 'error', reason: 'invalid-path' };
     const root = projectRoot ? requirePath(projectRoot).path : undefined;
@@ -340,17 +406,18 @@ export async function pickWorkspacePath(
     }
     const fallback = windows && browse && !root && request.path === undefined;
     const inspect = () => windows
-      ? inspectWindows(target?.path, browse, request.mode, fallback)
+      ? inspectWindows(target?.path, browse, request.mode, fallback, browse ? undefined : signal)
       : inspectPosix(target?.path ?? '/', target?.parts ?? [], browse, request.mode);
     const keyFor = (path?: string) => JSON.stringify([root ?? null, request.projectId ?? null, request.mode, path ?? null]);
     const key = keyFor(target?.path);
     // A default Windows Home lookup can fall back to a drive. Never coalesce it
     // with an explicit lookup, or cache that drive under the rejected Home path.
-    const snapshot = browse ? await readListing(key, fallback ? key + ':default' : key, value => {
+    const snapshot = browse ? await observeListing(readListing(key, fallback ? key + ':default' : key, value => {
       const resultPath = requirePath(value.path).path;
       if (root && relativeTo(root, resultPath) === undefined) throw new PickerError('unsupported-location');
       return keyFor(resultPath);
-    }, request.refresh, inspect) : await inspect();
+    }, request.refresh, inspect), signal) : await inspect();
+    if (signal?.aborted) return { status: 'error', reason: 'unavailable' };
     const selected = requirePath(snapshot.path).path;
     if (root && relativeTo(root, selected) === undefined) throw new PickerError('unsupported-location');
     const extensions = (request.extensions ?? []).map((value) => '.' + value.replace(/^\./, '').toLowerCase());

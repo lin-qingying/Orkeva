@@ -3,11 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { WorkspacePickerRequestSchema } from '@orkeva/shared';
-import { pickWorkspacePath } from './workspace-picker.js';
+import { closeWorkspacePicker, pickWorkspacePath, warmWorkspacePicker } from './workspace-picker.js';
 
 const temporary: string[] = [];
+afterAll(closeWorkspacePicker);
 async function fixture() {
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'orkeva-picker-'));
   temporary.push(root);
@@ -178,6 +179,18 @@ describe('workspace picker', () => {
     } finally { reads.mockRestore(); }
   }, process.platform === 'win32' ? 45_000 : undefined);
 
+  it('cancels one listing subscriber without interrupting a coalesced subscriber', async () => {
+    const root = await fixture();
+    await fs.mkdir(path.join(root, 'shared folder'));
+    const cancellation = new AbortController();
+    const request = { action: 'browse', mode: 'directory', path: root } as const;
+    const abandoned = pickWorkspacePath(request, undefined, cancellation.signal);
+    const live = pickWorkspacePath({ ...request, query: 'shared' });
+    cancellation.abort();
+    await expect(abandoned).resolves.toEqual({ status: 'error', reason: 'unavailable' });
+    await expect(live).resolves.toMatchObject({ status: 'listing', entries: [{ name: 'shared folder' }] });
+  }, process.platform === 'win32' ? 20_000 : undefined);
+
   it('does not share snapshots between project scopes, and reads do not extend their lifetime', async () => {
     const root = await fixture();
     const request = { action: 'browse', mode: 'file', path: root, projectId: 'one' } as const;
@@ -253,6 +266,34 @@ describe('workspace picker', () => {
     await expect(pickWorkspacePath({ action: 'select', mode: 'file', path: ambiguous }, root))
       .resolves.toEqual({ status: 'error', reason: 'not-selectable' });
   });
+
+  it.skipIf(process.platform !== 'win32')('warms once and reuses actual Windows PowerShell across never-opened folders and a fresh selection', async () => {
+    const root = await fixture();
+    const rows = await Promise.all(['第一', 'second', 'third'].map(async name => {
+      const folder = path.join(root, name);
+      await fs.mkdir(path.join(folder, 'marker ' + name), { recursive: true });
+      return { name, folder };
+    }));
+    closeWorkspacePicker();
+    const start = performance.now();
+    const pid = await warmWorkspacePicker();
+    const bootMs = performance.now() - start;
+    expect(pid).toBeGreaterThan(0);
+    const browseTimes: number[] = [];
+    for (const { name, folder } of rows) {
+      const begin = performance.now();
+      const result = await pickWorkspacePath({ action: 'browse', mode: 'directory', path: folder });
+      browseTimes.push(performance.now() - begin);
+      expect(result).toMatchObject({ status: 'listing', path: folder, entries: [{ name: 'marker ' + name }] });
+      expect(await warmWorkspacePicker()).toBe(pid);
+    }
+    const beginSelect = performance.now();
+    await expect(pickWorkspacePath({ action: 'select', mode: 'directory', path: rows[0]!.folder }))
+      .resolves.toEqual({ status: 'selected', kind: 'directory', path: rows[0]!.folder });
+    const selectMs = performance.now() - beginSelect;
+    expect(await warmWorkspacePicker()).toBe(pid);
+    console.info(`Windows picker startup ${Math.round(bootMs)} ms; three distinct uncached folders ${browseTimes.map(x => Math.round(x)).join(', ')} ms; fresh select ${Math.round(selectMs)} ms`);
+  }, 75_000);
 
   it.skipIf(process.platform !== 'win32')('filters real Windows Hidden attributes without opening a dialog', async () => {
     const root = await fixture();

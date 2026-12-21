@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, ty
 import type { WorkspacePickerRequest, WorkspacePickerResponse } from '@orkeva/shared';
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, Code2, Eye, EyeOff, File, FileArchive,
-  FileImage, FileText, Folder, FolderOpen, HardDrive, Home, LoaderCircle, Pencil, RefreshCw, Search, X,
+  FileImage, FileText, Folder, FolderOpen, HardDrive, Home, LoaderCircle, RefreshCw, Search, X,
 } from 'lucide-react';
 import { suspendWorkbenchShortcutInput } from '../../subsystems/keybindings/recording';
 import { useI18n, type TranslationKey } from '../../subsystems/i18n';
@@ -37,9 +37,9 @@ export type WorkspacePathPickerProps = {
 
 type Browse = {
   path?: string; query: string; showHidden: boolean; sort: Sort; offset: number; delay?: number;
-  initial?: boolean; updateAddress?: boolean; historyIndex?: number; refresh?: boolean;
+  initial?: boolean; updateAddress?: boolean; historyIndex?: number; refresh?: boolean; restored?: boolean;
 };
-type BrowseState = { completed?: Browse; listing?: Listing; error?: ErrorReason };
+type BrowseState = { completed?: Browse; listing?: Listing; listedFrom?: Browse; error?: ErrorReason };
 type History = { paths: string[]; index: number };
 type SelectionAction = 'replace' | 'toggle' | 'range' | 'add-range';
 const errorKeys: Record<ErrorReason, TranslationKey> = {
@@ -97,11 +97,14 @@ export function workspacePickerSelection(
   return [...selected.values()];
 }
 
-/** An edited or invalid address cannot silently select the previously displayed directory. */
+export function workspacePickerLocationReady(directory: string | undefined, address: string, pending: boolean, failed: boolean) {
+  return directory !== undefined && directory === address && !pending && !failed;
+}
+
+/** The visible directory is confirmed, not whichever child has keyboard focus. */
 export function workspacePickerTarget(mode: Mode, directory: string | undefined, address: string, selected?: ListingEntry) {
-  if (!directory) return undefined;
-  if (selected?.kind === mode) return selected.path;
-  return mode === 'directory' && address === directory ? directory : undefined;
+  if (!workspacePickerLocationReady(directory, address, false, false)) return undefined;
+  return mode === 'directory' ? directory : selected?.kind === 'file' ? selected.path : undefined;
 }
 
 function basename(path: string) { return path.split(/[\\/]/u).filter(Boolean).at(-1) ?? path; }
@@ -138,7 +141,6 @@ function WorkspacePathPickerSession({
   const [view, setView] = useState<BrowseState>({});
   const [history, setHistory] = useState<History>({ paths: [], index: -1 });
   const [address, setAddress] = useState(initialPath ?? '');
-  const [locationEditing, setLocationEditing] = useState(false);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [many, setMany] = useState<ListingEntry[]>([]);
   const [choosing, setChoosing] = useState(false);
@@ -148,7 +150,8 @@ function WorkspacePathPickerSession({
   const scroller = useRef<HTMLDivElement>(null);
   const addressInput = useRef<HTMLInputElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
-  const crumbs = useRef<HTMLElement>(null);
+  const addressComposing = useRef(false);
+  const composingEnter = useRef(false);
   const openedPath = useRef<string | undefined>(undefined);
   const rangeAnchor = useRef<string | undefined>(undefined);
   const addressRevision = useRef(0);
@@ -165,16 +168,22 @@ function WorkspacePathPickerSession({
 
   const { listing } = view;
   const busy = view.completed !== request;
-  const entries = listing?.entries ?? [];
+  const navigationLoading = busy && (request.initial || request.updateAddress);
+  const addressUnresolved = Boolean(listing && address !== listing.path);
+  const locationReady = workspacePickerLocationReady(listing?.path, address, busy, Boolean(view.error));
+  const previousListing = Boolean(listing && !navigationLoading && (addressUnresolved || view.error));
+  const searchAvailable = Boolean(listing && !navigationLoading && !addressUnresolved && !view.error);
+  const canConfirm = locationReady && !choosing;
+  const entries = navigationLoading ? [] : listing?.entries ?? [];
   const activeIndex = entries.findIndex(entry => entry.path === highlight);
   const activeEntry = activeIndex >= 0 ? entries[activeIndex] : undefined;
   const activeOptionId = entries.length ? id + '-entry-' + Math.max(0, activeIndex) : undefined;
-  const target = busy || multiple ? undefined : workspacePickerTarget(mode, listing?.path, address, activeEntry);
-  const paths = multiple && !busy && onSelectMany ? many.map(entry => entry.path) : target ? [target] : [];
+  const target = locationReady && !multiple ? workspacePickerTarget(mode, listing?.path, address, activeEntry) : undefined;
+  const paths = multiple && locationReady && onSelectMany ? many.map(entry => entry.path) : target ? [target] : [];
+  if (multiple && locationReady && mode === 'directory' && onSelectMany && !paths.length && listing) paths.push(listing.path);
   const selectedPaths = new Set(many.map(entry => entry.path));
-  const addressUnresolved = Boolean(listing && address !== listing.path);
-  const detail = multiple ? (many.length ? t('workspacePicker.selectedCount', { count: many.length }) : '') : target ? basename(target) : '';
-  const searchVisible = !busy || Boolean(listing);
+  const detail = multiple && locationReady && many.length ? t('workspacePicker.selectedCount', { count: many.length })
+    : paths.length === 1 ? basename(paths[0]!) : '';
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -188,6 +197,7 @@ function WorkspacePathPickerSession({
   }, []);
 
   useEffect(() => {
+    if (request.restored) return;
     const controller = new AbortController();
     const serial = browseSerial.current;
     const revision = addressRevision.current;
@@ -217,12 +227,11 @@ function WorkspacePathPickerSession({
         openedPath.current = next.path;
         if ((request.initial || request.updateAddress) && revision === addressRevision.current) {
           setAddress(next.path);
-          if (request.updateAddress) setLocationEditing(false);
         }
         if (request.initial || request.updateAddress) {
           setHistory(previous => workspacePickerHistory(previous, next.path, request.historyIndex));
         }
-        setView(prev => ({ completed: request,
+        setView(prev => ({ completed: request, listedFrom: request,
           listing: request.offset && prev.listing ? mergeWorkspacePickerPage(prev.listing, next) : next,
         }));
       } else {
@@ -231,16 +240,6 @@ function WorkspacePathPickerSession({
     }, request.delay ?? 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [mode, projectId, request]);
-
-  useLayoutEffect(() => {
-    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
-  }, [listing?.path, locationEditing]);
-
-  useLayoutEffect(() => {
-    if (!locationEditing) return;
-    addressInput.current?.focus({ preventScroll: true });
-    addressInput.current?.select();
-  }, [locationEditing]);
 
   useLayoutEffect(() => {
     if (busy) return;
@@ -279,33 +278,57 @@ function WorkspacePathPickerSession({
     setRequest(next);
   };
   const navigate = (path: string, focusResult = false, historyIndex?: number) => {
-    if (!path.trim() || choosing) return;
+    if (!path.trim() || selecting.current || busy && request.updateAddress && request.path === path) return;
+    addressRevision.current += 1;
+    setAddress(path);
     run({ path, query: '', showHidden: request.showHidden, sort: request.sort, offset: 0, updateAddress: true, historyIndex }, focusResult);
   };
   const stepHistory = (direction: -1 | 1) => {
     const next = history.index + direction;
     const path = history.paths[next];
-    if (path && !busy) navigate(path, true, next);
+    if (path) navigate(path, true, next);
   };
   const browseCurrent = (patch: Pick<Partial<Browse>, 'query' | 'showHidden' | 'sort' | 'delay' | 'refresh'>) => {
-    run({ path: listing?.path ?? request.path, query: request.query, showHidden: request.showHidden, sort: request.sort, offset: 0, ...patch });
+    if (!searchAvailable) return;
+    run({ path: listing?.path, query: request.query, showHidden: request.showHidden, sort: request.sort, offset: 0, ...patch });
   };
-  const go = (event: FormEvent) => { event.preventDefault(); navigate(address, true); };
 
-  const editLocation = () => {
+  const go = (event: FormEvent) => {
+    event.preventDefault();
+    if (!addressComposing.current && !composingEnter.current) navigate(address);
+  };
+
+  const focusAddress = () => {
     if (choosing) return;
-    setLocationEditing(true);
+    addressInput.current?.focus({ preventScroll: true });
     addressInput.current?.select();
   };
-  const discardLocation = () => {
-    setAddress(listing?.path ?? '');
+
+  const restoreAddress = () => {
+    if (!listing || selecting.current) return false;
+    const restored: Browse = {
+      path: listing.path, query: view.listedFrom?.query ?? '', showHidden: view.listedFrom?.showHidden ?? false,
+      sort: view.listedFrom?.sort ?? 'name-asc', offset: 0, restored: true,
+    };
     addressRevision.current += 1;
-    setLocationEditing(false);
-    list.current?.focus({ preventScroll: true });
+    browseSerial.current += 1;
+    resultFocus.current = undefined;
+    setAddress(listing.path);
+    setRequest(restored);
+    setView({ completed: restored, listing, listedFrom: restored });
+    setChooseError(undefined);
+    focusAddress();
+    return true;
+  };
+
+  const escape = () => {
+    if (addressComposing.current || composingEnter.current) return;
+    if ((addressUnresolved || navigationLoading || view.error) && restoreAddress()) return;
+    close();
   };
 
   const choose = async (targets: readonly string[]) => {
-    if (!targets.length || busy || selecting.current) return;
+    if (!targets.length || !canConfirm || selecting.current) return;
     const serial = ++selectionSerial.current;
     const controller = new AbortController();
     selectingRequest.current = controller;
@@ -343,7 +366,7 @@ function WorkspacePathPickerSession({
   };
 
   const selectEntry = (entry: ListingEntry, action: SelectionAction = 'replace') => {
-    if (busy || choosing) return;
+    if (!canConfirm) return;
     setHighlight(entry.path);
     setChooseError(undefined);
     setLimitExceeded(false);
@@ -360,7 +383,7 @@ function WorkspacePathPickerSession({
   };
 
   const activate = (entry?: ListingEntry) => {
-    if (!entry || busy || choosing) return;
+    if (!entry || !canConfirm) return;
     if (entry.kind === 'directory') navigate(entry.path, true);
     else if (mode === 'file') {
       if (multiple) selectEntry(entry, 'toggle');
@@ -374,7 +397,7 @@ function WorkspacePathPickerSession({
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' ', 'Backspace'].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (busy || choosing) return;
+    if (!canConfirm) return;
     const entry = activeEntry ?? entries[0];
     if (event.key === 'Enter') activate(entry);
     else if (event.key === 'Backspace') { if (listing?.parentPath) navigate(listing.parentPath, true); }
@@ -394,7 +417,7 @@ function WorkspacePathPickerSession({
   const pickerKeys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'l') {
-      event.preventDefault(); event.stopPropagation(); editLocation();
+      event.preventDefault(); event.stopPropagation(); focusAddress();
     }
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && event.target === list.current) {
       event.preventDefault(); event.stopPropagation(); filterInput.current?.focus();
@@ -406,16 +429,19 @@ function WorkspacePathPickerSession({
     }
   };
 
-  const error = chooseError ?? (!busy ? view.error : undefined);
-  const status = busy && !request.offset ? t('workspacePicker.loading') : undefined;
+  const addressError = !busy && (!request.updateAddress || request.path === address) ? view.error : undefined;
+  const error = chooseError ?? addressError;
+  const status = navigationLoading
+    ? request.path ? t('workspacePicker.opening', { name: basename(request.path) }) : t('workspacePicker.loading')
+    : busy && !request.offset ? t('workspacePicker.loading') : undefined;
   const notice = selectionError ?? (limitExceeded ? t('workspacePicker.tooMany', { count: maxSelections })
     : error ? t(errorKeys[error] ?? 'workspacePicker.unavailable') : undefined);
-  const empty = !busy && !notice && listing && !entries.length;
+  const empty = locationReady && !notice && !entries.length;
   const partial = Boolean(listing?.truncated && listing.nextOffset === null);
   const SortIcon = request.sort === 'name-asc' ? ArrowDown : ArrowUp;
   const placeIcon = (kind: Listing['locations'][number]['kind']) => kind === 'home' ? Home : kind === 'project' ? FolderOpen : HardDrive;
 
-  return <Dialog open onClose={close} hideHeader ariaLabel={title} trapFocus nested={nested}
+  return <Dialog open onClose={close} onEscape={escape} hideHeader ariaLabel={title} trapFocus nested={nested}
     returnFocus={returnFocus} maxWidthClass="max-w-[820px]">
     <div className="@container flex h-[475px] min-h-0 max-h-[calc(100dvh-32px)] flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]"
       onKeyDownCapture={pickerKeys}>
@@ -430,45 +456,41 @@ function WorkspacePathPickerSession({
 
       <div className="flex shrink-0 items-center gap-1.5 px-3 pb-3 @min-[620px]:gap-2 @min-[620px]:px-5">
         <div className="flex shrink-0 items-center gap-0.5">
-          <PickerIcon label={t('workspacePicker.back')} disabled={history.index <= 0 || busy || choosing} onClick={() => stepHistory(-1)}><ArrowLeft size={15} /></PickerIcon>
-          <PickerIcon label={t('workspacePicker.forward')} disabled={history.index >= history.paths.length - 1 || busy || choosing} onClick={() => stepHistory(1)}><ArrowRight size={15} /></PickerIcon>
+          <PickerIcon label={t('workspacePicker.back')} disabled={history.index <= 0 || choosing} onClick={() => stepHistory(-1)}><ArrowLeft size={15} /></PickerIcon>
+          <PickerIcon label={t('workspacePicker.forward')} disabled={history.index >= history.paths.length - 1 || choosing} onClick={() => stepHistory(1)}><ArrowRight size={15} /></PickerIcon>
           <PickerIcon label={t('workspacePicker.up')} disabled={!listing?.parentPath || choosing}
             onClick={() => { if (listing?.parentPath) navigate(listing.parentPath, true); }}><ArrowUp size={15} /></PickerIcon>
         </div>
-        {locationEditing ? <form className="flex h-9 min-w-0 flex-1 items-center rounded-lg border border-[var(--accent)] bg-[var(--bg-input)] px-0.5 focus-within:ring-1 focus-within:ring-[var(--accent-soft)]" onSubmit={go}>
-          <input ref={addressInput} aria-label={t('workspacePicker.location')} spellCheck={false} autoComplete="off"
+        <form className="flex h-9 min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent-soft)]" onSubmit={go}>
+          <FolderOpen size={14} aria-hidden className="ml-0.5 shrink-0 text-[var(--accent)]" />
+          <input ref={addressInput} aria-label={t('workspacePicker.location')} data-dialog-initial-focus spellCheck={false} autoComplete="off"
             maxLength={4096} value={address} disabled={choosing} placeholder={t('workspacePicker.pathPlaceholder')}
+            aria-invalid={(Boolean(addressError) && request.path === address) || undefined}
+            aria-describedby={addressError ? id + '-location-error' : undefined}
+            onCompositionStart={() => { addressComposing.current = true; }}
+            onCompositionEnd={() => { addressComposing.current = false; }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' && event.nativeEvent.keyCode !== 229) return;
+              if (addressComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+                composingEnter.current = true;
+                event.stopPropagation();
+                window.setTimeout(() => { composingEnter.current = false; }, 0);
+              } else {
+                composingEnter.current = false;
+              }
+            }}
             onChange={event => {
               addressRevision.current += 1;
               setAddress(event.target.value);
               setHighlight(null);
-              setMany([]);
-              rangeAnchor.current = undefined;
               setChooseError(undefined);
             }}
-            className="min-w-0 flex-1 bg-transparent px-2 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
-          <Button type="submit" size="xs" variant="ghost" disabled={!address.trim() || choosing}>{t('workspacePicker.go')}</Button>
-          <PickerIcon label={t('workspacePicker.dismissAddress')} onClick={discardLocation}><X size={13} /></PickerIcon>
-        </form> : <div className="flex h-9 min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5">
-          <FolderOpen size={14} aria-hidden className="ml-0.5 shrink-0 text-[var(--accent)]" />
-          <nav ref={crumbs} aria-label={t('workspacePicker.breadcrumbs')} className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none]">
-            {listing?.breadcrumbs.map((crumb, index) => {
-              const last = index === listing.breadcrumbs.length - 1;
-              return <span key={crumb.path} className="flex shrink-0 items-center gap-0.5">
-                {index > 0 && <ChevronRight size={11} aria-hidden className="text-[var(--text-muted)]" />}
-                {last ? <button type="button" aria-current="location" title={crumb.path} onClick={editLocation} disabled={choosing}
-                className="max-w-56 cursor-pointer truncate rounded bg-[var(--bg-active)] px-1.5 py-0.5 text-[12px] font-medium hover:bg-[var(--bg-hover)]">{crumb.name}</button>
-                  : <button type="button" title={crumb.path} disabled={choosing} onClick={() => navigate(crumb.path, true)}
-                    className="max-w-[110px] cursor-pointer truncate rounded px-1 py-0.5 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">
-                    {crumb.name}
-                  </button>}
-              </span>;
-            })}
-            {!listing && <span className="min-w-0 flex-1 truncate px-1 text-[12px] text-[var(--text-muted)]">{request.path || t('workspacePicker.location')}</span>}
-          </nav>
-          <PickerIcon label={t('workspacePicker.editLocation')} onClick={editLocation} disabled={choosing}><Pencil size={13} /></PickerIcon>
-        </div>}
-        <PickerIcon label={t('workspacePicker.refresh')} disabled={choosing || busy}
+            className="min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+          <Button type="submit" size="xs" variant="ghost" disabled={!address.trim() || choosing || busy && request.path === address}>
+            {t('workspacePicker.go')}
+          </Button>
+        </form>
+        <PickerIcon label={t('workspacePicker.refresh')} disabled={choosing || busy || !searchAvailable}
           onClick={() => browseCurrent({ refresh: true })}><RefreshCw size={15} /></PickerIcon>
       </div>
 
@@ -478,7 +500,7 @@ function WorkspacePathPickerSession({
           <span aria-hidden className="hidden px-2 pt-1 pb-1.5 text-[10.5px] font-semibold text-[var(--text-muted)] @min-[620px]:block">{t('workspacePicker.places')}</span>
           {listing.locations.map(location => {
             const Icon = placeIcon(location.kind);
-            const selected = location.path === listing.path;
+            const selected = !navigationLoading && location.path === listing.path;
             return <button key={location.kind + ':' + location.path} type="button" title={location.path}
               onClick={() => navigate(location.path, true)} disabled={choosing} aria-current={selected ? 'location' : undefined}
               className={'flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12px] hover:bg-[var(--bg-hover)] ' +
@@ -495,28 +517,34 @@ function WorkspacePathPickerSession({
               {busy ? <LoaderCircle size={13} aria-hidden className="shrink-0 animate-spin text-[var(--accent)]" />
                 : <Search size={13} aria-hidden className="shrink-0 text-[var(--text-muted)]" />}
               <input ref={filterInput} aria-label={t('workspacePicker.filter')} placeholder={t('workspacePicker.filter')} type="text"
-                value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })} disabled={!searchVisible || choosing}
+                value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })} disabled={!searchAvailable || choosing}
                 autoComplete="off" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
-              {request.query && <button type="button" aria-label={t('workspacePicker.clearFilter')} disabled={choosing}
+              {request.query && <button type="button" aria-label={t('workspacePicker.clearFilter')} disabled={!searchAvailable || choosing}
                 onClick={() => browseCurrent({ query: '' })} className="cursor-pointer rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"><X size={12} /></button>}
             </div>
-            <PickerIcon label={t('workspacePicker.hidden')} pressed={request.showHidden} disabled={choosing}
+            <PickerIcon label={t('workspacePicker.hidden')} pressed={request.showHidden} disabled={!searchAvailable || choosing}
               onClick={() => browseCurrent({ showHidden: !request.showHidden })}>
               {request.showHidden ? <Eye size={15} /> : <EyeOff size={15} />}
             </PickerIcon>
           </div>
 
-          {notice && <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-500/20 bg-rose-500/8 px-3 py-2 text-[12px] text-rose-600 dark:text-rose-200">
+          {notice && <div id={id + '-location-error'} role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-500/20 bg-rose-500/8 px-3 py-2 text-[12px] text-rose-600 dark:text-rose-200">
             <span className="min-w-0 flex-1">{notice}</span>
-            {error && !chooseError && !selectionError && <Button size="xs" variant="ghost" onClick={() => run({ ...request, delay: undefined, initial: false, refresh: false })}>
+            {error && !chooseError && !selectionError && <Button size="xs" variant="ghost" onClick={() => run({ ...request, delay: undefined, initial: false, refresh: false, restored: false })}>
               {t('workspacePicker.tryAgain')}
             </Button>}
           </div>}
 
+          {previousListing && listing && <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5">
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-muted)]" title={listing.path}>
+              {t('workspacePicker.previousFolder', { name: basename(listing.path) })}
+            </span>
+            <Button size="xs" variant="ghost" onClick={restoreAddress}>{t('workspacePicker.returnToFolder')}</Button>
+          </div>}
           <div ref={scroller} className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <div data-picker-table-header className="sticky top-0 z-10 grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-muted)] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px]">
               <button type="button" onClick={() => browseCurrent({ sort: request.sort === 'name-asc' ? 'name-desc' : 'name-asc' })}
-                disabled={choosing} title={t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}
+                disabled={!searchAvailable || choosing} title={t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}
                 className="flex min-w-0 items-center gap-1 text-left hover:text-[var(--text-primary)]">
                 {t('workspacePicker.name')}<SortIcon size={11} aria-hidden />
                 <span className="sr-only">{t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}</span>
@@ -524,32 +552,37 @@ function WorkspacePathPickerSession({
               <span className="hidden @min-[515px]:block">{t('workspacePicker.kind')}</span>
               <span aria-hidden />
             </div>
-            <div ref={list} role="listbox" tabIndex={0} data-dialog-initial-focus aria-busy={busy || choosing}
+            <div ref={list} role="listbox" tabIndex={0} aria-busy={busy || choosing}
               aria-label={t(mode === 'directory' ? 'workspacePicker.folders' : 'workspacePicker.entries')}
               aria-multiselectable={multiple || undefined} aria-activedescendant={activeOptionId} onKeyDown={listKeys}
               className="group/list min-h-10 px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-soft)]">
               {entries.map((entry, index) => {
                 const active = entry.path === highlight;
-                const selected = multiple ? selectedPaths.has(entry.path) : active;
+                const selected = multiple ? selectedPaths.has(entry.path) : active && entry.kind === 'file';
                 const eligible = entry.kind === mode;
                 const { Icon, color, ext } = entryAppearance(entry);
                 const kind = entry.kind === 'directory' ? t('workspacePicker.folder') :
                   ext ? t('workspacePicker.extension', { ext: ext.toUpperCase() }) : t('workspacePicker.file');
                 return <div key={entry.path} id={id + '-entry-' + index} role="option" aria-selected={multiple && !eligible ? undefined : selected}
-                  aria-description={kind} aria-disabled={busy || choosing || undefined} title={entry.path}
+                  aria-description={kind} aria-disabled={!canConfirm || undefined} title={entry.path}
                   onClick={event => {
-                    if (busy || choosing) return;
+                    if (!canConfirm) return;
                     list.current?.focus({ preventScroll: true });
+                    const modified = event.ctrlKey || event.metaKey || event.shiftKey;
+                    if (entry.kind === 'directory' && !(multiple && eligible && modified)) {
+                      if (event.detail < 2) activate(entry);
+                      return;
+                    }
                     selectEntry(entry, event.shiftKey ? (event.ctrlKey || event.metaKey ? 'add-range' : 'range') :
                       event.ctrlKey || event.metaKey ? 'toggle' : 'replace');
                   }}
                   onDoubleClick={() => {
-                    if (!multiple || entry.kind === 'directory') activate(entry);
+                    if (!multiple && entry.kind === 'file') activate(entry);
                   }}
                   className={'relative grid min-h-[34px] min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_14px] items-center gap-2 rounded-md px-1.5 text-[12.5px] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px] ' +
                     (selected ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]' : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]') +
                     (active ? ' ring-1 ring-inset ring-transparent group-focus-visible/list:ring-[var(--accent)]' : '') +
-                    (busy || choosing ? ' opacity-55' : '')}>
+                    (!canConfirm ? ' cursor-default opacity-55' : '')}>
                   <span className="flex min-w-0 items-center gap-2">
                     {multiple && <span aria-hidden className={'grid size-4 shrink-0 place-items-center rounded border ' +
                       (eligible ? (selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]' :
@@ -568,8 +601,10 @@ function WorkspacePathPickerSession({
                 </div>;
               })}
             </div>
-            {status && <div role="status" className="flex items-center gap-2 px-3 pb-4 text-[12px] text-[var(--text-muted)]">
-              <LoaderCircle size={14} aria-hidden className="animate-spin text-[var(--accent)]" />{status}
+            {status && <div role="status" aria-live="polite" title={navigationLoading ? request.path : undefined}
+              className={'flex items-center gap-2 px-3 text-[12px] text-[var(--text-muted)] ' +
+                (navigationLoading ? 'min-h-24 justify-center' : 'pb-4')}>
+              <LoaderCircle size={14} aria-hidden className="shrink-0 animate-spin text-[var(--accent)]" /><span className="truncate">{status}</span>
             </div>}
             {empty && <div className="grid place-items-center gap-2 px-4 py-6 text-center text-[12px] text-[var(--text-muted)]" role="status">
               {request.query.trim() ? <Search size={21} aria-hidden /> : <FolderOpen size={21} aria-hidden />}
@@ -577,7 +612,7 @@ function WorkspacePathPickerSession({
             </div>}
           </div>
 
-          {listing && (listing.nextOffset !== null || partial) && (
+          {listing && !navigationLoading && !previousListing && (listing.nextOffset !== null || partial) && (
             <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3 text-[11px] text-[var(--text-muted)]">
               <span>{partial ? t('workspacePicker.partial') : ''}</span>
               {listing.nextOffset !== null && <Button size="xs" variant="ghost" disabled={choosing || busy}
@@ -596,7 +631,7 @@ function WorkspacePathPickerSession({
               <TitleIcon size={13} aria-hidden className="shrink-0 text-[var(--accent)]" />}
             <span className="truncate">{detail}</span>
           </span> : <span className="truncate text-[11.5px] text-[var(--text-muted)]">
-            {addressUnresolved ? t('workspacePicker.addressUnresolved') : t('workspacePicker.itemCount', { count: entries.length })}
+            {navigationLoading ? '' : addressUnresolved || view.error ? t('workspacePicker.addressUnresolved') : t('workspacePicker.itemCount', { count: entries.length })}
           </span>}
           {multiple && many.length > 0 && <PickerIcon label={t('workspacePicker.clearSelection')} disabled={choosing} onClick={() => { setMany([]); rangeAnchor.current = undefined; setLimitExceeded(false); }}><X size={13} /></PickerIcon>}
         </div>
