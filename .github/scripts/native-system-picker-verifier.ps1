@@ -88,8 +88,7 @@ public static class OrkevaNativeAcceptance {
     public static IntPtr FindDialog(uint expectedProcess) {
         IntPtr result = IntPtr.Zero;
         EnumWindows(delegate(IntPtr window, IntPtr _) {
-            if (!IsWindowVisible(window) || ClassOf(window) != "#32770" || ProcessFor(window) != expectedProcess ||
-                String.IsNullOrWhiteSpace(TitleOf(window))) return true;
+            if (!IsWindowVisible(window) || ClassOf(window) != "#32770" || ProcessFor(window) != expectedProcess) return true;
             result = window;
             return false;
         }, IntPtr.Zero);
@@ -189,25 +188,37 @@ try {
   }
 
   # Independently discover the product-launched helper, never a PID reported by
-  # the webpage or a general-purpose window search. The host's reusable metadata
-  # worker is also a child, but has no matching visible titled common dialog.
+  # the webpage. A visible native dialog need not expose a title through Win32.
   $serverId = [int] $env:ORKEVA_ACCEPT_SERVER_PID
   $earliest = [long] $env:ORKEVA_ACCEPT_HELPER_AFTER
   if ($serverId -le 0 -or $earliest -le 0) { throw 'Built server PID and observer start are required' }
+  $children = @{}
   $observed = Until 15000 {
     foreach ($process in (Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $serverId AND Name = 'powershell.exe'")) {
-      if ($process.CommandLine -notmatch '(?:^|\s)-STA(?:\s|$)' -or
-          $process.CommandLine -notmatch '(?:^|\s)-EncodedCommand(?:\s|$)') { continue }
-      $owned = [OrkevaNativeAcceptance]::FindDialog([uint32] $process.ProcessId)
+      $processId = [int] $process.ProcessId
+      $sta = $process.CommandLine -match '(?i)(?:^|\s)(?:-STA|"-STA")(?=\s|$)'
+      $encoded = $process.CommandLine -match '(?i)(?:^|\s)(?:-EncodedCommand|"-EncodedCommand")(?=\s|$)'
+      if (-not $children.ContainsKey($processId)) {
+        $children[$processId] = @{ processId = $processId; sta = $sta; encoded = $encoded; newlyStarted = $false; visibleCommonDialog = $false }
+      }
+      $summary = $children[$processId]
+      if (-not $sta -or -not $encoded) { continue }
+      $candidate = Get-Process -Id $processId -ErrorAction SilentlyContinue
+      if ($null -eq $candidate) { continue }
+      try { $started = [DateTimeOffset]::new($candidate.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds() }
+      catch { continue }
+      if ($started -lt $earliest) { continue }
+      $summary.newlyStarted = $true
+      $owned = [OrkevaNativeAcceptance]::FindDialog([uint32] $processId)
       if ($owned -ne [IntPtr]::Zero) {
-        $candidate = Get-Process -Id ([int] $process.ProcessId) -ErrorAction SilentlyContinue
-        if ($null -eq $candidate) { continue }
-        $started = [DateTimeOffset]::new($candidate.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
-        if ($started -ge $earliest) { return @{ window = $owned; process = $candidate } }
+        $summary.visibleCommonDialog = $true
+        return @{ window = $owned; process = $candidate }
       }
     }
   }
-  if (-not $observed) { throw 'No visible titled common dialog from a newly launched direct STA child of the built server' }
+  $observation.directChildCount = $children.Count
+  $observation.directChildren = @($children.Values | Select-Object -First 12)
+  if (-not $observed) { throw 'No visible common dialog from a newly launched direct STA child of the built server' }
   $window = $observed.window
   $nativeProcess = $observed.process
   $observation.helperPid = $nativeProcess.Id

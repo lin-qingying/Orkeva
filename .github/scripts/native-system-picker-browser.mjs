@@ -34,11 +34,18 @@ const browserFile = 'browser upload fixture.txt';
 const escapedAbsolute = path.join(home, outsideFile);
 const titleToken = 'OrkevaAcceptance ' + randomUUID();
 const nativeRoute = '/api/workspace/native-picker';
-const observedTitles = new Map();
 const requests = [];
 const pageErrors = [];
 let browser, server, serverDone, serverError;
 let serverOutput = '';
+
+function nativeDiagnostic(httpStatus, value) {
+  const diagnostic = { httpStatus };
+  if (['capability', 'selected', 'cancelled', 'error'].includes(value?.status)) diagnostic.status = value.status;
+  if (['platform', 'non-interactive', 'unavailable', 'not-selectable', 'unsupported-location', 'permission', 'busy'].includes(value?.reason)) diagnostic.reason = value.reason;
+  if (typeof value?.available === 'boolean') diagnostic.available = value.available;
+  return diagnostic;
+}
 
 async function observe(action, details = {}) {
   const { entry, alternateName, absolute, helper } = details;
@@ -110,6 +117,17 @@ try {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   const prefs = await page.request.get(url + '/api/settings');
   assert.equal((await prefs.json()).settings.filePickerProvider, 'system');
+  const capability = await page.evaluate(async pathname => {
+    const response = await fetch(pathname, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-orkeva-workspace-picker': '1' },
+      body: JSON.stringify({ action: 'capability' }),
+      signal: AbortSignal.timeout(18_000),
+    });
+    return { httpStatus: response.status, value: await response.json() };
+  }, nativeRoute).catch(() => undefined);
+  report.capability = capability ? nativeDiagnostic(capability.httpStatus, capability.value) : { state: 'no-response' };
+  console.log('Native capability response:', JSON.stringify(report.capability));
   await page.evaluate(title => { document.title = title; }, titleToken);
   const appButton = name => page.getByRole('button', { name, exact: true });
   const add = appButton('Add local project');
@@ -140,25 +158,40 @@ try {
     void ready.catch(() => {});
     const request = page.waitForRequest(isPick, { timeout: 20_000 });
     void request.catch(() => {});
-    const response = action === 'observe' ? undefined : page.waitForResponse(r => isPick(r.request()), { timeout: 30_000 });
-    void response?.catch(() => {});
+    const response = page.waitForResponse(r => isPick(r.request()), { timeout: 30_000 }).then(async value => {
+      const body = await value.json().catch(() => undefined);
+      const safe = nativeDiagnostic(value.status(), body);
+      console.log('Native picker HTTP response:', JSON.stringify({ case: label, ...safe }));
+      return { body, safe };
+    });
+    void response.catch(() => {});
     await trigger.click();
     const click = await page.evaluate(() => window.__orkevaAcceptanceClick);
     assert.equal(typeof click, 'number');
     const handle = await request;
     assert.equal(handle.postDataJSON().mode, mode);
     assert.equal(await interior.count(), 0, 'System opened an Orkeva picker instead of going straight to Windows');
-    const observed = await ready;
+    let observed;
+    try { observed = await ready; }
+    catch (error) {
+      const nativeResponse = await Promise.race([
+        response.then(result => result.safe, () => ({ state: 'no-response' })),
+        pause(750).then(() => ({ state: 'still-pending' })),
+      ]);
+      report.observations.push({ case: label, state: 'observer-failed', nativeResponse });
+      console.error('Native observer failed:', JSON.stringify({ case: label, nativeResponse }));
+      throw error;
+    }
     assert.equal(observed.nativeVisible, true);
-    assert(observed.nativeTitle?.trim(), 'actual Windows title is missing');
-    if (observedTitles.has(mode)) assert.equal(observed.nativeTitle, observedTitles.get(mode));
-    else observedTitles.set(mode, observed.nativeTitle);
     assert.equal(observed.nativeClass, '#32770');
     assert.equal(observed.nativeSession, desktop.session);
     assert.equal(observed.dialogForeground, true);
     assert.equal(observed.owner, 'none');
-    const result = response ? await (await response).json() : undefined;
-    if (response) await verifyEdge();
+    const result = action === 'observe' ? undefined : (await response).body;
+    if (action !== 'observe') {
+      assert(result, 'The native route returned no JSON response');
+      await verifyEdge();
+    }
     assert.equal(nativePicks().length, previousPicks + 1, 'one click opened more than one native chooser');
     assert.equal(countAppBrowse(), previousBrowses, 'native chooser also opened an in-app directory browser');
     report.observations.push({
