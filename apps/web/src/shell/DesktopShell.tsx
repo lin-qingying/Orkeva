@@ -27,8 +27,7 @@ import { SearchEverywhere } from './SearchEverywhere';
 import { Sidebar } from './Sidebar';
 import { useWorkbenchShortcuts } from './workbench-shortcuts';
 import { useShortcutPending } from '../subsystems/keybindings/browser-host';
-import { formatComboLabel } from '../subsystems/keybindings/label';
-import { Kbd } from '../components/ui/Kbd';
+import { ShortcutKeycap } from '../components/ui/ShortcutHint';
 import { TitleBar } from './TitleBar';
 
 export function DesktopShell() {
@@ -262,13 +261,13 @@ export function DesktopShell() {
 }
 
 function ShortcutContinuationHint() {
-  const { t, locale } = useI18n();
+  const { locale } = useI18n();
   const nextShortcuts = useShortcutPending();
   if (!nextShortcuts.length) return null;
   return (
     <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-[80] flex max-w-[75vw] flex-wrap items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-xs shadow-lg">
       <span>{locale === 'zh-CN' ? '后续快捷键：' : 'Next shortcut keys:'}</span>
-      {nextShortcuts.map(step => <Kbd key={step}>{formatComboLabel(step, t)}</Kbd>)}
+      {nextShortcuts.map(step => <ShortcutKeycap key={step} combo={step} />)}
     </div>
   );
 }

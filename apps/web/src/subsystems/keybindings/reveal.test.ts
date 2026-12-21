@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   canonicalizeHeld,
   comboMatchesHeldTokens,
   getRevealProgress,
+  getHeldShortcutKeys, getHeldShortcutProgress, startHeldKeyTracking,
   hasBaseKey,
   heldKeyToken,
   isHintCaptureBlocked,
 } from './reveal';
 import { canonicalCombo } from './registry';
+import { shortcutKeyFromEvent } from './input-engine';
 
 describe('held shortcut key tokens', () => {
   it('maps platform modifiers and keys to combo tokens', () => {
@@ -97,5 +99,78 @@ describe('shortcut hint protection', () => {
     expect(isHintCaptureBlocked({ ...event, keyCode: 229 })).toBe(true);
     expect(isHintCaptureBlocked({ ...event, key: 'Dead' })).toBe(true);
     expect(isHintCaptureBlocked({ ...event, getModifierState: state => state === 'AltGraph' })).toBe(true);
+  });
+});
+
+
+describe('held physical key hint matching', () => {
+  const physical = (key: string, code: string, mac = false) => shortcutKeyFromEvent({ key, code }, mac);
+
+  it('uses canonical modifier order and platform aliases, not display token spelling', () => {
+    const alt = physical('Alt', 'AltLeft');
+    const shift = physical('Shift', 'ShiftRight');
+    expect(getHeldShortcutProgress('Alt+Shift+ArrowLeft', [alt, shift])).toBe(2);
+    expect(getHeldShortcutProgress('Alt+Shift+ArrowLeft', [shift, alt, physical('ArrowLeft', 'ArrowLeft')])).toBe(3);
+    const ctrl = physical('Control', 'ControlRight');
+    expect(getHeldShortcutProgress('Ctrl+Enter', [ctrl])).toBe(1);
+    expect(getHeldShortcutProgress('Mod+Enter', [ctrl])).toBe(1);
+    expect(getHeldShortcutProgress('LeftCtrl+Enter', [ctrl])).toBe(-1);
+    expect(getHeldShortcutProgress('RightCtrl+Enter', [ctrl])).toBe(1);
+    const meta = physical('Meta', 'MetaLeft', true);
+    expect(getHeldShortcutProgress('Mod+Enter', [meta])).toBe(1);
+    expect(getHeldShortcutProgress('Ctrl+Enter', [meta])).toBe(-1);
+  });
+
+  it('distinguishes physical positions, numpad, extra keys and repeats from ordinary prefixes', () => {
+    const azerty = physical('a', 'KeyQ');
+    expect(getHeldShortcutProgress('Code:KeyQ', [azerty])).toBe(1);
+    expect(getHeldShortcutProgress('Q', [azerty])).toBe(-1);
+    expect(getHeldShortcutProgress('A', [azerty])).toBe(1);
+    expect(getHeldShortcutProgress('Code:KeyQ+A', [physical('A', 'KeyA'), azerty])).toBe(2);
+    expect(getHeldShortcutProgress('Code:KeyQ+A', [azerty, physical('A', 'KeyA')])).toBe(-1); // canonical base order
+    expect(getHeldShortcutProgress('Code:KeyQ+A', [azerty, physical('B', 'KeyB')])).toBe(-1);
+    const enter = physical('Enter', 'Enter');
+    const num = physical('Enter', 'NumpadEnter');
+    expect(getHeldShortcutProgress('NumpadEnter', [enter])).toBe(-1);
+    expect(getHeldShortcutProgress('Code:NumpadEnter', [num])).toBe(1);
+    expect(getHeldShortcutProgress('Tap:2:Shift', [physical('Shift', 'ShiftLeft'), azerty])).toBe(-1);
+    expect(getHeldShortcutProgress('Seq:Mod+K>>Mod+C', [physical('Control', 'ControlLeft')])).toBe(1);
+  });
+
+  it('observes key release by position and immediately clears when editable, blurred or composing', () => {
+    class FakeElement {
+      closest() { return this; }
+      getAttribute() { return null; }
+    }
+    const win = new EventTarget(), doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('Element', FakeElement);
+    const close = startHeldKeyTracking();
+    const send = (type: string, key: string, code: string, extra = {}) => {
+      const event = Object.assign(new Event(type), { key, code, ...extra });
+      win.dispatchEvent(event);
+    };
+    try {
+      send('keydown', 'Enter', 'NumpadEnter', { repeat: true });
+      expect(getHeldShortcutKeys()).toEqual([]);
+      send('keydown', 'A', 'KeyQ');
+      expect(getHeldShortcutProgress('Code:KeyQ', getHeldShortcutKeys())).toBe(1);
+      send('keyup', 'a', 'KeyQ');
+      expect(getHeldShortcutKeys()).toEqual([]);
+      send('keydown', 'Control', 'ControlLeft');
+      send('keydown', 'a', 'KeyA', { composedPath: () => [new FakeElement()] });
+      expect(getHeldShortcutKeys()).toEqual([]);
+      send('keydown', 'Control', 'ControlLeft');
+      win.dispatchEvent(new Event('compositionstart'));
+      expect(getHeldShortcutKeys()).toEqual([]);
+      send('keydown', 'Control', 'ControlLeft');
+      expect(getHeldShortcutKeys()).toEqual([]); // Some IME key events omit the native flag.
+      win.dispatchEvent(new Event('compositionend'));
+      send('keydown', 'Control', 'ControlLeft');
+      expect(getHeldShortcutKeys()).toHaveLength(1);
+      win.dispatchEvent(new Event('blur'));
+      expect(getHeldShortcutKeys()).toEqual([]);
+    } finally { close(); vi.unstubAllGlobals(); }
   });
 });

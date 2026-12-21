@@ -31,7 +31,7 @@ import {
   type ContextMenuOpening,
 } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
-import { ShortcutHint } from '../components/ui/ShortcutHint';
+import { ShortcutHint, ShortcutTooltip, useShortcutTitles } from '../components/ui/ShortcutHint';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { Tooltip } from '../components/ui/Tooltip';
 import { apiClient } from '../services/api-client';
@@ -40,8 +40,7 @@ import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
-import { formatCombo } from '../subsystems/keybindings/registry';
-import { invokeShortcutCommand, useEffectiveShortcutCombos } from '../subsystems/keybindings/runtime';
+import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
@@ -79,7 +78,7 @@ type MenuState =
 
 export function Sidebar() {
   const { t } = useI18n();
-  const shortcutCombos = useEffectiveShortcutCombos();
+  const shortcutTitle = useShortcutTitles('global');
   const notify = useNotificationStore((s) => s.notify);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -119,8 +118,6 @@ export function Sidebar() {
   }, [route, tasks]);
 
 
-  const newTaskKey = formatCombo(shortcutCombos.get('newTask') ?? '');
-  const sidebarKey = formatCombo(shortcutCombos.get('toggleSidebar') ?? '');
 
   const handleNewTask = (projectId: string | null = null) => {
     void invokeShortcutCommand('newTask', { args: { projectId } });
@@ -377,7 +374,7 @@ export function Sidebar() {
           </span>
         </div>
 
-        <Tooltip content={`${t('sidebar.collapse')} (${sidebarKey})`}>
+        <ShortcutTooltip commandId="toggleSidebar" scope="global" content={t('sidebar.collapse')}>
           <button
             type="button"
             onClick={() => void invokeShortcutCommand('toggleSidebar')}
@@ -386,7 +383,7 @@ export function Sidebar() {
           >
             <PanelLeftClose className="h-4 w-4" />
           </button>
-        </Tooltip>
+        </ShortcutTooltip>
       </div>
 
       {/* Primary Actions */}
@@ -394,7 +391,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => handleNewTask()}
-          title={`${t('sidebar.newTask')} (${newTaskKey})`}
+          title={shortcutTitle('newTask', t('sidebar.newTask'))}
           className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
             isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
           }`}

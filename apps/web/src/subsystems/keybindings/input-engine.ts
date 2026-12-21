@@ -47,10 +47,11 @@ export interface InputEngine {
   cancel(): void;
 }
 
-interface Key {
+export interface ShortcutEventKey {
   readonly aliases: ReadonlySet<string>;
   readonly modifier: Modifier | null;
 }
+type Key = ShortcutEventKey;
 type Modifier = 'Ctrl' | 'Shift' | 'Alt' | 'Meta';
 type Flag = keyof ModifierState;
 const flags: ReadonlyArray<readonly [Flag, Modifier]> = [
@@ -69,7 +70,15 @@ function withPlatformPrimary(aliases: Set<string>, modifier: Modifier | null, ma
   if (modifier === (mac ? 'Meta' : 'Ctrl')) aliases.add('Mod');
 }
 
-function keyFromEvent(event: Extract<InputEvent, { kind: 'key' }>, mac: boolean): Key {
+type KeyboardIdentity = Pick<Extract<InputEvent, { kind: 'key' }>, 'key' | 'code' | 'location'>;
+
+export function shortcutKeyEventId(event: KeyboardIdentity): string {
+  return event.code && event.code !== 'Unidentified'
+    ? event.code : (gestureToken(event.key) ?? event.key) + ':' + (event.location ?? 0);
+}
+
+// Keep reveal and command matching on the same logical/physical aliases.
+export function shortcutKeyFromEvent(event: KeyboardIdentity, mac: boolean): ShortcutEventKey {
   const aliases = new Set<string>();
   const key = gestureToken(event.key);
   const physical = modifierFromCode(event.code);
@@ -391,9 +400,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
       return result(accept(descend([program.trie], current, keys), event.at, matched), matched);
     }
 
-    const id = event.code && event.code !== 'Unidentified'
-      ? event.code
-      : `${gestureToken(event.key) ?? event.key}:${event.location ?? 0}`;
+    const id = shortcutKeyEventId(event);
     if (event.phase === 'up') {
       const current = pressed.get(id);
       syncModifiers(event, id);
@@ -413,7 +420,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
 
     syncModifiers(event);
     const previousKey = pressed.get(id);
-    const current = previousKey ?? keyFromEvent(event, mac);
+    const current = previousKey ?? shortcutKeyFromEvent(event, mac);
     if (!event.repeat && !previousKey) pressed.set(id, current);
     const keys = active();
     if (hold && !exactMatch(hold.chord, keys)) hold = null;

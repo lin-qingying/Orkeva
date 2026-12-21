@@ -1,7 +1,4 @@
-import { useI18n } from '../i18n';
-import { FILE_PICKER_SCOPE, type FilePickerShortcut } from './file-picker-shortcut-definitions';
-import { formatComboLabel } from './label';
-import { useEffectiveShortcutCombos } from './runtime';
+import type { FilePickerShortcut } from './file-picker-shortcut-definitions';
 
 export type { FilePickerShortcut } from './file-picker-shortcut-definitions';
 
@@ -60,14 +57,4 @@ export function canRunFilePickerShortcut(id: number | undefined, action: FilePic
 
 export function runFilePickerShortcut(id: number | undefined, action: FilePickerShortcut): void {
   enabledFilePickerSession(id, action)?.execute(action);
-}
-
-/** Hints reflect the current scope/layer, and disappear rather than showing the old default. */
-export function useFilePickerShortcutLabels(): (action: FilePickerShortcut) => string | undefined {
-  const { t } = useI18n();
-  const combos = useEffectiveShortcutCombos(FILE_PICKER_SCOPE);
-  return id => {
-    const combo = combos.get(id);
-    return combo ? formatComboLabel(combo, t) : undefined;
-  };
 }
