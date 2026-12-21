@@ -2,16 +2,17 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 assert.equal(process.platform, 'win32', 'Native product acceptance requires interactive Windows');
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted', 'Native fixtures require an isolated GitHub-hosted profile');
 assert(process.env.ORKEVA_BROWSER_TOOLS, 'ORKEVA_BROWSER_TOOLS must locate pinned Playwright Core');
 assert.match(process.env.SystemRoot ?? '', /^[A-Z]:[\\/]/i);
 const require = createRequire(path.join(process.env.ORKEVA_BROWSER_TOOLS, 'package.json'));
@@ -22,21 +23,22 @@ const worktree = fileURLToPath(new URL('../../', import.meta.url));
 const reportFile = process.argv[2] ?? path.join(tmpdir(), 'orkeva-native-picker-acceptance.json');
 const runPowerShell = promisify(execFile);
 const report = { scope: 'Production Orkeva, headed Microsoft Edge, real native Windows picker', observations: [] };
-const scratch = (await realpath(await mkdtemp(path.join(tmpdir(), 'ork-native-')))).replace(/^[a-z]:/i, drive => drive.toUpperCase());
-const home = path.join(scratch, 'home');
+const upperDrive = value => value.replace(/^[a-z]:/i, drive => drive.toUpperCase());
+const runnerHome = upperDrive(await realpath(homedir()));
+assert.match(runnerHome, /^[A-Z]:\\[^\\]/, 'The Windows runner profile must be a local directory');
+assert((await stat(runnerHome)).isDirectory(), 'The Windows runner profile does not resolve to a directory');
+const scratch = upperDrive(await realpath(await mkdtemp(path.join(tmpdir(), 'ork-native-'))));
 const data = path.join(scratch, 'data');
-const firstName = '项目 Ω 选择';
 const projectName = '工作 Ω 根目录';
-const project = path.join(home, firstName, projectName);
 const inProjectFile = '项目内 β 文件.txt';
 const outsideFile = 'outside 独立 fixture.txt';
 const browserFile = 'browser upload fixture.txt';
-const escapedAbsolute = path.join(home, outsideFile);
+const escapedAbsolute = path.join(scratch, outsideFile);
 const titleToken = 'OrkevaAcceptance ' + randomUUID();
 const nativeRoute = '/api/workspace/native-picker';
 const requests = [];
 const pageErrors = [];
-let browser, server, serverDone, serverError;
+let browser, server, serverDone, serverError, firstFixture;
 let serverOutput = '';
 
 function nativeDiagnostic(httpStatus, value) {
@@ -54,7 +56,7 @@ async function observe(action, details = {}) {
       ...process.env, ORKEVA_ACCEPT_ACTION: action, ORKEVA_ACCEPT_EDGE_TITLE: titleToken,
       ORKEVA_ACCEPT_SERVER_PID: String(server?.pid ?? ''), ORKEVA_ACCEPT_HELPER_AFTER: String(Date.now()),
       ORKEVA_ACCEPT_ENTRY_NAME: entry ?? '', ORKEVA_ACCEPT_ENTRY_ALT: alternateName ?? '',
-      ORKEVA_ACCEPT_FIXTURE_PATH: absolute ?? '',
+      ORKEVA_ACCEPT_FIXTURE_ROOT: firstFixture ?? '', ORKEVA_ACCEPT_FIXTURE_PATH: absolute ?? '',
       ORKEVA_ACCEPT_HELPER_PID: String(helper?.helperPid ?? ''), ORKEVA_ACCEPT_HELPER_STARTED: helper?.helperStarted ?? '',
     },
     cwd: scratch, windowsHide: true, timeout: 35_000, maxBuffer: 128 * 1024, encoding: 'utf8',
@@ -75,7 +77,8 @@ async function startServer() {
   const url = 'http://127.0.0.1:' + port;
   server = spawn(process.execPath, [path.join(worktree, 'apps/server/dist/index.js')], {
     cwd: worktree, windowsHide: true,
-    env: { ...process.env, PORT: String(port), HOME: home, USERPROFILE: home, ORKEVA_DATA_DIR: data },
+    // Keep the real Shell profile. Overriding USERPROFILE/HOME can break known folders.
+    env: { ...process.env, PORT: String(port), ORKEVA_DATA_DIR: data },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   serverDone = new Promise(resolve => {
@@ -98,12 +101,19 @@ async function startServer() {
 try {
   const desktop = await observe('desktop');
   assert(desktop.interactive && desktop.session > 0 && desktop.station === 'WinSta0' && desktop.desktop === desktop.inputDesktop);
-  await Promise.all([mkdir(project, { recursive: true }), mkdir(data)]);
+  // The production picker starts at os.homedir(); only create a unique isolated
+  // child in that real runner profile. Never replace or enumerate the profile.
+  firstFixture = await mkdtemp(path.join(runnerHome, '000 Orkeva 项目 Ω 选择 '));
+  const firstPath = upperDrive(await realpath(firstFixture));
+  assert.equal(path.dirname(firstPath), runnerHome, 'The folder fixture did not resolve directly under the runner profile');
+  const firstName = path.basename(firstPath);
+  const project = path.join(firstPath, projectName);
+  await Promise.all([mkdir(project), mkdir(data)]);
   await Promise.all([
     writeFile(path.join(data, 'settings.json'), JSON.stringify({ filePickerProvider: 'system', locale: 'en-US' })),
     writeFile(path.join(project, inProjectFile), 'registered workspace reference'),
     writeFile(escapedAbsolute, 'isolated sibling fixture'),
-    writeFile(path.join(home, browserFile), 'browser-owned File fixture'),
+    writeFile(path.join(scratch, browserFile), 'browser-owned File fixture'),
   ]);
   const url = await startServer();
   browser = await chromium.launch({ channel: 'msedge', headless: false, timeout: 25_000 });
@@ -260,7 +270,7 @@ try {
   const beforeFile = nativePicks().length;
   await appButton('Add items').click();
   const [browserChooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByText('Add file', { exact: true }).click()]);
-  await browserChooser.setFiles(path.join(home, browserFile));
+  await browserChooser.setFiles(path.join(scratch, browserFile));
   await appButton(browserFile).waitFor();
   assert.equal(nativePicks().length, beforeFile, 'System browser byte import was rerouted to a host path picker');
 
@@ -280,6 +290,11 @@ try {
 } finally {
   if (browser) await browser.close().catch(() => {});
   if (server) { server.kill(); await serverDone; }
-  await writeFile(reportFile, JSON.stringify(report, null, 2) + '\n');
-  await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  try {
+    await writeFile(reportFile, JSON.stringify(report, null, 2) + '\n');
+  } finally {
+    const cleanup = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 };
+    // Only remove the directories allocated by this invocation.
+    await Promise.all([rm(scratch, cleanup), ...(firstFixture ? [rm(firstFixture, cleanup)] : [])]);
+  }
 }

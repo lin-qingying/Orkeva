@@ -63,6 +63,9 @@ public static class OrkevaNativeAcceptance {
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SendMessageTimeout(
         IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr ReadTextMessage(
+        IntPtr window, uint message, IntPtr wParam, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int size);
@@ -218,11 +221,49 @@ public static class OrkevaNativeAcceptance {
     public static IntPtr FindDialog(uint expectedProcess) {
         IntPtr result = IntPtr.Zero;
         EnumWindows(delegate(IntPtr window, IntPtr _) {
-            if (!IsWindowVisible(window) || ClassOf(window) != "#32770" || ProcessFor(window) != expectedProcess) return true;
+            if (ClassOf(window) != "#32770" || ProcessFor(window) != expectedProcess || Owner(window) != IntPtr.Zero) return true;
+            // A Shell alert may temporarily hide or disable its actual owner.
+            if (!IsWindowVisible(window) && FindOwnedAlert(window, expectedProcess) == IntPtr.Zero) return true;
             result = window;
             return false;
         }, IntPtr.Zero);
         return result;
+    }
+    public static IntPtr FindOwnedAlert(IntPtr main, uint expectedProcess) {
+        IntPtr result = IntPtr.Zero;
+        if (main == IntPtr.Zero || ProcessFor(main) != expectedProcess) return result;
+        EnumWindows(delegate(IntPtr window, IntPtr _) {
+            if (window == main || ProcessFor(window) != expectedProcess ||
+                ClassOf(window) != "#32770" || !IsWindowVisible(window)) return true;
+            IntPtr owner = Owner(window);
+            for (int depth = 0; depth < 8 && owner != IntPtr.Zero && ProcessFor(owner) == expectedProcess; depth++) {
+                if (owner == main) {
+                    if (result == IntPtr.Zero || GetForegroundWindow() == window) result = window;
+                    return GetForegroundWindow() != window;
+                }
+                owner = Owner(owner);
+            }
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+    public static string ReadAlertText(IntPtr main, IntPtr alert, uint expectedProcess) {
+        // Inspection only. All returned text remains in the verifier process;
+        // the report uses classifications and booleans, never paths or strings.
+        if (alert == IntPtr.Zero || FindOwnedAlert(main, expectedProcess) != alert) return String.Empty;
+        var result = new StringBuilder(2048);
+        result.AppendLine(TitleOf(alert));
+        int reads = 0;
+        EnumChildWindows(alert, delegate(IntPtr child, IntPtr _) {
+            if (ProcessFor(child) != expectedProcess || GetAncestor(child, 2) != alert ||
+                !String.Equals(ClassOf(child), "Static", StringComparison.OrdinalIgnoreCase)) return true;
+            var text = new StringBuilder(2048);
+            UIntPtr copied;
+            ReadTextMessage(child, 0x000D, new IntPtr(text.Capacity), text, 2, 100, out copied); // WM_GETTEXT
+            result.AppendLine(text.ToString());
+            return ++reads < 8;
+        }, IntPtr.Zero);
+        return result.ToString();
     }
 }
 '@
@@ -249,6 +290,54 @@ function ConfirmDismissed($observation, $window, $helperProcess, $checkpoint, $t
   RecordDialog $observation $window $helperProcess $checkpoint
   $closed
 }
+function TestAlertLocation($message, [string[]] $expected) {
+  foreach ($entry in $expected) {
+    if (-not [string]::IsNullOrWhiteSpace($entry) -and
+        $message.IndexOf($entry, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  }
+  return $false
+}
+function CheckShellAlert($observation, $window, $helperProcess) {
+  $alert = [OrkevaNativeAcceptance]::FindOwnedAlert($window, $helperProcess)
+  if ($alert -eq [IntPtr]::Zero) { return }
+  $message = [OrkevaNativeAcceptance]::ReadAlertText($window, $alert, $helperProcess)
+  $title = [OrkevaNativeAcceptance]::TitleOf($alert)
+  # Newer Shell alerts may use DirectUI text rather than Win32 Static controls.
+  # Keep the accessibility strings in memory and only report the checks below.
+  if ($message.Trim() -eq $title.Trim()) {
+    try {
+      $root = [System.Windows.Automation.AutomationElement]::FromHandle($alert)
+      $text = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+      $read = 0
+      foreach ($control in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $text)) {
+        if (++$read -gt 12) { break }
+        $data = $control.Current
+        if ($data.ProcessId -eq $helperProcess -and -not $data.IsOffscreen -and -not [string]::IsNullOrWhiteSpace($data.Name) -and
+            $data.Name -ne $title) { $message += "`n" + $data.Name.Substring(0, [Math]::Min(2048, $data.Name.Length)) }
+      }
+    } catch { } # A disappearing alert is still an alert; no diagnostic text escapes.
+  }
+  $category = if ($message -match 'Location is not available|位置不可用|无法访问此位置') { 'location-unavailable' }
+    elseif ($message -match 'Access is denied|拒绝访问|访问被拒绝') { 'access-denied' }
+    elseif ($message -match 'cannot find|not found|找不到') { 'location-not-found' }
+    else { 'other-owned-shell-dialog' }
+  $profile = [Environment]::GetFolderPath([System.Environment+SpecialFolder]::UserProfile)
+  $desktopPath = [Environment]::GetFolderPath([System.Environment+SpecialFolder]::DesktopDirectory)
+  $documentsPath = [Environment]::GetFolderPath([System.Environment+SpecialFolder]::MyDocuments)
+  $defaultDesktop = if ($profile) { [IO.Path]::Combine($profile, 'Desktop') }
+  $defaultDocuments = if ($profile) { [IO.Path]::Combine($profile, 'Documents') }
+  $observation.stage = 'owned-shell-alert'
+  $observation.nativeAlert = @{
+    category = $category
+    foreground = [OrkevaNativeAcceptance]::GetForegroundWindow() -eq $alert
+    detailTextAvailable = ($message.Trim() -ne $title.Trim())
+    mentionsFixture = (TestAlertLocation $message @($env:ORKEVA_ACCEPT_FIXTURE_ROOT, $env:ORKEVA_ACCEPT_FIXTURE_PATH, $env:ORKEVA_ACCEPT_ENTRY_NAME))
+    mentionsDesktop = (TestAlertLocation $message @($desktopPath, $defaultDesktop))
+    mentionsDocuments = (TestAlertLocation $message @($documentsPath, $defaultDocuments))
+  }
+  throw "Windows Shell showed an owned native alert: $category"
+}
 function CancelDialog($window, $helperProcess, $observation) {
   # Begin as soon as this exact freshly launched dialog was seen in front.
   $observation.stage = 'native-cancel-key'
@@ -259,6 +348,7 @@ function CancelDialog($window, $helperProcess, $observation) {
     $observation.buttonMethod = 'Win32.SendInput.Escape'
     return
   }
+  CheckShellAlert $observation $window $helperProcess
   RecordDialog $observation $window $helperProcess 'before-close-box'
   $observation.stage = 'native-dialog-close-box'
   $observation.closeBox = [OrkevaNativeAcceptance]::CloseExactDialog($window, $helperProcess, $start)
@@ -272,6 +362,7 @@ function CancelDialog($window, $helperProcess, $observation) {
   InvokeButton $tree $window $helperProcess '2' $observation
 }
 function InvokeButton($root, $window, $helperProcess, $id, $observation) {
+  CheckShellAlert $observation $window $helperProcess
   $observation.stage = 'find-native-button'
   $observation.buttonId = $id
   $observation.uiaButtonFound = $false
@@ -399,17 +490,22 @@ try {
   $observation.helperPid = $nativeProcess.Id
   $observation.helperStarted = $nativeProcess.StartTime.ToUniversalTime().Ticks.ToString()
   $observation.nativeSession = $nativeProcess.SessionId
-  $observation.nativeVisible = $true
+  $observation.nativeVisible = [OrkevaNativeAcceptance]::IsWindowVisible($window)
   $observation.nativeClass = [OrkevaNativeAcceptance]::ClassOf($window)
-  $observation.nativeTitle = [OrkevaNativeAcceptance]::TitleOf($window)
   $observation.owner = if ([OrkevaNativeAcceptance]::Owner($window) -eq [IntPtr]::Zero) { 'none' }
     elseif ([OrkevaNativeAcceptance]::Owner($window) -eq $edge) { 'edge' }
     else { 'other' }
   # Read only: never activate windows or set an owner. If Windows does not
   # naturally put the helper in front, leave it untouched and fail the test.
-  $foreground = Until 1750 {
-    if ([OrkevaNativeAcceptance]::GetForegroundWindow() -eq $window) { $true }
+  $stable = [Diagnostics.Stopwatch]::StartNew()
+  $foreground = Until 2750 {
+    CheckShellAlert $observation $window $nativeProcess.Id
+    if ([OrkevaNativeAcceptance]::GetForegroundWindow() -eq $window -and [OrkevaNativeAcceptance]::IsWindowEnabled($window)) {
+      if ($stable.ElapsedMilliseconds -ge 150) { $true }
+    } else { $stable.Restart() }
   }
+  CheckShellAlert $observation $window $nativeProcess.Id
+  $observation.nativeVisible = [OrkevaNativeAcceptance]::IsWindowVisible($window)
   $observation.dialogForeground = [bool] $foreground
   $observation.confirmedForegroundAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   if (-not $foreground -or $observation.nativeSession -ne $session -or $observation.edgeSession -ne $session -or $observation.owner -ne 'none') {
@@ -433,6 +529,7 @@ try {
       $condition = [System.Windows.Automation.OrCondition]::new($condition, $alt)
     }
     $item = Until 5000 {
+      CheckShellAlert $observation $window $nativeProcess.Id
       foreach ($candidate in $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
         $selection = $null
         if ($candidate.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref] $selection)) { return $selection }
@@ -453,6 +550,7 @@ try {
     $editCondition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
     $valuePattern = Until 5000 {
+      CheckShellAlert $observation $window $nativeProcess.Id
       foreach ($nameControl in $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
         $editor = if ($nameControl.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
           $nameControl
