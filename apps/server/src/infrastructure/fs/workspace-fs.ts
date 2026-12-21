@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { WorkspaceFsPort } from '@orkeva/core';
@@ -22,23 +21,6 @@ const IGNORED_NAMES = new Set([
 ]);
 
 const INSTRUCTION_DOCS = ['CLAUDE.md', 'AGENTS.md', 'README.md', '.cursorrules'];
-
-async function listWindowsDriveRoots(): Promise<Array<{ name: string; path: string }>> {
-  const drives: Array<{ name: string; path: string }> = [];
-  const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  await Promise.all(
-    Array.from(letters).map(async (ch) => {
-      const root = `${ch}:\\`;
-      try {
-        await fs.access(root);
-        drives.push({ name: `${ch}:`, path: root });
-      } catch {
-        // drive does not exist
-      }
-    }),
-  );
-  return drives.sort((a, b) => a.name.localeCompare(b.name));
-}
 
 export class LocalWorkspaceFs implements WorkspaceFsPort {
   public async existsDirectory(dirPath: string): Promise<boolean> {
@@ -74,49 +56,6 @@ export class LocalWorkspaceFs implements WorkspaceFsPort {
       if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-  }
-
-  /**
-   * Lists directories on the local machine for the built-in Folder Picker modal,
-   * including Windows drive roots (`C:\`, `D:\`, ...) so users can switch disks cleanly.
-   */
-  public async browseLocalFolders(basePath?: string): Promise<{
-    currentPath: string;
-    parentPath: string | null;
-    folders: Array<{ name: string; path: string }>;
-    drives?: Array<{ name: string; path: string }>;
-  }> {
-    const drives = process.platform === 'win32' ? await listWindowsDriveRoots() : undefined;
-
-    if (process.platform === 'win32' && basePath === '__DRIVES__') {
-      return {
-        currentPath: '__DRIVES__',
-        parentPath: null,
-        folders: drives ?? [],
-        drives,
-      };
-    }
-
-    const startPath = basePath?.trim() ? path.resolve(basePath) : os.homedir();
-    const dirents = await fs.readdir(startPath, { withFileTypes: true }).catch(() => []);
-    const folders = dirents
-      .filter((d) => d.isDirectory() && !d.name.startsWith('.') && !IGNORED_NAMES.has(d.name))
-      .map((d) => ({
-        name: d.name,
-        path: path.join(startPath, d.name),
-      }))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .slice(0, 120);
-
-    const parsedParent = path.dirname(startPath);
-    const parentPath =
-      parsedParent !== startPath
-        ? parsedParent
-        : process.platform === 'win32'
-          ? '__DRIVES__'
-          : null;
-
-    return { currentPath: startPath, parentPath, folders, drives };
   }
 
   public async searchFiles(rootPath: string, query: string, limit = 25): Promise<string[]> {

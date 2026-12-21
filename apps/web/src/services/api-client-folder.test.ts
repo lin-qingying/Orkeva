@@ -4,25 +4,27 @@ import { apiClient } from './api-client';
 const sessionFetch = vi.hoisted(() => vi.fn());
 vi.mock('./local-session', () => ({ sessionFetch }));
 
-describe('native folder selector transport', () => {
+describe('scoped workspace picker transport', () => {
   beforeEach(() => sessionFetch.mockReset());
 
-  it('requests the guarded native selector explicitly and leaves the returned path intact', async () => {
-    const path = 'D:\\代码\\项目 e\u0301';
-    sessionFetch.mockResolvedValueOnce(Response.json({ status: 'selected', path }));
-    await expect(apiClient.selectWorkspaceFolder()).resolves.toEqual({ status: 'selected', path });
-    expect(sessionFetch).toHaveBeenCalledExactlyOnceWith('/api/workspace/select-folder', {
+  it('sends the explicit picker marker and retains exact validated paths', async () => {
+    const path = '/tmp/项目 e\u0301 ';
+    const input = { action: 'select', mode: 'directory', path } as const;
+    const result = { status: 'selected', kind: 'directory', path };
+    const signal = new AbortController().signal;
+    sessionFetch.mockResolvedValueOnce(Response.json(result));
+    await expect(apiClient.workspacePicker(input, signal)).resolves.toEqual(result);
+    expect(sessionFetch).toHaveBeenCalledExactlyOnceWith('/api/workspace/picker', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Orkeva-Folder-Picker': '1' },
-      body: '{}',
+      headers: { 'Content-Type': 'application/json', 'X-Orkeva-Workspace-Picker': '1' },
+      body: JSON.stringify(input),
+      signal,
     });
   });
 
-  it('retains the existing read-only browsing endpoint for other callers', async () => {
-    sessionFetch.mockResolvedValueOnce(Response.json({ currentPath: '/项目', parentPath: '/', folders: [] }));
-    await expect(apiClient.browseFolders('/项目')).resolves.toHaveProperty('currentPath', '/项目');
-    expect(sessionFetch).toHaveBeenCalledExactlyOnceWith('/api/workspace/folders?path=%2F%E9%A1%B9%E7%9B%AE', {
-      headers: { 'Content-Type': 'application/json' },
-    });
+  it('retains the server-derived relative path for project file selection', async () => {
+    const result = { status: 'selected', kind: 'file', path: 'C:\\work\\src\\项目.ts', relativePath: 'src/项目.ts' };
+    sessionFetch.mockResolvedValueOnce(Response.json(result));
+    await expect(apiClient.workspacePicker({ action: 'select', mode: 'file', projectId: 'project', path: result.path })).resolves.toEqual(result);
   });
 });

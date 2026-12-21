@@ -1,123 +1,220 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { type WorkspacePickerRequest, type WorkspacePickerResponse, WorkspacePickerResponseSchema } from '@orkeva/shared';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
-import type { NativeFolderPickerResult } from '../infrastructure/fs/native-folder-picker.js';
-import { LocalWorkspaceFs } from '../infrastructure/fs/workspace-fs.js';
+import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import { createWorkspaceRoutes } from './workspace.js';
 
-const localOrigin = 'http://127.0.0.1:5173';
-const frontendHost = '127.0.0.1:5173';
-const backendUrl = 'http://127.0.0.1:3001/api/workspace';
-const safeHeaders = {
-  host: frontendHost,
-  origin: localOrigin,
-  'sec-fetch-site': 'same-origin',
-  'content-type': 'application/json',
-  'x-orkeva-folder-picker': '1',
+const endpoint = 'http://127.0.0.1:3210/api/workspace/picker';
+const host = '127.0.0.1:5173';
+const origin = `http://${host}`;
+const headers = {
+  host, origin, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json',
+  'x-orkeva-workspace-picker': '1',
+};
+const browse = { action: 'browse', mode: 'directory' } as const;
+const listing: WorkspacePickerResponse = {
+  status: 'listing',
+  path: '/selected/path',
+  parentPath: '/selected',
+  breadcrumbs: [{ name: 'path', path: '/selected/path' }],
+  locations: [{ kind: 'root', path: '/' }],
+  entries: [{ kind: 'directory', name: 'repo', path: '/selected/path/repo', hidden: false }],
+  nextOffset: null,
+  truncated: false,
 };
 
-function fixture(result: NativeFolderPickerResult = { status: 'selected', path: '/home/user/project' }) {
-  const fsPort = new LocalWorkspaceFs();
-  const select = vi.fn(async (): Promise<NativeFolderPickerResult> => result);
-  const browse = vi.spyOn(fsPort, 'browseLocalFolders').mockResolvedValue({
-    currentPath: '/home/user',
-    parentPath: '/home',
-    folders: [{ name: 'project', path: '/home/user/project' }],
-  });
-  return { app: new Hono().route('/api/workspace', createWorkspaceRoutes(fsPort, select)), select, browse };
+function fixture(result: WorkspacePickerResponse = listing) {
+  const pick = vi.fn(async (_request: WorkspacePickerRequest, _projectRoot?: string) => result);
+  const requireRegisteredProject = vi.fn((_id: string) => ({ repoPath: '/server/registered' }));
+  const app = new Hono().route('/api/workspace', createWorkspaceRoutes({ requireRegisteredProject }, pick));
+  return { app, pick, requireRegisteredProject };
 }
 
-function headers(changes: Record<string, string | undefined> = {}): Headers {
-  const result = new Headers(safeHeaders);
-  for (const [key, name] of Object.entries(changes)) {
-    if (name === undefined) result.delete(key);
-    else result.set(key, name);
+function request(app: Hono, body: unknown = browse, changes: Record<string, string | undefined> = {}) {
+  const outgoing = new Headers(headers);
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) outgoing.delete(key);
+    else outgoing.set(key, value);
   }
-  return result;
+  return app.request(endpoint, {
+    method: 'POST', headers: outgoing,
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
 }
 
-const request = (app: Hono, opts: { headers?: Headers; body?: string; method?: string } = {}) =>
-  app.request(`${backendUrl}/select-folder`, {
-    method: opts.method ?? 'POST',
-    headers: opts.headers ?? headers(),
-    body: opts.body,
-  });
-
-describe('opening a native folder picker from the loopback workbench', () => {
-  it('works with the Vite-forwarded frontend host, not the backend URL, without using payload contents', async () => {
-    const { app, select, browse } = fixture();
-    const response = await request(app, { body: JSON.stringify({ path: '/disregard', startingFolder: '/disregard' }) });
+describe('workspace chooser protocol', () => {
+  it('accepts the original same-origin Vite Host rather than the backend request URL port', async () => {
+    const { app, pick, requireRegisteredProject } = fixture();
+    const response = await request(app, browse);
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
-    expect(await response.json()).toEqual({ status: 'selected', path: '/home/user/project' });
-    expect(select).toHaveBeenCalledExactlyOnceWith();
-    expect(browse).not.toHaveBeenCalled();
+    expect(WorkspacePickerResponseSchema.parse(await response.json())).toEqual(listing);
+    expect(pick).toHaveBeenCalledExactlyOnceWith(browse, undefined);
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
   });
 
-  it('accepts localhost on the exact requested port, without a body or Fetch Metadata', async () => {
-    const { app, select } = fixture();
-    const response = await request(app, { headers: headers({
+  it('accepts v4 localhost, explicit opt-in JSON UTF-8, and missing Fetch Metadata', async () => {
+    const { app, pick } = fixture();
+    const response = await request(app, browse, {
       host: 'localhost:5173', origin: 'http://localhost:5173',
-      'sec-fetch-site': undefined, 'content-type': 'application/json; charset=UTF-8',
-    }) });
+      'sec-fetch-site': undefined, 'content-type': 'application/json; charset="utf-8"',
+    });
     expect(response.status).toBe(200);
-    expect(select).toHaveBeenCalledExactlyOnceWith();
+    expect(pick).toHaveBeenCalledOnce();
   });
 
   it.each<Record<string, string | undefined>>([
-    { host: undefined }, { origin: undefined }, { origin: 'null' },
-    { 'x-orkeva-folder-picker': undefined }, { 'x-orkeva-folder-picker': 'true' },
-    { origin: 'https://127.0.0.1:5173' }, { origin: 'http://127.0.0.1:3001' },
-    { origin: 'http://localhost:5173' }, { origin: localOrigin + '/' },
-    { origin: 'https://example.invalid' }, { 'sec-fetch-site': 'cross-site' },
-    { 'sec-fetch-site': 'same-site' }, { 'sec-fetch-site': 'none' },
+    { origin: undefined }, { host: undefined }, { origin: 'null' },
+    { 'x-orkeva-workspace-picker': undefined }, { 'x-orkeva-workspace-picker': 'true' },
+    { origin: 'http://127.0.0.1:3210' }, { origin: 'http://localhost:5173' },
+    { origin: 'https://127.0.0.1:5173' }, { origin: origin + '/' },
+    { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { 'sec-fetch-site': 'none' },
     { host: 'example.invalid:5173', origin: 'http://example.invalid:5173' },
     { host: 'localhost.example.invalid:5173', origin: 'http://localhost.example.invalid:5173' },
     { host: 'localhost:65536', origin: 'http://localhost:65536' },
-    { host: '[::1]:5173', origin: 'http://[::1]:5173' },
-    { host: undefined, 'x-forwarded-host': frontendHost, 'x-forwarded-proto': 'http' },
-  ])('rejects untrusted request headers before invoking the OS: %j', async (changes) => {
-    const { app, select } = fixture();
-    const response = await request(app, { headers: headers(changes) });
+    { host: undefined, 'x-forwarded-host': host, 'x-forwarded-proto': 'http' },
+  ])('rejects invalid local origin/required headers before touching the project or filesystem: %j', async (changes) => {
+    const { app, pick, requireRegisteredProject } = fixture();
+    const response = await request(app, { ...browse, projectId: 'registered' }, changes);
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'Forbidden' });
-    expect(select).not.toHaveBeenCalled();
+    expect(pick).not.toHaveBeenCalled();
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
+  });
+
+  it('returns before reading a denied request body', async () => {
+    const { app, pick } = fixture();
+    const raw = new Request(endpoint, {
+      method: 'POST', headers: { ...headers, origin: 'https://example.invalid' }, body: 'malformed',
+    });
+    const response = await app.fetch(raw);
+    expect(response.status).toBe(403);
+    expect(raw.bodyUsed).toBe(false);
+    expect(pick).not.toHaveBeenCalled();
   });
 
   it.each([undefined, 'text/plain', 'application/x-www-form-urlencoded', 'application/json, text/plain'])(
-    'rejects a non-JSON media type before invoking the OS: %j',
+    'rejects missing/invalid JSON content type before the project lookup: %j',
     async (type) => {
-      const { app, select } = fixture();
-      expect((await request(app, { headers: headers({ 'content-type': type }) })).status).toBe(415);
-      expect(select).not.toHaveBeenCalled();
+      const { app, pick, requireRegisteredProject } = fixture();
+      const response = await request(app, { ...browse, projectId: 'registered' }, { 'content-type': type });
+      expect(response.status).toBe(415);
+      expect(pick).not.toHaveBeenCalled();
+      expect(requireRegisteredProject).not.toHaveBeenCalled();
     },
   );
 
-  it.each(['cancelled', 'unavailable', 'busy', 'error'] as const)('returns a typed %s result without a path', async (status) => {
-    const { app, select } = fixture({ status });
-    const response = await request(app, { body: '{}' });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status });
-    expect(select).toHaveBeenCalledExactlyOnceWith();
+  it('caps both announced and actual bytes, including when Content-Length is absent or inaccurate', async () => {
+    const { app, pick, requireRegisteredProject } = fixture();
+    expect((await request(app, browse, { 'content-length': '32769' })).status).toBe(413);
+    const oversized = JSON.stringify({ ...browse, projectId: 'registered' }) + ' '.repeat(32768);
+    expect((await request(app, oversized)).status).toBe(413);
+    expect((await request(app, oversized, { 'content-length': '3' })).status).toBe(413);
+    expect(pick).not.toHaveBeenCalled();
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
   });
 
-  it('does not expose adapter failure details', async () => {
-    const { app, select } = fixture();
-    select.mockRejectedValueOnce(new Error('private OS picker error'));
-    const response = await request(app);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'error' });
+  it.each([
+    '{', '', { action: 'unknown', mode: 'file' }, { ...browse, mode: 'symlink' },
+    { ...browse, rootPath: '/caller' }, { ...browse, projectId: 'x'.repeat(129) },
+    { ...browse, path: 'a'.repeat(4097) }, { ...browse, path: 'dir\0file' },
+    { ...browse, query: 'q'.repeat(257) }, { ...browse, sort: 'created' },
+    { ...browse, offset: -1 }, { ...browse, offset: 100001 }, { ...browse, offset: 0.5 },
+    { ...browse, extensions: ['a/b'] }, { ...browse, extensions: Array(33).fill('.md') },
+    { ...browse, relativePath: 'caller-entry' },
+  ])('rejects malformed or unbounded inputs: %j', async (input) => {
+    const { app, pick, requireRegisteredProject } = fixture();
+    expect((await request(app, input)).status).toBe(400);
+    expect(pick).not.toHaveBeenCalled();
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
   });
 
-  it('never launches from built-in folder browsing, GET, or a preflight', async () => {
-    const { app, select, browse } = fixture();
-    const listing = await app.request(`${backendUrl}/folders?path=%2Fhome%2Fuser`);
-    expect(listing.status).toBe(200);
-    expect(await listing.json()).toMatchObject({ currentPath: '/home/user' });
-    expect(browse).toHaveBeenCalledExactlyOnceWith('/home/user');
-    expect((await request(app, { method: 'GET' })).status).toBe(404);
-    const preflight = await request(app, { method: 'OPTIONS' });
+  it('blocks file browse/selection without a registered project, and missing explicit selection paths', async () => {
+    const { app, pick, requireRegisteredProject } = fixture();
+    expect(await (await request(app, { action: 'browse', mode: 'file' })).json())
+      .toEqual({ status: 'error', reason: 'not-selectable' });
+    expect(await (await request(app, { action: 'select', mode: 'file', path: '/chosen/file' })).json())
+      .toEqual({ status: 'error', reason: 'not-selectable' });
+    expect(await (await request(app, { action: 'select', mode: 'directory' })).json())
+      .toEqual({ status: 'error', reason: 'invalid-path' });
+    expect(pick).not.toHaveBeenCalled();
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
+  });
+
+  it('injects only the server-registered root for either mode and passes file-relative paths from the server', async () => {
+    const selected = { status: 'selected', kind: 'file', path: '/server/registered/docs/a.md', relativePath: 'docs/a.md' } as const;
+    expect(WorkspacePickerResponseSchema.safeParse({ ...selected, relativePath: undefined }).success).toBe(false);
+    const { app, pick, requireRegisteredProject } = fixture(selected);
+    const select = { action: 'select', mode: 'file', projectId: 'registered', path: selected.path, extensions: ['.MD'] };
+    const response = await request(app, select);
+    expect(response.status).toBe(200);
+    expect(WorkspacePickerResponseSchema.parse(await response.json())).toEqual(selected);
+    expect(requireRegisteredProject).toHaveBeenCalledExactlyOnceWith('registered');
+    expect(pick).toHaveBeenCalledExactlyOnceWith(select, '/server/registered');
+
+    const scopedDirectory = { ...browse, projectId: 'registered', query: 'one', offset: 2, sort: 'name-desc', showHidden: true };
+    pick.mockResolvedValueOnce(listing);
+    expect(await (await request(app, scopedDirectory)).json()).toEqual(listing);
+    expect(pick).toHaveBeenLastCalledWith(scopedDirectory, '/server/registered');
+  });
+
+  it('returns a typed not-found error without consulting the filesystem for an unknown project', async () => {
+    const { app, pick, requireRegisteredProject } = fixture();
+    requireRegisteredProject.mockImplementation(() => { throw new WorkspaceBindingError('project details', 404); });
+    const response = await request(app, { action: 'browse', mode: 'file', projectId: 'missing' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'error', reason: 'not-found' });
+    expect(pick).not.toHaveBeenCalled();
+  });
+
+  it('does not expose unexpected filesystem failures', async () => {
+    const { app, pick } = fixture();
+    pick.mockRejectedValueOnce(new Error('private filesystem detail'));
+    expect(await (await request(app)).json()).toEqual({ status: 'error', reason: 'unavailable' });
+  });
+
+  it('removes GET and native alternatives and does not handle CORS preflight', async () => {
+    const { app, pick } = fixture();
+    expect((await app.request(endpoint)).status).toBe(404);
+    expect((await app.request(endpoint.replace('/picker', '/folders'))).status).toBe(404);
+    expect((await app.request(endpoint.replace('/picker', '/select-folder'), { method: 'POST', headers })).status).toBe(404);
+    const preflight = await app.request(endpoint, { method: 'OPTIONS', headers });
     expect(preflight.status).toBe(404);
     expect(preflight.headers.has('access-control-allow-origin')).toBe(false);
-    expect(select).not.toHaveBeenCalled();
+    expect(pick).not.toHaveBeenCalled();
   });
+
+  it('keeps real file selection inside the registered canonical root', async () => {
+    const parent = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'orkeva-picker-route-'));
+    try {
+      const project = path.join(parent, 'repo');
+      const sibling = path.join(parent, 'repo-extra');
+      const inside = path.join(project, 'note.md');
+      const outside = path.join(sibling, 'note.md');
+      await fs.mkdir(project);
+      await fs.mkdir(sibling);
+      await fs.writeFile(inside, 'fixture');
+      await fs.writeFile(outside, 'fixture');
+      const app = new Hono().route('/api/workspace', createWorkspaceRoutes({
+        requireRegisteredProject: () => ({ repoPath: project }),
+      }));
+      const pickFile = { action: 'select', mode: 'file', projectId: 'registered' };
+      const started = performance.now();
+      const selected = await (await request(app, { ...pickFile, path: inside })).json();
+      if (process.platform === 'win32' && process.env.CI) {
+        console.info(`Windows picker first guarded file selection: ${Math.round(performance.now() - started)} ms`);
+      }
+      expect(WorkspacePickerResponseSchema.parse(selected)).toEqual({
+        status: 'selected', kind: 'file', path: await fs.realpath(inside), relativePath: 'note.md',
+      });
+      const rejected = await (await request(app, { ...pickFile, path: outside })).json();
+      expect(rejected).toMatchObject({ status: 'error' });
+      expect(rejected).not.toHaveProperty('path');
+    } finally {
+      await fs.rm(parent, { recursive: true, force: true });
+    }
+    // This is the only route case that starts the real Windows metadata helper.
+  }, process.platform === 'win32' ? 20_000 : undefined);
 });

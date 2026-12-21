@@ -10,6 +10,7 @@ import {
   Compass,
   FilePlus2,
   Folder,
+  FolderOpen,
   GitBranch,
   Globe,
   Image as ImageIcon,
@@ -28,6 +29,7 @@ import {
 } from 'lucide-react';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { Tooltip } from '../../components/ui/Tooltip';
+import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -334,6 +336,10 @@ export function RichComposer({
 
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const [fileBrowserProjectId, setFileBrowserProjectId] = useState<string | null>(null);
+  useEffect(() => {
+    if (fileBrowserProjectId && fileBrowserProjectId !== activeProject?.id) setFileBrowserProjectId(null);
+  }, [fileBrowserProjectId, activeProject?.id]);
   const [fileQuery, setFileQuery] = useState('');
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [fileActiveIdx, setFileActiveIdx] = useState(0);
@@ -834,8 +840,18 @@ export function RichComposer({
     }
   };
 
+  const openProjectFileBrowser = () => {
+    if (!activeProject) return;
+    setFilePickerOpen(false);
+    setFileBrowserProjectId(activeProject.id);
+  };
+
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && activeProject) {
+      e.preventDefault();
+      openProjectFileBrowser();
+    } else if (e.key === 'Escape') {
       e.preventDefault();
       setFilePickerOpen(false);
       textareaRef.current?.focus();
@@ -971,8 +987,22 @@ export function RichComposer({
               ))
             )}
           </div>
+          <div className="border-t border-[var(--border-subtle)] p-1.5">
+            <button type="button" onClick={openProjectFileBrowser} aria-keyshortcuts="Control+Enter Meta+Enter"
+              className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)]">
+              <FolderOpen size={14} aria-hidden />
+              {isZh ? '浏览项目文件…' : 'Browse project files…'}
+            </button>
+          </div>
         </div>
       )}
+      {fileBrowserProjectId && fileBrowserProjectId === activeProject?.id && <WorkspacePathPicker
+        open mode="file" projectId={fileBrowserProjectId} returnFocus={textareaRef.current}
+        onClose={() => setFileBrowserProjectId(null)} onSelect={(_path, selection) => {
+          if (selection.kind !== 'file' || fileBrowserProjectId !== activeProject?.id) return;
+          setFileBrowserProjectId(null);
+          handleAddRepoFile(selection.relativePath);
+        }} />}
 
       {/* Integrated Two-Tier Sculpted Composer Frame */}
       <div

@@ -48,7 +48,9 @@ export class ProjectService {
   }
 
   public async createProject(input: CreateProjectRequest): Promise<Project> {
-    const resolvedPath = path.resolve(input.repoPath.trim());
+    // An already-absolute picked path can contain literal trailing whitespace on POSIX.
+    const suppliedPath = path.isAbsolute(input.repoPath) ? input.repoPath : input.repoPath.trim();
+    const resolvedPath = path.resolve(suppliedPath);
     const exists = await this.fsPort.existsDirectory(resolvedPath);
     if (!exists) {
       throw new Error(`本地目录不存在或无法访问：${resolvedPath}`);

@@ -41,8 +41,8 @@ jobs:
           test -f apps/web/dist/index.html
           node --input-type=module -e "await import('./apps/server/dist/app.js')"
 
-  windows-folder-picker:
-    name: Windows folder picker interop
+  windows-workspace-picker:
+    name: Windows workspace picker
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -54,5 +54,5 @@ jobs:
           node-version: '24.x'
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - name: Check native chooser mapping and COM contract without opening a dialog
-        run: pnpm exec vitest run apps/server/src/infrastructure/fs/native-folder-picker.test.ts apps/server/src/infrastructure/fs/native-folder-picker.windows.test.ts
+      - name: Exercise real local filesystem and guarded picker endpoints
+        run: pnpm exec vitest run apps/server/src/infrastructure/fs/workspace-picker.test.ts apps/server/src/routes/workspace.test.ts
