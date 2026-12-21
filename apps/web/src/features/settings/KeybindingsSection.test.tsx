@@ -10,11 +10,11 @@ vi.mock('../../stores/settingsStore', () => ({
     (select: (state: typeof fixture) => unknown) => select(fixture), { getState: () => fixture })
 }));
 
-describe('Settings > Keybindings desktop list', () => {
-  it('renders one meaningful table with recorded search, a named scheme, unbound commands and rich keycaps', () => {
+describe('Settings > Keybindings action tree', () => {
+  it('groups alternatives together under one command, displays inheritance, and keeps raw details out of the catalog', () => {
     fixture.settings = AppSettingsSchema.parse({
       locale: 'en-US', keymap: {
-        version: 1, activeProfileId: 'p',
+        version: 1, presetId: 'intellij', activeProfileId: 'p',
         profiles: [{
           id: 'p', name: 'Review keys', patches: [
             { op: 'disable', id: 'toggleSidebar' },
@@ -25,22 +25,31 @@ describe('Settings > Keybindings desktop list', () => {
       }
     });
     const html = renderToStaticMarkup(createElement(KeybindingsSection));
-    expect(html).toContain('<table aria-label="Commands &amp; shortcuts"');
-    expect(html).toContain('>Command</th>'); expect(html).toContain('>Shortcut</th>'); expect(html).toContain('>Context</th>');
-    expect(html).toContain('Active shortcut scheme: Review keys'); expect(html).toContain('Toggle sidebar');
-    expect(html).toContain('title="Unbound"'); expect(html).toContain('Space</kbd>'); expect(html).toContain('K</kbd>'); expect(html).toContain('C</kbd>');
+    expect(html).toContain('role="tree" aria-label="Commands &amp; shortcuts"');
+    expect(html).toMatch(/aria-label="Canvas" aria-expanded="true" data-keymap-category="canvas"/);
+    expect(html).toMatch(/aria-label="Conversation" aria-expanded="false" data-keymap-category="conversation"/);
+    expect(html).toContain('Active shortcut scheme: Review keys (IntelliJ style)');
+    expect(html.match(/data-keymap-command="autoLayout"/g)).toHaveLength(1);
+    expect(html).toContain('data-keymap-binding="review"'); expect(html).toContain('data-keymap-binding="review.sequence"');
+    expect(html).toContain('>or</span>'); expect(html).toContain('Space</kbd>'); expect(html).toContain('K</kbd>'); expect(html).toContain('C</kbd>');
+    expect(html).toMatch(/aria-label="Toggle sidebar" aria-description="Unbound"/);
     expect(html).toContain('Search by pressing keys'); expect(html).toContain('More shortcut actions');
-    expect(html).not.toContain('canvasFocus'); expect(html).not.toContain('>toggleSidebar<');
-    expect(html).not.toContain('Command macros'); expect(html).not.toContain('Shortcut diagnostics');
-    expect(html).not.toContain('browser or operating system'); expect(html).not.toContain('Replace conflicting binding');
+    expect(html).not.toContain('data-keymap-command="toggleAssistant"');
+    expect(html).not.toContain('canvasFocus');
+    expect(html).not.toContain('Shortcut diagnostics');
+    expect(html).not.toContain('<table');
     expect(fixture.patchSettings).not.toHaveBeenCalled();
   });
 
-  it('uses the Chinese localization without inline help or raw condition syntax', () => {
-    fixture.settings = AppSettingsSchema.parse({ locale: 'zh-CN' });
+  it('uses localized categories and alternative separators in Chinese', () => {
+    fixture.settings = AppSettingsSchema.parse({ locale: 'zh-CN', keymap: {
+      version: 1, user: [{ op: 'bind', binding: { id: 'review', commandId: 'autoLayout', combo: 'Ctrl+K', scope: 'canvas' } }],
+    } });
     const html = renderToStaticMarkup(createElement(KeybindingsSection));
-    expect(html).toContain('>命令</th>'); expect(html).toContain('>生效范围</th>');
+    expect(html).toContain('role="tree" aria-label="命令与快捷键"');
+    expect(html).toContain('aria-label="工作台"'); expect(html).toContain('aria-label="画布"');
+    expect(html).toContain('>或</span>');
     expect(html).toContain('当前快捷键方案：'); expect(html).toContain('更多快捷键操作');
-    expect(html).not.toContain('命令宏'); expect(fixture.patchSettings).not.toHaveBeenCalled();
+    expect(fixture.patchSettings).not.toHaveBeenCalled();
   });
 });
