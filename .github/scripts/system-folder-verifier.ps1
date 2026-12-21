@@ -15,6 +15,10 @@ public static class OrkevaProbeWindows {
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int controlId);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SendMessageTimeout(
+        IntPtr window, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder text, int size);
@@ -61,6 +65,21 @@ public static class OrkevaProbeWindows {
         }, IntPtr.Zero);
         return result;
     }
+    public static bool ClickNativeDialogButton(IntPtr dialog, uint expectedProcess, int controlId) {
+        // Test only: never act on an arbitrary foreground window or activate one.
+        if ((controlId != 1 && controlId != 2) || ProcessFor(dialog) != expectedProcess ||
+            ClassOf(dialog) != "#32770" || GetForegroundWindow() != dialog || !IsWindowVisible(dialog))
+            return false;
+        IntPtr button = GetDlgItem(dialog, controlId);
+        if (button == IntPtr.Zero || ProcessFor(button) != expectedProcess ||
+            GetAncestor(button, 2) != dialog || // GA_ROOT
+            !String.Equals(ClassOf(button), "Button", StringComparison.OrdinalIgnoreCase) ||
+            !IsWindowVisible(button) || !IsWindowEnabled(button))
+            return false;
+        UIntPtr result;
+        return SendMessageTimeout(button, 0x00F5, IntPtr.Zero, IntPtr.Zero, 2, 2000, out result)
+            != IntPtr.Zero || !IsWindowVisible(dialog); // BM_CLICK; SMTO_ABORTIFHUNG
+    }
     public static IntPtr FindDialog(uint expectedProcess) {
         IntPtr result = IntPtr.Zero;
         EnumWindows(delegate(IntPtr window, IntPtr _) {
@@ -84,16 +103,38 @@ function Until($timeoutMs, [ScriptBlock] $get) {
     Start-Sleep -Milliseconds 50
   } while ($timer.ElapsedMilliseconds -lt $timeoutMs)
 }
-function Button($root, $id) {
-  $condition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
-  $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-}
-function InvokeButton($root, $id) {
-  $button = Button $root $id
-  if ($null -eq $button) { throw "Native dialog button $id not found" }
-  $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-  $invoke.Invoke()
+function InvokeButton($root, $window, $helperProcess, $id, $observation) {
+  $observation.stage = 'find-native-button'
+  $observation.buttonId = $id
+  $conditions = [System.Windows.Automation.Condition[]] @(
+    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  )
+  $condition = [System.Windows.Automation.AndCondition]::new($conditions)
+  $button = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+  $observation.uiaButtonFound = $null -ne $button
+  $invoke = $null
+  if ($null -ne $button -and $button.Current.IsEnabled -and -not $button.Current.IsOffscreen -and
+      $button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
+    $observation.stage = 'invoke-uia-button'
+    try {
+      $invoke.Invoke()
+      $observation.buttonMethod = 'UIAutomation.Invoke'
+      return
+    } catch {
+      $observation.uiaInvokeError = $_.Exception.GetBaseException().Message
+      if (-not [OrkevaProbeWindows]::IsWindowVisible($window)) {
+        $observation.buttonMethod = 'UIAutomation.Invoke'
+        return
+      }
+    }
+  }
+  $observation.stage = 'click-native-button'
+  if ([OrkevaProbeWindows]::ClickNativeDialogButton($window, $helperProcess, [int] $id)) {
+    $observation.buttonMethod = 'Win32.BM_CLICK'
+    return
+  }
+  throw "Windows did not expose an invokable control or a matching visible foreground native button with ID $id"
 }
 
 $action = $env:ORKEVA_PROBE_ACTION
@@ -146,8 +187,9 @@ try {
 
   $tree = [System.Windows.Automation.AutomationElement]::FromHandle($window)
   if ($action -eq 'cancel') {
-    InvokeButton $tree '2' # IDCANCEL, independent of Windows display language.
+    InvokeButton $tree $window $nativeProcess.Id '2' $observation # IDCANCEL, independent of Windows display language.
   } elseif ($action -eq 'select') {
+    $observation.stage = 'find-native-fixture-row'
     $condition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::NameProperty, $env:ORKEVA_PROBE_FOLDER_NAME)
     $item = Until 5000 {
@@ -158,9 +200,12 @@ try {
       }
     }
     if ($null -eq $item) { throw 'Unicode fixture row did not expose a real native selection control' }
+    $observation.stage = 'select-native-fixture-row'
     $item.Select()
-    InvokeButton $tree '1' # IDOK.
+    $observation.fixtureRowSelected = $true
+    InvokeButton $tree $window $nativeProcess.Id '1' $observation # IDOK.
   } else { throw 'Unsupported verifier action' }
+  $observation.stage = 'completed'
   Result $observation
 } catch {
   $observation.status = 'verifier-error'
