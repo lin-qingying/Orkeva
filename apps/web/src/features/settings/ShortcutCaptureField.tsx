@@ -52,7 +52,8 @@ export interface ShortcutCaptureFieldProps {
   onAccept?(): void;
   onCancel?(): void;
   onPause?(): void;
-  autoFocus?: boolean;
+  /** Used by filters that mount only in response to their explicit record action. */
+  activateOnMount?: boolean;
   physical?: boolean;
   tap?: boolean;
   allowRepeat?: boolean;
@@ -62,11 +63,11 @@ export interface ShortcutCaptureFieldProps {
   placeholder?: string;
 }
 
-/** A keyboard-focusable, non-text field. No keyboard listener on window or document. */
-export const ShortcutCaptureField = forwardRef<HTMLDivElement, ShortcutCaptureFieldProps>(
+/** The button starts capture on activation, never solely on tab focus. */
+export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptureFieldProps>(
   function ShortcutCaptureField(props, forwarded) {
     const { t } = useI18n();
-    const node = useRef<HTMLDivElement | null>(null);
+    const node = useRef<HTMLButtonElement | null>(null);
     const session = useRef<(() => void) | null>(null);
     const current = useRef(props);
     current.current = props;
@@ -74,7 +75,7 @@ export const ShortcutCaptureField = forwardRef<HTMLDivElement, ShortcutCaptureFi
     const [active, setActive] = useState(false);
     const statusId = useId();
 
-    const updateRef = useCallback((element: HTMLDivElement | null) => {
+    const updateRef = useCallback((element: HTMLButtonElement | null) => {
       node.current = element;
       if (typeof forwarded === 'function') forwarded(element);
       else if (forwarded) forwarded.current = element;
@@ -93,10 +94,12 @@ export const ShortcutCaptureField = forwardRef<HTMLDivElement, ShortcutCaptureFi
       setActive(false);
       current.current.onPause?.();
     }, [stop]);
-    const focus = useCallback(() => {
+    const activate = useCallback(() => {
       const surface = node.current;
       if (!surface || session.current) return;
       const doc = surface.ownerDocument;
+      // Some browsers do not focus buttons on pointer activation.
+      surface.focus({ preventScroll: true });
       if (doc.hidden || !doc.hasFocus() || doc.activeElement !== surface) return;
       const win = doc.defaultView;
       const dispose = startGestureCapture(surface, {
@@ -124,38 +127,39 @@ export const ShortcutCaptureField = forwardRef<HTMLDivElement, ShortcutCaptureFi
       const surface = node.current;
       if (!surface) return;
       const doc = surface.ownerDocument;
-      const win = doc.defaultView;
-      const visibility = () => { if (doc.hidden) pause(); else focus(); };
-      if (props.autoFocus) surface.focus();
-      focus();
-      win?.addEventListener('focus', focus);
+      const visibility = () => { if (doc.hidden) pause(); };
+      if (props.activateOnMount) activate();
       doc.addEventListener('visibilitychange', visibility);
       return () => {
-        win?.removeEventListener('focus', focus);
         doc.removeEventListener('visibilitychange', visibility);
         stop();
       };
-    }, [focus, pause, props.autoFocus, stop]);
+    }, [activate, pause, props.activateOnMount, stop]);
 
     const display = active && preview ? preview : props.value;
     const state = active ? (preview ? 'preview' : 'listening') : 'idle';
     const status = t(state === 'preview' ? 'kb.capturePreview' : state === 'listening' ? 'kb.captureListening' : 'kb.captureIdle');
     const StatusIcon = active ? CircleDot : Keyboard;
-    return <div ref={updateRef} tabIndex={0} role="group" aria-label={props.label}
-      aria-describedby={props.showStatus ? statusId : undefined}
-      data-shortcut-capture={active ? 'active' : 'idle'} data-capture-state={state}
-      onFocus={focus} onBlur={pause}
-      onPointerDown={() => node.current?.focus({ preventScroll: true })}
-      className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-[12px] outline-none transition-colors ${active ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'} ${props.className ?? ''}`}>
-      <span className="min-w-0 shrink overflow-hidden" aria-live="polite">
-        {display ? <ShortcutKeycaps value={display} /> :
-          <span className="whitespace-nowrap text-[var(--text-muted)]">{props.showStatus && !active ? '—' : (props.placeholder ?? t('settings.pressKeys'))}</span>}
-      </span>
-      {props.showStatus && <span id={statusId} role="status" title={status}
-        className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] leading-4 ${active ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
-        <StatusIcon size={12} aria-hidden="true" className={active ? 'text-[var(--accent)]' : undefined} />
-        <span className="sr-only @min-[9rem]/capture:not-sr-only">{status}</span>
+    return <>
+      <button ref={updateRef} type="button" aria-label={props.label}
+        aria-describedby={props.showStatus ? statusId : undefined}
+        aria-keyshortcuts={active ? undefined : 'Enter Space'}
+        data-shortcut-capture={active ? 'active' : 'idle'} data-capture-state={state}
+        onClick={activate} onBlur={pause}
+        className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-left text-[12px] outline-none transition-colors ${active ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]'} ${props.className ?? ''}`}>
+        <span className="min-w-0 shrink overflow-hidden">
+          {display ? <ShortcutKeycaps value={display} /> :
+            <span className="whitespace-nowrap text-[var(--text-muted)]">{props.showStatus && !active ? '—' : (props.placeholder ?? t('settings.pressKeys'))}</span>}
+        </span>
+        {props.showStatus && <span aria-hidden="true" data-capture-status-label title={status}
+          className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] leading-4 ${active ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+          <StatusIcon size={12} className={active ? 'text-[var(--accent)]' : undefined} />
+          <span className="sr-only @min-[9rem]/capture:not-sr-only">{status}</span>
+        </span>}
+      </button>
+      {props.showStatus && <span id={statusId} role="status" className="sr-only">
+        {status}{display ? ': ' + formatComboLabel(display, t) : ''}
       </span>}
-    </div>;
+    </>;
   },
 );

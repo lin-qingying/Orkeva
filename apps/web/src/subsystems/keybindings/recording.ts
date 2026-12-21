@@ -11,3 +11,20 @@ export function setShortcutCaptureActive(active: boolean): void {
 export function isShortcutCaptureActive(): boolean {
   return shortcutCaptureActive;
 }
+
+let workbenchShortcutSuspensions = 0;
+
+/** Skip workbench dispatch inside a shortcut editor without intercepting ordinary UI keys. */
+export function suspendWorkbenchShortcutInput(): () => void {
+  workbenchShortcutSuspensions++;
+  let suspended = true;
+  return () => {
+    if (!suspended) return;
+    suspended = false;
+    workbenchShortcutSuspensions--;
+  };
+}
+
+export function isWorkbenchShortcutInputSuspended(): boolean {
+  return workbenchShortcutSuspensions > 0;
+}

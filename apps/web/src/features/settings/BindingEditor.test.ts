@@ -60,9 +60,10 @@ describe('desktop shortcut dialog presentation', () => {
     expect(first).toBeGreaterThan(0);
     expect(second).toBeGreaterThan(first);
     expect(footer).toBeGreaterThan(second);
-    const firstStatus = /aria-label="First stroke" aria-describedby="([^"]+)" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
+    const firstStatus = /<button type="button" aria-label="First stroke" aria-describedby="([^"]+)" aria-keyshortcuts="Enter Space" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
     expect(firstStatus?.[1]).toBeDefined();
-    expect(html).toContain(`id="${firstStatus?.[1]}" role="status" title="Click to record"`);
+    expect(html).toContain(`id="${firstStatus?.[1]}" role="status" class="sr-only">Click to record: Backspace`);
+    expect(html).toContain('tabindex="-1" data-dialog-initial-focus="true"');
     expect(html).not.toContain('title="Recording"');
     expect(html).toContain('aria-label="Special keys for first stroke"');
     expect(html).toContain('aria-label="Special keys for second stroke"');
@@ -85,7 +86,7 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('在 编辑器操作 中');
     expect(html).toContain('aria-label="第二次按下"');
     expect(html).toContain('aria-label="第二次按下的特殊键"');
-    expect(html.match(/role="status" title="点击录入"/g)).toHaveLength(2);
+    expect(html.match(/role="status" class="sr-only">点击录入/g)).toHaveLength(2);
     expect(html).toContain('>D</kbd>');
     expect(html).toContain('已分配给：');
     expect(html).toContain('删除选区');

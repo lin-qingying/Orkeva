@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachBrowserShortcuts } from './browser-host';
 import type { EffectiveKeybinding } from './keymap';
+import { isShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
 import type { WorkbenchShortcutContext } from './runtime';
 
 function binding(id: string, combo: string): EffectiveKeybinding {
@@ -92,6 +93,31 @@ describe('browser shortcut adapter', () => {
     stroke('k');
     expect(executed).toEqual(['settings']);
     stop();
+  });
+
+  it('isolates idle shortcut editors without intercepting UI input or carrying a pending sequence through them', () => {
+    const { send, stop, executed } = setup([binding('sequence', 'Seq:K>>C'), binding('action', 'B')]);
+    expect(send('k', { code: 'KeyK' })).toBe(true);
+    send('k', { code: 'KeyK' }, 'keyup');
+    const release = suspendWorkbenchShortcutInput();
+    const releaseNested = suspendWorkbenchShortcutInput();
+    try {
+      expect(isShortcutCaptureActive()).toBe(false);
+      expect(send('c', { code: 'KeyC' })).toBe(false);
+      expect(send('Escape', { code: 'Escape' })).toBe(false);
+      release();
+      release(); // Old guards can be cleaned up more than once without unblocking a nested editor.
+      expect(send('b', { code: 'KeyB' })).toBe(false);
+      releaseNested();
+      expect(send('c', { code: 'KeyC' })).toBe(false);
+      send('c', { code: 'KeyC' }, 'keyup');
+      expect(send('b', { code: 'KeyB' })).toBe(true);
+      expect(executed).toEqual(['action']);
+    } finally {
+      releaseNested();
+      release();
+      stop();
+    }
   });
 
   it('ignores composition/AltGraph even if their modifier flags resemble a shortcut', () => {

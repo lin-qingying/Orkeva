@@ -4,7 +4,7 @@ import { areShortcutDiagnosticsEnabled, publishShortcutDiagnostics } from './dia
 import { gestureConflictKind } from './gesture-expression';
 import { createInputEngine, type InputEvent as ShortcutInputEvent, type InputResult } from './input-engine';
 import type { EffectiveKeybinding } from './keymap';
-import { isShortcutCaptureActive } from './recording';
+import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended } from './recording';
 import type { WorkbenchShortcutContext } from './runtime';
 
 const empty: readonly string[] = Object.freeze([]);
@@ -86,7 +86,7 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
   };
 
   function process(event: Event | undefined, shortcut?: ShortcutInputEvent) {
-    if (isShortcutCaptureActive() || composing || doc.visibilityState === 'hidden') { reset(); return; }
+    if (isShortcutCaptureActive() || isWorkbenchShortcutInputSuspended() || composing || doc.visibilityState === 'hidden') { reset(); return; }
     const started = now();
     const focus = shortcutFocusedElement(event, doc);
     const frame = options.snapshot(focus);
