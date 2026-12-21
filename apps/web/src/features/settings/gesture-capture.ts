@@ -9,8 +9,10 @@ export interface CaptureCallbacks {
 }
 
 interface CaptureOptions {
-  /** In tap mode a bare key can become a tap gesture before it is committed. */
+  /** Search waits for a rapid burst to finish before applying its filter. */
   tap?: boolean;
+  /** Standalone editor drafts update after each isolated release, without waiting. */
+  allowRepeat?: boolean;
   /** Focusable dialog fields pause on blur/Tab instead of closing the whole dialog. */
   pauseOnBlur?: boolean;
 }
@@ -32,8 +34,8 @@ export function startGestureCapture(
   let composing = false;
   let disposed = false;
   let chord = '';
-  let tapKey = '';
-  let tapCount = 0;
+  let isolated: { id: string; value: string; at: number } | null = null;
+  let burst: { value: string; count: number; at: number } | null = null;
   let tapTimer: ReturnType<typeof setTimeout> | undefined;
   let mouseTimer: ReturnType<typeof setTimeout> | undefined;
   let mouseDraft: { button: number; combo: string } | null = null;
@@ -47,7 +49,7 @@ export function startGestureCapture(
   const tab = (e: KeyboardEvent) => e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey;
   const ignore = (e: KeyboardEvent) => composing || e.isComposing || e.keyCode === 229 ||
     unsafeKeys.test(e.key) || Boolean(e.getModifierState?.('AltGraph'));
-  const tapMode = options.tap ?? !physical;
+  const captureTaps = options.allowRepeat || (options.tap ?? !physical);
 
   function consume(e: Event) {
     e.preventDefault();
@@ -56,8 +58,46 @@ export function startGestureCapture(
   function clearTap() {
     clearTimeout(tapTimer);
     tapTimer = undefined;
-    tapKey = '';
-    tapCount = 0;
+    isolated = null;
+    burst = null;
+  }
+
+  function beginCycle(id: string, value: string, at: number, isolatedKey: boolean) {
+    if (!captureTaps || !isolatedKey) {
+      clearTap();
+      return;
+    }
+    // Use the same press-to-press interval as the live input resolver.
+    if (!burst || burst.value !== value || at < burst.at || at - burst.at >= interval) clearTap();
+    else {
+      clearTimeout(tapTimer);
+      tapTimer = undefined;
+    }
+    isolated = { id, value, at };
+  }
+
+  function finishCycle(id: string, value: string, at: number) {
+    const press = isolated;
+    isolated = null;
+    const modifier = isGestureModifier(value);
+    if (!press || press.id !== id || press.value !== value || at < press.at || at - press.at >= interval) {
+      clearTap();
+      if (!modifier) publish(value);
+      else callbacks.preview('');
+      return;
+    }
+    const count = Math.min((burst?.count ?? 0) + 1, 8);
+    const changed = !burst || count !== burst.count;
+    burst = { value, count, at: press.at };
+    const result = count > 1 ? `Tap:${count}:${value}` : modifier && !physical ? '' : value;
+    if (options.allowRepeat) {
+      if (changed) publish(result);
+      else callbacks.preview('');
+    } else {
+      callbacks.preview(result || value);
+      if (count >= 8) flushTap();
+      else tapTimer = setTimeout(flushTap, interval);
+    }
   }
   function clearMouse() {
     clearTimeout(mouseTimer);
@@ -81,19 +121,12 @@ export function startGestureCapture(
     callbacks.preview('');
     if (value && !disposed) callbacks.step(value);
   }
-  function queueTap(value: string) {
-    if (tapKey !== value) clearTap();
-    clearTimeout(tapTimer);
-    tapKey = value;
-    tapCount += 1;
-    callbacks.preview(tapCount > 1 ? `Tap:${tapCount}:${tapKey}` : tapKey);
-    if (tapCount >= 8) flushTap();
-    else tapTimer = setTimeout(flushTap, interval);
-  }
   function flushTap() {
-    const result = tapCount > 1 ? `Tap:${tapCount}:${tapKey}` : isGestureModifier(tapKey) ? '' : tapKey;
+    const pending = burst;
     clearTap();
-    publish(result);
+    if (!pending) return;
+    const { count, value } = pending;
+    publish(count > 1 ? `Tap:${count}:${value}` : isGestureModifier(value) && !physical ? '' : value);
   }
 
   function down(event: Event) {
@@ -113,32 +146,33 @@ export function startGestureCapture(
     if (callbacks.accept && !modified(e) && e.key === 'Enter' && e.code !== 'NumpadEnter' && e.location !== 3) {
       consume(e);
       if (e.repeat || bases.size > 0 || mouseDraft) return;
-      // Finishing a pending tap changes the draft. A separate Enter commits
-      // the displayed result rather than saving the previous React value.
-      if (tapCount > 0) flushTap();
-      else callbacks.accept();
+      if (burst && !options.allowRepeat) flushTap();
+      else { clearTap(); callbacks.accept(); }
       return;
     }
     const numpad = e.code?.startsWith('Numpad') && gestureToken(e.code);
     const logical = numpad || gestureToken(e.key);
     const physicalKey = physical && e.code ? gestureToken('Code:' + e.code) : null;
     const token = physical ? physicalKey : logical;
-    if (!token) return;
+    if (!token) { clearTap(); return; }
     const id = pressedKey(e);
     consume(e);
-    if (e.repeat || bases.has(id) || modifierKeys.has(id)) return;
+    if (e.repeat) { clearTap(); return; }
+    if (bases.has(id) || modifierKeys.has(id)) return;
     const modifier = Boolean(logical && isGestureModifier(logical));
     if (modifier) {
+      const hasOtherModifiers = (logical !== 'Ctrl' && e.ctrlKey) || (logical !== 'Meta' && e.metaKey) ||
+        (logical !== 'Alt' && e.altKey) || (logical !== 'Shift' && e.shiftKey);
+      beginCycle(id, token, e.timeStamp, !bases.size && !modifierKeys.size && !hasOtherModifiers);
       modifierKeys.set(id, token);
       // Pressing a modifier while the ordinary keys are still held may complete a simultaneous chord.
       if (bases.size) chord = combo([...mods(e), ...bases.values()]);
       callbacks.preview(chord || combo(mods(e)) || token);
       return;
     }
+    beginCycle(id, token, e.timeStamp, !bases.size && !modifierKeys.size && !modified(e));
     bases.set(id, token);
     chord = combo([...mods(e), ...bases.values()]);
-    if (chord !== tapKey) clearTap();
-    else clearTimeout(tapTimer);
     callbacks.preview(chord);
   }
 
@@ -155,8 +189,7 @@ export function startGestureCapture(
         chord = '';
         // Committing on the last non-modifier up permits Ctrl+K then Ctrl+C
         // while Ctrl remains held. Preserve the widest simultaneous base chord.
-        if (tapMode && final && !final.includes('+')) queueTap(final);
-        else { clearTap(); publish(final); }
+        finishCycle(id, final, e.timeStamp);
         // Modifiers used in this chord cannot become isolated taps on release.
         for (const key of modifierKeys.keys()) modifierKeys.set(key, '');
       }
@@ -167,7 +200,7 @@ export function startGestureCapture(
     consume(e);
     modifierKeys.delete(id);
     if (bases.size || modifierKeys.size || !modifier) return;
-    if (tapMode) queueTap(modifier);
+    if (captureTaps) finishCycle(id, modifier, e.timeStamp);
     else if (physical) publish(modifier);
     else callbacks.preview('');
   }
@@ -175,7 +208,7 @@ export function startGestureCapture(
   function mouseDown(event: Event) {
     const e = event as MouseEvent;
     const button = mouseButtons[e.button];
-    if (!button || composing || e.getModifierState?.('AltGraph')) return;
+    if (!button || composing || e.getModifierState?.('AltGraph')) { clearTap(); return; }
     consume(e);
     clear();
     const value = combo([...mods(e), 'Mouse:' + button]);

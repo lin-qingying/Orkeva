@@ -22,6 +22,7 @@ describe('shortcut editor gesture model', () => {
   it('uses distinct slots for sequence strokes, supports special keys and refuses incomplete sequences', () => {
     expect(shortcutEditorSteps('Seq:Mod+K>>Mod+C')).toEqual(['Mod+K', 'Mod+C']);
     expect(shortcutEditorExpression(['Mod+K', 'Tab'])).toBe('Seq:Mod+K>>Tab');
+    expect(shortcutEditorExpression(['G', 'G'])).toBe('Seq:G>>G');
     expect(shortcutEditorExpression(['Mod+K', ''])).toBeNull();
     expect(shortcutEditorExpression(['Tap:2:Shift', 'Enter'])).toBeNull();
     expect(shortcutEditorExpression([''])).toBeNull();

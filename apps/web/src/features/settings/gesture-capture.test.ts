@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startGestureCapture } from './gesture-capture';
 
 function key(host: EventTarget, type: string, key: string, extra: Record<string, unknown> = {}) {
-  const event = Object.assign(new Event(type, { cancelable: true }), { key, code: key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...extra });
+  const { timeStamp, ...fields } = extra;
+  const event = Object.assign(new Event(type, { cancelable: true }), { key, code: key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...fields });
+  if (typeof timeStamp === 'number') Object.defineProperty(event, 'timeStamp', { value: timeStamp });
   host.dispatchEvent(event); return event;
 }
 function setup() {
@@ -174,6 +176,140 @@ describe('focused desktop recording', () => {
     expect(mouse(host, 'auxclick', 2).defaultPrevented).toBe(true);
     vi.runAllTimers();
     expect(step.mock.calls).toEqual([['Mouse:Right']]);
+    stop();
+  });
+});
+
+describe('automatic isolated cycles', () => {
+  afterEach(() => vi.useRealTimers());
+  const setupCycles = (physical = false, allowRepeat = true, delayed = false) => {
+    const host = new EventTarget(), step = vi.fn(), preview = vi.fn(), accept = vi.fn(), cancel = vi.fn();
+    const stop = startGestureCapture(host, { step, preview, accept, cancel }, 200, false, physical,
+      { tap: delayed, allowRepeat, pauseOnBlur: true });
+    return { host, step, preview, accept, cancel, stop };
+  };
+  const press = (host: EventTarget, value: string, at: number, props: Record<string, unknown> = {}) => {
+    key(host, 'keydown', value, { ...props, timeStamp: at });
+    key(host, 'keyup', value, { ...props, timeStamp: at + 20 });
+  };
+
+  it('publishes the first ordinary key immediately and progressively upgrades the same burst, including Enter', () => {
+    const { host, step, accept, stop } = setupCycles();
+    press(host, 'g', 0, { code: 'KeyG' });
+    expect(step.mock.calls).toEqual([['G']]);
+    press(host, 'g', 100, { code: 'KeyG' });
+    expect(step.mock.calls).toEqual([['G'], ['Tap:2:G']]);
+    press(host, 'g', 180, { code: 'KeyG' });
+    key(host, 'keydown', 'Enter', { timeStamp: 201 });
+    expect(step.mock.calls).toEqual([['G'], ['Tap:2:G'], ['Tap:3:G']]);
+    expect(accept).toHaveBeenCalledOnce();
+    expect(step.mock.invocationCallOrder.at(-1)).toBeLessThan(accept.mock.invocationCallOrder[0]!);
+    stop();
+  });
+
+  it('does not replace the draft after one bare modifier and Enter can still confirm it', () => {
+    const { host, step, accept, stop } = setupCycles();
+    press(host, 'Shift', 0, { code: 'ShiftLeft', shiftKey: true });
+    expect(step).not.toHaveBeenCalled();
+    key(host, 'keydown', 'Enter', { timeStamp: 50 });
+    expect(accept).toHaveBeenCalledOnce();
+    press(host, 'Shift', 100, { code: 'ShiftLeft', shiftKey: true });
+    expect(step).not.toHaveBeenCalled();
+    press(host, 'Shift', 160, { code: 'ShiftRight', shiftKey: true });
+    expect(step.mock.calls).toEqual([['Tap:2:Shift']]);
+    stop();
+  });
+
+  it('requires the same physical side and generalizes the same recognition to non-US physical keys', () => {
+    const { host, step, stop } = setupCycles(true);
+    press(host, 'Shift', 0, { code: 'ShiftLeft', shiftKey: true });
+    press(host, 'Shift', 45, { code: 'ShiftRight', shiftKey: true });
+    expect(step.mock.calls).toEqual([['Code:ShiftLeft'], ['Code:ShiftRight']]);
+    press(host, 'Shift', 90, { code: 'ShiftRight', shiftKey: true });
+    press(host, 'q', 170, { code: 'KeyA' });
+    press(host, 'a', 240, { code: 'KeyA' });
+    expect(step.mock.calls).toEqual([
+      ['Code:ShiftLeft'], ['Code:ShiftRight'], ['Tap:2:Code:ShiftRight'], ['Code:KeyA'], ['Tap:2:Code:KeyA'],
+    ]);
+    stop();
+  });
+
+  it('keeps isolated physical modifier bindings without treating overlaps as single or repeated presses', () => {
+    const { host, step, stop } = setupCycles(true);
+    key(host, 'keydown', 'Shift', { timeStamp: 0, code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keydown', 'Shift', { timeStamp: 20, code: 'ShiftRight', shiftKey: true });
+    key(host, 'keyup', 'Shift', { timeStamp: 30, code: 'ShiftRight', shiftKey: true });
+    key(host, 'keyup', 'Shift', { timeStamp: 40, code: 'ShiftLeft' });
+    expect(step).not.toHaveBeenCalled();
+    press(host, 'Shift', 70, { code: 'ShiftLeft', shiftKey: true });
+    expect(step.mock.calls).toEqual([['Code:ShiftLeft']]);
+    stop();
+  });
+
+  it('uses press-to-press time, discards long modifier holds and never counts autorepeat as a tap', () => {
+    const { host, step, stop } = setupCycles();
+    key(host, 'keydown', 'a', { timeStamp: 0 });
+    key(host, 'keyup', 'a', { timeStamp: 175 });
+    press(host, 'a', 200);
+    expect(step.mock.calls).toEqual([['A'], ['A']]);
+    key(host, 'keydown', 'Shift', { timeStamp: 250, code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keyup', 'Shift', { timeStamp: 500, code: 'ShiftLeft' });
+    press(host, 'Shift', 530, { code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keydown', 'Shift', { timeStamp: 565, code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keydown', 'Shift', { timeStamp: 575, code: 'ShiftLeft', shiftKey: true, repeat: true });
+    key(host, 'keyup', 'Shift', { timeStamp: 585, code: 'ShiftLeft' });
+    expect(step.mock.calls).toEqual([['A'], ['A']]);
+    stop();
+  });
+
+  it('never seeds a tap from a chord or from overlapping modifier releases', () => {
+    const { host, step, stop } = setupCycles();
+    key(host, 'keydown', 'Shift', { timeStamp: 0, code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keydown', 'k', { timeStamp: 10, shiftKey: true });
+    key(host, 'keyup', 'k', { timeStamp: 20, shiftKey: true });
+    key(host, 'keyup', 'Shift', { timeStamp: 30, code: 'ShiftLeft' });
+    expect(step.mock.calls).toEqual([['Shift+K']]);
+    press(host, 'Shift', 70, { code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keydown', 'Shift', { timeStamp: 100, code: 'ShiftLeft', shiftKey: true });
+    key(host, 'keydown', 'Control', { timeStamp: 110, code: 'ControlLeft', ctrlKey: true, shiftKey: true });
+    key(host, 'keyup', 'Control', { timeStamp: 120, code: 'ControlLeft', shiftKey: true });
+    key(host, 'keyup', 'Shift', { timeStamp: 130, code: 'ShiftLeft' });
+    press(host, 'Shift', 160, { code: 'ShiftLeft', shiftKey: true });
+    expect(step.mock.calls).toEqual([['Shift+K']]);
+    stop();
+  });
+
+  it.each(['blur', 'compositionstart', 'AltGraph', 'Tab', 'Escape'])('resets automatic capture on %s', (interruption) => {
+    const { host, step, stop } = setupCycles();
+    press(host, 'Shift', 0, { code: 'ShiftLeft', shiftKey: true });
+    if (interruption === 'blur' || interruption === 'compositionstart') {
+      host.dispatchEvent(new Event(interruption));
+      if (interruption === 'compositionstart') host.dispatchEvent(new Event('compositionend'));
+    } else key(host, 'keydown', interruption, { timeStamp: 30 });
+    press(host, 'Shift', 70, { code: 'ShiftLeft', shiftKey: true });
+    expect(step).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it('keeps explicit sequence slots ordinary; the same key can intentionally be used in two slots', () => {
+    const { host, step, stop } = setupCycles(false, false);
+    press(host, 'g', 0);
+    press(host, 'g', 65);
+    press(host, 'Shift', 100, { code: 'ShiftLeft', shiftKey: true });
+    press(host, 'Shift', 160, { code: 'ShiftLeft', shiftKey: true });
+    expect(step.mock.calls).toEqual([['G'], ['G']]);
+    stop();
+  });
+
+  it('holds reverse-search results until the same isolated burst completes', () => {
+    vi.useFakeTimers();
+    const { host, step, stop } = setupCycles(false, false, true);
+    press(host, 'g', 0);
+    vi.advanceTimersByTime(60);
+    press(host, 'g', 60);
+    expect(step).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(200);
+    expect(step.mock.calls).toEqual([['Tap:2:G']]);
     stop();
   });
 });
