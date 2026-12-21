@@ -1,96 +1,105 @@
-import { Fragment } from 'react';
-import { useEffectiveShortcutCombos } from '../../subsystems/keybindings/runtime';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import { useI18n } from '../../subsystems/i18n';
-import { getRevealProgress, useHeldKeyTokens } from '../../subsystems/keybindings/reveal';
-import {
-  formatComboPart,
-  getComboSeparator,
-  parseSequenceCombo,
-  tapComboParts,
-  type CommandId,
-} from '../../subsystems/keybindings/registry';
-import { heldKeyToken } from '../../subsystems/keybindings/reveal';
+import { selectShortcutBindings } from '../../subsystems/keybindings/candidate-selection';
+import { FILE_PICKER_SCOPE, isFilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcut-definitions';
+import { parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
+import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
-import { Kbd } from './Kbd';
+import { formatComboPart, getComboSeparator } from '../../subsystems/keybindings/registry';
+import { getHeldShortcutProgress, useHeldShortcutKeys } from '../../subsystems/keybindings/reveal';
+import {
+  currentWorkbenchShortcutContext, preferredShortcutBindings, shortcutCommands, useEffectiveShortcutBindings,
+} from '../../subsystems/keybindings/runtime';
+import { Kbd, type KbdVariant } from './Kbd';
+import { Tooltip } from './Tooltip';
 
-interface ShortcutHintProps {
-  commandId: CommandId;
-  className?: string;
+export function useShortcutLabels(scope?: string): (commandId: string) => string | undefined {
+  const bindings = useEffectiveShortcutBindings();
+  const preferred = useMemo(() => preferredShortcutBindings(bindings, scope), [bindings, scope]);
+  const { t } = useI18n();
+  return commandId => {
+    const binding = preferred.get(commandId);
+    return binding ? formatComboLabel(binding.combo, t) : undefined;
+  };
 }
 
-/**
- * Shortcut badge that stays hidden until the keys currently held down form a
- * prefix of the command's combo. Holding more keys narrows the reveal.
- */
-export function ShortcutHint({ commandId, className = '' }: ShortcutHintProps) {
+export function useShortcutTitles(scope?: string): (commandId: string, label: string) => string {
+  const labelFor = useShortcutLabels(scope);
+  return (commandId, label) => {
+    const key = labelFor(commandId);
+    return key ? label + ' (' + key + ')' : label;
+  };
+}
+
+export function ShortcutTooltip({ commandId, scope, content, children }: {
+  commandId: string; scope?: string; content: string; children: ReactNode;
+}) {
+  const title = useShortcutTitles(scope);
+  return <Tooltip content={title(commandId, content)}>{children}</Tooltip>;
+}
+
+/** Raw shortcut presentation for palettes, sequence hints and non-editor keycap labels. */
+export function ShortcutKeycap({ combo, className, variant, progress = -1 }: {
+  combo: string; className?: string; variant?: KbdVariant; progress?: number;
+}) {
   const { t } = useI18n();
-  const shortcutCombos = useEffectiveShortcutCombos();
-  const heldTokens = useHeldKeyTokens();
-  const combo = shortcutCombos.get(commandId) ?? '';
-
-  const sequence = parseSequenceCombo(combo);
-  if (sequence) {
-    // Reveal the whole sequence badge once the first step starts being pressed.
-    const lead = sequence[0]!;
-    const leadTap = tapComboParts(lead);
-    const visible = leadTap
-      ? heldTokens.includes(heldKeyToken(leadTap.key) ?? leadTap.key)
-      : getRevealProgress(lead, heldTokens) > 0;
-    return (
-      <span
-        aria-hidden={visible ? undefined : true}
-        data-shortcut-visible={visible ? 'true' : 'false'}
-        className={`pointer-events-none inline-flex items-center transition-opacity duration-150 ease-out ${
-          visible ? 'opacity-100' : 'opacity-0'
-        } ${className}`}
-      >
-        <Kbd>{formatComboLabel(combo, t)}</Kbd>
-      </span>
-    );
-  }
-
-  const tap = tapComboParts(combo);
-  if (tap) {
-    // Reveal the gesture badge while the first tap of that key is held.
-    const visible = heldTokens.includes(heldKeyToken(tap.key) ?? tap.key);
-    return (
-      <span
-        aria-hidden={visible ? undefined : true}
-        data-shortcut-visible={visible ? 'true' : 'false'}
-        className={`pointer-events-none inline-flex items-center transition-opacity duration-150 ease-out ${
-          visible ? 'opacity-100' : 'opacity-0'
-        } ${className}`}
-      >
-        <Kbd>{formatComboLabel(combo, t)}</Kbd>
-      </span>
-    );
-  }
-
-  if (!combo) return null;
-
-  const parts = combo.split('+');
-  const progress = getRevealProgress(combo, heldTokens);
-  const visible = progress > 0;
+  const expression = parseGestureExpression(combo);
+  if (!expression) return null;
+  const parts = expression.kind === 'down' ? expression.chord.tokens : undefined;
   const separator = getComboSeparator();
+  return <Kbd className={className} variant={variant}>
+    {!parts ? formatComboLabel(combo, t) : parts.map((part, i) => <Fragment key={part}>
+      {i > 0 && separator && <span className={progress > 0 ? 'opacity-50' : ''}>{separator}</span>}
+      <span className={progress > 0 ? i < progress ? 'font-semibold' : 'opacity-50' : ''}>
+        {formatComboPart(part)}
+      </span>
+    </Fragment>)}
+  </Kbd>;
+}
 
-  return (
-    <span
-      aria-hidden={visible ? undefined : true}
-      data-shortcut-visible={visible ? 'true' : 'false'}
-      className={`pointer-events-none inline-flex items-center transition-opacity duration-150 ease-out ${
-        visible ? 'opacity-100' : 'opacity-0'
-      } ${className}`}
-    >
-      <Kbd>
-        {parts.map((part, i) => (
-          <Fragment key={`${part}-${i}`}>
-            {i > 0 && separator && <span className="opacity-50">{separator}</span>}
-            <span className={i < progress ? 'font-semibold' : 'opacity-50'}>
-              {formatComboPart(part)}
-            </span>
-          </Fragment>
-        ))}
-      </Kbd>
-    </span>
-  );
+interface ShortcutHintProps {
+  commandId: string;
+  scope?: string;
+  className?: string;
+  variant?: KbdVariant;
+  mode?: 'held' | 'always';
+}
+
+type BadgeProps = Pick<ShortcutHintProps, 'className' | 'variant'> & { binding: EffectiveKeybinding };
+
+function ShortcutBadge({ binding, className = '', variant, progress, visible }: BadgeProps & { progress: number; visible: boolean }) {
+  return <span
+    aria-hidden="true"
+    data-shortcut-command={binding.commandId}
+    data-shortcut-scope={binding.scope}
+    data-shortcut-visible={visible ? 'true' : 'false'}
+    className={'pointer-events-none inline-flex items-center transition-opacity duration-150 ease-out motion-reduce:transition-none ' +
+      (visible ? 'opacity-100 ' : 'opacity-0 ') + className}
+  ><ShortcutKeycap combo={binding.combo} variant={variant} progress={progress} /></span>;
+}
+
+function HeldShortcutBadge(props: BadgeProps) {
+  const held = useHeldShortcutKeys();
+  const progress = getHeldShortcutProgress(props.binding.combo, held);
+  let visible = false;
+  if (progress > 0) {
+    const context = currentWorkbenchShortcutContext();
+    // Mirror the workbench's exclusive filter: an extension cannot borrow
+    // the picker scope even if it installs a matching binding.
+    if (!context.values.filePickerOpen || props.binding.scope === FILE_PICKER_SCOPE && isFilePickerShortcut(props.binding.commandId)) {
+      visible = selectShortcutBindings([props.binding], context,
+        binding => shortcutCommands.isEnabled(binding.commandId, context, binding.args)).active.length > 0;
+    }
+  }
+  return <ShortcutBadge {...props} progress={visible ? progress : -1} visible={visible} />;
+}
+
+/** Passive by default: use a stable or absolute slot and expose shortcut text via a shared tooltip. */
+export function ShortcutHint({ commandId, scope, mode = 'held', className, variant }: ShortcutHintProps) {
+  const bindings = useEffectiveShortcutBindings();
+  const binding = useMemo(() => preferredShortcutBindings(bindings, scope).get(commandId), [bindings, commandId, scope]);
+  if (!binding) return null;
+  return mode === 'always'
+    ? <ShortcutBadge binding={binding} className={className} variant={variant} progress={-1} visible />
+    : <HeldShortcutBadge binding={binding} className={className} variant={variant} />;
 }
