@@ -1,0 +1,48 @@
+name: Windows native folder feasibility probe
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-system-folder-probe.yml'
+      - '.github/scripts/system-folder-dialog.ps1'
+      - '.github/scripts/system-folder-edge-probe.mjs'
+      - '.github/scripts/system-folder-verifier.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  native-folder-probe:
+    name: Headed Edge and actual Windows dialog (isolated probe)
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+      - name: Install pinned Edge driver library in runner temporary storage
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'orkeva-native-probe-tools'
+          npm install --prefix $directory --ignore-scripts --no-save --no-package-lock --no-fund --no-audit playwright-core@1.66.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ORKEVA_BROWSER_TOOLS=$directory" >> $env:GITHUB_ENV
+      - name: Verify visible native folder chooser, foreground, exact path, cancellation and page close
+        run: |
+          node .github/scripts/system-folder-edge-probe.mjs (Join-Path $env:RUNNER_TEMP 'orkeva-native-probe.json')
+          exit $LASTEXITCODE
+      - name: Summarize actual Windows observations
+        if: always()
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'orkeva-native-probe.json'
+          "## Windows native folder feasibility (not Orkeva product acceptance)" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path $report) {
+            '~~~json' >> $env:GITHUB_STEP_SUMMARY
+            Get-Content $report >> $env:GITHUB_STEP_SUMMARY
+            '~~~' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "No interactive-test report was produced." >> $env:GITHUB_STEP_SUMMARY
+          }
