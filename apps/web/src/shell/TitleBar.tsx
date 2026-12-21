@@ -11,6 +11,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { Tooltip } from '../components/ui/Tooltip';
+import { ShortcutTooltip } from '../components/ui/ShortcutHint';
 import { formatCostUsd, formatTokens } from '../features/canvas/theme';
 import { captureReviewStartAttempt, reportReviewDocumentStartError } from '../features/inspector/review-document-start-notice';
 import { apiClient } from '../services/api-client';
@@ -18,8 +19,7 @@ import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
-import { formatCombo } from '../subsystems/keybindings/registry';
-import { invokeShortcutCommand, useEffectiveShortcutCombos } from '../subsystems/keybindings/runtime';
+import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 async function sendReviewedGraph(
@@ -38,7 +38,6 @@ export function TitleBar() {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
-  const shortcutCombos = useEffectiveShortcutCombos();
 
   const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const route = useLayoutStore((s) => s.route);
@@ -91,7 +90,6 @@ export function TitleBar() {
     }
   };
 
-  const assistantShortcut = formatCombo(shortcutCombos.get('toggleAssistant') ?? '');
   const isRunning = graph?.status === 'running';
   const isPaused = graph?.status === 'paused';
   const isBlocked = route.kind === 'task' && graph?.taskId === route.taskId && graph.status === 'blocked';
@@ -108,7 +106,7 @@ export function TitleBar() {
       {/* Left: Sidebar Toggle + Breadcrumb */}
       <div className="flex min-w-0 items-center gap-2">
         {!sidebarOpen && (
-          <Tooltip content={t('sidebar.expand')}>
+          <ShortcutTooltip commandId="toggleSidebar" scope="global" content={t('sidebar.expand')}>
             <button
               type="button"
               onClick={() => void invokeShortcutCommand('toggleSidebar')}
@@ -117,7 +115,7 @@ export function TitleBar() {
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
-          </Tooltip>
+          </ShortcutTooltip>
         )}
 
         <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
@@ -291,7 +289,7 @@ export function TitleBar() {
         )}
 
         {route.kind === 'task' && inCanvasView && (
-          <Tooltip content={`${t('titlebar.assistant')} (${assistantShortcut})`}>
+          <ShortcutTooltip commandId="toggleAssistant" scope="global" content={t('titlebar.assistant')}>
             <button
               type="button"
               onClick={() => void invokeShortcutCommand('toggleAssistant')}
@@ -304,7 +302,7 @@ export function TitleBar() {
             >
               <PanelRight className="h-4 w-4" strokeWidth={1.75} />
             </button>
-          </Tooltip>
+          </ShortcutTooltip>
         )}
       </div>
     </header>

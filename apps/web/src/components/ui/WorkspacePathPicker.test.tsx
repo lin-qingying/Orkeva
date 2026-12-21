@@ -2,16 +2,31 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspacePickerResponse } from '@orkeva/shared';
+import { shortcutKeyFromEvent, type ShortcutEventKey } from '../../subsystems/keybindings/input-engine';
 import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerHistory, workspacePickerLocationReady, workspacePickerMove, workspacePickerSelection, workspacePickerTarget } from './WorkspacePathPicker';
 
 vi.mock('./Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
     open ? <section role="dialog" aria-label={ariaLabel}>{children}</section> : null,
 }));
-const hints = vi.hoisted(() => ({ labels: {} as Record<string, string> }));
+const hints = vi.hoisted(() => ({ combos: new Map<string, string>(), held: [] as ShortcutEventKey[] }));
 vi.mock('../../subsystems/keybindings/file-picker-shortcuts', () => ({
   installFilePickerShortcutSession: vi.fn(),
-  useFilePickerShortcutLabels: () => (id: string) => hints.labels[id],
+}));
+vi.mock('../../subsystems/keybindings/runtime', async importOriginal => ({
+  ...await importOriginal<typeof import('../../subsystems/keybindings/runtime')>(),
+  useEffectiveShortcutBindings: () => [...hints.combos].map(([id, combo]) => ({
+    id, commandId: id, combo, scope: 'file-picker', source: 'default', sourceRank: 0,
+  })),
+  currentWorkbenchShortcutContext: () => ({
+    values: {}, scopes: ['file-picker'], typing: false, modal: true, preview: false,
+    protectedInput: false, filePickerSessionId: 1, via: 'shortcut',
+  }),
+  shortcutCommands: { isEnabled: () => true },
+}));
+vi.mock('../../subsystems/keybindings/reveal', async importOriginal => ({
+  ...await importOriginal<typeof import('../../subsystems/keybindings/reveal')>(),
+  useHeldShortcutKeys: () => hints.held,
 }));
 const i18n = vi.hoisted(() => ({ locale: 'en-US' as 'en-US' | 'zh-CN' }));
 vi.mock('../../subsystems/i18n', async importOriginal => {
@@ -101,26 +116,36 @@ describe('workspace path picker dialog', () => {
     expect(html).toMatch(/<button type="button"[^>]+disabled=""[^>]*>Select folder<\/button>/);
   });
 
-  it('shows live keycaps and toolbar tooltips without restoring removed keys', () => {
+  it('uses scoped shared reveal hints and current tooltips, without permanent or removed keys', () => {
     i18n.locale = 'en-US';
     const draw = () => renderToStaticMarkup(<WorkspacePathPicker open mode="directory" requestPicker={vi.fn()}
       onSelect={vi.fn()} onClose={vi.fn()} />);
-    hints.labels = { 'filePicker.confirm': 'Ctrl+Enter', 'filePicker.cancel': 'Esc', 'filePicker.refresh': 'F8' };
+    hints.combos = new Map([
+      ['filePicker.confirm', 'Mod+Enter'], ['filePicker.cancel', 'Escape'],
+      ['filePicker.focusLocation', 'F2'], ['filePicker.refresh', 'F8'],
+    ]);
     const before = draw();
     expect(before).toMatch(/title="Select folder \(Ctrl\+Enter\)"/);
-    expect(before).toMatch(/<kbd[^>]*>Ctrl\+Enter<\/kbd>/);
+    expect(before).toContain('title="Location (F2)"');
     expect(before).toContain('title="Refresh location (F8)"');
+    expect(before).toContain('data-shortcut-visible="false"');
+    expect(before).not.toContain('data-shortcut-visible="true"');
 
-    hints.labels = { 'filePicker.confirm': 'Ctrl+Shift+Y', 'filePicker.focusLocation': 'F6' };
+    hints.combos = new Map([['filePicker.confirm', 'Mod+Shift+Y'], ['filePicker.focusLocation', 'F6']]);
     const after = draw();
     expect(after).toContain('title="Select folder (Ctrl+Shift+Y)"');
-    expect(after).toMatch(/<kbd[^>]*>Ctrl\+Shift\+Y<\/kbd>/);
     expect(after).toContain('title="Location (F6)"');
     expect(after).toContain('title="Refresh location"');
+    expect(after).toContain('title="Cancel"');
     expect(after).not.toContain('Ctrl+Enter');
-    expect(after).not.toContain('Esc');
+    expect(after).not.toContain('title="Location (F2)"');
     expect(after).not.toContain('F8');
-    hints.labels = {};
+    expect(after).not.toContain('data-shortcut-visible="true"');
+    hints.held = [shortcutKeyFromEvent({ key: 'F6', code: 'F6', location: 0 }, false)];
+    expect(draw()).toContain('data-shortcut-visible="true"');
+    hints.held = [];
+    expect(draw()).not.toContain('data-shortcut-visible="true"');
+    hints.combos = new Map();
   });
 
   it('uses its file mode and localizes the Chinese dialog, search and confirmation', () => {

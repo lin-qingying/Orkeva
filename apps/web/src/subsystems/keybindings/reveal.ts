@@ -1,4 +1,7 @@
 import { useSyncExternalStore } from 'react';
+import { isGestureModifier, parseGestureExpression } from './gesture-expression';
+import { shortcutKeyEventId, shortcutKeyFromEvent, type ShortcutEventKey } from './input-engine';
+import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended } from './recording';
 import { isMacPlatform } from './registry';
 
 /**
@@ -77,28 +80,49 @@ export function comboMatchesHeldTokens(
   return getRevealProgress(combo, heldTokens) === combo.split('+').length;
 }
 
-type Listener = () => void;
+/** Compare actual held keys to the first canonical stroke, not raw modifier text. */
+export function getHeldShortcutProgress(combo: string, keys: readonly ShortcutEventKey[]): number {
+  if (keys.length === 0) return -1;
+  const gesture = parseGestureExpression(combo);
+  if (!gesture) return -1;
+  const tokens = gesture.kind === 'tap' ? [gesture.token]
+    : gesture.kind === 'sequence' ? gesture.steps[0]!.tokens : gesture.chord.tokens;
+  if (keys.length > tokens.length) return -1;
 
-const EMPTY: readonly string[] = [];
-const listeners = new Set<Listener>();
-let rawHeld: string[] = [];
-let canonicalHeld: readonly string[] = EMPTY;
-let trackingUsers = 0;
+  const prefix = tokens.slice(0, keys.length);
+  const expectedModifiers = prefix.filter(isGestureModifier);
+  const expectedBase = prefix.filter(token => !isGestureModifier(token));
+  const heldModifiers = keys.filter(key => key.modifier !== null);
+  const heldBase = keys.filter(key => key.modifier === null);
+  if (expectedModifiers.length !== heldModifiers.length ||
+      expectedBase.length !== heldBase.length ||
+      !expectedBase.every((token, i) => heldBase[i]!.aliases.has(token))) return -1;
 
-function sameTokens(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((token, i) => token === b[i]);
+  // Modifier order is irrelevant, but one physical key cannot fulfill two tokens.
+  const match = (index: number, used: number): boolean => index === heldModifiers.length ||
+    heldModifiers.some((key, i) => !(used & 1 << i) &&
+      key.aliases.has(expectedModifiers[index]!) && match(index + 1, used | 1 << i));
+  return match(0, 0) ? keys.length : -1;
 }
 
+type Listener = () => void;
+const EMPTY: readonly ShortcutEventKey[] = [];
+const listeners = new Set<Listener>();
+const held = new Map<string, ShortcutEventKey>();
+let snapshot: readonly ShortcutEventKey[] = EMPTY;
+let trackingUsers = 0;
+let composing = false;
+let overflowed = false;
+
 function publish() {
-  const next = canonicalizeHeld(rawHeld);
-  if (sameTokens(next, canonicalHeld)) return;
-  canonicalHeld = next;
+  snapshot = held.size && !overflowed ? [...held.values()] : EMPTY;
   for (const listener of listeners) listener();
 }
 
-function resetHeld() {
-  if (rawHeld.length === 0) return;
-  rawHeld = [];
+export function resetHeldShortcutKeys() {
+  if (held.size === 0) return;
+  held.clear();
+  overflowed = false;
   publish();
 }
 
@@ -120,29 +144,46 @@ export function isHintCaptureBlocked(event: HintEvent): boolean {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (isHintCaptureBlocked(e)) {
-    resetHeld();
+  if (composing || document.visibilityState === 'hidden' || isShortcutCaptureActive() ||
+      isWorkbenchShortcutInputSuspended() || isHintCaptureBlocked(e)) {
+    resetHeldShortcutKeys();
     return;
   }
-  const token = heldKeyToken(e.key);
-  if (!token || rawHeld.includes(token)) return;
-  rawHeld = [...rawHeld, token];
+  const id = shortcutKeyEventId(e);
+  if (e.repeat || held.has(id)) return;
+  const key = shortcutKeyFromEvent(e, isMacPlatform());
+  if (key.aliases.size === 0) return;
+  // Shortcut chords are bounded to six keys; longer unmatched bursts cannot reveal one.
+  if (held.size >= 7) {
+    overflowed = true;
+    publish();
+    return;
+  }
+  held.set(id, key);
   publish();
 }
 
 function onKeyUp(e: KeyboardEvent) {
   if (isHintCaptureBlocked(e)) {
-    resetHeld();
+    resetHeldShortcutKeys();
     return;
   }
-  const token = heldKeyToken(e.key);
-  if (!token || !rawHeld.includes(token)) return;
-  rawHeld = rawHeld.filter((t) => t !== token);
-  publish();
+  if (held.delete(shortcutKeyEventId(e))) {
+    if (held.size === 0) overflowed = false;
+    publish();
+  }
 }
 
+function resetSurface() {
+  composing = false;
+  resetHeldShortcutKeys();
+}
+function startComposition() {
+  composing = true;
+  resetHeldShortcutKeys();
+}
 function onVisibilityChange() {
-  if (document.visibilityState === 'hidden') resetHeld();
+  if (document.visibilityState === 'hidden') resetSurface();
 }
 
 /** Track only while at least one hint surface is subscribed. */
@@ -151,9 +192,11 @@ export function startHeldKeyTracking(): () => void {
   if (++trackingUsers === 1) {
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp, true);
-    window.addEventListener('focusout', resetHeld, true);
-    window.addEventListener('compositionstart', resetHeld, true);
-    window.addEventListener('blur', resetHeld);
+    window.addEventListener('focusout', resetSurface, true);
+    window.addEventListener('focusin', resetSurface, true);
+    window.addEventListener('compositionstart', startComposition, true);
+    window.addEventListener('compositionend', resetSurface, true);
+    window.addEventListener('blur', resetSurface);
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
   let stopped = false;
@@ -163,11 +206,13 @@ export function startHeldKeyTracking(): () => void {
     if (--trackingUsers === 0) {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
-      window.removeEventListener('focusout', resetHeld, true);
-      window.removeEventListener('compositionstart', resetHeld, true);
-      window.removeEventListener('blur', resetHeld);
+      window.removeEventListener('focusout', resetSurface, true);
+      window.removeEventListener('focusin', resetSurface, true);
+      window.removeEventListener('compositionstart', startComposition, true);
+      window.removeEventListener('compositionend', resetSurface, true);
+      window.removeEventListener('blur', resetSurface);
       document.removeEventListener('visibilitychange', onVisibilityChange);
-      resetHeld();
+      resetSurface();
     }
   };
 }
@@ -181,18 +226,11 @@ function subscribeHeldKeys(listener: Listener): () => void {
   };
 }
 
-/** Synchronous canonical token snapshot of the keys currently held down. */
-export function getHeldKeyTokens(): readonly string[] {
-  return canonicalHeld;
+/** Logical and physical aliases of presently held keys; no key history. */
+export function getHeldShortcutKeys(): readonly ShortcutEventKey[] {
+  return snapshot;
 }
 
-function getServerHeldSnapshot(): readonly string[] {
-  return EMPTY;
-}
-
-/**
- * Canonical tokens of the keys currently held down, e.g. ["Mod", "Shift"].
- */
-export function useHeldKeyTokens(): readonly string[] {
-  return useSyncExternalStore(subscribeHeldKeys, getHeldKeyTokens, getServerHeldSnapshot);
+export function useHeldShortcutKeys(): readonly ShortcutEventKey[] {
+  return useSyncExternalStore(subscribeHeldKeys, getHeldShortcutKeys, () => EMPTY);
 }

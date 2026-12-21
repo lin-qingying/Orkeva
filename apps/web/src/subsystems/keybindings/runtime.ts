@@ -6,7 +6,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { CommandRegistry, type CommandDefinition, type CommandDispatchOptions } from './commands';
 import { inheritShortcutContext, type ShortcutValues } from './context';
-import { resolveKeymap } from './keymap';
+import { resolveKeymap, type EffectiveKeybinding } from './keymap';
 import { isMacPlatform, KEYBINDING_DEFINITIONS } from './registry';
 
 export interface WorkbenchShortcutContext {
@@ -168,7 +168,7 @@ export function currentShortcutWorkspace(): string | undefined {
   return (active?.id === route.taskId ? active : useTaskStore.getState().tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
 }
 
-export function useEffectiveShortcutCombos(scope?: string) {
+export function useEffectiveShortcutBindings() {
   const settings = useSettingsStore(s => s.settings);
   const route = useLayoutStore(s => s.route);
   const active = useGraphStore(s => s.activeTask);
@@ -178,14 +178,26 @@ export function useEffectiveShortcutCombos(scope?: string) {
     const workspaceId = route.kind === 'new_task' ? route.projectId ?? undefined :
       (active?.id === route.taskId ? active : tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
     const { pluginPatches, temporaryPatches } = shortcutExtensionSnapshot();
-    const bindings = resolveKeymap({
+    return resolveKeymap({
       settings: settings?.keymap, legacy: settings?.keybindings, workspaceId,
       platform: shortcutPlatform(), platformPatches: shortcutPlatformPatches(), pluginPatches, temporaryPatches,
     });
-    const values = new Map<string, string>();
-    for (const binding of [...bindings].sort((a, b) => Number(b.id === b.commandId) - Number(a.id === a.commandId) || b.sourceRank - a.sourceRank)) {
-      if ((!scope || binding.scope === scope) && !values.has(binding.commandId)) values.set(binding.commandId, binding.combo);
+  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision]);
+}
+
+/** The primary alternative is shared by chips and hover labels. */
+export function preferredShortcutBindings(bindings: readonly EffectiveKeybinding[], scope?: string) {
+  const values = new Map<string, EffectiveKeybinding>();
+  for (const binding of [...bindings].sort((a, b) => Number(b.id === b.commandId) - Number(a.id === a.commandId) || b.sourceRank - a.sourceRank)) {
+    if (binding.combo && (!scope || binding.scope === scope) && !values.has(binding.commandId)) {
+      values.set(binding.commandId, binding);
     }
-    return values;
-  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision, scope]);
+  }
+  return values;
+}
+
+export function useEffectiveShortcutCombos(scope?: string) {
+  const bindings = useEffectiveShortcutBindings();
+  return useMemo(() => new Map([...preferredShortcutBindings(bindings, scope)]
+    .map(([id, binding]) => [id, binding.combo])), [bindings, scope]);
 }

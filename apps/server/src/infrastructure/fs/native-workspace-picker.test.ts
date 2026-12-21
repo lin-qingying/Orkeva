@@ -40,7 +40,7 @@ describe('native workspace chooser', () => {
     let clock = 1_000;
     const inspect = vi.fn(async request => inspected(request));
     const run = vi.fn(async (_exe, request) => request.action === 'capability'
-      ? { status: 'available' as const } : { status: 'non-interactive' as const });
+      ? { status: 'available' as const } : { status: 'non-interactive' as const, diagnostic: 'session-inactive' as const });
     const { choose } = createNativeWorkspacePicker({ ...options, inspect, run, now: () => clock });
     await expect(Promise.all([choose(cap), choose(cap), choose(cap)]))
       .resolves.toEqual(Array(3).fill({ status: 'capability', available: true }));
@@ -141,7 +141,7 @@ function helper() {
   return { child: Object.assign(child, { stdin, stdout, kill }) as unknown as MockChild, stdout, kill,
     close: (code = 0) => child.emit('close', code) };
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('Windows native dialog process lifetime', () => {
   const pick = { action: 'pick', mode: 'directory', initialPath: project } as const;
@@ -186,6 +186,38 @@ describe('Windows native dialog process lifetime', () => {
       mock.close();
       await expect(result).resolves.toEqual({ status: 'unavailable' });
     }
+  });
+
+  it('keeps only bounded denial codes in private diagnostics, with no arbitrary helper output logged', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const capability = helper();
+    const first = runNativeWindowsDialog(exe, cap, new AbortController().signal, () => capability.child);
+    capability.stdout.write('{"status":"non-interactive","diagnostic":"principal-mismatch"}\n');
+    capability.close();
+    await expect(first).resolves.toEqual({ status: 'non-interactive', diagnostic: 'principal-mismatch' });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('[orkeva:native-picker] Interactive desktop denied (capability:principal-mismatch)');
+
+    const malformed = helper();
+    const second = runNativeWindowsDialog(exe, pick, new AbortController().signal, () => malformed.child);
+    malformed.stdout.write('{"status":"non-interactive","diagnostic":"unrecognized private data"}\n');
+    expect(malformed.kill).toHaveBeenCalledOnce();
+    malformed.close();
+    await expect(second).resolves.toEqual({ status: 'unavailable' });
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it('attests the actual active session, desktop and qualified logged-on user both before capability and Show', () => {
+    for (const check of [
+      'Environment.UserInteractive', 'ApartmentState.STA', 'session <= 0', 'WTSConnectState',
+      '!= WTSActive', 'ObjectName(GetProcessWindowStation()), "WinSta0"',
+      'ObjectName(GetThreadDesktop(GetCurrentThreadId()))', 'String.Equals(current, "Default"',
+      'OpenInputDesktop(0, false, DESKTOP_READOBJECTS)', 'String.Equals(ObjectName(input), current',
+      'CloseDesktop(input)', 'SessionName(session, WTSUserName)', 'SessionName(session, WTSDomainName)',
+      'new NTAccount(domain, user).Translate(typeof(SecurityIdentifier))',
+      'identity.User.Equals(expected)', 'denial = InteractiveDenial();',
+      '[OrkevaWindowsNativePicker]::InteractiveDenial()',
+    ]) expect(windowsNativePickerScript).toContain(check);
+    expect(windowsNativePickerScript).not.toMatch(/UOI_USER_SID|UOI_IO|GetForegroundWindow|SetForegroundWindow/);
   });
 
   it('uses the ownerless native COM path, not a window probe, and fits Windows argument limits', () => {

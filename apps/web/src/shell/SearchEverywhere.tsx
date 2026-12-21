@@ -15,28 +15,28 @@ import {
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { Dialog } from '../components/ui/Dialog';
-import { Kbd } from '../components/ui/Kbd';
+import { ShortcutHint, useShortcutLabels } from '../components/ui/ShortcutHint';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
-import { invokeShortcutCommand, useEffectiveShortcutCombos, useShortcutCommands } from '../subsystems/keybindings/runtime';
+import { isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
+import { invokeShortcutCommand, useShortcutCommands } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
-import { formatComboLabel } from '../subsystems/keybindings/label';
 import { filterSearchItems, nodeSearchText, type SearchableItem } from './search-everywhere-search';
 
 interface SearchItem extends SearchableItem {
   id: string;
-  shortcut?: string;
+  shortcutCommand?: string;
   icon: typeof Search;
   action: () => void;
 }
 
 export function SearchEverywhere() {
   const { t, locale } = useI18n();
-  const shortcutCombos = useEffectiveShortcutCombos();
+  const shortcutLabel = useShortcutLabels();
   const shortcutCommands = useShortcutCommands();
   const savedMacros = useSettingsStore(s => s.settings?.keymap?.macros);
 
@@ -73,7 +73,7 @@ export function SearchEverywhere() {
         id: 'act-new-task',
         group: cmdGroup,
         label: t('keybinding.newTask'),
-        shortcut: formatComboLabel(shortcutCombos.get('newTask') ?? '', t),
+        shortcutCommand: 'newTask',
         icon: Plus,
         action: () => dispatch('newTask'),
       },
@@ -88,7 +88,7 @@ export function SearchEverywhere() {
         id: 'act-assistant',
         group: cmdGroup,
         label: t('keybinding.toggleAssistant'),
-        shortcut: formatComboLabel(shortcutCombos.get('toggleAssistant') ?? '', t),
+        shortcutCommand: 'toggleAssistant',
         icon: MessageSquare,
         action: () => dispatch('toggleAssistant'),
       },
@@ -96,7 +96,7 @@ export function SearchEverywhere() {
         id: 'act-layout',
         group: cmdGroup,
         label: t('keybinding.autoLayout'),
-        shortcut: formatComboLabel(shortcutCombos.get('autoLayout') ?? '', t),
+        shortcutCommand: 'autoLayout',
         icon: LayoutGrid,
         action: () => dispatch('autoLayout'),
       },
@@ -104,7 +104,7 @@ export function SearchEverywhere() {
         id: 'act-settings',
         group: cmdGroup,
         label: t('keybinding.openSettings'),
-        shortcut: formatComboLabel(shortcutCombos.get('openSettings') ?? '', t),
+        shortcutCommand: 'openSettings',
         icon: Settings,
         action: () => dispatch('openSettings'),
       },
@@ -132,7 +132,7 @@ export function SearchEverywhere() {
           id: 'act-undo',
           group: cmdGroup,
           label: t('canvas.undo'),
-          shortcut: formatComboLabel(shortcutCombos.get('undoCanvas') ?? '', t),
+          shortcutCommand: 'undoCanvas',
           icon: Undo2,
           action: () => dispatch('undoCanvas'),
         });
@@ -142,7 +142,7 @@ export function SearchEverywhere() {
           id: 'act-redo',
           group: cmdGroup,
           label: t('canvas.redo'),
-          shortcut: formatComboLabel(shortcutCombos.get('redoCanvas') ?? '', t),
+          shortcutCommand: 'redoCanvas',
           icon: Redo2,
           action: () => dispatch('redoCanvas'),
         });
@@ -154,9 +154,9 @@ export function SearchEverywhere() {
       'stopGraph', 'undoCanvas', 'redoCanvas', 'deleteEdge', 'closeOverlay', 'shortcut.runMacro',
     ]);
     for (const command of shortcutCommands) {
-      if (alreadyShown.has(command.id)) continue;
+      if (alreadyShown.has(command.id) || isFilePickerShortcut(command.id)) continue;
       list.push({ id: 'command-' + command.id, group: cmdGroup, label: command.title, sublabel: command.id,
-        shortcut: shortcutCombos.has(command.id) ? formatComboLabel(shortcutCombos.get(command.id)!, t) : undefined,
+        shortcutCommand: command.id,
         icon: Settings, action: () => dispatch(command.id) });
     }
     for (const macro of savedMacros ?? []) {
@@ -210,7 +210,6 @@ export function SearchEverywhere() {
     return list;
   }, [
     activeTaskId,
-    shortcutCombos,
     shortcutCommands,
     savedMacros,
     graph,
@@ -295,6 +294,7 @@ export function SearchEverywhere() {
                   itemRefs.current[idx] = el;
                 }}
                 type="button"
+                aria-description={item.shortcutCommand ? shortcutLabel(item.shortcutCommand) : undefined}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => executeItem(item)}
                 className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
@@ -319,7 +319,7 @@ export function SearchEverywhere() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
+                  {item.shortcutCommand && <ShortcutHint commandId={item.shortcutCommand} mode="always" />}
                   <span className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>
                 </div>
               </button>

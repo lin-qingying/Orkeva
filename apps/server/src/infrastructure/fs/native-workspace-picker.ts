@@ -21,7 +21,25 @@ type WireRequest = { action: 'capability' } | {
 };
 type WireResult =
   | { status: 'selected'; path: string }
-  | { status: 'available' | 'non-interactive' | 'unavailable' | 'cancelled' };
+  | { status: 'available' | 'unavailable' | 'cancelled' }
+  | { status: 'non-interactive'; diagnostic: NativeDenial };
+
+const nativeDenials = [
+  'user-interactive', 'apartment', 'session-zero', 'session-query', 'session-inactive',
+  'window-station', 'thread-desktop', 'input-desktop-access', 'input-desktop',
+  'session-user', 'session-domain', 'principal-mismatch', 'principal-resolution',
+] as const;
+type NativeDenial = (typeof nativeDenials)[number];
+const loggedDenials = new Set<string>();
+function isNativeDenial(value: unknown): value is NativeDenial {
+  return typeof value === 'string' && (nativeDenials as readonly string[]).includes(value);
+}
+function logNativeDenial(action: WireRequest['action'], diagnostic: NativeDenial) {
+  const key = action + ':' + diagnostic;
+  if (loggedDenials.has(key)) return;
+  loggedDenials.add(key);
+  console.warn('[orkeva:native-picker] Interactive desktop denied (' + key + ')');
+}
 
 type NativeChild = ChildProcessByStdio<Writable, Readable, null>;
 type Launch = () => NativeChild;
@@ -91,7 +109,9 @@ export function runNativeWindowsDialog(
       ended = true;
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      resolve(stopped ?? (signal.aborted ? cancelled : code === 0 && frame.length === 0 ? terminal ?? unavailable : unavailable));
+      const result = stopped ?? (signal.aborted ? cancelled : code === 0 && frame.length === 0 ? terminal ?? unavailable : unavailable);
+      if (result.status === 'non-interactive') logNativeDenial(request.action, result.diagnostic);
+      resolve(result);
     });
     child.stdout.on('data', (chunk: Buffer) => {
       if (stopped) return;
@@ -115,8 +135,9 @@ export function runNativeWindowsDialog(
           } else if (value.status === 'selected' && keys === 2 && showing && typeof value.path === 'string' &&
             value.path.length > 0 && value.path.length <= 4096 && !/[\u0000-\u001f\ud800-\udfff]/u.test(value.path)) {
             terminal = { status: 'selected', path: value.path };
+          } else if (!showing && keys === 2 && value.status === 'non-interactive' && isNativeDenial(value.diagnostic)) {
+            terminal = { status: 'non-interactive', diagnostic: value.diagnostic };
           } else if (keys === 1 && (value.status === 'unavailable' ||
-            !showing && value.status === 'non-interactive' ||
             request.action === 'capability' && value.status === 'available' ||
             showing && value.status === 'cancelled')) {
             terminal = { status: value.status };
