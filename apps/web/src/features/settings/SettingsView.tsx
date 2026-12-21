@@ -54,9 +54,9 @@ export function SettingsView() {
   return (
     <Dialog open={open} onClose={closeSettings} hideHeader maxWidthClass="max-w-[980px]">
       <div className="flex h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-        <aside className="flex w-[216px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
+        <aside className="flex w-[50px] shrink-0 sm:w-[216px] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
           <div className="flex h-[48px] items-center px-4">
-            <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+            <span className="sr-only text-[13.5px] font-semibold text-[var(--text-primary)] sm:not-sr-only">
               {t('settings.title')}
             </span>
           </div>
@@ -70,14 +70,16 @@ export function SettingsView() {
                   key={item.id}
                   type="button"
                   onClick={() => setSettingsSection(item.id)}
-                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition ${
+                  aria-label={item.label}
+                  title={item.label}
+                  className={`flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg py-2 text-left text-[12.5px] transition sm:justify-start sm:px-2.5 ${
                     active
                       ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  <span>{item.label}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
                 </button>
               );
             })}
@@ -85,7 +87,7 @@ export function SettingsView() {
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-6">
+          <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 sm:px-6">
             <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
               {activeNav.label}
             </h2>
@@ -123,7 +125,7 @@ export function SettingsView() {
             </div>
           </header>
 
-          <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
             {section === 'general' && <GeneralSection />}
             {section === 'providers' && <ProvidersSection />}
             {section === 'pricing' && <PricingSection />}

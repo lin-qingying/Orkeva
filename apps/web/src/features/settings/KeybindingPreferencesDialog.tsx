@@ -1,0 +1,93 @@
+import { useState } from 'react';
+import { type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
+import { Button } from '../../components/ui/Button';
+import { Dialog } from '../../components/ui/Dialog';
+import { useI18n } from '../../subsystems/i18n';
+import { KEYBINDING_PRESETS } from '../../subsystems/keybindings/registry';
+
+type Profile = KeymapSettings['profiles'][number];
+type Props = {
+  view: 'profile' | 'options';
+  close: () => void;
+  activeProfile: Profile | undefined;
+  defaultPreset: KeymapPresetId;
+  profiles: readonly Profile[];
+  onCreateProfile: (name: string) => Promise<boolean>;
+  onChoosePreset: (preset: KeymapPresetId | undefined) => Promise<boolean>;
+  interval: number;
+  onSaveInterval: (interval: number) => Promise<boolean>;
+};
+
+const control = 'h-8 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
+
+export function KeybindingPreferencesDialog(props: Props) {
+  const { t } = useI18n();
+  const title = t(props.view === 'profile' ? 'kb.disclosure' : 'kb.options');
+  return <Dialog open nested trapFocus ariaLabel={title} closeLabel={t('common.close')} onClose={props.close} title={title}
+    maxWidthClass="max-w-[420px]">
+    <PreferencesContent {...props} />
+  </Dialog>;
+}
+
+function PreferencesContent({ view, close, activeProfile, defaultPreset, profiles, onCreateProfile, onChoosePreset, interval, onSaveInterval }: Props) {
+  const { t } = useI18n();
+  const [profileName, setProfileName] = useState('');
+  const [delay, setDelay] = useState(String(interval));
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const save = async (action: () => Promise<boolean>, closeOnSuccess = false) => {
+    if (pending) return;
+    setPending(true); setError('');
+    try {
+      if (await action()) { if (closeOnSuccess) close(); }
+      else setError(t('kb.saveFailed'));
+    } catch {
+      setError(t('kb.saveFailed'));
+    } finally {
+      setPending(false);
+    }
+  };
+  return <div className="max-h-[76dvh] space-y-3 overflow-auto p-5">
+      {view === 'profile' ? <>
+        <label className="grid gap-1.5 text-[12px] text-[var(--text-secondary)]">
+          {t('kb.preset')}
+          <select className={control} data-dialog-initial-focus disabled={pending} value={activeProfile ? activeProfile.presetId ?? '' : defaultPreset}
+            onChange={e => { const value = e.target.value; void save(() => onChoosePreset(value ? value as KeymapPresetId : undefined)); }}>
+            {activeProfile && <option value="">{t('kb.inheritBase', { name: t(KEYBINDING_PRESETS.find(p => p.id === defaultPreset)!.labelKey) })}</option>}
+            {KEYBINDING_PRESETS.map(p => <option key={p.id} value={p.id}>{t(p.labelKey)}</option>)}
+          </select>
+        </label>
+        <form className="space-y-3" onSubmit={e => {
+          e.preventDefault();
+          const title = profileName.trim();
+          if (!title || profiles.some(profile => profile.name === title)) { setError(t('kb.enterName')); return; }
+          void save(() => onCreateProfile(title), true);
+        }}>
+          <label className="grid gap-1.5 text-[12px] text-[var(--text-secondary)]">
+            {t('kb.newProfile')}
+            <input className={control} maxLength={120} value={profileName} onChange={e => setProfileName(e.target.value)} />
+          </label>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={close}>{t('common.close')}</Button>
+            <Button type="submit" variant="primary" disabled={pending || !profileName.trim()}>{t('common.create')}</Button>
+          </div>
+        </form>
+      </> : <form className="space-y-3" onSubmit={e => {
+        e.preventDefault(); const n = Number(delay);
+        if (!delay || !Number.isInteger(n) || n < 150 || n > 1500) return;
+        if (n === interval) { close(); return; }
+        void save(() => onSaveInterval(n), true);
+      }}>
+        <label className="grid gap-1.5 text-[12px] text-[var(--text-secondary)]">
+          {t('settings.keybindings.tapInterval')}
+          <input className={control + ' w-28'} data-dialog-initial-focus required type="number" min={150} max={1500} step={1}
+            value={delay} onChange={e => setDelay(e.target.value)} />
+        </label>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={close}>{t('common.cancel')}</Button>
+          <Button type="submit" variant="primary" disabled={pending}>{t('common.save')}</Button>
+        </div>
+      </form>}
+      {error && <p role="alert" className="text-[11px] text-rose-500 dark:text-rose-300">{error}</p>}
+  </div>;
+}
