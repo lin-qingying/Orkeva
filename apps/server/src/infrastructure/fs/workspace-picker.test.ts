@@ -25,7 +25,9 @@ describe('workspace picker', () => {
       fs.mkdir(path.join(root, '.隐密')),
       fs.writeFile(path.join(root, 'not a directory.txt'), 'private test content'),
     ]);
+    const started = performance.now();
     const listing = await pickWorkspacePath({ action: 'browse', mode: 'directory', path: root });
+    const firstBrowseMs = performance.now() - started;
     expect(listing.status).toBe('listing');
     if (listing.status !== 'listing') return;
     expect(listing.entries.map((entry) => [entry.name, entry.kind, entry.hidden])).toEqual([
@@ -33,10 +35,15 @@ describe('workspace picker', () => {
     ]);
     expect(listing.breadcrumbs.at(-1)?.path).toBe(root);
     expect(listing.entries.every((entry) => path.dirname(entry.path) === root)).toBe(true);
+    const hiddenStarted = performance.now();
     const hidden = await pickWorkspacePath({ action: 'browse', mode: 'directory', path: root, showHidden: true });
+    if (process.platform === 'win32' && process.env.CI) {
+      console.info(`Windows picker directory browse: first ${Math.round(firstBrowseMs)} ms, repeat ${Math.round(performance.now() - hiddenStarted)} ms`);
+    }
     expect(hidden).toMatchObject({ status: 'listing', entries: expect.arrayContaining([{ name: '.隐密', kind: 'directory', path: path.join(root, '.隐密'), hidden: true }]) });
     expect(hidden).not.toHaveProperty('content');
-  });
+    // The first two real helper processes may share a slow cold start on a Windows runner.
+  }, process.platform === 'win32' ? 35_000 : undefined);
 
   it('scopes navigation and emits the selected repository-relative file path', async () => {
     const root = await fixture();

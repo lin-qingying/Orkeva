@@ -201,7 +201,11 @@ describe('workspace chooser protocol', () => {
         requireRegisteredProject: () => ({ repoPath: project }),
       }));
       const pickFile = { action: 'select', mode: 'file', projectId: 'registered' };
+      const started = performance.now();
       const selected = await (await request(app, { ...pickFile, path: inside })).json();
+      if (process.platform === 'win32' && process.env.CI) {
+        console.info(`Windows picker first guarded file selection: ${Math.round(performance.now() - started)} ms`);
+      }
       expect(WorkspacePickerResponseSchema.parse(selected)).toEqual({
         status: 'selected', kind: 'file', path: await fs.realpath(inside), relativePath: 'note.md',
       });
@@ -211,5 +215,6 @@ describe('workspace chooser protocol', () => {
     } finally {
       await fs.rm(parent, { recursive: true, force: true });
     }
-  });
+    // This is the only route case that starts the real Windows metadata helper.
+  }, process.platform === 'win32' ? 20_000 : undefined);
 });
