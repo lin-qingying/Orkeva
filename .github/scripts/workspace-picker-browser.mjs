@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as pause } from 'node:timers/promises';
+
+const [checkout = '.', reportFile = 'workspace-picker-results.json', policy = 'gate'] = process.argv.slice(2);
+const { ORKEVA_BROWSER_TOOLS, ORKEVA_BROWSER_EXECUTABLE } = process.env;
+assert(ORKEVA_BROWSER_TOOLS, 'ORKEVA_BROWSER_TOOLS must identify the isolated installation of playwright-core');
+assert(['gate', 'report'].includes(policy), 'Use gate (candidate) or report (baseline)');
+const require = createRequire(path.join(path.resolve(ORKEVA_BROWSER_TOOLS), 'package.json'));
+const { chromium } = require('playwright-core');
+const pickerRoute = '/api/workspace/picker';
+const folderCount = 12;
+const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ork-picker-')));
+const home = path.join(scratch, 'home');
+const data = path.join(scratch, 'data');
+const serverEntry = path.resolve(checkout, 'apps/server/dist/index.js');
+let browser, server, serverResult;
+let logs = '';
+
+function canonical(value) {
+  return process.platform === 'win32' ? value.replace(/^[a-z]:/i, drive => drive.toUpperCase()) : value;
+}
+
+async function fixtures() {
+  await Promise.all([mkdir(home), mkdir(data)]);
+  // Persist settings before startup so the first click is also the first browse request.
+  await writeFile(path.join(data, 'settings.json'), JSON.stringify({ filePickerProvider: 'orkeva', locale: 'en-US' }));
+  let current = canonical(home);
+  const visits = [];
+  for (let i = 0; i <= folderCount; i++) {
+    const entry = i === folderCount ? '00 ready 项目' : '00 step ' + String(i + 1).padStart(2, '0');
+    const next = path.join(current, entry);
+    await Promise.all([
+      mkdir(next),
+      mkdir(path.join(current, '.hidden row')),
+      writeFile(path.join(current, 'ordinary file.txt'), 'not a folder'),
+      ...Array.from({ length: 20 }, (_, n) => mkdir(path.join(current, 'folder ' + (101 + n)))),
+    ]);
+    visits.push({ dir: current, visible: next });
+    current = next;
+  }
+  const old = path.join(home, 'race old');
+  const latest = path.join(home, 'race latest');
+  await Promise.all([
+    mkdir(path.join(old, 'older response only'), { recursive: true }),
+    mkdir(path.join(latest, 'latest response only'), { recursive: true }),
+  ]);
+  return { visits, old, latest };
+}
+
+async function unusedPort() {
+  const reservation = createServer();
+  reservation.listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const { port } = reservation.address();
+  await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function startServer() {
+  const port = await unusedPort();
+  const url = 'http://127.0.0.1:' + port;
+  const start = performance.now();
+  let exited, startupError;
+  server = spawn(process.execPath, [serverEntry], {
+    cwd: path.resolve(checkout),
+    env: { ...process.env, ORKEVA_DATA_DIR: data, HOME: home, USERPROFILE: home, PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  serverResult = new Promise(resolve => {
+    server.once('error', error => { startupError = error; resolve(); });
+    server.once('exit', (code, signal) => { exited = String(code ?? signal); resolve(); });
+  });
+  for (const stream of [server.stdout, server.stderr]) {
+    stream.on('data', bytes => { logs = (logs + bytes.toString()).slice(-10_000); });
+  }
+  while (performance.now() - start < 20_000) {
+    if (startupError || exited !== undefined) throw startupError ?? new Error('Orkeva exited: ' + exited);
+    const health = await fetch(url + '/api/health', { signal: AbortSignal.timeout(750) }).catch(() => undefined);
+    if (health?.ok) {
+      await health.body?.cancel();
+      return { url, serverStartupMs: Math.round(performance.now() - start) };
+    }
+    await pause(25);
+  }
+  throw new Error('Built Orkeva did not become ready');
+}
+
+// Measure from the actual browser input event through a painted, actionable row.
+// Do not include Playwright actionability/polling latency or use network response time as a proxy.
+async function timeVisibleRow(page, action, eventType, expectedPath) {
+  await page.evaluate(({ eventType, expectedPath }) => {
+    delete window.__orkevaPickerTiming;
+    document.addEventListener(eventType, () => {
+      const start = performance.now();
+      const observer = new MutationObserver(check);
+      function check() {
+        const row = [...document.querySelectorAll('[role=option]')].find(el => el.title === expectedPath);
+        if (!row || row.closest('[aria-busy=true]') || row.getClientRects().length === 0) return;
+        observer.disconnect();
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (row.isConnected && !row.closest('[aria-busy=true]')) {
+            window.__orkevaPickerTiming = { ms: Math.round(performance.now() - start) };
+          }
+        }));
+      }
+      observer.observe(document.body, { attributes: true, childList: true, subtree: true });
+      check();
+    }, { capture: true, once: true });
+  }, { eventType, expectedPath });
+  await action();
+  const result = await page.waitForFunction(() => window.__orkevaPickerTiming);
+  return (await result.jsonValue()).ms;
+}
+
+try {
+  const { visits, old, latest } = await fixtures();
+  browser = await chromium.launch(ORKEVA_BROWSER_EXECUTABLE
+    ? { executablePath: ORKEVA_BROWSER_EXECUTABLE, args: process.platform === 'linux' ? ['--no-sandbox'] : [] }
+    : { channel: 'msedge' });
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 820 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(20_000);
+  const requests = [];
+  const pageErrors = [];
+  page.on('pageerror', error => pageErrors.push(error.message));
+  page.on('request', request => {
+    if (request.method() === 'POST') requests.push({ route: new URL(request.url()).pathname, body: request.postDataJSON() });
+  });
+  const { url, serverStartupMs } = await startServer();
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  const add = page.getByRole('button', { name: 'Add local project', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Select folder', exact: true });
+  const row = name => dialog.getByRole('option', { name, exact: true });
+  const choose = dialog.getByRole('button', { name: 'Select folder', exact: true });
+  const projectPath = page.getByLabel('Directory path', { exact: true });
+  const firstPickerMs = await timeVisibleRow(page, () => add.click(), 'click', visits[0].visible);
+  assert.equal(await projectPath.count(), 0, 'project form appeared before confirmation');
+  assert.equal(await row('ordinary file.txt').count(), 0, 'file appeared in the directory chooser');
+  assert.equal(await row('.hidden row').count(), 0, 'hidden directory appeared without opting in');
+
+  const location = dialog.getByRole('textbox', { name: 'Location', exact: true });
+  const modern = await location.isVisible();
+  if (policy === 'gate') assert(modern, 'candidate must have a directly editable address');
+  // Base and candidate start the clock on their actual navigation gesture.
+  const navigationGesture = modern ? 'click' : 'dblclick';
+  const navigationMs = [];
+  for (let index = 1; index < visits.length; index++) {
+    const { dir, visible } = visits[index];
+    const enter = row(path.basename(dir));
+    navigationMs.push(await timeVisibleRow(page, () => enter[navigationGesture](), navigationGesture, visible));
+    assert.equal(await row(path.basename(visible)).count(), 1);
+  }
+  const browses = requests.filter(request => request.route === pickerRoute && request.body.action === 'browse');
+  assert.deepEqual(browses.map(request => request.body.path),
+    [undefined, ...visits.slice(1).map(visit => visit.dir)], 'timed visits must be one real browse for each previously unseen path');
+
+  const sorted = [...navigationMs].sort((a, b) => a - b);
+  const percentile = p => sorted[Math.ceil(sorted.length * p) - 1];
+  const timing = {
+    platform: process.platform, browser: browser.version(), serverStartupMs, firstPickerMs, navigationGesture, navigationMs,
+    navigationP50Ms: percentile(0.5), navigationP95Ms: percentile(0.95), navigationMaxMs: sorted.at(-1),
+  };
+  console.log(JSON.stringify(timing, null, 2));
+  await writeFile(reportFile, JSON.stringify(timing, null, 2) + '\n');
+
+  // An invalid path is reported but cannot select the directory still visible behind it.
+  const editLocation = async target => {
+    if (!(await location.isVisible())) await dialog.getByRole('button', { name: 'Edit location', exact: true }).click();
+    await location.fill(target);
+    await location.press('Enter');
+  };
+  await editLocation(path.join(home, 'does not exist'));
+  await dialog.getByRole('alert').getByText('This location no longer exists.', { exact: true }).waitFor();
+  assert(await choose.isDisabled(), 'invalid address could select the previous listing');
+
+  // Preserve a real server result but delay forwarding it, then navigate elsewhere.
+  // Only this race simulation is routed; timing above used untouched browser networking.
+  const oldReady = Promise.withResolvers();
+  const releaseOld = Promise.withResolvers();
+  const oldDone = Promise.withResolvers();
+  await page.route('**' + pickerRoute, async route => {
+    const body = route.request().postDataJSON();
+    if (body?.action !== 'browse' || body.path !== canonical(old)) return route.continue();
+    try {
+      const response = await route.fetch();
+      const data = await response.json();
+      if (!response.ok() || data.status !== 'listing') throw new Error('older browse did not reach real filesystem');
+      oldReady.resolve();
+      await releaseOld.promise;
+      await route.fulfill({ response }).catch(() => {}); // An aborted older request may already be detached.
+    } catch (error) {
+      oldReady.reject(error);
+    } finally {
+      oldDone.resolve();
+    }
+  });
+  try {
+    await editLocation(canonical(old));
+    const deadline = new AbortController();
+    try {
+      await Promise.race([
+        oldReady.promise,
+        pause(20_000, undefined, { signal: deadline.signal }).then(() => { throw new Error('older browse never reached server'); }),
+      ]);
+    } finally { deadline.abort(); }
+    assert(await choose.isDisabled(), 'pending address could select the previous listing');
+    if (modern) {
+      assert.equal(await row(path.basename(visits.at(-1).visible)).count(), 0, 'pending navigation still exposes previous rows');
+    }
+    await editLocation(canonical(latest));
+    await row('latest response only').waitFor();
+  } finally { releaseOld.resolve(); }
+  await oldDone.promise;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await row('older response only').count(), 0, 'older browse replaced a newer result');
+  await row('latest response only').waitFor();
+  await choose.click();
+  await projectPath.waitFor();
+  assert.equal(await projectPath.inputValue(), canonical(latest));
+  assert.equal(requests.filter(request => request.route === '/api/projects').length, 0, 'choosing a directory created a project');
+  assert.deepEqual(pageErrors, []);
+  if (policy === 'gate') {
+    // The System setting still delegates absolute project paths directly, but file
+    // attachment invokes the browser chooser. Playwright intercepts the native
+    // dialog request; this does not assert how the Windows dialog itself renders.
+    const systemSetting = await page.request.patch(url + '/api/settings', { data: { filePickerProvider: 'system' } });
+    assert(systemSetting.ok(), await systemSetting.text());
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await add.click();
+    await row(path.basename(visits[0].visible)).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Use Orkeva picker', exact: true }).count(), 0);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Add items', exact: true }).click();
+    const [nativeChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByText('Add file', { exact: true }).click(),
+    ]);
+    assert.equal(await dialog.count(), 0, 'System file attachment opened the Orkeva picker');
+    await nativeChooser.setFiles(path.join(home, 'ordinary file.txt'));
+    await page.getByText('ordinary file.txt', { exact: true }).waitFor();
+
+    // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.
+    assert(timing.firstPickerMs <= 4_000, 'cold first picker exceeded 4s');
+    assert(timing.navigationP50Ms <= 900, 'typical previously unseen directory exceeded 900ms');
+    assert(timing.navigationP95Ms <= 2_500, 'a previously unseen directory exceeded 2.5s');
+  }
+} catch (error) {
+  console.error(logs);
+  throw error;
+} finally {
+  await browser?.close();
+  if (server) {
+    server.kill();
+    await serverResult;
+  }
+  await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}

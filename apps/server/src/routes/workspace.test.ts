@@ -27,7 +27,7 @@ const listing: WorkspacePickerResponse = {
 };
 
 function fixture(result: WorkspacePickerResponse = listing) {
-  const pick = vi.fn(async (_request: WorkspacePickerRequest, _projectRoot?: string) => result);
+  const pick = vi.fn(async (_request: WorkspacePickerRequest, _projectRoot?: string, _signal?: AbortSignal) => result);
   const requireRegisteredProject = vi.fn((_id: string) => ({ repoPath: '/server/registered' }));
   const app = new Hono().route('/api/workspace', createWorkspaceRoutes({ requireRegisteredProject }, pick));
   return { app, pick, requireRegisteredProject };
@@ -52,8 +52,22 @@ describe('workspace chooser protocol', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(WorkspacePickerResponseSchema.parse(await response.json())).toEqual(listing);
-    expect(pick).toHaveBeenCalledExactlyOnceWith(browse, undefined);
+    expect(pick).toHaveBeenCalledExactlyOnceWith(browse, undefined, expect.any(AbortSignal));
     expect(requireRegisteredProject).not.toHaveBeenCalled();
+  });
+
+  it('passes the authenticated request signal to the picker for prompt cancellation', async () => {
+    const { app, pick } = fixture();
+    const cancellation = new AbortController();
+    const raw = new Request(endpoint, { method: 'POST', headers, body: JSON.stringify(browse), signal: cancellation.signal });
+    pick.mockImplementationOnce(async (_request, _projectRoot, signal) => {
+      expect(signal).toBe(raw.signal);
+      cancellation.abort();
+      expect(signal?.aborted).toBe(true);
+      return { status: 'error', reason: 'unavailable' };
+    });
+    expect(await (await app.fetch(raw)).json()).toEqual({ status: 'error', reason: 'unavailable' });
+    expect(pick).toHaveBeenCalledOnce();
   });
 
   it('accepts v4 localhost, explicit opt-in JSON UTF-8, and missing Fetch Metadata', async () => {
@@ -152,12 +166,12 @@ describe('workspace chooser protocol', () => {
     expect(response.status).toBe(200);
     expect(WorkspacePickerResponseSchema.parse(await response.json())).toEqual(selected);
     expect(requireRegisteredProject).toHaveBeenCalledExactlyOnceWith('registered');
-    expect(pick).toHaveBeenCalledExactlyOnceWith(select, '/server/registered');
+    expect(pick).toHaveBeenCalledExactlyOnceWith(select, '/server/registered', expect.any(AbortSignal));
 
     const scopedDirectory = { ...browse, projectId: 'registered', query: 'one', offset: 2, sort: 'name-desc', showHidden: true };
     pick.mockResolvedValueOnce(listing);
     expect(await (await request(app, scopedDirectory)).json()).toEqual(listing);
-    expect(pick).toHaveBeenLastCalledWith(scopedDirectory, '/server/registered');
+    expect(pick).toHaveBeenLastCalledWith(scopedDirectory, '/server/registered', expect.any(AbortSignal));
   });
 
   it('returns a typed not-found error without consulting the filesystem for an unknown project', async () => {

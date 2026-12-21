@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspacePickerResponse } from '@orkeva/shared';
-import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerHistory, workspacePickerMove, workspacePickerSelection, workspacePickerTarget } from './WorkspacePathPicker';
+import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerHistory, workspacePickerLocationReady, workspacePickerMove, workspacePickerSelection, workspacePickerTarget } from './WorkspacePathPicker';
 
 vi.mock('./Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
@@ -63,9 +63,20 @@ describe('workspace path picker model', () => {
     const file = '/工作/项目 /spec e\u0301.md';
     expect(workspacePickerTarget('directory', folder, folder)).toBe(folder);
     expect(workspacePickerTarget('directory', folder, folder.trim())).toBeUndefined();
-    expect(workspacePickerTarget('directory', folder, '/bad', entry(folder + '/子 '))).toBe(folder + '/子 ');
+    expect(workspacePickerTarget('directory', folder, '/bad', entry(folder + '/子 '))).toBeUndefined();
+    expect(workspacePickerTarget('directory', folder, folder, entry(folder + '/子 '))).toBe(folder);
     expect(workspacePickerTarget('file', folder, folder, entry(folder))).toBeUndefined();
     expect(workspacePickerTarget('file', folder, folder, entry(file, 'file'))).toBe(file);
+    expect(workspacePickerTarget('file', folder, '/pending', entry(file, 'file'))).toBeUndefined();
+  });
+
+  it('requires matching verified address, no in-flight navigation and no error before confirming', () => {
+    const path = '/测试/folder ';
+    expect(workspacePickerLocationReady(path, path, false, false)).toBe(true);
+    expect(workspacePickerLocationReady(path, path, true, false)).toBe(false);
+    expect(workspacePickerLocationReady(path, path, false, true)).toBe(false);
+    expect(workspacePickerLocationReady(path, path.trim(), false, false)).toBe(false);
+    expect(workspacePickerLocationReady(undefined, path, false, false)).toBe(false);
   });
 });
 
@@ -75,8 +86,9 @@ describe('workspace path picker dialog', () => {
     const html = renderToStaticMarkup(<WorkspacePathPicker open mode="directory" initialPath="/repo " requestPicker={vi.fn()}
       onSelect={vi.fn()} onClose={vi.fn()} />);
     expect(html).toContain('role="dialog" aria-label="Select folder"');
-    expect(html).toContain('aria-label="Edit location"');
-    expect(html).toContain('>/repo </span>');
+    expect(html).toMatch(/<input[^>]*aria-label="Location"[^>]*data-dialog-initial-focus="true"[^>]*value="\/repo "/);
+    expect(html).not.toContain('Edit location');
+    expect(html).toMatch(/<button type="submit"[^>]*>Go<\/button>/);
     expect(html).toContain('role="listbox" tabindex="0"');
     expect(html).toContain('aria-label="Folders"');
     expect(html).toContain('aria-label="Show hidden items"');

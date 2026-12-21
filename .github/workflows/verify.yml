@@ -44,7 +44,7 @@ jobs:
   windows-workspace-picker:
     name: Windows workspace picker
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,4 +55,43 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
       - name: Exercise real local filesystem and guarded picker endpoints
-        run: pnpm exec vitest run apps/server/src/infrastructure/fs/workspace-picker.test.ts apps/server/src/routes/workspace.test.ts
+        run: pnpm exec vitest run apps/server/src/infrastructure/fs/workspace-picker.test.ts apps/server/src/infrastructure/fs/windows-picker-worker.test.ts apps/server/src/routes/workspace.test.ts
+      - name: Install pinned browser driver in runner temporary storage
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'orkeva-browser-tools'
+          npm install --prefix $directory --ignore-scripts --no-save --no-package-lock --no-fund --no-audit playwright-core@1.66.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ORKEVA_BROWSER_TOOLS=$directory" >> $env:GITHUB_ENV
+      - name: Check out pull request baseline
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .picker-baseline
+          persist-credentials: false
+      - name: Measure uncached picker navigation at the pull request base
+        if: github.event_name == 'pull_request' && hashFiles('.picker-baseline/package.json') != ''
+        continue-on-error: true
+        run: |
+          pnpm --dir .picker-baseline install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir .picker-baseline build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node .github/scripts/workspace-picker-browser.mjs .picker-baseline (Join-Path $env:RUNNER_TEMP 'picker-base.json') report
+      - run: pnpm build
+      - name: Exercise built picker in Edge on real Windows directories
+        run: node .github/scripts/workspace-picker-browser.mjs . (Join-Path $env:RUNNER_TEMP 'picker-head.json') gate
+      - name: Summarize Windows picker timings (milliseconds)
+        if: always()
+        run: |
+          "### Real Windows Edge picker" >> $env:GITHUB_STEP_SUMMARY
+          "| Revision | Startup | First picker | Gesture | Unseen folders (median) | Slowest |" >> $env:GITHUB_STEP_SUMMARY
+          "|---|---:|---:|---|---:|---:|" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($revision in @('base', 'head')) {
+            $file = Join-Path $env:RUNNER_TEMP "picker-$revision.json"
+            if (Test-Path $file) {
+              $result = Get-Content -Raw $file | ConvertFrom-Json
+              "| $revision | $($result.serverStartupMs) | $($result.firstPickerMs) | $($result.navigationGesture) | $($result.navigationP50Ms) | $($result.navigationMaxMs) |" >> $env:GITHUB_STEP_SUMMARY
+            }
+          }

@@ -6,7 +6,7 @@ import { canGrantBrowserDirectory, requestBrowserDirectory } from './browser-dir
 import { chooseSystemFiles } from './system-provider';
 import type { FileChoiceRequest, FileChoiceResult, OpenFilesChoiceRequest } from './types';
 
-type Phase = 'browser-owned' | 'path-fallback' | 'grant' | 'browsing' | 'validating';
+type Phase = 'browser-owned' | 'grant' | 'browsing' | 'validating';
 export type ChooserSession = {
   id: number;
   request: FileChoiceRequest;
@@ -37,7 +37,7 @@ export function cancelChoice(session: ChooserSession) {
   if (isActiveChooser(session)) session.settle({ status: 'cancelled' });
 }
 
-export function startOrkevaPicker(session: ChooserSession) {
+function startOrkevaPicker(session: ChooserSession) {
   if (session.request.kind === 'open-files') {
     update(session, { phase: lastGrant ? 'browsing' : 'grant', grant: lastGrant, grantFailed: false });
   } else {
@@ -151,14 +151,12 @@ export function chooseFile<T extends FileChoiceRequest>(request: T, options?: { 
           session.settle({ status: 'error', reason: result.status === 'error' && result.reason === 'unavailable' ? 'unavailable' : 'invalid-selection' });
         }
       }, () => session.settle({ status: 'error', reason: 'unavailable' }));
-    } else if (provider === 'orkeva') {
-      startOrkevaPicker(session);
-    } else if (request.kind === 'open-files') {
+    } else if (request.kind === 'open-files' && provider === 'system') {
       startSystemFiles(session);
     } else {
-      // Plain browser native selectors do not expose actual local OS paths.
-      // Do not emulate native results with handle names or unowned dialogs.
-      update(session, { phase: 'path-fallback' });
+      // In the current web host only Orkeva can supply a verified OS or
+      // project path. There is no native path dialog to ask permission to skip.
+      startOrkevaPicker(session);
     }
   });
 }
