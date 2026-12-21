@@ -80,7 +80,6 @@ export function BindingEditor({
   const [typing, setTyping] = useState(Boolean(initial.allowWhileTyping));
   const [modal, setModal] = useState(Boolean(initial.allowWithModal));
   const [physical, setPhysical] = useState(false);
-  const [tap, setTap] = useState(false);
   const [special, setSpecial] = useState<number | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -126,8 +125,8 @@ export function BindingEditor({
   const replaceable = exact.every(hit => canReplace?.(hit.id) ?? true) ? exact.map(hit => hit.id) : [];
   const firstStroke = visibleSteps[0] ? parseGestureExpression(visibleSteps[0]) : null;
   const secondEnabled = visibleSteps.length > 1;
-  const canEnableSecond = !tap && (!visibleSteps[0] || firstStroke?.kind === 'down');
-  const canAdd = visibleSteps.length < MAX_STROKES && visibleSteps.every(Boolean) && firstStroke?.kind === 'down' && !tap;
+  const canEnableSecond = (!visibleSteps[0] || firstStroke?.kind === 'down');
+  const canAdd = visibleSteps.length < MAX_STROKES && visibleSteps.every(Boolean) && firstStroke?.kind === 'down';
 
   useLayoutEffect(() => {
     if (pendingFocus.current === null) return;
@@ -221,7 +220,7 @@ export function BindingEditor({
         <div className="relative">
           {enabled ? <ShortcutCaptureField ref={element => { captureFields.current[index] = element; }}
             label={label} value={visibleSteps[index] ?? ''} autoFocus={index === 0} interval={interval}
-            physical={physical} tap={tap && visibleSteps.length === 1} className="pr-9"
+            physical={physical} allowRepeat={index === 0 && !secondEnabled} className="pr-9"
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
             <div aria-hidden="true" className="min-h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] opacity-50" />}
           <button ref={element => { specialButtons.current[index] = element; }}
@@ -263,7 +262,9 @@ export function BindingEditor({
           {renderStroke(0, firstLabel)}
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
             <label className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap text-[12px] text-[var(--text-primary)] has-[:disabled]:opacity-50">
-              <input type="checkbox" className="accent-[var(--accent)]" checked={secondEnabled} disabled={saving || (!secondEnabled && !canEnableSecond)}
+              <input type="checkbox" className="accent-[var(--accent)]"
+                title={zh ? '两段分别录制；同一段内快速重复按键会成为连击。' : 'Record two separate strokes; rapid repeats in a single-stroke shortcut form a tap gesture.'}
+                checked={secondEnabled} disabled={saving || (!secondEnabled && !canEnableSecond)}
                 onChange={toggleSecond} />
               {secondLabel}
             </label>
@@ -322,7 +323,6 @@ export function BindingEditor({
             </label>
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={physical} onChange={e => setPhysical(e.target.checked)} />{zh ? '物理键位' : 'Physical key codes'}</label>
-              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={tap} disabled={visibleSteps.length > 1} onChange={e => setTap(e.target.checked)} />{zh ? '录入连击' : 'Record repeated taps'}</label>
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
               <label className="grid gap-1">{t('kb.scope')}<input className={kbInput} value={scope} onChange={e => setScope(e.target.value)} maxLength={120} /></label>

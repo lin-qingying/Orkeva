@@ -1,4 +1,5 @@
 import { Fragment, forwardRef, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Kbd } from '../../components/ui/Kbd';
 import { useI18n } from '../../subsystems/i18n';
 import { parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
@@ -53,6 +54,7 @@ export interface ShortcutCaptureFieldProps {
   autoFocus?: boolean;
   physical?: boolean;
   tap?: boolean;
+  allowRepeat?: boolean;
   interval?: number;
   className?: string;
   placeholder?: string;
@@ -96,12 +98,17 @@ export const ShortcutCaptureField = forwardRef<HTMLDivElement, ShortcutCaptureFi
       setShortcutCaptureActive(true);
       setActive(true);
       const dispose = startGestureCapture(surface, {
-        step: value => current.current.onCapture(value),
+        step: value => {
+          const { allowRepeat, onCapture } = current.current;
+          // A following Enter must see the just-recorded value and its conflicts.
+          if (allowRepeat) flushSync(() => onCapture(value));
+          else onCapture(value);
+        },
         preview: setPreview,
         accept: () => current.current.onAccept?.(),
         cancel: () => current.current.onCancel?.(),
       }, current.current.interval ?? 400, undefined, current.current.physical ?? false,
-      { tap: current.current.tap ?? false, pauseOnBlur: true });
+      { tap: current.current.tap ?? false, allowRepeat: current.current.allowRepeat, pauseOnBlur: true });
       win?.addEventListener('blur', pause);
       session.current = () => {
         dispose();
