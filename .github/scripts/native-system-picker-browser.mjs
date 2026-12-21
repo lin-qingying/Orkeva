@@ -236,12 +236,35 @@ try {
   assert.deepEqual(second.result, { status: 'selected', kind: 'directory', path: project });
   assert.equal(await projectPath.inputValue(), project);
   assert.equal(await formName.inputValue(), 'Native project fixture');
+  assert.equal(await draft.inputValue(), keepDraft);
+  assert.equal(writes(), 0);
+  await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await form.waitFor({ state: 'hidden' });
+  assert.equal(await draft.inputValue(), keepDraft);
+  assert.equal(writes(), 0, 'canceling registration wrote a project');
+
+  // Sidebar Create intentionally navigates to another project-keyed composer.
+  // Composer-scoped Create instead changes its active project without remounting the draft.
+  await appButton('Select project').click();
+  const scoped = await native('composer directory select', 'directory', 'select', newFromComposer, { entry: firstName });
+  assert.deepEqual(scoped.result, { status: 'selected', kind: 'directory', path: path.dirname(project) });
+  await projectPath.waitFor();
+  assert.equal(await projectPath.inputValue(), path.dirname(project));
+  await formName.fill('Native project fixture');
+  const scopedReselect = await native('composer project form directory reselect', 'directory', 'select', reselect, { entry: projectName });
+  assert.equal(scopedReselect.body.initialPath, path.dirname(project));
+  assert.deepEqual(scopedReselect.result, { status: 'selected', kind: 'directory', path: project });
+  assert.equal(await projectPath.inputValue(), project);
+  assert.equal(await formName.inputValue(), 'Native project fixture');
+  assert.equal(await draft.inputValue(), keepDraft);
   assert.equal(writes(), 0);
   const createdPromise = page.waitForResponse(response => new URL(response.url()).pathname === '/api/projects'
     && response.request().method() === 'POST' && response.ok());
   await form.getByRole('button', { name: 'Create', exact: true }).click();
   const created = await (await createdPromise).json();
+  assert.equal(created.project.repoPath, project);
   await form.waitFor({ state: 'hidden' });
+  await appButton('Select project').getByText('Native project fixture', { exact: true }).waitFor();
   assert.equal(writes(), 1);
   assert.equal(await draft.inputValue(), keepDraft);
 
@@ -279,6 +302,7 @@ try {
   const gone = await observe('exited', { helper: active.observed });
   assert.equal(gone.nativeExited, true, 'Closing the browser page left its exact native picker process running');
   assert.equal(writes(), 1);
+  assert.equal(requests.filter(r => r.route === '/api/tasks').length, 0, 'using the picker submitted a task');
   assert.deepEqual(pageErrors, []);
   report.passed = true;
   console.log('PASS: production Orkeva in headed Edge used genuine unowned Windows dialogs; verified directory selection/cancel/reselect, scoped file result, cancel/close cleanup, and browser-owned byte import.');
