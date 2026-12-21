@@ -17,14 +17,14 @@ function fixture() {
     return (await response.json() as { settings: AppSettings }).settings;
   };
 
+  const patchRaw = (delta: unknown) => app.request('/settings', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(delta),
+  });
   return {
     dataDir,
     onMcpChanged,
-    patch: async (delta: UpdateSettingsRequest) => readSettings(await app.request('/settings', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(delta),
-    })),
+    patchRaw,
+    patch: async (delta: UpdateSettingsRequest) => readSettings(await patchRaw(delta)),
     reset: async () => readSettings(await app.request('/settings/reset', { method: 'POST' })),
     reopen: () => new LocalSettingsStore(dataDir).getSettings(),
     cleanup: () => rmSync(dataDir, { force: true, recursive: true }),
@@ -79,6 +79,28 @@ describe('settings write semantics', () => {
     }
   });
 
+  it('persists a versioned keymap and rejects an invalid replacement without changing settings', async () => {
+    const f = fixture();
+    try {
+      const keymap: AppSettings['keymap'] = {
+        version: 1,
+        activeProfileId: 'work',
+        profiles: [{ id: 'work', name: 'Work', patches: [
+          { op: 'bind', binding: { id: 'newTask', commandId: 'newTask', combo: 'F9', scope: 'global' } },
+        ] }],
+        user: [],
+        workspaces: [],
+      };
+      const original = await f.patch({ keymap, keybindings: { toggleSidebar: 'F8' } });
+      expect(f.reopen()).toEqual(original);
+      const rejected = await f.patchRaw({ keymap: { ...keymap, activeProfileId: 'missing' }, keybindings: {} });
+      expect(rejected.status).toBe(400);
+      expect(f.reopen()).toEqual(original);
+    } finally {
+      f.cleanup();
+    }
+  });
+
   it('resets exactly the four visible categories and leaves providers and MCP alone', async () => {
     const f = fixture();
     try {
@@ -87,6 +109,7 @@ describe('settings write semantics', () => {
         appearance: { theme: 'dark', density: 'compact', startupBehavior: 'last_task' },
         network: { proxyMode: 'direct', maxRetries: 0 },
         keybindings: { settings: 'ctrl+alt+s' },
+        keymap: { version: 1, presetId: 'vscode', profiles: [], user: [], workspaces: [] },
         canvas: { executionMode: 'plan_first', defaultNodeBudgetTokens: 9000 },
         roleModels: { assistant: 'fixture/a', code: 'fixture/b' },
         assistantRouting: { allowAutoModelSelection: true, modelPoolScope: 'custom', customModelPool: ['fixture/a'] },
@@ -105,6 +128,7 @@ describe('settings write semantics', () => {
         appearance: defaults.appearance,
         network: defaults.network,
         keybindings: defaults.keybindings,
+        keymap: defaults.keymap,
       });
       expect(f.onMcpChanged).not.toHaveBeenCalled();
       expect(readFileSync(providerFile, 'utf8')).toBe(providers);

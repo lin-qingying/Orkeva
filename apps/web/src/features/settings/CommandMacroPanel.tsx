@@ -1,0 +1,77 @@
+import { useRef, useState } from 'react';
+import { KeymapMacroSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapBinding, type KeymapMacro } from '@orkeva/shared';
+import { Button } from '../../components/ui/Button';
+import { useI18n } from '../../subsystems/i18n';
+import { invokeShortcutCommand, shortcutCommands } from '../../subsystems/keybindings/runtime';
+import { kbInput } from './BindingEditor';
+import { validCondition } from './keybinding-settings-model';
+
+/** Only approved command IDs/arguments enter a macro. Recording survives closing Settings,
+ * so commands can be performed in their actual canvas context. It never captures DOM input. */
+export function CommandMacroPanel({ macros, save, bind }: {
+  macros: readonly KeymapMacro[];
+  save: (macro: KeymapMacro) => Promise<boolean>;
+  bind: (binding: KeymapBinding) => void;
+}) {
+  const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
+  const [id, setId] = useState('');
+  const [name, setName] = useState('');
+  const [steps, setSteps] = useState('[]');
+  const [recording, setRecording] = useState(() => shortcutCommands.isRecording());
+  const [notice, setNotice] = useState('');
+  const [active, setActive] = useState<string | null>(null);
+  const abort = useRef<AbortController | null>(null);
+  const load = (macro?: KeymapMacro) => {
+    setId(macro?.id ?? ''); setName(macro?.name ?? ''); setSteps(JSON.stringify(macro?.steps ?? [], null, 2)); setNotice('');
+  };
+  const saveDraft = async () => {
+    try {
+      if (steps.length > 65536) throw new Error('limit');
+      const macro = KeymapMacroSchema.parse({ id: id || 'macro.' + crypto.randomUUID(), name: name.trim(), steps: JSON.parse(steps) });
+      if (!macro.steps.every(step => !step.when || validCondition(step.when))) throw new Error('condition');
+      if (await save(macro)) { load(macro); setNotice(zh ? '已保存命令宏。' : 'Macro saved.'); }
+      else setNotice(t('kb.saveFailed'));
+    } catch { setNotice(zh ? '无效的命令步骤。请输入 1–100 个有效步骤；命令宏不可嵌套。' : 'Invalid macro. Provide 1–100 command steps; nested macros are not allowed.'); }
+  };
+  const toggle = () => {
+    if (shortcutCommands.isRecording()) {
+      const commands = shortcutCommands.stopRecording();
+      setSteps(JSON.stringify(commands, null, 2)); setRecording(false);
+      setNotice(commands.length ? '' : (zh ? '没有录到可记录的命令。' : 'No recordable commands were invoked.'));
+    } else { shortcutCommands.startRecording(); setRecording(true); setNotice(''); }
+  };
+  const run = async (macro: KeymapMacro) => {
+    if (abort.current) return;
+    const controller = new AbortController(); abort.current = controller; setActive(macro.id); setNotice('');
+    try {
+      const result = await invokeShortcutCommand(RUN_KEYMAP_MACRO_COMMAND_ID, { args: { id: macro.id }, signal: controller.signal });
+      const detail = result.status === 'completed' && result.value && typeof result.value === 'object' &&
+        'status' in result.value && typeof result.value.status === 'string' ? result.value.status : result.status;
+      setNotice(macro.name + ' · ' + detail);
+    } catch { setNotice(zh ? '执行失败。' : 'Execution failed.'); }
+    finally { if (abort.current === controller) { abort.current = null; setActive(null); } }
+  };
+  return <details className="space-y-2 rounded-lg border border-[var(--border-subtle)] p-3 text-xs">
+    <summary className="cursor-pointer font-medium">{t('kb.macro')}{recording ? ' ●' : ''}</summary>
+    <p className="text-[var(--text-muted)]">{zh ? '只录入允许记录的命令，不录入按键或聊天内容。开始后可关闭设置，执行操作，再回来停止并保存。' : 'Only commands that opt in are recorded, not keys or chat text. Start, close Settings, perform actions, then return to stop and save.'}</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <select className={kbInput} aria-label={t('kb.macro')} value={id} onChange={e => load(macros.find(m => m.id === e.target.value))}>
+        <option value="">{zh ? '新命令宏' : 'New macro'}</option>{macros.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+      <Button size="xs" aria-pressed={recording} onClick={toggle}>{recording ? (zh ? '停止录制' : 'Stop recording') : (zh ? '录制命令' : 'Record commands')}</Button>
+    </div>
+    <label className="grid gap-1">{zh ? '宏名称' : 'Macro name'}<input className={kbInput} value={name} maxLength={120} onChange={e => setName(e.target.value)} /></label>
+    <label className="grid gap-1">{zh ? '有序命令步骤（JSON）' : 'Ordered command steps (JSON)'}
+      <textarea className={kbInput + ' min-h-20 font-mono'} value={steps} maxLength={65536} onChange={e => setSteps(e.target.value)}
+        placeholder={'[{"id":"toggleSidebar"}]'} /></label>
+    <div className="flex flex-wrap gap-2"><Button size="xs" disabled={!name.trim() || recording} onClick={() => void saveDraft()}>{t('common.save')}</Button>
+      {id && macros.some(m => m.id === id) && <>
+        <Button size="xs" onClick={() => bind({ id: 'macro-key.' + id, commandId: RUN_KEYMAP_MACRO_COMMAND_ID, combo: '', scope: 'global', args: { id } })}>{zh ? '绑定快捷键' : 'Assign shortcut'}</Button>
+        <Button size="xs" disabled={Boolean(active) || recording} onClick={() => { const macro = macros.find(m => m.id === id); if (macro) void run(macro); }}>{zh ? '运行已保存的宏' : 'Run saved macro'}</Button>
+      </>}
+      {active && <Button size="xs" onClick={() => abort.current?.abort()}>{t('common.cancel')}</Button>}
+    </div>
+    {notice && <p role="status">{notice}</p>}
+  </details>;
+}

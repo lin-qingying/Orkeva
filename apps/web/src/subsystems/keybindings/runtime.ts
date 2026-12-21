@@ -1,0 +1,190 @@
+import { useMemo, useSyncExternalStore } from 'react';
+import type { KeymapPatch } from '@orkeva/shared';
+import { useGraphStore } from '../../stores/graphStore';
+import { useLayoutStore } from '../../stores/layoutStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useTaskStore } from '../../stores/taskStore';
+import { CommandRegistry, type CommandDefinition, type CommandDispatchOptions } from './commands';
+import { inheritShortcutContext, type ShortcutValues } from './context';
+import { resolveKeymap } from './keymap';
+import { isMacPlatform, KEYBINDING_DEFINITIONS } from './registry';
+
+export interface WorkbenchShortcutContext {
+  values: ShortcutValues;
+  scopes: readonly string[];
+  typing: boolean;
+  modal: boolean;
+  preview: boolean;
+  protectedInput: boolean;
+  via: 'shortcut' | 'ui';
+}
+export const shortcutCommands = new CommandRegistry<WorkbenchShortcutContext>();
+const emptyContext: WorkbenchShortcutContext = {
+  values: {}, scopes: ['global'], typing: false, modal: false, preview: false, protectedInput: false, via: 'ui',
+};
+let captureContext: () => WorkbenchShortcutContext = () => emptyContext;
+
+export function installWorkbenchShortcutContext(provider: () => WorkbenchShortcutContext): () => void {
+  captureContext = provider;
+  return () => { if (captureContext === provider) captureContext = () => emptyContext; };
+}
+export function currentWorkbenchShortcutContext(): WorkbenchShortcutContext {
+  return captureContext();
+}
+export function invokeShortcutCommand(id: string, options?: CommandDispatchOptions) {
+  return shortcutCommands.dispatch(id, { ...captureContext(), via: 'ui' }, options);
+}
+
+type CommandMeta = { id: string; title: string; category?: string; description?: string };
+const fallbackCommands: readonly CommandMeta[] = KEYBINDING_DEFINITIONS.map(entry => ({
+  id: entry.id, title: entry.labelKey, category: entry.scope,
+}));
+let commands = fallbackCommands;
+shortcutCommands.subscribe(() => {
+  const all = new Map(fallbackCommands.map(command => [command.id, command]));
+  for (const { id, title, category, description } of shortcutCommands.list()) {
+    all.set(id, { id, title, category, description });
+  }
+  commands = [...all.values()];
+});
+export function useShortcutCommands(): readonly CommandMeta[] {
+  return useSyncExternalStore(
+    listener => shortcutCommands.subscribe(listener),
+    () => commands,
+    () => fallbackCommands,
+  );
+}
+
+type Extension = {
+  id: string;
+  commands?: readonly CommandDefinition<WorkbenchShortcutContext>[];
+  bindings?: readonly KeymapPatch[];
+  temporary?: readonly KeymapPatch[];
+  context?: ShortcutValues;
+  scope?: string;
+};
+const extensions = new Map<string, Extension>();
+const extensionListeners = new Set<() => void>();
+let extensionRevision = 0;
+let interactionMode: string | undefined;
+
+export function currentShortcutMode(): string | undefined {
+  return interactionMode;
+}
+
+/** Temporary host-defined mode; never serialized or tied to the name of a preset. */
+export function setShortcutInteractionMode(mode?: string): void {
+  if (mode !== undefined && !/^[a-z][a-z0-9._-]{0,63}$/i.test(mode)) throw new Error('Invalid shortcut interaction mode');
+  if (interactionMode !== mode) {
+    interactionMode = mode;
+    signalExtensionChange();
+  }
+}
+
+function signalExtensionChange() {
+  extensionRevision++;
+  for (const listener of extensionListeners) listener();
+}
+
+export function subscribeShortcutExtensions(listener: () => void): () => void {
+  extensionListeners.add(listener);
+  return () => { extensionListeners.delete(listener); };
+}
+
+/** Trusted app/UI extensions only; never execute code from a keymap import. */
+export function registerShortcutExtension(extension: Extension) {
+  if (!/^[\w.-]{1,64}$/.test(extension.id) || extensions.has(extension.id)) {
+    throw new Error('Invalid or duplicate shortcut extension ID');
+  }
+  const owner = Symbol(extension.id);
+  try {
+    for (const command of extension.commands ?? []) {
+      if (!command.id.startsWith(extension.id + '.')) throw new Error('Extension command IDs must be namespaced');
+      shortcutCommands.register(command, owner);
+    }
+  } catch (error) {
+    shortcutCommands.removeOwner(owner);
+    throw error;
+  }
+  let entry = { ...extension };
+  extensions.set(extension.id, entry);
+  signalExtensionChange();
+  return {
+    updateContext(context: ShortcutValues, scope = entry.scope) {
+      if (extensions.get(extension.id) !== entry) return;
+      entry = { ...entry, context, scope };
+      extensions.set(extension.id, entry);
+      signalExtensionChange();
+    },
+    dispose() {
+      if (extensions.get(extension.id) !== entry) return;
+      extensions.delete(extension.id);
+      shortcutCommands.removeOwner(owner);
+      signalExtensionChange();
+    },
+  };
+}
+
+let cachedExtension: { revision: number; snapshot: { values: ShortcutValues; scopes: string[]; pluginPatches: KeymapPatch[]; temporaryPatches: KeymapPatch[] } } | undefined;
+
+export function shortcutExtensionSnapshot() {
+  if (cachedExtension?.revision === extensionRevision) return cachedExtension.snapshot;
+  const entries = [...extensions.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const snapshot = {
+    values: inheritShortcutContext(...entries.map(entry => entry.context ?? {})),
+    scopes: entries.flatMap(entry => entry.scope ? [entry.scope] : []),
+    pluginPatches: entries.flatMap(entry => entry.bindings ?? []),
+    temporaryPatches: entries.flatMap(entry => entry.temporary ?? []),
+  };
+  cachedExtension = { revision: extensionRevision, snapshot };
+  return snapshot;
+}
+
+export function useShortcutExtensions() {
+  const revision = useSyncExternalStore(subscribeShortcutExtensions, () => extensionRevision, () => 0);
+  return useMemo(shortcutExtensionSnapshot, [revision]);
+}
+
+export function shortcutPlatform(): 'mac' | 'windows' | 'linux' {
+  if (isMacPlatform()) return 'mac';
+  return typeof navigator !== 'undefined' && /win/i.test(navigator.platform) ? 'windows' : 'linux';
+}
+
+export function shortcutPlatformPatches(platform = shortcutPlatform()): readonly KeymapPatch[] {
+  return [
+    { op: 'bind', binding: { id: 'deleteEdge.backward', commandId: 'deleteEdge', combo: 'Backspace', scope: 'canvas' } },
+    ...(platform === 'mac' ? [] : [{
+      op: 'bind' as const,
+      binding: { id: 'redoCanvas.alternate', commandId: 'redoCanvas', combo: 'Mod+Y', scope: 'canvas' },
+    }]),
+  ];
+}
+
+export function currentShortcutWorkspace(): string | undefined {
+  const { route } = useLayoutStore.getState();
+  if (route.kind === 'new_task') return route.projectId ?? undefined;
+  const active = useGraphStore.getState().activeTask;
+  return (active?.id === route.taskId ? active : useTaskStore.getState().tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
+}
+
+export function useEffectiveShortcutCombos() {
+  const settings = useSettingsStore(s => s.settings);
+  const route = useLayoutStore(s => s.route);
+  const active = useGraphStore(s => s.activeTask);
+  const tasks = useTaskStore(s => s.tasks);
+  const revision = useSyncExternalStore(subscribeShortcutExtensions, () => extensionRevision, () => 0);
+  return useMemo(() => {
+    const workspaceId = route.kind === 'new_task' ? route.projectId ?? undefined :
+      (active?.id === route.taskId ? active : tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
+    const { pluginPatches, temporaryPatches } = shortcutExtensionSnapshot();
+    const bindings = resolveKeymap({
+      settings: settings?.keymap, legacy: settings?.keybindings, workspaceId,
+      platform: shortcutPlatform(), platformPatches: shortcutPlatformPatches(), pluginPatches, temporaryPatches,
+    });
+    const values = new Map<string, string>();
+    for (const binding of [...bindings].sort((a, b) => Number(b.id === b.commandId) - Number(a.id === a.commandId) || b.sourceRank - a.sourceRank)) {
+      if (!values.has(binding.commandId)) values.set(binding.commandId, binding.combo);
+    }
+    return values;
+  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision]);
+}

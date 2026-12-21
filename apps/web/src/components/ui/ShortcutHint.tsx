@@ -1,11 +1,10 @@
 import { Fragment } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { useEffectiveShortcutCombos } from '../../subsystems/keybindings/runtime';
 import { useI18n } from '../../subsystems/i18n';
 import { getRevealProgress, useHeldKeyTokens } from '../../subsystems/keybindings/reveal';
 import {
   formatComboPart,
   getComboSeparator,
-  getEffectiveCombo,
   parseSequenceCombo,
   tapComboParts,
   type CommandId,
@@ -25,9 +24,9 @@ interface ShortcutHintProps {
  */
 export function ShortcutHint({ commandId, className = '' }: ShortcutHintProps) {
   const { t } = useI18n();
-  const keybindings = useSettingsStore((s) => s.settings?.keybindings);
+  const shortcutCombos = useEffectiveShortcutCombos();
   const heldTokens = useHeldKeyTokens();
-  const combo = getEffectiveCombo(commandId, keybindings);
+  const combo = shortcutCombos.get(commandId) ?? '';
 
   const sequence = parseSequenceCombo(combo);
   if (sequence) {

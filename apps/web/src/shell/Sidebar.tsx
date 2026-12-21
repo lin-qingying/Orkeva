@@ -38,10 +38,10 @@ import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
-import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
-import { formatCombo, getEffectiveCombo } from '../subsystems/keybindings/registry';
+import { formatCombo } from '../subsystems/keybindings/registry';
+import { invokeShortcutCommand, useEffectiveShortcutCombos } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
@@ -79,15 +79,12 @@ type MenuState =
 
 export function Sidebar() {
   const { t } = useI18n();
-  const keybindings = useSettingsStore((s) => s.settings?.keybindings);
+  const shortcutCombos = useEffectiveShortcutCombos();
   const notify = useNotificationStore((s) => s.notify);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
   const route = useLayoutStore((s) => s.route);
   const setRoute = useLayoutStore((s) => s.setRoute);
-  const toggleSidebar = useLayoutStore((s) => s.toggleSidebar);
-  const setSearchEverywhereOpen = useLayoutStore((s) => s.setSearchEverywhereOpen);
-  const openSettings = useLayoutStore((s) => s.openSettings);
   const setNewProjectOpen = useLayoutStore((s) => s.setNewProjectOpen);
   const openProjectSettings = useLayoutStore((s) => s.openProjectSettings);
 
@@ -122,12 +119,11 @@ export function Sidebar() {
   }, [route, tasks]);
 
 
-  const newTaskKey = formatCombo(getEffectiveCombo('newTask', keybindings));
-  const sidebarKey = formatCombo(getEffectiveCombo('toggleSidebar', keybindings));
+  const newTaskKey = formatCombo(shortcutCombos.get('newTask') ?? '');
+  const sidebarKey = formatCombo(shortcutCombos.get('toggleSidebar') ?? '');
 
   const handleNewTask = (projectId: string | null = null) => {
-    clearActiveTask();
-    setRoute({ kind: 'new_task', projectId: projectId ?? null });
+    void invokeShortcutCommand('newTask', { args: { projectId } });
   };
 
   const handleOpenTask = (task: TaskSummary) => {
@@ -384,7 +380,7 @@ export function Sidebar() {
         <Tooltip content={`${t('sidebar.collapse')} (${sidebarKey})`}>
           <button
             type="button"
-            onClick={toggleSidebar}
+            onClick={() => void invokeShortcutCommand('toggleSidebar')}
             aria-label={t('sidebar.collapse')}
             className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -410,7 +406,7 @@ export function Sidebar() {
 
         <button
           type="button"
-          onClick={() => setSearchEverywhereOpen(true)}
+          onClick={() => void invokeShortcutCommand('searchEverywhere')}
           className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <span className="flex items-center gap-2">
@@ -596,7 +592,7 @@ export function Sidebar() {
       <div className="border-t border-[var(--border-subtle)] p-2.5">
         <button
           type="button"
-          onClick={() => openSettings()}
+          onClick={() => void invokeShortcutCommand('openSettings')}
           className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <span className="flex items-center gap-2">
