@@ -4,27 +4,41 @@ import { FolderOpen, LoaderCircle } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
-import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { isAbsoluteProjectPath, useProjectRegistrationStore, type FolderNote } from '../../stores/projectRegistrationStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 
-/** Global entry points retain their behavior of opening a fresh task for the project. */
-export function NewProjectModal() {
-  const open = useLayoutStore((s) => s.newProjectOpen);
-  const setOpen = useLayoutStore((s) => s.setNewProjectOpen);
-  const setRoute = useLayoutStore((s) => s.setRoute);
-  const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
+export { isAbsoluteProjectPath } from '../../stores/projectRegistrationStore';
 
+/** The pending native picker is not an app modal. Only a ready registration appears here. */
+export function NewProjectModal() {
+  const request = useProjectRegistrationStore(s => s.request);
+  const setRoute = useLayoutStore(s => s.setRoute);
+  const clearActiveTask = useGraphStore(s => s.clearActiveTask);
+
+  useEffect(() => () => { useProjectRegistrationStore.getState().dismiss(); }, []);
+  if (request?.state !== 'ready') return null;
   return (
     <NewProjectDialog
-      open={open}
-      onClose={() => setOpen(false)}
+      key={request.id}
+      open
+      trapFocus
+      returnFocus={request.returnFocus}
+      initialPath={request.initialPath}
+      initialFolderNote={request.folderNote}
+      onClose={() => useProjectRegistrationStore.getState().dismiss(request.id)}
       onCreated={(project) => {
-        clearActiveTask();
-        setRoute({ kind: 'new_task', projectId: project.id });
+        const registration = useProjectRegistrationStore.getState();
+        if (registration.request?.id !== request.id) return;
+        registration.dismiss(request.id);
+        if (request.scope) request.scope.onCreated(project);
+        else {
+          clearActiveTask();
+          setRoute({ kind: 'new_task', projectId: project.id });
+        }
       }}
     />
   );
@@ -36,6 +50,8 @@ interface NewProjectDialogProps {
   onCreated: (project: Project) => void;
   trapFocus?: boolean;
   returnFocus?: HTMLElement | null;
+  initialPath?: string;
+  initialFolderNote?: FolderNote | null;
 }
 
 const folderNoteKeys = {
@@ -43,17 +59,10 @@ const folderNoteKeys = {
   busy: 'project.folderPickerBusy',
   error: 'project.folderPickerFailed',
 } as const;
-type FolderNote = keyof typeof folderNoteKeys;
-
-/** The browser can validate path shape, but only the Orkeva host can verify the directory. */
-export function isAbsoluteProjectPath(input: string): boolean {
-  const value = input.trim();
-  return !value.includes('\0') && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) ||
-    /^\\\\[^\\/]+[\\/][^\\/]+/.test(value));
-}
-
 /** Shared form to register an existing local folder, with caller-controlled navigation. */
-export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFocus }: NewProjectDialogProps) {
+export function NewProjectDialog({
+  open, onClose, onCreated, trapFocus, returnFocus, initialPath = '', initialFolderNote = null,
+}: NewProjectDialogProps) {
   const { t } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
   const createProject = useProjectStore((s) => s.createProject);
@@ -63,16 +72,15 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
   const pickerRequest = useRef(0);
   const pathRevision = useRef(0);
 
-  const [repoPath, setRepoPath] = useState('');
+  const [repoPath, setRepoPath] = useState(initialPath);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [choosing, setChoosing] = useState(false);
-  const [folderNote, setFolderNote] = useState<FolderNote | null>(null);
+  const [folderNote, setFolderNote] = useState<FolderNote | null>(initialFolderNote);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open) { setError(null); setFolderNote(null); setChoosing(false); }
     return () => {
       pickerRequest.current += 1;
       choosingRef.current = false;
@@ -93,7 +101,7 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
     const revision = pathRevision.current;
     setChoosing(true);
     try {
-      const result = await apiClient.selectWorkspaceFolder();
+      const result = await useProjectRegistrationStore.getState().chooseFolder();
       if (request !== pickerRequest.current) return;
       switch (result.status) {
         case 'selected':
@@ -150,7 +158,6 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
       setRepoPath('');
       setName('');
       setDescription('');
-      onClose();
       onCreated(project);
       notify(project.name, { kind: 'success' });
     } catch (err) {
@@ -173,7 +180,12 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
       description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]"
     >
-      <form onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5">
+      <form onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5"
+        onKeyDown={(event) => {
+          // A held Enter may still repeat after the native dialog hands focus back.
+          if (event.key === 'Enter' && event.repeat) event.preventDefault();
+        }}
+      >
         <div>
           <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
@@ -183,6 +195,7 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
               <Input
                 id={fieldId + '-path'}
                 mono
+                data-dialog-initial-focus={trapFocus && !initialPath ? '' : undefined}
                 value={repoPath}
                 aria-invalid={pathInvalid || undefined}
                 aria-describedby={[pathInvalid && fieldId + '-invalid-path', folderMessage && fieldId + '-picker-status'].filter(Boolean).join(' ') || undefined}
@@ -199,7 +212,6 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
             <Button
               type="button"
               size="md"
-              data-dialog-initial-focus={trapFocus ? '' : undefined}
               onClick={() => void chooseFolder()}
               disabled={choosing || submitting}
             >
@@ -224,6 +236,7 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
             </label>
             <Input
               id={fieldId + '-name'}
+              data-dialog-initial-focus={trapFocus && initialPath ? '' : undefined}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('project.namePlaceholder')}

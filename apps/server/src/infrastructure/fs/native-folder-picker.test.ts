@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createNativeFolderPicker } from './native-folder-picker.js';
+import { createNativeFolderPicker, WINDOWS_FOLDER_DIALOG_SOURCE } from './native-folder-picker.js';
 
 const result = (stdout = '', code: number | string | null = 0, stderr = '') => ({ code, stdout, stderr });
 const executable = async () => true;
@@ -18,10 +18,41 @@ describe('native folder picker', () => {
     const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
     expect(script).toContain('[Environment]::UserInteractive');
     expect(script).toContain('[Console]::OutputEncoding');
-    expect(script).toContain('FolderBrowserDialog');
-    expect(script).toContain('ShowNewFolderButton = $false');
+    expect(script).toContain(WINDOWS_FOLDER_DIALOG_SOURCE);
+    expect(script).toContain('Add-Type -TypeDefinition $source -Language CSharp');
+    expect(script).toContain('[OrkevaWindowsFolderDialog]::Pick($owner.Handle)');
+    expect(script).not.toMatch(/FolderBrowserDialog|SHBrowseForFolder/);
+    expect(args.at(-1).length).toBeLessThan(30_000);
     expect(script).not.toContain(path);
     expect(options).toMatchObject({ shell: false, encoding: 'utf8', windowsHide: true, timeout: 120_000, maxBuffer: 65_536 });
+  });
+
+  it('keeps the Common Item Dialog and shell item COM vtables aligned with the Windows SDK', () => {
+    const comMethods = (name: string) => {
+      const declaration = WINDOWS_FOLDER_DIALOG_SOURCE.split('interface ' + name + '\n')[1]?.split('}')[0] ?? '';
+      return [...declaration.matchAll(/\[PreserveSig\] int (\w+)\(/g)].map(match => match[1]);
+    };
+    expect(comMethods('IFileDialog')).toEqual([
+      'Show', 'SetFileTypes', 'SetFileTypeIndex', 'GetFileTypeIndex', 'Advise', 'Unadvise',
+      'SetOptions', 'GetOptions', 'SetDefaultFolder', 'SetFolder', 'GetFolder', 'GetCurrentSelection',
+      'SetFileName', 'GetFileName', 'SetTitle', 'SetOkButtonLabel', 'SetFileNameLabel', 'GetResult',
+      'AddPlace', 'SetDefaultExtension', 'Close', 'SetClientGuid', 'ClearClientData', 'SetFilter',
+    ]);
+    expect(comMethods('IShellItem')).toEqual(['BindToHandler', 'GetParent', 'GetDisplayName', 'GetAttributes', 'Compare']);
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7');
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('FOS_PICKFOLDERS = 0x00000020');
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('FOS_FORCEFILESYSTEM = 0x00000040');
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('FOS_PATHMUSTEXIST = 0x00000800');
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('SIGDN_FILESYSPATH = 0x80058000');
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('0x800704C7');
+    expect(WINDOWS_FOLDER_DIALOG_SOURCE).toContain('Marshal.FreeCoTaskMem(nativePath)');
+  });
+
+  it('never launches a legacy dialog after a COM failure', async () => {
+    const run = vi.fn().mockResolvedValue(result('', 1, 'COM failure'));
+    const pick = createNativeFolderPicker({ platform: 'win32', env: winEnv, isExecutable: executable, run });
+    await expect(pick()).resolves.toEqual({ status: 'error' });
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it('returns platform-correct absolute paths including UNC, and rejects relative or null paths', async () => {

@@ -439,7 +439,7 @@ export function Sidebar() {
             <Tooltip content={t('sidebar.newProject')}>
               <button
                 type="button"
-                onClick={() => setNewProjectOpen(true)}
+                onClick={(event) => setNewProjectOpen(true, event.currentTarget)}
                 aria-label={t('sidebar.newProject')}
                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover/header:opacity-100"
               >

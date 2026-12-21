@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useProjectRegistrationStore } from './projectRegistrationStore';
 
 export type SettingsSectionId =
   | 'general'
@@ -71,7 +72,6 @@ interface LayoutState extends PersistedLayout {
   hasUnsavedSettingsDraft: boolean;
   pendingSettingsNav: PendingSettingsNavigation | null;
   searchEverywhereOpen: boolean;
-  newProjectOpen: boolean;
   projectSettingsId: string | null;
   changesDrawerOpen: boolean;
   filePreview: { projectId: string; path: string; content?: string } | null;
@@ -94,7 +94,7 @@ interface LayoutState extends PersistedLayout {
   adjustAssistantDockedRatio: (deltaPx: number, containerWidth: number) => void;
   resetAssistantDockedRatio: () => void;
   setSearchEverywhereOpen: (open: boolean) => void;
-  setNewProjectOpen: (open: boolean) => void;
+  setNewProjectOpen: (open: boolean, trigger?: HTMLElement | null) => void;
   openProjectSettings: (projectId: string) => void;
   closeProjectSettings: () => void;
   setChangesDrawerOpen: (open: boolean) => void;
@@ -103,7 +103,7 @@ interface LayoutState extends PersistedLayout {
 
 const initial = loadLayout();
 
-export const useLayoutStore = create<LayoutState>((set) => ({
+export const useLayoutStore = create<LayoutState>((set, get) => ({
   ...initial,
   route: { kind: 'new_task', projectId: null },
   settingsOpen: false,
@@ -111,12 +111,17 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   hasUnsavedSettingsDraft: false,
   pendingSettingsNav: null,
   searchEverywhereOpen: false,
-  newProjectOpen: false,
   projectSettingsId: null,
   changesDrawerOpen: false,
   filePreview: null,
 
-  setRoute: (route) => set({ route, changesDrawerOpen: false }),
+  setRoute: (route) => {
+    const before = get().route;
+    const sameRoute = before.kind === 'new_task' && route.kind === 'new_task' ? before.projectId === route.projectId
+      : before.kind === 'task' && route.kind === 'task' && before.taskId === route.taskId;
+    if (!sameRoute) useProjectRegistrationStore.getState().dismiss();
+    set({ route, changesDrawerOpen: false });
+  },
 
   openSettings: (section) =>
     set((s) => {
@@ -233,7 +238,11 @@ export const useLayoutStore = create<LayoutState>((set) => ({
     }),
 
   setSearchEverywhereOpen: (searchEverywhereOpen) => set({ searchEverywhereOpen }),
-  setNewProjectOpen: (newProjectOpen) => set({ newProjectOpen }),
+  setNewProjectOpen: (open, trigger) => {
+    const registration = useProjectRegistrationStore.getState();
+    if (open) registration.start({ returnFocus: trigger });
+    else registration.dismiss();
+  },
   openProjectSettings: (projectSettingsId) => set({ projectSettingsId }),
   closeProjectSettings: () => set({ projectSettingsId: null }),
   setChangesDrawerOpen: (changesDrawerOpen) => set({ changesDrawerOpen }),
