@@ -1,54 +1,50 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { isAbsoluteProjectPath, NewProjectDialog } from './NewProjectModal';
+import { NewProjectDialog, NewProjectModal } from './NewProjectModal';
+import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 
 vi.mock('../../components/ui/Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
     open ? <section role="dialog" aria-label={ariaLabel}>{children}</section> : null,
 }));
+vi.mock('../../components/ui/WorkspacePathPicker', () => ({
+  WorkspacePathPicker: ({ mode }: { mode: string }) => <div data-mode={mode}>Workspace picker</div>,
+}));
+vi.mock('../../stores/projectRegistrationStore', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../stores/projectRegistrationStore')>();
+  const store = actual.useProjectRegistrationStore;
+  // SSR itself uses Zustand's initial snapshot; this case tests rendering the live picker state.
+  const useProjectRegistrationStore = Object.assign(
+    (select: (state: ReturnType<typeof store.getState>) => unknown) => select(store.getState()), store,
+  );
+  return { ...actual, useProjectRegistrationStore };
+});
 vi.mock('../../subsystems/i18n', async importOriginal => {
   const original = await importOriginal<typeof import('../../subsystems/i18n')>();
   return { ...original, useI18n: () => ({ t: (key: Parameters<typeof original.translate>[1]) => original.translate('en-US', key) }) };
 });
 
-describe('add local project folder form', () => {
-  it.each(['/home/you/项目', 'D:\\代码\\项目', 'Z:/work', '\\\\host\\share\\项目', 'D:\\', '/'])(
-    'accepts an absolute path on any supported host without assuming the browser OS: %s',
-    (value) => expect(isAbsoluteProjectPath(value)).toBe(true),
-  );
+describe('add local project with the internal picker', () => {
+  it('shows the directory picker before showing any registration form', () => {
+    const store = useProjectRegistrationStore.getState();
+    store.start();
+    try {
+      const html = renderToStaticMarkup(<NewProjectModal />);
+      expect(html).toContain('data-mode="directory"');
+      expect(html).not.toContain('Add local project');
+    } finally { store.dismiss(); }
+  });
 
-  it.each(['', '.', 'relative/folder', 'C:relative', '\\root-on-current-drive', '\\\\host', 'file:///tmp/project', '/ba\0d'])(
-    'does not accept a relative, incomplete, URI or malformed folder value: %s',
-    (value) => expect(isAbsoluteProjectPath(value)).toBe(false),
-  );
-
-  it('starts with an empty path, an explicit non-submit picker button, and an independent disabled Create button', () => {
-    const html = renderToStaticMarkup(<NewProjectDialog open trapFocus onClose={vi.fn()} onCreated={vi.fn()} />);
+  it('keeps the selected directory exact and read-only in the registration form', () => {
+    const path = '/tmp/项目/Unicode e\u0301 ';
+    const html = renderToStaticMarkup(<NewProjectDialog open initialPath={path} onClose={vi.fn()} onCreated={vi.fn()} />);
     expect(html).toContain('aria-label="Add local project"');
     expect(html).toContain('>Directory path</label>');
-    expect(html).toContain('placeholder="Absolute folder path"');
-    expect(html).toContain('>Display name</label>');
-    expect(html).toMatch(/<input[^>]*data-dialog-initial-focus=""[^>]*placeholder="Absolute folder path"/);
-    expect(html).toMatch(/<button type="button"[^>]*>.*Choose folder…<\/button>/);
-    expect(html).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Create<\/button>/);
-    expect(html).not.toContain('Select this folder');
-  });
-
-  it('prefills the exact selected folder and keeps explicit Create eligible', () => {
-    const path = 'C:\\项目';
-    const html = renderToStaticMarkup(<NewProjectDialog open trapFocus initialPath={path}
-      onClose={vi.fn()} onCreated={vi.fn()} />);
     expect(html).toContain('value="' + path + '"');
+    expect(html).toMatch(/<input[^>]*readOnly=""/);
     expect(html).toMatch(/<input[^>]*data-dialog-initial-focus=""[^>]*placeholder="Defaults to folder name"/);
+    expect(html).toMatch(/<button type="button"[^>]*>.*Choose folder…<\/button>/);
     expect(html.match(/<button type="submit"[^>]*>/)?.[0]).not.toContain(' disabled=""');
-  });
-
-  it('keeps the manual fallback alongside a non-submit retry button', () => {
-    const html = renderToStaticMarkup(<NewProjectDialog open initialFolderNote="unavailable"
-      onClose={vi.fn()} onCreated={vi.fn()} />);
-    expect(html).toContain('role="status"');
-    expect(html).toContain('The system folder picker is unavailable. Enter the path manually.');
-    expect(html).toContain('Choose folder…');
   });
 });

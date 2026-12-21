@@ -41,13 +41,12 @@ import type {
   UpdateSettingsRequest,
   UpdateTaskRequest,
   WorkspaceGitFileChange,
+  WorkspacePickerRequest,
+  WorkspacePickerResponse,
 } from '@orkeva/shared';
 
 export class LockedReviewEdgeConflict extends Error {}
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
-export type WorkspaceFolderSelection =
-  | { status: 'selected'; path: string }
-  | { status: 'cancelled' | 'unavailable' | 'busy' | 'error' };
 
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
   const res = await sessionFetch(url, {
@@ -106,19 +105,14 @@ export const apiClient = {
       `/api/projects/${encodeURIComponent(id)}/git-changes`,
     ),
 
-  // Local folder utilities. Only the explicit picker POST may display native UI.
-  selectWorkspaceFolder: () => request<WorkspaceFolderSelection>('/api/workspace/select-folder', {
-    method: 'POST',
-    headers: { 'X-Orkeva-Folder-Picker': '1' },
-    body: '{}',
-  }),
-  browseFolders: (dirPath?: string) =>
-    request<{
-      currentPath: string;
-      parentPath: string | null;
-      folders: Array<{ name: string; path: string }>;
-      drives?: Array<{ name: string; path: string }>;
-    }>(`/api/workspace/folders${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
+  // Metadata-only local selection. Files are always scoped to a registered project.
+  workspacePicker: (input: WorkspacePickerRequest, signal?: AbortSignal) =>
+    request<WorkspacePickerResponse>('/api/workspace/picker', {
+      method: 'POST',
+      headers: { 'X-Orkeva-Workspace-Picker': '1' },
+      body: JSON.stringify(input),
+      signal,
+    }),
 
   // Tasks
   listTasks: (projectId?: string, options?: { archived?: boolean }) => {

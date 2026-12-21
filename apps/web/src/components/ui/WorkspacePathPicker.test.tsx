@@ -1,0 +1,80 @@
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { WorkspacePickerResponse } from '@orkeva/shared';
+import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerMove, workspacePickerTarget } from './WorkspacePathPicker';
+
+vi.mock('./Dialog', () => ({
+  Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
+    open ? <section role="dialog" aria-label={ariaLabel}>{children}</section> : null,
+}));
+const i18n = vi.hoisted(() => ({ locale: 'en-US' as 'en-US' | 'zh-CN' }));
+vi.mock('../../subsystems/i18n', async importOriginal => {
+  const original = await importOriginal<typeof import('../../subsystems/i18n')>();
+  return { ...original, useI18n: () => ({
+    locale: i18n.locale, t: (key: Parameters<typeof original.translate>[1]) => original.translate(i18n.locale, key),
+  }) };
+});
+
+type Listing = Extract<WorkspacePickerResponse, { status: 'listing' }>;
+const entry = (path: string, kind: 'file' | 'directory' = 'directory') => ({
+  path, name: path.split('/').at(-1)!, kind, hidden: false,
+});
+const listing = (entries: Listing['entries'], nextOffset: number | null = null): Listing => ({
+  status: 'listing', path: '/工作/项目 ', parentPath: '/工作',
+  breadcrumbs: [], locations: [], entries, nextOffset, truncated: false,
+});
+
+describe('workspace path picker model', () => {
+  it('keeps page order without duplicate rows and handles a scan-limit indication', () => {
+    const first = listing([entry('/a'), entry('/b')], 2);
+    const last = { ...listing([entry('/b'), entry('/c')]), truncated: true };
+    expect(mergeWorkspacePickerPage(first, last)).toEqual({ ...last, entries: [entry('/a'), entry('/b'), entry('/c')] });
+    expect(mergeWorkspacePickerPage(first, { ...last, path: '/elsewhere' }).entries).toEqual(last.entries);
+  });
+
+  it('moves the active option with a single listbox keyboard stop', () => {
+    expect(workspacePickerMove(-1, 4, 'ArrowDown')).toBe(0);
+    expect(workspacePickerMove(-1, 4, 'ArrowUp')).toBe(3);
+    expect(workspacePickerMove(3, 4, 'ArrowDown')).toBe(3);
+    expect(workspacePickerMove(2, 4, 'Home')).toBe(0);
+    expect(workspacePickerMove(0, 4, 'End')).toBe(3);
+    expect(workspacePickerMove(0, 0, 'Home')).toBe(-1);
+  });
+
+  it('never substitutes a different directory for an unresolved address; explicit selection preserves path bytes', () => {
+    const folder = '/工作/项目 ';
+    const file = '/工作/项目 /spec e\u0301.md';
+    expect(workspacePickerTarget('directory', folder, folder)).toBe(folder);
+    expect(workspacePickerTarget('directory', folder, folder.trim())).toBeUndefined();
+    expect(workspacePickerTarget('directory', folder, '/bad', entry(folder + '/子 '))).toBe(folder + '/子 ');
+    expect(workspacePickerTarget('file', folder, folder, entry(folder))).toBeUndefined();
+    expect(workspacePickerTarget('file', folder, folder, entry(file, 'file'))).toBe(file);
+  });
+});
+
+describe('workspace path picker dialog', () => {
+  it('exposes an editable location, a listbox, and an independent explicit folder confirmation', () => {
+    i18n.locale = 'en-US';
+    const html = renderToStaticMarkup(<WorkspacePathPicker open mode="directory" initialPath="/repo "
+      onSelect={vi.fn()} onClose={vi.fn()} />);
+    expect(html).toContain('role="dialog" aria-label="Select folder"');
+    expect(html).toContain('aria-label="Location" data-dialog-initial-focus="true"');
+    expect(html).toContain('value="/repo "');
+    expect(html).toContain('role="listbox" tabindex="0"');
+    expect(html).toContain('aria-label="Folders"');
+    expect(html).toContain('Show hidden items');
+    expect(html).toMatch(/<button type="button"[^>]+disabled=""[^>]*>Select folder<\/button>/);
+  });
+
+  it('uses its file mode and localizes the Chinese dialog, search and confirmation', () => {
+    i18n.locale = 'zh-CN';
+    const html = renderToStaticMarkup(<WorkspacePathPicker open mode="file" projectId="project"
+      extensions={['md']} onSelect={vi.fn()} onClose={vi.fn()} />);
+    expect(html).toContain('role="dialog" aria-label="选择文件"');
+    expect(html).toContain('aria-label="文件夹和文件"');
+    expect(html).toContain('aria-label="按名称筛选"');
+    expect(html).toContain('>选择文件</button>');
+    expect(renderToStaticMarkup(<WorkspacePathPicker open={false} mode="file" onClose={vi.fn()} onSelect={vi.fn()} />)).toBe('');
+  });
+});

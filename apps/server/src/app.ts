@@ -170,7 +170,7 @@ export async function createServerApp() {
     }),
   );
   app.route('/api/assets', createAssetRoutes(assetStore));
-  app.route('/api/workspace', createWorkspaceRoutes(fsPort));
+  app.route('/api/workspace', createWorkspaceRoutes(projectService));
   app.route(
     '/api/settings',
     createSettingsRoutes(settingsStore, (servers) => {
