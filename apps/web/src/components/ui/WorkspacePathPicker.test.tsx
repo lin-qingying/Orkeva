@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspacePickerResponse } from '@orkeva/shared';
-import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerMove, workspacePickerTarget } from './WorkspacePathPicker';
+import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerHistory, workspacePickerMove, workspacePickerSelection, workspacePickerTarget } from './WorkspacePathPicker';
 
 vi.mock('./Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
@@ -42,6 +42,22 @@ describe('workspace path picker model', () => {
     expect(workspacePickerMove(0, 0, 'Home')).toBe(-1);
   });
 
+  it('records only a valid navigation, supports back and clears history after branching', () => {
+    const start = workspacePickerHistory({ paths: [], index: -1 }, '/工作 ');
+    const next = workspacePickerHistory(start, '/工作 /notes');
+    const back = workspacePickerHistory(next, '/工作 ', 0);
+    expect(back).toEqual({ paths: ['/工作 ', '/工作 /notes'], index: 0 });
+    expect(workspacePickerHistory(back, '/elsewhere')).toEqual({ paths: ['/工作 ', '/elsewhere'], index: 1 });
+  });
+
+  it('keeps explicit selections and never adds a directory to a file range', () => {
+    const a = entry('/a', 'file'), folder = entry('/folder'), final = entry('/c ', 'file');
+    const rows = [a, folder, final];
+    expect(workspacePickerSelection([a], rows, final, 'file', 'range', a.path)).toEqual([a, final]);
+    expect(workspacePickerSelection([a, final], rows, a, 'file', 'toggle')).toEqual([final]);
+    expect(workspacePickerSelection([a], rows, folder, 'file', 'replace')).toEqual([a]);
+  });
+
   it('never substitutes a different directory for an unresolved address; explicit selection preserves path bytes', () => {
     const folder = '/工作/项目 ';
     const file = '/工作/项目 /spec e\u0301.md';
@@ -56,25 +72,28 @@ describe('workspace path picker model', () => {
 describe('workspace path picker dialog', () => {
   it('exposes an editable location, a listbox, and an independent explicit folder confirmation', () => {
     i18n.locale = 'en-US';
-    const html = renderToStaticMarkup(<WorkspacePathPicker open mode="directory" initialPath="/repo "
+    const html = renderToStaticMarkup(<WorkspacePathPicker open mode="directory" initialPath="/repo " requestPicker={vi.fn()}
       onSelect={vi.fn()} onClose={vi.fn()} />);
     expect(html).toContain('role="dialog" aria-label="Select folder"');
-    expect(html).toContain('aria-label="Location" data-dialog-initial-focus="true"');
-    expect(html).toContain('value="/repo "');
+    expect(html).toContain('aria-label="Edit location"');
+    expect(html).toContain('>/repo </span>');
     expect(html).toContain('role="listbox" tabindex="0"');
     expect(html).toContain('aria-label="Folders"');
-    expect(html).toContain('Show hidden items');
+    expect(html).toContain('aria-label="Show hidden items"');
+    expect(html).toContain('aria-label="Refresh location"');
     expect(html).toMatch(/<button type="button"[^>]+disabled=""[^>]*>Select folder<\/button>/);
   });
 
   it('uses its file mode and localizes the Chinese dialog, search and confirmation', () => {
     i18n.locale = 'zh-CN';
-    const html = renderToStaticMarkup(<WorkspacePathPicker open mode="file" projectId="project"
-      extensions={['md']} onSelect={vi.fn()} onClose={vi.fn()} />);
+    const html = renderToStaticMarkup(<WorkspacePathPicker open mode="file" projectId="project" multiple maxSelections={4} requestPicker={vi.fn()}
+      extensions={['md']} onSelect={vi.fn()} onSelectMany={vi.fn()} sourceNotice={<p>Profile fallback</p>} onClose={vi.fn()} />);
     expect(html).toContain('role="dialog" aria-label="选择文件"');
     expect(html).toContain('aria-label="文件夹和文件"');
+    expect(html).toContain('aria-multiselectable="true"');
+    expect(html).toContain('Profile fallback');
     expect(html).toContain('aria-label="按名称筛选"');
     expect(html).toContain('>选择文件</button>');
-    expect(renderToStaticMarkup(<WorkspacePathPicker open={false} mode="file" onClose={vi.fn()} onSelect={vi.fn()} />)).toBe('');
+    expect(renderToStaticMarkup(<WorkspacePathPicker open={false} mode="file" requestPicker={vi.fn()} onClose={vi.fn()} onSelect={vi.fn()} />)).toBe('');
   });
 });

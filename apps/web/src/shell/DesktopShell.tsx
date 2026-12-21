@@ -8,6 +8,7 @@ import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
 import { FilePreviewModal } from '../features/projects/FilePreviewModal';
 import { NewProjectModal } from '../features/projects/NewProjectModal';
+import { FileChooserHost } from '../subsystems/file-chooser/FileChooserHost';
 import { ProjectSettingsDialog } from '../features/projects/ProjectSettingsDialog';
 import { SettingsView } from '../features/settings/SettingsView';
 import { apiClient } from '../services/api-client';
@@ -226,6 +227,7 @@ export function DesktopShell() {
       <SettingsView />
       <SearchEverywhere />
       <NewProjectModal />
+      <FileChooserHost />
       <ProjectSettingsDialog />
       <ChangesDrawer />
       <FilePreviewModal />

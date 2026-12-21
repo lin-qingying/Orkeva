@@ -1,16 +1,15 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { NewProjectDialog, NewProjectModal } from './NewProjectModal';
+import { NewProjectDialog, NewProjectModal, selectNewProjectDirectory } from './NewProjectModal';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 
 vi.mock('../../components/ui/Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
     open ? <section role="dialog" aria-label={ariaLabel}>{children}</section> : null,
 }));
-vi.mock('../../components/ui/WorkspacePathPicker', () => ({
-  WorkspacePathPicker: ({ mode }: { mode: string }) => <div data-mode={mode}>Workspace picker</div>,
-}));
+const chooser = vi.hoisted(() => ({ choose: vi.fn() }));
+vi.mock('../../subsystems/file-chooser', () => ({ chooseFile: chooser.choose }));
 vi.mock('../../stores/projectRegistrationStore', async importOriginal => {
   const actual = await importOriginal<typeof import('../../stores/projectRegistrationStore')>();
   const store = actual.useProjectRegistrationStore;
@@ -26,13 +25,30 @@ vi.mock('../../subsystems/i18n', async importOriginal => {
 });
 
 describe('add local project with the internal picker', () => {
-  it('shows the directory picker before showing any registration form', () => {
+  it('requests a directory centrally before showing any registration form', async () => {
     const store = useProjectRegistrationStore.getState();
     store.start();
     try {
-      const html = renderToStaticMarkup(<NewProjectModal />);
-      expect(html).toContain('data-mode="directory"');
-      expect(html).not.toContain('Add local project');
+      const request = useProjectRegistrationStore.getState().request!;
+      const controller = new AbortController();
+      const path = '/tmp/项目/new';
+      chooser.choose.mockResolvedValueOnce({ status: 'selected', path });
+      expect(renderToStaticMarkup(<NewProjectModal />)).not.toContain('Add local project');
+      await selectNewProjectDirectory(request.id, request.returnFocus, controller.signal);
+      expect(chooser.choose).toHaveBeenLastCalledWith({ kind: 'directory', returnFocus: null }, { signal: controller.signal });
+      expect(renderToStaticMarkup(<NewProjectModal />)).toContain('aria-label="Add local project"');
+    } finally { store.dismiss(); }
+  });
+
+  it('ends a cancelled first choice without creating or showing a project draft', async () => {
+    const store = useProjectRegistrationStore.getState();
+    store.start();
+    try {
+      const request = useProjectRegistrationStore.getState().request!;
+      chooser.choose.mockResolvedValueOnce({ status: 'cancelled' });
+      await selectNewProjectDirectory(request.id, null, new AbortController().signal);
+      expect(useProjectRegistrationStore.getState().request).toBeNull();
+      expect(renderToStaticMarkup(<NewProjectModal />)).toBe('');
     } finally { store.dismiss(); }
   });
 

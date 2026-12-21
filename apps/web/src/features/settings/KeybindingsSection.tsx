@@ -8,12 +8,13 @@ import { useGraphStore } from '../../stores/graphStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useTaskStore } from '../../stores/taskStore';
+import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 import { KEYBINDING_DEFINITIONS, KEYBINDING_PRESETS } from '../../subsystems/keybindings/registry';
 import { canonicalGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
 import {
-  EMPTY_KEYMAP, exportKeymap, importKeymap, resolveKeymap, upsertKeymapPatch, resetKeymapPatch,
+  EMPTY_KEYMAP, MAX_KEYMAP_IMPORT_BYTES, exportKeymap, importKeymap, resolveKeymap, upsertKeymapPatch, resetKeymapPatch,
 } from '../../subsystems/keybindings/keymap';
 import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands } from '../../subsystems/keybindings/runtime';
 import { BindingCaptureButton } from './BindingCaptureButton';
@@ -44,6 +45,35 @@ const categoryLabels = {
   project: 'kb.categoryProject', macro: 'kb.categoryMacro', extension: 'kb.categoryExtension',
 } as const;
 
+export async function chooseKeymapImport(returnFocus: HTMLElement | null, signal: AbortSignal) {
+  const cancelled = { status: 'cancelled' } as const;
+  if (signal.aborted) return cancelled;
+  const result = await chooseFile({
+    kind: 'open-files',
+    accept: ['.json', 'application/json'],
+    multiple: false,
+    maxFiles: 1,
+    maxFileBytes: MAX_KEYMAP_IMPORT_BYTES,
+    returnFocus,
+  }, { signal });
+  if (signal.aborted) return cancelled;
+  if (result.status !== 'selected') return result;
+
+  // Recheck the domain-specific file limit before consuming any provider bytes.
+  const file = result.files.length === 1 ? result.files[0] : undefined;
+  if (!file || file.size > MAX_KEYMAP_IMPORT_BYTES) {
+    return { status: 'error', reason: 'invalid-selection' } as const;
+  }
+  try {
+    const raw = await file.text();
+    if (signal.aborted) return cancelled;
+    const patch = importKeymap(raw, { normalizeCombo: canonicalGestureExpression, validateWhen: validCondition });
+    return { status: 'selected', patch } as const;
+  } catch {
+    return { status: 'error', reason: 'invalid-selection' } as const;
+  }
+}
+
 export function KeybindingsSection() {
   const settings = useSettingsStore(s => s.settings);
   return settings ? <KeybindingPreferences settings={settings} /> : null;
@@ -71,7 +101,12 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const [editor, setEditor] = useState<KeymapBinding | null>(null);
   const [message, setMessage] = useState('');
   const [resetting, setResetting] = useState(false);
-  const file = useRef<HTMLInputElement>(null);
+  const pendingImport = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    const request = pendingImport.current;
+    pendingImport.current = null;
+    request?.abort();
+  }, [workspaceId]);
   const search = useRef<HTMLInputElement>(null);
   const tree = useRef<KeybindingTreeHandle>(null);
   const launcher = useRef<HTMLElement | null>(null);
@@ -198,12 +233,27 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     return saveMap(activeProfile ? { ...current, profiles: current.profiles.map(p => p.id === activeProfile.id ? { ...p, presetId: id } : p) }
       : { ...current, presetId: id });
   };
-  const upload = async (input: File) => {
+  const pickImport = async (returnFocus: HTMLElement | null) => {
+    if (pendingImport.current) return;
+    const request = new AbortController();
+    pendingImport.current = request;
     try {
-      if (input.size > 256 * 1024) throw new Error('size');
-      const patch = importKeymap(await input.text(), { normalizeCombo: canonicalGestureExpression, validateWhen: validCondition });
-      if (await persist(patch)) { setEditor(null); setLayer('user'); setMessage(t('settings.keybindings.importSuccess')); }
-    } catch { setMessage(t('kb.invalidFile')); }
+      const result = await chooseKeymapImport(returnFocus, request.signal);
+      if (request.signal.aborted || result.status === 'cancelled') return;
+      if (result.status === 'error') {
+        setMessage(result.reason === 'too-many' ? t('fileChooser.tooMany') : t('kb.invalidFile'));
+        return;
+      }
+      if (await persist(result.patch) && !request.signal.aborted) {
+        setEditor(null);
+        setLayer('user');
+        setMessage(t('settings.keybindings.importSuccess'));
+      }
+    } catch {
+      if (!request.signal.aborted) setMessage(t('kb.invalidFile'));
+    } finally {
+      if (pendingImport.current === request) pendingImport.current = null;
+    }
   };
   const download = () => {
     const url = URL.createObjectURL(new Blob([exportKeymap(settings)], { type: 'application/json' }));
@@ -277,7 +327,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         { id: 'options', label: t('kb.options'), icon: <Settings2 size={13} />, separator: true, action: () => openSheet('options') },
         { id: 'macros', label: t('kb.macro'), action: () => openSheet('macro') },
         { id: 'diagnostics', label: t('kb.trace'), action: () => openSheet('diagnostics') },
-        { id: 'import', label: t('settings.keybindings.import'), icon: <Upload size={13} />, separator: true, action: () => file.current?.click() },
+        { id: 'import', label: t('settings.keybindings.import'), icon: <Upload size={13} />, separator: true, action: () => void pickImport(menu.anchor.focus ?? search.current) },
         { id: 'export', label: t('settings.keybindings.export'), icon: <Download size={13} />, action: download },
         { id: 'reset', label: t('kb.layerReset'), icon: <RotateCcw size={13} />, danger: true, disabled: !resetAvailable, action: () => openSheet('reset') },
       ];
@@ -313,7 +363,6 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       </span>}
       <ShortcutIconButton label={t('kb.more')} className="ml-auto" aria-haspopup="menu" aria-expanded={menu?.type === 'tools'}
         onClick={e => menu?.type === 'tools' ? dismissMenu(true) : openMenu('tools', menuAnchor(e.currentTarget))}><Ellipsis size={18} /></ShortcutIconButton>
-      <input ref={file} type="file" className="hidden" accept=".json,application/json" onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void upload(f); }} />
     </div>
     <div className="flex shrink-0 items-center gap-1.5" role="toolbar" aria-label={t('kb.toolbar')}>
       <ShortcutIconButton label={t('kb.expandCategories')} disabled={!visible.length} onClick={() => tree.current?.expandAll(true)}><ChevronsDown size={15} /></ShortcutIconButton>

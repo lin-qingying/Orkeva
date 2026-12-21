@@ -4,26 +4,51 @@ import { FolderOpen } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
-import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
+import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+
+export async function selectNewProjectDirectory(id: number, returnFocus: HTMLElement | null | undefined, signal: AbortSignal, onError?: () => void) {
+  if (signal.aborted) return { status: 'cancelled' } as const;
+  const result = await chooseFile({ kind: 'directory', returnFocus }, { signal });
+  if (signal.aborted) return { status: 'cancelled' } as const;
+  const registration = useProjectRegistrationStore.getState();
+  if (result.status === 'selected') registration.selectDirectory(id, result.path);
+  else {
+    if (result.status === 'error' && registration.request?.id === id) onError?.();
+    registration.dismiss(id);
+  }
+  return result;
+}
 
 export function NewProjectModal() {
   const request = useProjectRegistrationStore(s => s.request);
   const setRoute = useLayoutStore(s => s.setRoute);
   const clearActiveTask = useGraphStore(s => s.clearActiveTask);
+  const { t } = useI18n();
+  const notify = useNotificationStore(s => s.notify);
+
+  useEffect(() => {
+    if (request?.state !== 'picking') return;
+    const controller = new AbortController();
+    // Do not open a provider for a StrictMode effect already cleaned up.
+    void Promise.resolve().then(() => selectNewProjectDirectory(request.id, request.returnFocus, controller.signal,
+      () => notify(t('workspacePicker.unavailable'), { kind: 'error' }))).catch(() => {
+        if (!controller.signal.aborted) {
+          useProjectRegistrationStore.getState().dismiss(request.id);
+          notify(t('workspacePicker.unavailable'), { kind: 'error' });
+        }
+      });
+    return () => controller.abort();
+  }, [notify, request, t]);
 
   useEffect(() => () => { useProjectRegistrationStore.getState().dismiss(); }, []);
-  if (!request) return null;
+  if (request?.state !== 'ready') return null;
   const close = () => useProjectRegistrationStore.getState().dismiss(request.id);
-  if (request.state === 'picking') {
-    return <WorkspacePathPicker key={request.id} open mode="directory" returnFocus={request.returnFocus}
-      onClose={close} onSelect={path => useProjectRegistrationStore.getState().selectDirectory(request.id, path)} />;
-  }
   return (
     <NewProjectDialog
       key={request.id}
@@ -64,14 +89,36 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [pickerAnchor, setPickerAnchor] = useState<HTMLButtonElement | null>(null);
-  const choosing = pickerAnchor !== null;
+  const chooser = useRef<AbortController | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  useEffect(() => () => { chooser.current?.abort(); }, []);
   const [error, setError] = useState<string | null>(null);
 
-  const dismiss = () => { if (!submittingRef.current && !choosing) onClose(); };
+  const dismiss = () => { if (!submittingRef.current && !chooser.current) onClose(); };
+  const chooseAgain = async (anchor: HTMLButtonElement) => {
+    if (submittingRef.current || chooser.current) return;
+    const request = new AbortController();
+    chooser.current = request;
+    setChoosing(true);
+    try {
+      const result = await chooseFile({ kind: 'directory', initialPath: repoPath, returnFocus: anchor }, { signal: request.signal });
+      if (request.signal.aborted) return;
+      if (result.status === 'selected') {
+        setRepoPath(result.path);
+        setError(null);
+      } else if (result.status === 'error') setError(t('workspacePicker.unavailable'));
+    } catch {
+      if (!request.signal.aborted) setError(t('workspacePicker.unavailable'));
+    } finally {
+      if (chooser.current === request) {
+        chooser.current = null;
+        if (!request.signal.aborted) setChoosing(false);
+      }
+    }
+  };
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current || !repoPath || choosing) return;
+    if (submittingRef.current || !repoPath || chooser.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -91,7 +138,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
     }
   };
 
-  return <>
+  return (
     <Dialog open={open} onClose={dismiss} title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
       closeLabel={t('common.close')} trapFocus returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
@@ -105,7 +152,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
             <div className="min-w-[min(100%,11rem)] flex-1">
               <Input id={fieldId + '-path'} mono value={repoPath} readOnly title={repoPath} />
             </div>
-            <Button type="button" size="md" onClick={event => setPickerAnchor(event.currentTarget)} disabled={submitting}>
+            <Button type="button" size="md" onClick={event => void chooseAgain(event.currentTarget)} disabled={submitting || choosing}>
               <FolderOpen size={14} aria-hidden />
               {t('project.chooseFolder')}
             </Button>
@@ -136,11 +183,5 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
         </div>
       </form>
     </Dialog>
-    {choosing && <WorkspacePathPicker open nested mode="directory" initialPath={repoPath}
-      returnFocus={pickerAnchor} onClose={() => setPickerAnchor(null)} onSelect={path => {
-        setRepoPath(path);
-        setError(null);
-        setPickerAnchor(null);
-      }} />}
-  </>;
+  );
 }

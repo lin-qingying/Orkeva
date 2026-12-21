@@ -29,13 +29,13 @@ import {
 } from 'lucide-react';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { Tooltip } from '../../components/ui/Tooltip';
-import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useProviderStore } from '../../stores/providerStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
@@ -198,6 +198,21 @@ interface PlusMenuItem {
   onTrigger: () => void;
 }
 
+export async function chooseComposerAttachments(imagesOnly: boolean, returnFocus: HTMLElement | null, signal: AbortSignal) {
+  return chooseFile({
+    kind: 'open-files',
+    accept: imagesOnly ? ['image/*'] : undefined,
+    multiple: true,
+    maxFiles: imagesOnly ? 4 : 6,
+    maxFileBytes: 25 * 1024 * 1024, // Match the task asset endpoint's cap.
+    returnFocus,
+  }, { signal });
+}
+
+export function chooseComposerProjectFile(projectId: string, returnFocus: HTMLElement | null, signal: AbortSignal, suggestedRelativePath?: string) {
+  return chooseFile({ kind: 'project-file', projectId, returnFocus, suggestedRelativePath }, { signal });
+}
+
 const TEXT_LIKE_EXT =
   /\.(txt|md|markdown|json|yaml|yml|toml|ini|env|xml|csv|tsv|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|sql|html|css|scss|less|vue|svelte|cj)$/i;
 
@@ -336,18 +351,17 @@ export function RichComposer({
 
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
-  const [fileBrowserProjectId, setFileBrowserProjectId] = useState<string | null>(null);
-  useEffect(() => {
-    if (fileBrowserProjectId && fileBrowserProjectId !== activeProject?.id) setFileBrowserProjectId(null);
-  }, [fileBrowserProjectId, activeProject?.id]);
+  const chooser = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => {
+    chooser.current?.abort();
+    chooser.current = null;
+  }, [activeTaskId, activeProject?.id, taskModel?.id]);
   const [fileQuery, setFileQuery] = useState('');
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [fileActiveIdx, setFileActiveIdx] = useState(0);
   const [slashIdx, setSlashIdx] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -449,6 +463,101 @@ export function RichComposer({
     refreshOpenMenuPositions();
   }, [refreshOpenMenuPositions]);
 
+  const attachLocalFile = useCallback(async (file: File, signal?: AbortSignal) => {
+    if (signal?.aborted) return;
+    const mime = file.type || 'application/octet-stream';
+    const isImage = mime.startsWith('image/');
+    try {
+      if (isImage) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error('Read failed'));
+          reader.readAsDataURL(file);
+        });
+
+        if (signal?.aborted) return;
+        let assetUrl = dataUrl;
+        if (activeTaskId) {
+          const res = await apiClient.uploadTaskAsset(activeTaskId, {
+            dataUrl,
+            fileName: file.name,
+            mimeType: mime,
+          });
+          assetUrl = res.asset.assetUrl;
+        }
+
+        if (signal?.aborted) return;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            kind: 'image',
+            label: file.name || 'pasted-image.png',
+            value: assetUrl,
+            assetUrl,
+            mimeType: mime,
+          },
+        ]);
+        return;
+      }
+
+      let inlineContent: string | undefined;
+      if (
+        (mime.startsWith('text/') ||
+          mime.includes('json') ||
+          mime.includes('xml') ||
+          TEXT_LIKE_EXT.test(file.name)) &&
+        file.size <= 128 * 1024
+      ) {
+        try {
+          const text = await file.text();
+          inlineContent = text.slice(0, 16000);
+        } catch {
+          inlineContent = undefined;
+        }
+      }
+
+      if (signal?.aborted) return;
+      setAttachments((prev) => [
+        ...prev,
+        {
+          kind: 'file',
+          label: file.name || 'attachment',
+          value: file.name || 'attachment',
+          mimeType: mime,
+          content: inlineContent,
+        },
+      ]);
+    } catch {
+      if (!signal?.aborted) notify(isZh ? '附件读取失败' : 'Failed to attach file', { kind: 'error' });
+    }
+  }, [activeTaskId, isZh, notify]);
+
+  const runFileChoice = useCallback(async (consume: (signal: AbortSignal) => Promise<void>) => {
+    if (chooser.current) return;
+    const request = new AbortController();
+    chooser.current = request;
+    try {
+      await consume(request.signal);
+    } catch {
+      if (!request.signal.aborted) notify(isZh ? '无法选择文件' : 'Could not choose a file', { kind: 'error' });
+    } finally {
+      if (chooser.current === request) chooser.current = null;
+    }
+  }, [isZh, notify]);
+
+  const chooseLocalAttachments = useCallback((imagesOnly: boolean) => runFileChoice(async signal => {
+    const result = await chooseComposerAttachments(imagesOnly, plusBtnRef.current ?? textareaRef.current, signal);
+    if (signal.aborted || result.status === 'cancelled') return;
+    if (result.status === 'error') {
+      notify(result.reason === 'too-many' ? t('fileChooser.tooMany')
+        : result.reason === 'too-large' ? (isZh ? '文件超过 25 MiB' : 'File exceeds 25 MiB')
+        : (isZh ? '无法选择文件' : 'Could not choose a file'), { kind: 'error' });
+      return;
+    }
+    await Promise.all(result.files.map(file => attachLocalFile(file, signal)));
+  }), [attachLocalFile, isZh, notify, runFileChoice, t]);
+
   // Extensible scrollable `+` menu items (currently: Add Image & Add File; more tools plug in seamlessly)
   const plusItems = useMemo<PlusMenuItem[]>(
     () => [
@@ -463,7 +572,7 @@ export function RichComposer({
         onTrigger: () => {
           setPlusMenuOpen(false);
           setPlusQuery('');
-          imageInputRef.current?.click();
+          void chooseLocalAttachments(true);
         },
       },
       {
@@ -477,11 +586,11 @@ export function RichComposer({
         onTrigger: () => {
           setPlusMenuOpen(false);
           setPlusQuery('');
-          fileInputRef.current?.click();
+          void chooseLocalAttachments(false);
         },
       },
     ],
-    [],
+    [chooseLocalAttachments],
   );
 
   const filteredPlusItems = useMemo(() => {
@@ -658,72 +767,6 @@ export function RichComposer({
     }
   };
 
-  const attachLocalFile = async (file: File) => {
-    const mime = file.type || 'application/octet-stream';
-    const isImage = mime.startsWith('image/');
-    try {
-      if (isImage) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(new Error('Read failed'));
-          reader.readAsDataURL(file);
-        });
-
-        let assetUrl = dataUrl;
-        if (activeTaskId) {
-          const res = await apiClient.uploadTaskAsset(activeTaskId, {
-            dataUrl,
-            fileName: file.name,
-            mimeType: mime,
-          });
-          assetUrl = res.asset.assetUrl;
-        }
-
-        setAttachments((prev) => [
-          ...prev,
-          {
-            kind: 'image',
-            label: file.name || 'pasted-image.png',
-            value: assetUrl,
-            assetUrl,
-            mimeType: mime,
-          },
-        ]);
-        return;
-      }
-
-      let inlineContent: string | undefined;
-      if (
-        (mime.startsWith('text/') ||
-          mime.includes('json') ||
-          mime.includes('xml') ||
-          TEXT_LIKE_EXT.test(file.name)) &&
-        file.size <= 128 * 1024
-      ) {
-        try {
-          const text = await file.text();
-          inlineContent = text.slice(0, 16000);
-        } catch {
-          inlineContent = undefined;
-        }
-      }
-
-      setAttachments((prev) => [
-        ...prev,
-        {
-          kind: 'file',
-          label: file.name || 'attachment',
-          value: file.name || 'attachment',
-          mimeType: mime,
-          content: inlineContent,
-        },
-      ]);
-    } catch {
-      notify(isZh ? '附件读取失败' : 'Failed to attach file', { kind: 'error' });
-    }
-  };
-
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items ?? []);
     const imageItem = items.find((it) => it.type.startsWith('image/'));
@@ -737,9 +780,8 @@ export function RichComposer({
   };
 
   const handleAddRepoFile = (relPath: string) => {
-    if (!attachments.some((a) => a.kind === 'file' && a.value === relPath)) {
-      setAttachments((prev) => [...prev, { kind: 'file', label: relPath, value: relPath }]);
-    }
+    setAttachments(prev => prev.some(a => a.kind === 'file' && a.value === relPath) ? prev :
+      [...prev, { kind: 'file', label: relPath, value: relPath }]);
     setFilePickerOpen(false);
     setFileQuery('');
     textareaRef.current?.focus();
@@ -840,10 +882,16 @@ export function RichComposer({
     }
   };
 
-  const openProjectFileBrowser = () => {
-    if (!activeProject) return;
+  const openProjectFileBrowser = (suggestedRelativePath?: string) => {
+    if (!activeProject || chooser.current) return;
+    const id = activeProject.id;
     setFilePickerOpen(false);
-    setFileBrowserProjectId(activeProject.id);
+    void runFileChoice(async signal => {
+      const result = await chooseComposerProjectFile(id, textareaRef.current, signal, suggestedRelativePath);
+      if (signal.aborted) return;
+      if (result.status === 'selected') handleAddRepoFile(result.relativePath);
+      else if (result.status === 'error') notify(isZh ? '无法选择项目文件' : 'Could not choose a project file', { kind: 'error' });
+    });
   };
 
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -863,7 +911,7 @@ export function RichComposer({
       setFileActiveIdx((i) => (i - 1 + fileResults.length) % fileResults.length);
     } else if (e.key === 'Enter' && fileResults[fileActiveIdx]) {
       e.preventDefault();
-      handleAddRepoFile(fileResults[fileActiveIdx]!);
+      openProjectFileBrowser(fileResults[fileActiveIdx]!);
     }
   };
 
@@ -873,31 +921,6 @@ export function RichComposer({
 
   return (
     <div className="relative w-full">
-      {/* Hidden OS Pickers */}
-      <input
-        ref={imageInputRef}
-        type="file"
-        multiple
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          const list = Array.from(e.target.files ?? []);
-          for (const f of list.slice(0, 4)) void attachLocalFile(f);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          const list = Array.from(e.target.files ?? []);
-          for (const f of list.slice(0, 6)) void attachLocalFile(f);
-          e.target.value = '';
-        }}
-      />
-
       {/* Inline `/` Slash Command Menu (anchored cleanly above the entire composer) */}
       {slashMatches.length > 0 && (
         <div className="orkeva-pop-in absolute right-0 bottom-full left-0 z-40 mb-2 max-h-[280px] overflow-y-auto rounded-[18px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-[var(--shadow-dropdown)]">
@@ -975,7 +998,7 @@ export function RichComposer({
                   key={f}
                   type="button"
                   onMouseEnter={() => setFileActiveIdx(idx)}
-                  onClick={() => handleAddRepoFile(f)}
+                  onClick={() => openProjectFileBrowser(f)}
                   className={`flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left font-mono text-[11.5px] transition ${
                     idx === fileActiveIdx
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
@@ -988,7 +1011,7 @@ export function RichComposer({
             )}
           </div>
           <div className="border-t border-[var(--border-subtle)] p-1.5">
-            <button type="button" onClick={openProjectFileBrowser} aria-keyshortcuts="Control+Enter Meta+Enter"
+            <button type="button" onClick={() => openProjectFileBrowser()} aria-keyshortcuts="Control+Enter Meta+Enter"
               className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)]">
               <FolderOpen size={14} aria-hidden />
               {isZh ? '浏览项目文件…' : 'Browse project files…'}
@@ -996,13 +1019,6 @@ export function RichComposer({
           </div>
         </div>
       )}
-      {fileBrowserProjectId && fileBrowserProjectId === activeProject?.id && <WorkspacePathPicker
-        open mode="file" projectId={fileBrowserProjectId} returnFocus={textareaRef.current}
-        onClose={() => setFileBrowserProjectId(null)} onSelect={(_path, selection) => {
-          if (selection.kind !== 'file' || fileBrowserProjectId !== activeProject?.id) return;
-          setFileBrowserProjectId(null);
-          handleAddRepoFile(selection.relativePath);
-        }} />}
 
       {/* Integrated Two-Tier Sculpted Composer Frame */}
       <div
