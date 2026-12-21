@@ -47,7 +47,7 @@ export function BindingCaptureButton({ sequence, interval, onCapture, label, phy
       <Keyboard size={14} aria-hidden="true" />
       {!compact && <span>{label}</span>}
     </button>
-    {active && <ShortcutCaptureField label={label} autoFocus physical={physical} tap={!sequence && !physical} interval={interval}
+    {active && <ShortcutCaptureField label={label} activateOnMount physical={physical} tap={!sequence && !physical} interval={interval}
       className={compact ? 'h-7 min-h-7 w-28' : 'min-w-24'}
       value={steps.length > 1 ? `Seq:${steps.join('>>')}` : steps[0] ?? ''}
       onCapture={(value) => {

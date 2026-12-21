@@ -9,6 +9,7 @@ import { canonicalGestureExpression, parseGestureExpression } from '../../subsys
 import { isDefinitelySystemReserved } from '../../subsystems/keybindings/candidate-selection';
 import { KEYBINDING_DEFINITIONS } from '../../subsystems/keybindings/registry';
 import { shortcutPlatform } from '../../subsystems/keybindings/runtime';
+import { suspendWorkbenchShortcutInput } from '../../subsystems/keybindings/recording';
 import { ShortcutCaptureField } from './ShortcutCaptureField';
 import { bindingOverlaps, validCondition } from './keybinding-settings-model';
 
@@ -64,7 +65,7 @@ export function BindingEditor({
     return zh ? '其他操作' : 'Other Actions';
   };
   const opener = useRef(typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
-  const captureFields = useRef<(HTMLDivElement | null)[]>([]);
+  const captureFields = useRef<(HTMLButtonElement | null)[]>([]);
   const pendingFocus = useRef<number | null>(null);
   const specialButtons = useRef<(HTMLButtonElement | null)[]>([]);
   const picker = useRef<HTMLDivElement>(null);
@@ -127,6 +128,9 @@ export function BindingEditor({
   const secondEnabled = visibleSteps.length > 1;
   const canEnableSecond = (!visibleSteps[0] || firstStroke?.kind === 'down');
   const canAdd = visibleSteps.length < MAX_STROKES && visibleSteps.every(Boolean) && firstStroke?.kind === 'down';
+
+  // This modal isolates workbench commands even while the fields are only previews.
+  useLayoutEffect(suspendWorkbenchShortcutInput, []);
 
   useLayoutEffect(() => {
     if (pendingFocus.current === null) return;
@@ -219,7 +223,7 @@ export function BindingEditor({
       <div className="min-w-0">
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] gap-1">
           {enabled ? <ShortcutCaptureField ref={element => { captureFields.current[index] = element; }}
-            label={label} value={visibleSteps[index] ?? ''} autoFocus={index === 0} interval={interval}
+            label={label} value={visibleSteps[index] ?? ''} interval={interval}
             physical={physical} allowRepeat={index === 0 && !secondEnabled} showStatus
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
             <div aria-hidden="true" className="min-h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] opacity-50" />}
@@ -254,7 +258,7 @@ export function BindingEditor({
     <Dialog open onClose={dismiss} onEscape={close} ariaLabel={title} closeLabel={t('common.close')}
       nested trapFocus returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
       <div className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto px-5 py-3.5">
-        <p className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px]">
+        <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px] outline-none">
           <span className="font-medium text-[var(--text-primary)]">{commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}</span>
           <span className="text-[var(--text-muted)]">{zh ? '在 ' + (commandGroup || groupFor(initial)) + ' 中' : 'in ' + (commandGroup || groupFor(initial))}</span>
         </p>
