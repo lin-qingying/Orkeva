@@ -197,21 +197,27 @@ public static class OrkevaNativeAcceptance {
         return SendMessageTimeout(button, 0x00F5, IntPtr.Zero, IntPtr.Zero, 2, 1200, out result)
             != IntPtr.Zero || !IsWindowVisible(dialog); // BM_CLICK; SMTO_ABORTIFHUNG
     }
-    public static string SendExactDialogKey(IntPtr dialog, uint expectedProcess, long expectedStart, int controlId) {
-        if (controlId != 1 && controlId != 2) return "invalid-key";
-        // Equivalent to the tester pressing Escape or Enter in the actual
-        // foreground native dialog. Never activate another window.
-        ushort key = (ushort)(controlId == 2 ? 0x1B : 0x0D);
-        var inputs = new[] {
-            new Input { Type = 1, Data = new InputData { Key = new KeyInput { VirtualKey = key } } },
-            new Input { Type = 1, Data = new InputData { Key = new KeyInput { VirtualKey = key, Flags = 2 } } }
-        };
+    private static Input Key(ushort virtualKey, uint flags) {
+        return new Input { Type = 1, Data = new InputData { Key = new KeyInput { VirtualKey = virtualKey, Flags = flags } } };
+    }
+    private static string SendDialogInputs(IntPtr dialog, uint expectedProcess, long expectedStart, Input[] inputs) {
         var denial = DialogDenial(dialog, expectedProcess, expectedStart, true);
         if (denial != null) return denial;
         var size = Marshal.SizeOf(typeof(Input));
         uint sent = SendInput((uint)inputs.Length, inputs, size);
         int error = Marshal.GetLastWin32Error();
         return "sent=" + sent + ",win32Error=" + (sent == (uint)inputs.Length ? 0 : error) + ",inputSize=" + size;
+    }
+    public static string SendExactDialogKey(IntPtr dialog, uint expectedProcess, long expectedStart, int controlId) {
+        if (controlId != 1 && controlId != 2) return "invalid-key";
+        // Equivalent to the tester pressing Escape or Enter in the actual
+        // foreground native dialog. Never activate another window.
+        ushort key = (ushort)(controlId == 2 ? 0x1B : 0x0D);
+        return SendDialogInputs(dialog, expectedProcess, expectedStart, new[] { Key(key, 0), Key(key, 2) });
+    }
+    public static string SendExactDialogParentShortcut(IntPtr dialog, uint expectedProcess, long expectedStart) {
+        // VK_MENU, then extended VK_UP, and release both in the same batch.
+        return SendDialogInputs(dialog, expectedProcess, expectedStart, new[] { Key(0x12, 0), Key(0x26, 1), Key(0x26, 3), Key(0x12, 2) });
     }
     public static string TitleOf(IntPtr window) {
         var text = new StringBuilder(1024);
@@ -516,9 +522,15 @@ try {
   RecordDialog $observation $window $nativeProcess.Id 'initial-foreground'
   if ($action -eq 'cancel') {
     CancelDialog $window $nativeProcess.Id $observation
-  } elseif ($action -eq 'select') {
+  } elseif ($action -eq 'select' -or $action -eq 'select-parent-fixture') {
+    if ($action -eq 'select-parent-fixture') {
+      CheckShellAlert $observation $window $nativeProcess.Id
+      $observation.stage = 'navigate-native-parent'
+      $observation.parentShortcut = [OrkevaNativeAcceptance]::SendExactDialogParentShortcut($window, $nativeProcess.Id, [long] $observation.helperStarted)
+      if ($observation.parentShortcut -notmatch '^sent=4,') { throw 'The verified native dialog did not accept Alt+Up' }
+      $observation.stage = 'find-native-parent-fixture-row'
+    } else { $observation.stage = 'find-native-fixture-row' }
     $tree = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $observation.stage = 'find-native-fixture-row'
     $condition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::NameProperty, $env:ORKEVA_ACCEPT_ENTRY_NAME)
     if ($env:ORKEVA_ACCEPT_ENTRY_ALT) {
@@ -532,38 +544,14 @@ try {
       CheckShellAlert $observation $window $nativeProcess.Id
       foreach ($candidate in $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
         $selection = $null
-        if ($candidate.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref] $selection)) { return $selection }
+        if ($candidate.Current.ProcessId -eq $nativeProcess.Id -and
+            $candidate.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref] $selection)) { return $selection }
       }
     }
     if ($null -eq $item) { throw 'Exact fixture row did not expose a real native selection control' }
     $observation.stage = 'select-native-fixture-row'
     $item.Select()
     $observation.fixtureRowSelected = $true
-    InvokeButton $tree $window $nativeProcess.Id '1' $observation
-  } elseif ($action -eq 'select-fixture-path') {
-    $tree = [System.Windows.Automation.AutomationElement]::FromHandle($window)
-    $observation.stage = 'find-native-file-name-editor'
-    # English hosted runner, scopes limited to the exact verified dialog and the
-    # real File name control. Type only an isolated generated fixture path.
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-      [System.Windows.Automation.AutomationElement]::NameProperty, 'File name:')
-    $editCondition = [System.Windows.Automation.PropertyCondition]::new(
-      [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-    $valuePattern = Until 5000 {
-      CheckShellAlert $observation $window $nativeProcess.Id
-      foreach ($nameControl in $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
-        $editor = if ($nameControl.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit) {
-          $nameControl
-        } else { $nameControl.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $editCondition) }
-        $value = $null
-        if ($null -ne $editor -and $editor.Current.IsEnabled -and -not $editor.Current.IsOffscreen -and
-            $editor.Current.ProcessId -eq $nativeProcess.Id -and
-            $editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref] $value) -and
-            -not $value.Current.IsReadOnly) { return $value }
-      }
-    }
-    if ($null -eq $valuePattern) { throw 'Native File name editor did not expose a writable UIA Value pattern' }
-    $valuePattern.SetValue($env:ORKEVA_ACCEPT_FIXTURE_PATH)
     InvokeButton $tree $window $nativeProcess.Id '1' $observation
   } else { throw 'Unsupported verifier action' }
   $observation.stage = 'completed'

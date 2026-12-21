@@ -33,7 +33,6 @@ const projectName = '工作 Ω 根目录';
 const inProjectFile = '项目内 β 文件.txt';
 const outsideFile = 'outside 独立 fixture.txt';
 const browserFile = 'browser upload fixture.txt';
-const escapedAbsolute = path.join(scratch, outsideFile);
 const titleToken = 'OrkevaAcceptance ' + randomUUID();
 const nativeRoute = '/api/workspace/native-picker';
 const requests = [];
@@ -50,13 +49,13 @@ function nativeDiagnostic(httpStatus, value) {
 }
 
 async function observe(action, details = {}) {
-  const { entry, alternateName, absolute, helper } = details;
+  const { entry, alternateName, helper } = details;
   const { stdout } = await runPowerShell(powershell, ['-NoProfile', '-NonInteractive', '-NoLogo', '-STA', '-File', verifier], {
     env: {
       ...process.env, ORKEVA_ACCEPT_ACTION: action, ORKEVA_ACCEPT_EDGE_TITLE: titleToken,
       ORKEVA_ACCEPT_SERVER_PID: String(server?.pid ?? ''), ORKEVA_ACCEPT_HELPER_AFTER: String(Date.now()),
       ORKEVA_ACCEPT_ENTRY_NAME: entry ?? '', ORKEVA_ACCEPT_ENTRY_ALT: alternateName ?? '',
-      ORKEVA_ACCEPT_FIXTURE_ROOT: firstFixture ?? '', ORKEVA_ACCEPT_FIXTURE_PATH: absolute ?? '',
+      ORKEVA_ACCEPT_FIXTURE_ROOT: firstFixture ?? '',
       ORKEVA_ACCEPT_HELPER_PID: String(helper?.helperPid ?? ''), ORKEVA_ACCEPT_HELPER_STARTED: helper?.helperStarted ?? '',
     },
     cwd: scratch, windowsHide: true, timeout: 35_000, maxBuffer: 128 * 1024, encoding: 'utf8',
@@ -112,7 +111,7 @@ try {
   await Promise.all([
     writeFile(path.join(data, 'settings.json'), JSON.stringify({ filePickerProvider: 'system', locale: 'en-US' })),
     writeFile(path.join(project, inProjectFile), 'registered workspace reference'),
-    writeFile(escapedAbsolute, 'isolated sibling fixture'),
+    writeFile(path.join(firstPath, outsideFile), 'isolated sibling fixture'),
     writeFile(path.join(scratch, browserFile), 'browser-owned File fixture'),
   ]);
   const url = await startServer();
@@ -280,7 +279,10 @@ try {
   assert.deepEqual(selectedFile.result, { status: 'selected', kind: 'file', relativePath: inProjectFile });
   await appButton(inProjectFile).waitFor();
   assert.equal(await draft.inputValue(), keepDraft);
-  const rejected = await native('out-of-project file rejection', 'file', 'select-fixture-path', await openMentions(), { absolute: escapedAbsolute });
+  const rejected = await native('out-of-project file rejection', 'file', 'select-parent-fixture', await openMentions(), {
+    entry: outsideFile, alternateName: path.parse(outsideFile).name,
+  });
+  assert.equal(rejected.body.projectId, created.project.id);
   assert.equal(rejected.result.status, 'error');
   assert(['not-selectable', 'unsupported-location', 'permission'].includes(rejected.result.reason));
   assert(!('path' in rejected.result) && !('relativePath' in rejected.result), 'rejected file path leaked into the response');
