@@ -8,8 +8,9 @@ import { validCondition } from './keybinding-settings-model';
 
 /** Only approved command IDs/arguments enter a macro. Recording survives closing Settings,
  * so commands can be performed in their actual canvas context. It never captures DOM input. */
-export function CommandMacroPanel({ macros, save, bind }: {
+export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
   macros: readonly KeymapMacro[];
+  embedded?: boolean;
   save: (macro: KeymapMacro) => Promise<boolean>;
   bind: (binding: KeymapBinding) => void;
 }) {
@@ -52,9 +53,8 @@ export function CommandMacroPanel({ macros, save, bind }: {
     } catch { setNotice(zh ? '执行失败。' : 'Execution failed.'); }
     finally { if (abort.current === controller) { abort.current = null; setActive(null); } }
   };
-  return <details className="space-y-2 rounded-lg border border-[var(--border-subtle)] p-3 text-xs">
-    <summary className="cursor-pointer font-medium">{t('kb.macro')}{recording ? ' ●' : ''}</summary>
-    <p className="text-[var(--text-muted)]">{zh ? '只录入允许记录的命令，不录入按键或聊天内容。开始后可关闭设置，执行操作，再回来停止并保存。' : 'Only commands that opt in are recorded, not keys or chat text. Start, close Settings, perform actions, then return to stop and save.'}</p>
+  const content = <div className="space-y-2 text-xs">
+    {!embedded && <p className="text-[var(--text-muted)]">{zh ? '只录入允许记录的命令，不录入按键或聊天内容。开始后可关闭设置，执行操作，再回来停止并保存。' : 'Only commands that opt in are recorded, not keys or chat text. Start, close Settings, perform actions, then return to stop and save.'}</p>}
     <div className="flex flex-wrap items-center gap-2">
       <select className={kbInput} aria-label={t('kb.macro')} value={id} onChange={e => load(macros.find(m => m.id === e.target.value))}>
         <option value="">{zh ? '新命令宏' : 'New macro'}</option>{macros.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -73,5 +73,8 @@ export function CommandMacroPanel({ macros, save, bind }: {
       {active && <Button size="xs" onClick={() => abort.current?.abort()}>{t('common.cancel')}</Button>}
     </div>
     {notice && <p role="status">{notice}</p>}
+  </div>;
+  return embedded ? content : <details className="space-y-2 rounded-lg border border-[var(--border-subtle)] p-3 text-xs">
+    <summary className="cursor-pointer font-medium">{t('kb.macro')}{recording ? ' ●' : ''}</summary>{content}
   </details>;
 }

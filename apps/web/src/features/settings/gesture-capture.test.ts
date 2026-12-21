@@ -52,3 +52,128 @@ describe('the Settings gesture recorder', () => {
     vi.advanceTimersByTime(250); expect(step.mock.calls).toEqual([['Tap:2:Shift'], ['J+K']]); stop();
   });
 });
+
+describe('focused desktop recording', () => {
+  const focused = (tap = false) => {
+    const host = new EventTarget(), step = vi.fn(), preview = vi.fn(), accept = vi.fn(), cancel = vi.fn();
+    const stop = startGestureCapture(host, { step, preview, accept, cancel }, 200, false, false,
+      { tap, pauseOnBlur: true });
+    return { host, step, preview, accept, cancel, stop };
+  };
+
+  it('commits consecutive strokes before a shared modifier is released', () => {
+    const { host, step, stop } = focused();
+    key(host, 'keydown', 'Control', { ctrlKey: true });
+    key(host, 'keydown', 'k', { ctrlKey: true });
+    key(host, 'keyup', 'k', { ctrlKey: true });
+    expect(step.mock.calls).toEqual([['Mod+K']]);
+    key(host, 'keydown', 'c', { ctrlKey: true });
+    key(host, 'keyup', 'c', { ctrlKey: true });
+    key(host, 'keyup', 'Control');
+    expect(step.mock.calls).toEqual([['Mod+K'], ['Mod+C']]);
+    stop();
+  });
+
+  it('commits a simultaneous chord only after the last base key was released', () => {
+    const { host, step, stop } = focused();
+    key(host, 'keydown', 'j');
+    key(host, 'keydown', 'k');
+    key(host, 'keyup', 'j');
+    expect(step).not.toHaveBeenCalled();
+    key(host, 'keyup', 'k');
+    expect(step.mock.calls).toEqual([['J+K']]);
+    stop();
+  });
+
+  it('reserves plain Enter and Escape while permitting modified and numpad keys', () => {
+    const { host, step, accept, cancel, stop } = focused();
+    expect(key(host, 'keydown', 'Enter').defaultPrevented).toBe(true);
+    key(host, 'keydown', 'Enter', { repeat: true });
+    expect(accept).toHaveBeenCalledOnce();
+    expect(key(host, 'keydown', 'Escape').defaultPrevented).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    key(host, 'keydown', 'Escape', { ctrlKey: true });
+    key(host, 'keyup', 'Escape', { ctrlKey: true });
+    key(host, 'keydown', 'Enter', { code: 'NumpadEnter', location: 3 });
+    key(host, 'keyup', 'Enter', { code: 'NumpadEnter', location: 3 });
+    expect(step.mock.calls).toEqual([['Mod+Escape'], ['NumpadEnter']]);
+    stop();
+  });
+
+
+  it('does not submit the old draft while a stroke is held or a tap awaits finalization', () => {
+    vi.useFakeTimers();
+    const { host, step, accept, stop } = focused(true);
+    key(host, 'keydown', 'g');
+    key(host, 'keydown', 'Enter');
+    expect(accept).not.toHaveBeenCalled();
+    expect(step).not.toHaveBeenCalled();
+    key(host, 'keyup', 'g');
+    key(host, 'keydown', 'g');
+    key(host, 'keyup', 'g');
+    key(host, 'keydown', 'Enter');
+    expect(step.mock.calls).toEqual([['Tap:2:G']]);
+    expect(accept).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    expect(step).toHaveBeenCalledOnce();
+    key(host, 'keydown', 'Enter');
+    expect(accept).toHaveBeenCalledOnce();
+    stop();
+  });
+
+  it('lets Tab and Shift+Tab navigate and discards partial keys on Tab or blur', () => {
+    const { host, step, cancel, stop } = focused();
+    key(host, 'keydown', 'a');
+    expect(key(host, 'keydown', 'Tab').defaultPrevented).toBe(false);
+    expect(key(host, 'keyup', 'a').defaultPrevented).toBe(false);
+    key(host, 'keydown', 'b');
+    expect(key(host, 'keydown', 'Tab', { shiftKey: true }).defaultPrevented).toBe(false);
+    key(host, 'keyup', 'b');
+    key(host, 'keydown', 'f');
+    host.dispatchEvent(new Event('blur'));
+    key(host, 'keyup', 'f');
+    expect(cancel).not.toHaveBeenCalled();
+    expect(step).not.toHaveBeenCalled();
+    key(host, 'keydown', 'g');
+    key(host, 'keyup', 'g');
+    expect(step.mock.calls).toEqual([['G']]);
+    stop();
+  });
+
+  it('leaves composition and AltGr untouched, clears transient keys, and keeps completed steps', () => {
+    const { host, step, accept, stop } = focused();
+    key(host, 'keydown', 'a');
+    key(host, 'keyup', 'a');
+    key(host, 'keydown', 'x');
+    host.dispatchEvent(new Event('compositionstart'));
+    expect(key(host, 'keydown', 'Enter').defaultPrevented).toBe(false);
+    host.dispatchEvent(new Event('compositionend'));
+    key(host, 'keyup', 'x');
+    expect(key(host, 'keydown', 'q', { getModifierState: (name: string) => name === 'AltGraph' }).defaultPrevented).toBe(false);
+    expect(accept).not.toHaveBeenCalled();
+    expect(step.mock.calls).toEqual([['A']]);
+    stop();
+  });
+
+  it('suppresses only the matching secondary mouse action within the capture surface', () => {
+    vi.useFakeTimers();
+    const { host, step, stop } = focused();
+    const outside = new EventTarget();
+    const mouse = (target: EventTarget, type: string, button: number) => {
+      const event = Object.assign(new Event(type, { cancelable: true }), { button });
+      target.dispatchEvent(event);
+      return event;
+    };
+    expect(mouse(outside, 'mousedown', 1).defaultPrevented).toBe(false);
+    expect(mouse(host, 'mousedown', 0).defaultPrevented).toBe(false);
+    expect(mouse(host, 'mousedown', 2).defaultPrevented).toBe(true);
+    expect(mouse(host, 'contextmenu', 2).defaultPrevented).toBe(true);
+    expect(mouse(host, 'auxclick', 1).defaultPrevented).toBe(false);
+    expect(step).not.toHaveBeenCalled();
+    mouse(host, 'mouseup', 2);
+    expect(mouse(host, 'auxclick', 2).defaultPrevented).toBe(true);
+    vi.runAllTimers();
+    expect(step.mock.calls).toEqual([['Mouse:Right']]);
+    stop();
+  });
+});

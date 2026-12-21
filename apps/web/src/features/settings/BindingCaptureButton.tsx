@@ -1,49 +1,64 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { Keyboard } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { useI18n } from '../../subsystems/i18n';
-import { setShortcutCaptureActive } from '../../subsystems/keybindings/recording';
-import { startGestureCapture } from './gesture-capture';
+import { ShortcutCaptureField } from './ShortcutCaptureField';
 
-export function BindingCaptureButton({ sequence, interval, onCapture, label, physical = false }: {
-  physical?: boolean; sequence?: boolean; interval: number; label: string; onCapture: (value: string) => void;
-}) {
+interface BindingCaptureButtonProps {
+  physical?: boolean;
+  sequence?: boolean;
+  interval: number;
+  label: string;
+  compact?: boolean;
+  onCapture(value: string): void;
+}
+
+export function BindingCaptureButton({ sequence, interval, onCapture, label, physical = false, compact = false }: BindingCaptureButtonProps) {
   const { t } = useI18n();
   const [active, setActive] = useState(false);
-  const [preview, setPreview] = useState('');
   const [steps, setSteps] = useState<string[]>([]);
-  const callback = useRef(onCapture);
-  callback.current = onCapture;
-  const region = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!active) return;
-    const finish = () => setActive(false);
-    setShortcutCaptureActive(true);
-    const dispose = startGestureCapture(window, {
-      step(value) {
-        if (sequence) { setSteps((items) => [...items, value].slice(0, 8)); setPreview(''); }
-        else { callback.current(value); finish(); }
-      },
-      preview: setPreview, cancel: finish,
-    }, interval, undefined, physical);
-    const leave = (e: FocusEvent) => {
-      if (e.target instanceof Node && !region.current?.contains(e.target)) finish();
-    };
-    const visibility = () => { if (document.hidden) finish(); };
-    document.addEventListener('focusin', leave);
-    document.addEventListener('visibilitychange', visibility);
-    return () => {
-      dispose(); setShortcutCaptureActive(false);
-      document.removeEventListener('focusin', leave);
-      document.removeEventListener('visibilitychange', visibility);
-    };
-  }, [active, interval, sequence, physical]);
-  return <div ref={region} className="inline-flex flex-wrap items-center gap-1.5">
-    <Button size="xs" aria-pressed={active} onClick={() => {
-      setSteps([]); setPreview(''); setActive(!active);
-    }}>{active ? t('common.cancel') : label}</Button>
-    {active && <span role="status" className="font-mono text-xs">{[...steps, preview].filter(Boolean).join(' → ') || t('settings.pressKeys')}</span>}
-    {active && sequence && steps.length > 0 && <Button size="xs" onClick={() => {
-      callback.current(steps.length === 1 ? steps[0]! : 'Seq:' + steps.join('>>')); setActive(false);
-    }}>{t('settings.keybindings.finishSequence')}</Button>}
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const restore = useRef(false);
+  const finish = (restoreFocus: boolean) => {
+    restore.current = restoreFocus;
+    setActive(false);
+  };
+  useLayoutEffect(() => {
+    if (!active && restore.current) {
+      restore.current = false;
+      trigger.current?.focus();
+    }
+  }, [active]);
+  const completeSequence = () => {
+    if (!steps.length) return;
+    onCapture(steps.length === 1 ? steps[0]! : `Seq:${steps.join('>>')}`);
+    finish(true);
+  };
+
+  return <div className="inline-flex shrink-0 items-center gap-1">
+    <button ref={trigger} type="button" aria-label={label} title={label} aria-pressed={active}
+      onMouseDown={(event) => { if (active) event.preventDefault(); }}
+      onClick={() => {
+        if (active) { finish(true); return; }
+        setSteps([]);
+        setActive(true);
+      }}
+      className={`inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)] ${compact ? 'w-7' : 'px-2 text-[11px]'} ${active ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : ''}`}>
+      <Keyboard size={14} aria-hidden="true" />
+      {!compact && <span>{label}</span>}
+    </button>
+    {active && <ShortcutCaptureField label={label} autoFocus physical={physical} tap={!sequence && !physical} interval={interval}
+      className={compact ? 'h-7 min-h-7 w-28' : 'min-w-24'}
+      value={steps.length > 1 ? `Seq:${steps.join('>>')}` : steps[0] ?? ''}
+      onCapture={(value) => {
+        if (sequence) { setSteps((previous) => [...previous, value].slice(0, 8)); return; }
+        onCapture(value);
+        finish(true);
+      }}
+      onPause={() => { if (!sequence) finish(false); }} onCancel={() => finish(true)}
+      onAccept={sequence ? completeSequence : undefined} />}
+    {active && sequence && steps.length > 0 && <Button size="xs" onClick={completeSequence}>
+      {t('settings.keybindings.finishSequence')}
+    </Button>}
   </div>;
 }

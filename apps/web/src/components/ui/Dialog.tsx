@@ -1,4 +1,4 @@
-import { useEffect, useId, useImperativeHandle, useRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
@@ -33,6 +33,13 @@ function ownsEscape(id: string) {
   return !hasOpenPopovers() && dialogStack[dialogStack.length - 1] === id;
 }
 
+const focusable = 'button, [href], input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"]';
+
+function visibleTabStops(panel: HTMLElement) {
+  return [...panel.querySelectorAll<HTMLElement>(focusable)]
+    .filter(node => node.tabIndex >= 0 && !node.matches(':disabled,[aria-disabled="true"]') && node.getClientRects().length > 0);
+}
+
 interface DialogProps {
   open: boolean;
   onClose: () => void;
@@ -43,6 +50,11 @@ interface DialogProps {
   maxWidthClass?: string;
   children: ReactNode;
   hideHeader?: boolean;
+  ariaLabel?: string;
+  closeLabel?: string;
+  trapFocus?: boolean;
+  nested?: boolean;
+  returnFocus?: HTMLElement | null;
 }
 
 export function Dialog({
@@ -55,8 +67,34 @@ export function Dialog({
   maxWidthClass = 'max-w-[540px]',
   children,
   hideHeader = false,
+  ariaLabel,
+  closeLabel = 'Close',
+  trapFocus = false,
+  nested = false,
+  returnFocus,
 }: DialogProps) {
   const id = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
+  const previousFocus = useRef(returnFocus);
+  useLayoutEffect(() => {
+    if (!open || !trapFocus) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const active = document.activeElement;
+    const previous = previousFocus.current ?? (active instanceof HTMLElement ? active : null);
+    const first = panel.querySelector<HTMLElement>('[data-dialog-initial-focus]') ?? visibleTabStops(panel)[0] ?? panel;
+    if (!panel.contains(active)) first.focus({ preventScroll: true });
+    return () => {
+      // StrictMode may clean up and re-install this effect without removing the panel.
+      // Restore only after the real close, and never jump out of another open dialog.
+      window.requestAnimationFrame(() => {
+        const focus = document.activeElement;
+        if (!panel.isConnected && previous?.isConnected && (!focus || focus === document.body || panel.contains(focus))) {
+          previous.focus({ preventScroll: true });
+        }
+      });
+    };
+  }, [open, trapFocus]);
   const handlers = useRef({ onClose, onEscape });
   handlers.current = { onClose, onEscape };
   useImperativeHandle(layerRef, () => ({ isTopmost: () => ownsEscape(id) }), [id]);
@@ -67,7 +105,19 @@ export function Dialog({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape' && ownsEscape(id)) {
+      if (e.key === 'Tab' && trapFocus && ownsEscape(id) && panelRef.current) {
+        const panel = panelRef.current;
+        const tabs = visibleTabStops(panel);
+        const active = document.activeElement;
+        const first = tabs[0];
+        const last = tabs.at(-1);
+        if (!first || !last || !panel.contains(active) || (e.shiftKey ? active === first : active === last)) {
+          e.preventDefault();
+          (e.shiftKey ? last ?? panel : first ?? panel).focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ownsEscape(id)) {
         // Recording a shortcut owns Escape (cancel recording), not dialog closing.
         if (isShortcutCaptureActive()) return;
         e.preventDefault();
@@ -84,18 +134,23 @@ export function Dialog({
       const idx = dialogStack.lastIndexOf(id);
       if (idx >= 0) dialogStack.splice(idx, 1);
     };
-  }, [id, open]);
+  }, [id, open, trapFocus]);
 
   if (!open || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/48 p-4 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${nested ? 'bg-black/34' : 'bg-black/48 backdrop-blur-[2px]'}`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
+        ref={panelRef}
+        role={ariaLabel ? 'dialog' : undefined}
+        aria-modal={ariaLabel ? true : undefined}
+        aria-label={ariaLabel}
+        tabIndex={trapFocus ? -1 : undefined}
         className={`orkeva-dialog-in w-full ${maxWidthClass} overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-dialog)]`}
       >
         {!hideHeader && (
@@ -115,6 +170,7 @@ export function Dialog({
             <button
               type="button"
               onClick={onClose}
+              aria-label={closeLabel}
               className="shrink-0 cursor-pointer rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-4 w-4" />
