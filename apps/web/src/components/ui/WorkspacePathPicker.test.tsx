@@ -8,6 +8,11 @@ vi.mock('./Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
     open ? <section role="dialog" aria-label={ariaLabel}>{children}</section> : null,
 }));
+const hints = vi.hoisted(() => ({ labels: {} as Record<string, string> }));
+vi.mock('../../subsystems/keybindings/file-picker-shortcuts', () => ({
+  installFilePickerShortcutSession: vi.fn(),
+  useFilePickerShortcutLabels: () => (id: string) => hints.labels[id],
+}));
 const i18n = vi.hoisted(() => ({ locale: 'en-US' as 'en-US' | 'zh-CN' }));
 vi.mock('../../subsystems/i18n', async importOriginal => {
   const original = await importOriginal<typeof import('../../subsystems/i18n')>();
@@ -94,6 +99,28 @@ describe('workspace path picker dialog', () => {
     expect(html).toContain('aria-label="Show hidden items"');
     expect(html).toContain('aria-label="Refresh location"');
     expect(html).toMatch(/<button type="button"[^>]+disabled=""[^>]*>Select folder<\/button>/);
+  });
+
+  it('shows live keycaps and toolbar tooltips without restoring removed keys', () => {
+    i18n.locale = 'en-US';
+    const draw = () => renderToStaticMarkup(<WorkspacePathPicker open mode="directory" requestPicker={vi.fn()}
+      onSelect={vi.fn()} onClose={vi.fn()} />);
+    hints.labels = { 'filePicker.confirm': 'Ctrl+Enter', 'filePicker.cancel': 'Esc', 'filePicker.refresh': 'F8' };
+    const before = draw();
+    expect(before).toMatch(/title="Select folder \(Ctrl\+Enter\)"/);
+    expect(before).toMatch(/<kbd[^>]*>Ctrl\+Enter<\/kbd>/);
+    expect(before).toContain('title="Refresh location (F8)"');
+
+    hints.labels = { 'filePicker.confirm': 'Ctrl+Shift+Y', 'filePicker.focusLocation': 'F6' };
+    const after = draw();
+    expect(after).toContain('title="Select folder (Ctrl+Shift+Y)"');
+    expect(after).toMatch(/<kbd[^>]*>Ctrl\+Shift\+Y<\/kbd>/);
+    expect(after).toContain('title="Location (F6)"');
+    expect(after).toContain('title="Refresh location"');
+    expect(after).not.toContain('Ctrl+Enter');
+    expect(after).not.toContain('Esc');
+    expect(after).not.toContain('F8');
+    hints.labels = {};
   });
 
   it('uses its file mode and localizes the Chinese dialog, search and confirmation', () => {

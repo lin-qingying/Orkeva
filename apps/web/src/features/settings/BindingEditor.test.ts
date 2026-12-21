@@ -2,7 +2,7 @@ import { createElement, type ComponentProps, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { KeymapBinding } from '@orkeva/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { BindingEditor, shortcutEditorExpression, shortcutEditorSteps } from './BindingEditor';
+import { BindingEditor, shortcutEditorExpression, shortcutEditorScope, shortcutEditorSteps } from './BindingEditor';
 
 const fixture = vi.hoisted(() => ({ locale: 'en-US' as 'en-US' | 'zh-CN' }));
 vi.mock('../../stores/settingsStore', () => ({
@@ -14,6 +14,11 @@ vi.mock('../../components/ui/Dialog', () => ({
 }));
 
 describe('shortcut editor gesture model', () => {
+  it('repairs an imported picker binding in the editor without changing ordinary scope choices', () => {
+    expect(shortcutEditorScope('filePicker.confirm', 'global')).toBe('file-picker');
+    expect(shortcutEditorScope('filePicker.cancel', 'customScope')).toBe('file-picker');
+    expect(shortcutEditorScope('editor.deleteToEnd', ' customScope ')).toBe('customScope');
+  });
   it('preserves and edits existing single, hold, release and repeat expressions', () => {
     for (const expression of ['Mod+K', 'Hold:500:Space', 'Up:Enter', 'Repeat:ArrowDown', 'Tap:2:Shift']) {
       expect(shortcutEditorExpression(shortcutEditorSteps(expression))).toBe(expression);

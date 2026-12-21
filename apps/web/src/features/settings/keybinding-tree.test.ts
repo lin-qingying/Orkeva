@@ -94,6 +94,17 @@ describe('Keymap command tree', () => {
     expect(keybindingProductCategory('example.extension', 'custom category')).toBe('extension');
   });
 
+  it('groups localized file picker commands, including unassigned defaults', () => {
+    const rows = [
+      row('filePicker.focusLocation', 'F2', { title: '聚焦位置栏', category: 'file-picker', scope: 'file-picker' }),
+      row('filePicker.cancel', '', { title: '取消', category: 'file-picker', scope: 'file-picker' }),
+    ];
+    const result = buildKeybindingTree(rows, { locale: 'zh-CN', filter: 'unbound',
+      categoryLabel: id => id === 'file-picker' ? '文件选择器' : id,
+    });
+    expect(result).toMatchObject([{ id: 'file-picker', label: '文件选择器', commands: [{ id: 'filePicker.cancel' }] }]);
+  });
+
   it('sorts localized categories and command titles with deterministic ID tie breaks', () => {
     const rows = [
       row('zo.extension', 'F2', { category: 'plugin-category', title: 'Tool 10' }),

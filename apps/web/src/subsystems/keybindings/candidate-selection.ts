@@ -1,5 +1,6 @@
 import { compileWhen } from './context';
 import type { ShortcutCandidateTrace } from './diagnostics';
+import { FILE_PICKER_SCOPE } from './file-picker-shortcut-definitions';
 import { gestureConflictKind, parseGestureExpression } from './gesture-expression';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
@@ -54,11 +55,12 @@ export function selectShortcutBindings(
   const traces: ShortcutCandidateTrace[] = [];
   for (const binding of bindings) {
     let reason = 'eligible';
-    if (!ctx.scopes.includes(binding.scope)) reason = 'inactive scope';
+    const pickerScope = binding.scope === FILE_PICKER_SCOPE && ctx.filePickerSessionId !== undefined;
+    if (!ctx.scopes.includes(binding.scope) || binding.scope === FILE_PICKER_SCOPE && !pickerScope) reason = 'inactive scope';
     else if (isDefinitelySystemReserved(binding.combo, ctx.values.platform === 'mac' ? 'mac' : 'other')) reason = 'system-reserved';
     else if (ctx.protectedInput) reason = 'protected input';
     else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo))) reason = 'text input owns this key';
-    else if (ctx.modal && !binding.allowWithModal && !['modal', 'settings'].includes(binding.scope)) reason = 'modal owns input';
+    else if (ctx.modal && !binding.allowWithModal && !pickerScope && !['modal', 'settings'].includes(binding.scope)) reason = 'modal owns input';
     else if (!binding.combo) reason = 'unbound';
     else if (!isEnabled(binding)) reason = 'command unavailable';
     else if (binding.when) {

@@ -39,7 +39,8 @@ function InteractiveSession({ session }: { session: ChooserSession }) {
     const extensions = request.accept?.every(value => value.startsWith('.')) ? request.accept : undefined;
     return createGrantedDirectorySource(grant, { extensions });
   }, [grant, request]);
-  useLayoutEffect(() => suspendWorkbenchShortcutInput(), []);
+  // Authorization has no chooser shortcuts. The built-in browser scopes its own commands.
+  useLayoutEffect(() => phase === 'grant' ? suspendWorkbenchShortcutInput() : undefined, [phase]);
 
   const close = () => cancelChoice(session);
 

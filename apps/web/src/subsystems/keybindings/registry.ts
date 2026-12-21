@@ -1,4 +1,5 @@
 import type { TranslationKey } from '../i18n';
+import { FILE_PICKER_SCOPE, FILE_PICKER_SHORTCUT_DEFINITIONS, type FilePickerShortcut } from './file-picker-shortcut-definitions';
 
 export type CommandId =
   | 'searchEverywhere'
@@ -10,10 +11,11 @@ export type CommandId =
   | 'undoCanvas'
   | 'redoCanvas'
   | 'deleteEdge'
-  | 'closeOverlay';
+  | 'closeOverlay'
+  | FilePickerShortcut;
 
 /** Context in which a shortcut is active. Same combo may be bound once per scope. */
-export type KeybindingScope = 'global' | 'canvas' | 'settings';
+export type KeybindingScope = 'global' | 'canvas' | 'settings' | typeof FILE_PICKER_SCOPE;
 
 /**
  * Multi-tap gestures are encoded as combo tokens "Tap:<Count>:<Key>" — e.g.
@@ -266,6 +268,7 @@ export const KEYBINDING_DEFINITIONS: KeybindingDefinition[] = [
   { id: 'redoCanvas', scope: 'canvas', labelKey: 'canvas.redo', defaultCombo: 'Mod+Shift+Z', customizable: true },
   { id: 'deleteEdge', scope: 'canvas', labelKey: 'keybinding.deleteEdge', defaultCombo: 'Delete', allowWhileTyping: false, customizable: false },
   { id: 'closeOverlay', scope: 'canvas', labelKey: 'keybinding.closeOverlay', defaultCombo: 'Escape', allowWhileTyping: true, allowWithModal: true, customizable: false },
+  ...FILE_PICKER_SHORTCUT_DEFINITIONS.map<KeybindingDefinition>(def => ({ ...def, scope: FILE_PICKER_SCOPE, allowWithModal: true, customizable: true })),
 ];
 
 export interface KeybindingPreset {

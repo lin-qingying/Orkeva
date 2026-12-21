@@ -1,13 +1,13 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { WorkspacePickerRequest, WorkspacePickerResponse } from '@orkeva/shared';
 import {
   ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Check, ChevronRight, Code2, Eye, EyeOff, File, FileArchive,
   FileImage, FileText, Folder, FolderOpen, HardDrive, Home, LoaderCircle, RefreshCw, Search, X,
 } from 'lucide-react';
-import { suspendWorkbenchShortcutInput } from '../../subsystems/keybindings/recording';
+import { installFilePickerShortcutSession, useFilePickerShortcutLabels, type FilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcuts';
 import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 import { Button } from './Button';
-import { Dialog } from './Dialog';
+import { Dialog, type DialogLayer } from './Dialog';
 
 type Mode = 'directory' | 'file';
 type Sort = 'name-asc' | 'name-desc';
@@ -132,6 +132,7 @@ function WorkspacePathPickerSession({
 }: WorkspacePathPickerProps) {
   const { t } = useI18n();
   const id = useId();
+  const shortcutLabel = useFilePickerShortcutLabels();
   const title = t(multiple ? (mode === 'directory' ? 'workspacePicker.selectFolders' : 'workspacePicker.selectFiles')
     : (mode === 'directory' ? 'workspacePicker.selectFolder' : 'workspacePicker.selectFile'));
   const TitleIcon = mode === 'directory' ? FolderOpen : File;
@@ -146,12 +147,19 @@ function WorkspacePathPickerSession({
   const [choosing, setChoosing] = useState(false);
   const [limitExceeded, setLimitExceeded] = useState(false);
   const [chooseError, setChooseError] = useState<ErrorReason>();
+  const pickerRoot = useRef<HTMLDivElement>(null);
+  const dialogLayer = useRef<DialogLayer>(null);
+  const shortcutHandlers = useRef<{
+    isEnabled(action: FilePickerShortcut): boolean;
+    execute(action: FilePickerShortcut): void;
+  } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const addressInput = useRef<HTMLInputElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
   const addressComposing = useRef(false);
   const composingEnter = useRef(false);
+  const modifiedAddressEnter = useRef(false);
   const openedPath = useRef<string | undefined>(undefined);
   const rangeAnchor = useRef<string | undefined>(undefined);
   const addressRevision = useRef(0);
@@ -187,12 +195,18 @@ function WorkspacePathPickerSession({
 
   useLayoutEffect(() => {
     mounted.current = true;
-    const resumeShortcuts = suspendWorkbenchShortcutInput();
+    const node = pickerRoot.current;
+    const uninstall = node && installFilePickerShortcutSession(
+      node,
+      action => shortcutHandlers.current?.isEnabled(action) === true,
+      action => { shortcutHandlers.current?.execute(action); },
+      () => dialogLayer.current?.isTopmost() === true,
+    );
     return () => {
       mounted.current = false;
       selectionSerial.current += 1;
       selectingRequest.current?.abort();
-      resumeShortcuts();
+      if (uninstall) uninstall();
     };
   }, []);
 
@@ -295,7 +309,7 @@ function WorkspacePathPickerSession({
 
   const go = (event: FormEvent) => {
     event.preventDefault();
-    if (!addressComposing.current && !composingEnter.current) navigate(address);
+    if (!addressComposing.current && !composingEnter.current && !modifiedAddressEnter.current) navigate(address);
   };
 
   const focusAddress = () => {
@@ -391,42 +405,73 @@ function WorkspacePathPickerSession({
     }
   };
 
-  const listKeys = (event: KeyboardEvent) => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.altKey) return;
-    if (event.ctrlKey || event.metaKey) return;
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' ', 'Backspace'].includes(event.key)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (!canConfirm) return;
-    const entry = activeEntry ?? entries[0];
-    if (event.key === 'Enter') activate(entry);
-    else if (event.key === 'Backspace') { if (listing?.parentPath) navigate(listing.parentPath, true); }
-    else if (event.key === ' ') { if (entry) selectEntry(entry, event.shiftKey ? 'range' : 'toggle'); }
-    else {
-      const move = workspacePickerMove(activeIndex, entries.length, event.key);
-      const next = move >= 0 ? entries[move] : undefined;
-      if (next) {
-        if (multiple && !event.shiftKey) setHighlight(next.path);
-        else {
-          if (multiple && !rangeAnchor.current) rangeAnchor.current = entry?.path;
-          selectEntry(next, multiple ? 'range' : 'replace');
-        }
-      }
+  const listFocused = () => list.current !== null && list.current.ownerDocument.activeElement === list.current;
+  const moveFocus = (key: 'ArrowUp' | 'ArrowDown' | 'Home' | 'End', extend: boolean) => {
+    const next = entries[workspacePickerMove(activeIndex, entries.length, key)];
+    if (!next) return;
+    if (multiple && !extend) {
+      setHighlight(next.path);
+      return;
     }
+    if (multiple && !rangeAnchor.current) rangeAnchor.current = (activeEntry ?? entries[0])?.path;
+    selectEntry(next, multiple ? 'range' : 'replace');
   };
-  const pickerKeys = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'l') {
-      event.preventDefault(); event.stopPropagation(); focusAddress();
-    }
-    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && event.target === list.current) {
-      event.preventDefault(); event.stopPropagation(); filterInput.current?.focus();
-    }
-    if (event.altKey && !event.ctrlKey && !event.metaKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp'].includes(event.key)) {
-      event.preventDefault(); event.stopPropagation();
-      if (event.key === 'ArrowUp') { if (listing?.parentPath) navigate(listing.parentPath, true); }
-      else stepHistory(event.key === 'ArrowLeft' ? -1 : 1);
-    }
+  const listEntry = () => activeEntry ?? entries[0];
+  shortcutHandlers.current = {
+    isEnabled(action) {
+      if (addressComposing.current || composingEnter.current) return false;
+      switch (action) {
+        case 'filePicker.cancel': return true;
+        case 'filePicker.confirm': return canConfirm && paths.length > 0;
+        case 'filePicker.focusLocation': return !choosing && addressInput.current !== null;
+        case 'filePicker.focusFilter': return listFocused() && searchAvailable && !choosing && filterInput.current !== null;
+        case 'filePicker.back': return !choosing && history.index > 0;
+        case 'filePicker.forward': return !choosing && history.index < history.paths.length - 1;
+        case 'filePicker.up': return !choosing && Boolean(listing?.parentPath);
+        case 'filePicker.upFromList': return canConfirm && listFocused() && Boolean(listing?.parentPath);
+        case 'filePicker.refresh': return searchAvailable && !busy && !choosing;
+        case 'filePicker.toggleSelection': return (Boolean(multiple) || mode === 'file') && canConfirm && listFocused() && listEntry()?.kind === mode;
+        case 'filePicker.extendSelection': return Boolean(multiple) && canConfirm && listFocused() && listEntry()?.kind === mode;
+        case 'filePicker.activate':
+        case 'filePicker.moveUp':
+        case 'filePicker.moveDown':
+        case 'filePicker.moveFirst':
+        case 'filePicker.moveLast':
+        case 'filePicker.extendUp':
+        case 'filePicker.extendDown':
+        case 'filePicker.extendFirst':
+        case 'filePicker.extendLast': return canConfirm && listFocused() && entries.length > 0;
+        default: return false;
+      }
+    },
+    execute(action) {
+      switch (action) {
+        case 'filePicker.cancel': escape(); break;
+        case 'filePicker.confirm': void choose(paths); break;
+        case 'filePicker.focusLocation': focusAddress(); break;
+        case 'filePicker.focusFilter': filterInput.current?.focus(); break;
+        case 'filePicker.back': stepHistory(-1); break;
+        case 'filePicker.forward': stepHistory(1); break;
+        case 'filePicker.up':
+        case 'filePicker.upFromList': if (listing?.parentPath) navigate(listing.parentPath, true); break;
+        case 'filePicker.refresh': browseCurrent({ refresh: true }); break;
+        case 'filePicker.activate': activate(listEntry()); break;
+        case 'filePicker.toggleSelection':
+        case 'filePicker.extendSelection': {
+          const entry = listEntry();
+          if (entry) selectEntry(entry, action === 'filePicker.extendSelection' ? 'range' : 'toggle');
+          break;
+        }
+        case 'filePicker.moveUp':
+        case 'filePicker.extendUp': moveFocus('ArrowUp', action === 'filePicker.extendUp'); break;
+        case 'filePicker.moveDown':
+        case 'filePicker.extendDown': moveFocus('ArrowDown', action === 'filePicker.extendDown'); break;
+        case 'filePicker.moveFirst':
+        case 'filePicker.extendFirst': moveFocus('Home', action === 'filePicker.extendFirst'); break;
+        case 'filePicker.moveLast':
+        case 'filePicker.extendLast': moveFocus('End', action === 'filePicker.extendLast'); break;
+      }
+    },
   };
 
   const addressError = !busy && (!request.updateAddress || request.path === address) ? view.error : undefined;
@@ -441,29 +486,29 @@ function WorkspacePathPickerSession({
   const SortIcon = request.sort === 'name-asc' ? ArrowDown : ArrowUp;
   const placeIcon = (kind: Listing['locations'][number]['kind']) => kind === 'home' ? Home : kind === 'project' ? FolderOpen : HardDrive;
 
-  return <Dialog open onClose={close} onEscape={escape} hideHeader ariaLabel={title} trapFocus nested={nested}
+  return <Dialog open onClose={close} delegateEscape layerRef={dialogLayer} hideHeader ariaLabel={title} trapFocus nested={nested}
     returnFocus={returnFocus} maxWidthClass="max-w-[820px]">
-    <div className="@container flex h-[475px] min-h-0 max-h-[calc(100dvh-32px)] flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]"
-      onKeyDownCapture={pickerKeys}>
+    <div ref={pickerRoot} className="@container flex h-[475px] min-h-0 max-h-[calc(100dvh-32px)] flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]">
       <header className="flex shrink-0 items-center gap-3 px-4 pt-3 pb-2 @min-[620px]:px-5">
         <div className="grid size-8 shrink-0 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--accent-soft)] text-[var(--accent)]">
           <TitleIcon size={17} aria-hidden />
         </div>
         <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">{title}</h2>
-        <PickerIcon label={t('common.close')} onClick={close}><X size={17} /></PickerIcon>
+        <PickerIcon label={t('common.close')} shortcut={shortcutLabel('filePicker.cancel')} onClick={close}><X size={17} /></PickerIcon>
       </header>
       {sourceNotice && <div className="shrink-0 px-4 pb-2 @min-[620px]:px-5">{sourceNotice}</div>}
 
       <div className="flex shrink-0 items-center gap-1.5 px-3 pb-3 @min-[620px]:gap-2 @min-[620px]:px-5">
         <div className="flex shrink-0 items-center gap-0.5">
-          <PickerIcon label={t('workspacePicker.back')} disabled={history.index <= 0 || choosing} onClick={() => stepHistory(-1)}><ArrowLeft size={15} /></PickerIcon>
-          <PickerIcon label={t('workspacePicker.forward')} disabled={history.index >= history.paths.length - 1 || choosing} onClick={() => stepHistory(1)}><ArrowRight size={15} /></PickerIcon>
-          <PickerIcon label={t('workspacePicker.up')} disabled={!listing?.parentPath || choosing}
+          <PickerIcon label={t('workspacePicker.back')} shortcut={shortcutLabel('filePicker.back')} disabled={history.index <= 0 || choosing} onClick={() => stepHistory(-1)}><ArrowLeft size={15} /></PickerIcon>
+          <PickerIcon label={t('workspacePicker.forward')} shortcut={shortcutLabel('filePicker.forward')} disabled={history.index >= history.paths.length - 1 || choosing} onClick={() => stepHistory(1)}><ArrowRight size={15} /></PickerIcon>
+          <PickerIcon label={t('workspacePicker.up')} shortcut={shortcutLabel('filePicker.up')} disabled={!listing?.parentPath || choosing}
             onClick={() => { if (listing?.parentPath) navigate(listing.parentPath, true); }}><ArrowUp size={15} /></PickerIcon>
         </div>
         <form className="flex h-9 min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent-soft)]" onSubmit={go}>
           <FolderOpen size={14} aria-hidden className="ml-0.5 shrink-0 text-[var(--accent)]" />
-          <input ref={addressInput} aria-label={t('workspacePicker.location')} data-dialog-initial-focus spellCheck={false} autoComplete="off"
+          <input ref={addressInput} aria-label={t('workspacePicker.location')} data-dialog-initial-focus
+            title={withPickerShortcut(t('workspacePicker.location'), shortcutLabel('filePicker.focusLocation'))} spellCheck={false} autoComplete="off"
             maxLength={4096} value={address} disabled={choosing} placeholder={t('workspacePicker.pathPlaceholder')}
             aria-invalid={(Boolean(addressError) && request.path === address) || undefined}
             aria-describedby={addressError ? id + '-location-error' : undefined}
@@ -476,7 +521,10 @@ function WorkspacePathPickerSession({
                 event.stopPropagation();
                 window.setTimeout(() => { composingEnter.current = false; }, 0);
               } else {
+                // Modified Enter belongs to configurable picker commands, not native form submit.
                 composingEnter.current = false;
+                modifiedAddressEnter.current = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+                if (modifiedAddressEnter.current) window.setTimeout(() => { modifiedAddressEnter.current = false; }, 0);
               }
             }}
             onChange={event => {
@@ -486,11 +534,12 @@ function WorkspacePathPickerSession({
               setChooseError(undefined);
             }}
             className="min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+          <PickerKeycap hint={shortcutLabel('filePicker.focusLocation')} className="hidden @min-[535px]:inline-flex" />
           <Button type="submit" size="xs" variant="ghost" disabled={!address.trim() || choosing || busy && request.path === address}>
             {t('workspacePicker.go')}
           </Button>
         </form>
-        <PickerIcon label={t('workspacePicker.refresh')} disabled={choosing || busy || !searchAvailable}
+        <PickerIcon label={t('workspacePicker.refresh')} shortcut={shortcutLabel('filePicker.refresh')} disabled={choosing || busy || !searchAvailable}
           onClick={() => browseCurrent({ refresh: true })}><RefreshCw size={15} /></PickerIcon>
       </div>
 
@@ -516,9 +565,11 @@ function WorkspacePathPickerSession({
             <div className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 focus-within:border-[var(--accent)]">
               {busy ? <LoaderCircle size={13} aria-hidden className="shrink-0 animate-spin text-[var(--accent)]" />
                 : <Search size={13} aria-hidden className="shrink-0 text-[var(--text-muted)]" />}
-              <input ref={filterInput} aria-label={t('workspacePicker.filter')} placeholder={t('workspacePicker.filter')} type="text"
+              <input ref={filterInput} aria-label={t('workspacePicker.filter')}
+                title={withPickerShortcut(t('workspacePicker.filter'), shortcutLabel('filePicker.focusFilter'))} placeholder={t('workspacePicker.filter')} type="text"
                 value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })} disabled={!searchAvailable || choosing}
                 autoComplete="off" className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+              {!request.query && <PickerKeycap hint={shortcutLabel('filePicker.focusFilter')} className="hidden @min-[535px]:inline-flex" />}
               {request.query && <button type="button" aria-label={t('workspacePicker.clearFilter')} disabled={!searchAvailable || choosing}
                 onClick={() => browseCurrent({ query: '' })} className="cursor-pointer rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"><X size={12} /></button>}
             </div>
@@ -554,7 +605,7 @@ function WorkspacePathPickerSession({
             </div>
             <div ref={list} role="listbox" tabIndex={0} aria-busy={busy || choosing}
               aria-label={t(mode === 'directory' ? 'workspacePicker.folders' : 'workspacePicker.entries')}
-              aria-multiselectable={multiple || undefined} aria-activedescendant={activeOptionId} onKeyDown={listKeys}
+              aria-multiselectable={multiple || undefined} aria-activedescendant={activeOptionId}
               className="group/list min-h-10 px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-soft)]">
               {entries.map((entry, index) => {
                 const active = entry.path === highlight;
@@ -597,7 +648,10 @@ function WorkspacePathPickerSession({
                     <span className={'min-w-0 truncate ' + (selected ? 'font-medium' : '')}>{entry.name}</span>
                   </span>
                   <span aria-hidden className="hidden min-w-0 truncate text-[11px] text-[var(--text-muted)] @min-[515px]:block">{kind}</span>
-                  <span aria-hidden className="text-[var(--text-muted)]">{entry.kind === 'directory' && <ChevronRight size={13} />}</span>
+                  <span aria-hidden className="text-[var(--text-muted)]" title={entry.kind === 'directory'
+                    ? withPickerShortcut(t('workspacePicker.go'), shortcutLabel('filePicker.activate')) : undefined}>
+                    {entry.kind === 'directory' && <ChevronRight size={13} />}
+                  </span>
                 </div>;
               })}
             </div>
@@ -635,20 +689,35 @@ function WorkspacePathPickerSession({
           </span>}
           {multiple && many.length > 0 && <PickerIcon label={t('workspacePicker.clearSelection')} disabled={choosing} onClick={() => { setMany([]); rangeAnchor.current = undefined; setLimitExceeded(false); }}><X size={13} /></PickerIcon>}
         </div>
-        <Button size="md" variant="ghost" onClick={close}>{t('common.cancel')}</Button>
-        <Button size="md" variant="primary" aria-describedby={detail ? id + '-selection' : undefined} disabled={choosing || !paths.length}
+        <Button size="md" variant="ghost" title={withPickerShortcut(t('common.cancel'), shortcutLabel('filePicker.cancel'))} onClick={close}>
+          {t('common.cancel')}<PickerKeycap hint={shortcutLabel('filePicker.cancel')} className="hidden @min-[345px]:inline-flex" />
+        </Button>
+        <Button size="md" variant="primary" title={withPickerShortcut(title, shortcutLabel('filePicker.confirm'))}
+          aria-describedby={detail ? id + '-selection' : undefined} disabled={choosing || !paths.length}
           onClick={() => void choose(paths)}>
           {choosing && <LoaderCircle size={13} aria-hidden className="animate-spin" />}{title}
+          <PickerKeycap hint={shortcutLabel('filePicker.confirm')} className="hidden border-current/30 @min-[335px]:inline-flex" />
         </Button>
       </footer>
     </div>
   </Dialog>;
 }
 
-function PickerIcon({ label, children, onClick, disabled, pressed }: {
-  label: string; children: ReactNode; onClick(): void; disabled?: boolean; pressed?: boolean;
+function withPickerShortcut(label: string, shortcut?: string) {
+  return shortcut ? label + ' (' + shortcut + ')' : label;
+}
+
+function PickerKeycap({ hint, className }: { hint?: string; className: string }) {
+  if (!hint) return null;
+  return <kbd aria-hidden="true" className={'h-4 max-w-24 shrink-0 items-center truncate rounded border border-[var(--border-strong)] px-0.5 font-mono text-[9px] leading-none opacity-70 ' + className}>
+    {hint}
+  </kbd>;
+}
+
+function PickerIcon({ label, children, onClick, disabled, pressed, shortcut }: {
+  label: string; children: ReactNode; onClick(): void; disabled?: boolean; pressed?: boolean; shortcut?: string;
 }) {
-  return <button type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}
+  return <button type="button" aria-label={label} title={withPickerShortcut(label, shortcut)} onClick={onClick} disabled={disabled}
     aria-pressed={pressed} className={'inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] ' +
       'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-35 ' +
       (pressed ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : '')}>

@@ -5,6 +5,7 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Kbd } from '../../components/ui/Kbd';
 import { useI18n } from '../../subsystems/i18n';
+import { FILE_PICKER_SCOPE, isFilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcut-definitions';
 import { canonicalGestureExpression, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import { isDefinitelySystemReserved } from '../../subsystems/keybindings/candidate-selection';
 import { KEYBINDING_DEFINITIONS } from '../../subsystems/keybindings/registry';
@@ -29,6 +30,11 @@ export function shortcutEditorExpression(steps: readonly string[]): string | nul
   return canonicalGestureExpression(steps.length === 1 ? steps[0]! : 'Seq:' + steps.join('>>'));
 }
 
+/** Fixed host scopes are enforced on save, including when editing imported rules. */
+export function shortcutEditorScope(commandId: string, scope: string): string {
+  return isFilePickerShortcut(commandId) ? FILE_PICKER_SCOPE : scope.trim();
+}
+
 interface BindingEditorProps {
   initial: KeymapBinding;
   commandLabel?: string;
@@ -46,6 +52,7 @@ export function BindingEditor({
 }: BindingEditorProps) {
   const { t, locale } = useI18n();
   const zh = locale === 'zh-CN';
+  const pickerCommand = isFilePickerShortcut(initial.commandId);
   const title = zh ? '键盘快捷键' : 'Keyboard Shortcut';
   const nameFor = (binding: KeymapBinding) => {
     const catalogName = bindingLabel?.(binding);
@@ -61,6 +68,7 @@ export function BindingEditor({
     if (catalogGroup) return catalogGroup;
     if (binding.scope === 'canvas') return t('keybinding.scope.canvas');
     if (binding.scope === 'settings') return t('keybinding.scope.settings');
+    if (isFilePickerShortcut(binding.commandId) || binding.scope === FILE_PICKER_SCOPE) return t('keybinding.scope.filePicker');
     if (binding.scope === 'global') return t('keybinding.scope.global');
     return zh ? '其他操作' : 'Other Actions';
   };
@@ -91,7 +99,8 @@ export function BindingEditor({
   const visibleSteps = fromRaw ? shortcutEditorSteps(fromRaw) : steps;
   const ready = raw !== undefined ? fromRaw || null : shortcutEditorExpression(steps);
   const displayExpression = raw ?? (steps.length === 1 ? steps[0] : 'Seq:' + steps.join('>>')) ?? '';
-  const validScope = /^[A-Za-z_][A-Za-z0-9._-]{0,119}$/.test(scope.trim());
+  const proposedScope = shortcutEditorScope(initial.commandId, scope);
+  const validScope = /^[A-Za-z_][A-Za-z0-9._-]{0,119}$/.test(proposedScope);
   const numericPriority = Number(priority);
   const validPriority = /^-?\d+$/.test(priority) && Number.isInteger(numericPriority) && Math.abs(numericPriority) <= 1000;
   let parsedArgs: KeymapJson | undefined;
@@ -112,11 +121,11 @@ export function BindingEditor({
     ...initial,
     combo: ready ?? '',
     when: when.trim() || undefined,
-    scope: scope.trim(),
+    scope: proposedScope,
     priority: numericPriority,
     args: parsedArgs,
     allowWhileTyping: typing,
-    allowWithModal: modal,
+    allowWithModal: pickerCommand || modal,
     platformCombos: initial.platformCombos?.[shortcutPlatform()] ?
       { ...initial.platformCombos, [shortcutPlatform()]: ready ?? '' } : initial.platformCombos,
   };
@@ -329,7 +338,9 @@ export function BindingEditor({
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={physical} onChange={e => setPhysical(e.target.checked)} />{zh ? '物理键位' : 'Physical key codes'}</label>
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
-              <label className="grid gap-1">{t('kb.scope')}<input className={kbInput} value={scope} onChange={e => setScope(e.target.value)} maxLength={120} /></label>
+              <label className="grid gap-1">{t('kb.scope')}<input className={kbInput} value={pickerCommand ? proposedScope : scope}
+                readOnly={pickerCommand} title={pickerCommand ? t('kb.filePickerFixedScope') : undefined}
+                onChange={pickerCommand ? undefined : e => setScope(e.target.value)} maxLength={120} /></label>
               <label className="grid gap-1">{t('kb.priority')}<input className={kbInput} type="number" value={priority} min="-1000" max="1000" onChange={e => setPriority(e.target.value)} /></label>
             </div>
             <label className="grid gap-1">{t('kb.when')}
@@ -340,7 +351,7 @@ export function BindingEditor({
             </label>
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={typing} onChange={e => setTyping(e.target.checked)} />{zh ? '编辑文本时允许' : 'Allow while typing'}</label>
-              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={modal} onChange={e => setModal(e.target.checked)} />{zh ? '对话框中允许' : 'Allow in dialogs'}</label>
+              {!pickerCommand && <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={modal} onChange={e => setModal(e.target.checked)} />{zh ? '对话框中允许' : 'Allow in dialogs'}</label>}
             </div>
           </div>}
         </div>

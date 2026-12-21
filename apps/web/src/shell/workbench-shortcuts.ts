@@ -11,6 +11,10 @@ import type { TranslationKey } from '../subsystems/i18n';
 import { attachBrowserShortcuts, shortcutFocusedElement, shortcutInputKind } from '../subsystems/keybindings/browser-host';
 import { type CommandDefinition, type CommandUndoAction } from '../subsystems/keybindings/commands';
 import { compileWhen, inheritShortcutContext } from '../subsystems/keybindings/context';
+import { FILE_PICKER_SCOPE, FILE_PICKER_SHORTCUT_DEFINITIONS, isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
+import {
+  canRunFilePickerShortcut, filePickerShortcutFrame, runFilePickerShortcut, subscribeFilePickerShortcutSessions,
+} from '../subsystems/keybindings/file-picker-shortcuts';
 import { resolveKeymap } from '../subsystems/keybindings/keymap';
 import { KEYBINDING_DEFINITIONS } from '../subsystems/keybindings/registry';
 import {
@@ -47,7 +51,9 @@ function createContext(element: Element | null) {
   const preview = Boolean(element?.closest('[data-canvas-read-only-preview]'));
   const { typing, protectedInput } = shortcutInputKind(element);
   const extensions = shortcutExtensionSnapshot();
-  const scopes = layout.settingsOpen ? ['settings', 'modal'] : [
+  const filePicker = filePickerShortcutFrame(element);
+  const scopes = filePicker.active ? (filePicker.focusedSession !== undefined ? [FILE_PICKER_SCOPE] : [])
+    : layout.settingsOpen ? ['settings', 'modal'] : [
     ...(dialog ? ['modal'] : []),
     ...(scopeHost ? [scopeHost] : []),
     ...(typing ? ['editor'] : []),
@@ -76,18 +82,21 @@ function createContext(element: Element | null) {
     searchOpen: layout.searchEverywhereOpen,
     dialogOpen: dialog,
     changesDrawerOpen: changesDrawer,
+    filePickerOpen: filePicker.active,
+    filePickerFocus: filePicker.focusedSession !== undefined,
     commandMode: scopeHost ?? 'workbench',
     interactionMode: currentShortcutMode() ?? (typing ? 'insert' : 'normal'),
     platform: shortcutPlatform(),
   });
   const context: WorkbenchShortcutContext = {
-    values, scopes: [...new Set([...extensions.scopes, ...scopes])], typing, preview, protectedInput,
+    values, scopes: filePicker.active ? scopes : [...new Set([...extensions.scopes, ...scopes])],
+    typing, preview, protectedInput, filePickerSessionId: filePicker.focusedSession,
     modal: dialog || changesDrawer, via: 'shortcut',
   };
   const targetKey = layout.route.kind === 'task' ? layout.route.taskId : layout.route.projectId;
   return {
-    context, extensions, workspaceId,
-    epoch: [targetKey, workspaceId, context.scopes.join(','), dialog, changesDrawer,
+    context, extensions, workspaceId, filePickerActive: filePicker.active,
+    epoch: [targetKey, workspaceId, context.scopes.join(','), dialog, changesDrawer, filePicker.focusedSession,
       layout.searchEverywhereOpen, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
   };
 }
@@ -110,6 +119,12 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       const meta = defs.get(id);
       shortcutCommands.register({ id, title: label ?? meta?.title ?? id, category: meta?.category ?? 'global', ...definition }, owner);
     };
+    for (const { id } of FILE_PICKER_SHORTCUT_DEFINITIONS) {
+      add(id, {
+        isEnabled: ctx => canRunFilePickerShortcut(ctx.filePickerSessionId, id),
+        execute: ctx => runFilePickerShortcut(ctx.filePickerSessionId, id),
+      });
+    }
     add('searchEverywhere', { execute: () => layoutState().setSearchEverywhereOpen(!layoutState().searchEverywhereOpen) });
     add('toggleSidebar', {
       recordable: true,
@@ -240,12 +255,13 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     let previousWorkspace: string | undefined;
     let previousExtensions: ReturnType<typeof shortcutExtensionSnapshot> | undefined;
     let bindings: ReturnType<typeof resolveKeymap> = [];
+    let pickerBindings: typeof bindings = [];
     const uninstallInput = attachBrowserShortcuts({
       win: window,
       platform: platform === 'mac' ? 'mac' : 'other',
       tapTimeoutMs,
       snapshot: element => {
-        const { context, extensions, workspaceId, epoch } = createContext(element);
+        const { context, extensions, workspaceId, epoch, filePickerActive } = createContext(element);
         const settings = settingsState();
         if (settings?.keymap !== previousKeymap || settings?.keybindings !== previousLegacy ||
             workspaceId !== previousWorkspace || extensions !== previousExtensions) {
@@ -257,8 +273,11 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
             settings: settings?.keymap, legacy: settings?.keybindings, workspaceId, platform, platformPatches,
             pluginPatches: extensions.pluginPatches, temporaryPatches: extensions.temporaryPatches,
           });
+          // User or extension bindings for other commands must not borrow the
+          // exclusive picker scope. Its only actions belong to the owned picker.
+          pickerBindings = bindings.filter(binding => isFilePickerShortcut(binding.commandId));
         }
-        return { epoch, context, bindings };
+        return { epoch, context, bindings: filePickerActive ? pickerBindings : bindings };
       },
       isEnabled: (binding, context) => shortcutCommands.isEnabled(binding.commandId, context, binding.args),
       execute: (binding, context) => {
@@ -269,6 +288,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       onResetNeeded: reset => {
         const stop = [
           subscribeShortcutExtensions(reset),
+          subscribeFilePickerShortcutSessions(reset),
           shortcutCommands.subscribe(reset),
           useLayoutStore.subscribe((state, previous) => {
             if (state.route !== previous.route || state.settingsOpen !== previous.settingsOpen ||
