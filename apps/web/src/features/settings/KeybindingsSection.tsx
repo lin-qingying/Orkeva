@@ -42,7 +42,7 @@ const layerKeys = { user: 'kb.layerUser', profile: 'kb.layerProfile', workspace:
 type Row = KeybindingTreeRow & { maskedCombo?: string };
 const categoryLabels = {
   workbench: 'kb.categoryWorkbench', canvas: 'kb.categoryCanvas', conversation: 'kb.categoryConversation',
-  project: 'kb.categoryProject', macro: 'kb.categoryMacro', extension: 'kb.categoryExtension',
+  project: 'kb.categoryProject', 'file-picker': 'kb.categoryFilePicker', macro: 'kb.categoryMacro', extension: 'kb.categoryExtension',
 } as const;
 
 export async function chooseKeymapImport(returnFocus: HTMLElement | null, signal: AbortSignal) {
@@ -113,7 +113,8 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const interval = settings.keybindingTapIntervalMs;
   useEffect(() => { setEditor(null); }, [layer, workspaceId, map.activeProfileId]);
   const sourceLabel = (v: string) => knownSources[v as keyof typeof knownSources] ? t(knownSources[v as keyof typeof knownSources]) : v;
-  const scopeLabel = (s: string) => ['global', 'canvas', 'settings'].includes(s) ? t(('keybinding.scope.' + s) as TranslationKey) : s;
+  const scopeLabel = (s: string) => s === 'file-picker' ? t('keybinding.scope.filePicker')
+    : ['global', 'canvas', 'settings'].includes(s) ? t(('keybinding.scope.' + s) as TranslationKey) : s;
   const patches = readLayer(map, layer, workspaceId);
   const platform = shortcutPlatform();
   const keymapInput = {

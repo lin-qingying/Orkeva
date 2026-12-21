@@ -41,6 +41,7 @@ const productGroups = {
   workbench: 'Workbench',
   conversation: 'Conversation',
   project: 'Projects and tasks',
+  'file-picker': 'File picker',
   macro: 'Macros',
   extension: 'Extensions',
 } as const;

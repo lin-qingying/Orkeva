@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
+import { exerciseWorkspacePickerShortcuts } from './workspace-picker-shortcuts.mjs';
 
 const [checkout = '.', reportFile = 'workspace-picker-results.json', policy = 'gate'] = process.argv.slice(2);
 const { ORKEVA_BROWSER_TOOLS, ORKEVA_BROWSER_EXECUTABLE } = process.env;
@@ -228,6 +229,8 @@ try {
   assert.equal(requests.filter(request => request.route === '/api/projects').length, 0, 'choosing a directory created a project');
   assert.deepEqual(pageErrors, []);
   if (policy === 'gate') {
+    await exerciseWorkspacePickerShortcuts(page, { visits, requests });
+
     // The System setting still delegates absolute project paths directly, but file
     // attachment invokes the browser chooser. Playwright intercepts the native
     // dialog request; this does not assert how the Windows dialog itself renders.
@@ -247,6 +250,7 @@ try {
     assert.equal(await dialog.count(), 0, 'System file attachment opened the Orkeva picker');
     await nativeChooser.setFiles(path.join(home, 'ordinary file.txt'));
     await page.getByText('ordinary file.txt', { exact: true }).waitFor();
+    assert.deepEqual(pageErrors, []);
 
     // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.
     assert(timing.firstPickerMs <= 4_000, 'cold first picker exceeded 4s');

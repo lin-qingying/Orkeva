@@ -64,6 +64,20 @@ function flags(e: KeyboardEvent | MouseEvent) {
   };
 }
 
+const filePickerNativeButtons = 'button, input[type="button"], input[type="submit"], input[type="reset"], ' +
+  'input[type="checkbox"], input[type="radio"], [role="button"], a[href], summary';
+
+function filePickerNativeKey(event: ShortcutInputEvent | undefined, element: Element | null, typing: boolean): boolean {
+  if (event?.kind !== 'key') return false;
+  if (!event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (event.key === 'Tab') return true; // Tab and Shift+Tab are the dialog focus loop.
+    return (event.key === 'Enter' || event.key === ' ') && Boolean(element?.closest(filePickerNativeButtons));
+  }
+  // Allow explicit chooser shortcuts in text fields without stealing normal
+  // clipboard/select-all/undo even if an imported binding opts into typing.
+  return typing && !event.altKey && Boolean(event.ctrlKey || event.metaKey) && /^[acvxyz]$/i.test(event.key);
+}
+
 export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => void {
   const { win } = options;
   const doc = win.document;
@@ -90,6 +104,9 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
     const started = now();
     const focus = shortcutFocusedElement(event, doc);
     const frame = options.snapshot(focus);
+    if (frame.context.filePickerSessionId !== undefined && filePickerNativeKey(shortcut, focus, frame.context.typing)) {
+      reset(); return;
+    }
     if (frame.context.protectedInput) {
       reset();
       if (areShortcutDiagnosticsEnabled()) publishShortcutDiagnostics({ context: {}, bindings: [], pending: [] });

@@ -11,7 +11,7 @@ const context: WorkbenchShortcutContext = {
   values: {}, scopes: ['global'], typing: false, preview: false, modal: false, via: 'shortcut', protectedInput: false,
 };
 function setup(bindings: EffectiveKeybinding[]) {
-  const doc = Object.assign(new EventTarget(), { activeElement: null, visibilityState: 'visible' });
+  const doc = Object.assign(new EventTarget(), { activeElement: null as Element | null, visibilityState: 'visible' });
   const win = Object.assign(new EventTarget(), { document: doc, performance, setTimeout, clearTimeout });
   const executed: string[] = [];
   let current = context;
@@ -118,6 +118,44 @@ describe('browser shortcut adapter', () => {
       release();
       stop();
     }
+  });
+
+  it('keeps native Tab, button activation and text editing inside the picker', () => {
+    const bindings = [
+      binding('plain-tab', 'Tab'), binding('shift-tab', 'Shift+Code:Tab'), binding('enter', 'Enter'),
+      binding('space', 'Space'), binding('confirm', 'Mod+Enter'), binding('clipboard', 'Mod+C'), binding('cancel', 'Escape'),
+    ].map(item => ({ ...item, scope: 'file-picker', allowWhileTyping: true, allowWithModal: true }));
+    const { doc, send, stop, update, executed } = setup(bindings);
+    try {
+      update({ filePickerSessionId: 1, scopes: ['file-picker'], modal: true });
+      expect(send('Tab', { code: 'Tab' })).toBe(false);
+      expect(send('Tab', { code: 'Tab', shiftKey: true })).toBe(false);
+
+      doc.activeElement = { closest: () => doc.activeElement } as unknown as Element;
+      expect(send('Enter', { code: 'Enter' })).toBe(false);
+      expect(send(' ', { code: 'Space' })).toBe(false);
+      doc.activeElement = null;
+      expect(send('Enter', { code: 'Enter' })).toBe(true);
+      send('Enter', { code: 'Enter' }, 'keyup');
+
+      update({ typing: true });
+      expect(send('c', { code: 'KeyC', ctrlKey: true })).toBe(false);
+      expect(send('Enter', { code: 'Enter' })).toBe(false);
+      expect(send('Enter', { code: 'Enter', ctrlKey: true, isComposing: true })).toBe(false);
+      expect(send('Enter', { code: 'Enter', ctrlKey: true })).toBe(true);
+      send('Enter', { code: 'Enter', ctrlKey: true }, 'keyup');
+      expect(send('Escape', { code: 'Escape', keyCode: 229 })).toBe(false);
+      expect(send('Escape', { code: 'Escape' })).toBe(true);
+      expect(executed).toEqual(['enter', 'confirm', 'cancel']);
+    } finally { stop(); }
+  });
+
+  it('does not reserve native Tab for unrelated workbench views', () => {
+    const { send, stop, executed } = setup([binding('ordinary-tab', 'Tab')]);
+    try {
+      expect(send('Tab', { code: 'Tab' })).toBe(true);
+      expect(executed).toEqual(['ordinary-tab']);
+    } finally { stop(); }
   });
 
   it('ignores composition/AltGraph even if their modifier flags resemble a shortcut', () => {

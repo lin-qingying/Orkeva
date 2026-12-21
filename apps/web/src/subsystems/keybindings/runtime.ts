@@ -17,6 +17,7 @@ export interface WorkbenchShortcutContext {
   preview: boolean;
   protectedInput: boolean;
   via: 'shortcut' | 'ui';
+  filePickerSessionId?: number;
 }
 export const shortcutCommands = new CommandRegistry<WorkbenchShortcutContext>();
 const emptyContext: WorkbenchShortcutContext = {
@@ -167,7 +168,7 @@ export function currentShortcutWorkspace(): string | undefined {
   return (active?.id === route.taskId ? active : useTaskStore.getState().tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
 }
 
-export function useEffectiveShortcutCombos() {
+export function useEffectiveShortcutCombos(scope?: string) {
   const settings = useSettingsStore(s => s.settings);
   const route = useLayoutStore(s => s.route);
   const active = useGraphStore(s => s.activeTask);
@@ -183,8 +184,8 @@ export function useEffectiveShortcutCombos() {
     });
     const values = new Map<string, string>();
     for (const binding of [...bindings].sort((a, b) => Number(b.id === b.commandId) - Number(a.id === a.commandId) || b.sourceRank - a.sourceRank)) {
-      if (!values.has(binding.commandId)) values.set(binding.commandId, binding.combo);
+      if ((!scope || binding.scope === scope) && !values.has(binding.commandId)) values.set(binding.commandId, binding.combo);
     }
     return values;
-  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision]);
+  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision, scope]);
 }

@@ -44,6 +44,8 @@ interface DialogProps {
   open: boolean;
   onClose: () => void;
   onEscape?: (event: KeyboardEvent) => void;
+  /** Leave Escape to a scoped shortcut owner; normal focus trapping still applies. */
+  delegateEscape?: boolean;
   layerRef?: Ref<DialogLayer>;
   title?: string;
   description?: string;
@@ -61,6 +63,7 @@ export function Dialog({
   open,
   onClose,
   onEscape,
+  delegateEscape = false,
   layerRef,
   title,
   description,
@@ -95,8 +98,8 @@ export function Dialog({
       });
     };
   }, [open, trapFocus]);
-  const handlers = useRef({ onClose, onEscape });
-  handlers.current = { onClose, onEscape };
+  const handlers = useRef({ onClose, onEscape, delegateEscape });
+  handlers.current = { onClose, onEscape, delegateEscape };
   useImperativeHandle(layerRef, () => ({ isTopmost: () => ownsEscape(id) }), [id]);
 
   useEffect(() => {
@@ -119,10 +122,10 @@ export function Dialog({
       }
       if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && ownsEscape(id)) {
         // Recording a shortcut owns Escape (cancel recording), not dialog closing.
-        if (isShortcutCaptureActive()) return;
+        const current = handlers.current;
+        if (isShortcutCaptureActive() || current.delegateEscape) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        const current = handlers.current;
         if (current.onEscape) current.onEscape(e);
         else current.onClose();
       }
