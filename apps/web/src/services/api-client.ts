@@ -45,6 +45,9 @@ import type {
 
 export class LockedReviewEdgeConflict extends Error {}
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
+export type WorkspaceFolderSelection =
+  | { status: 'selected'; path: string }
+  | { status: 'cancelled' | 'unavailable' | 'busy' | 'error' };
 
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
   const res = await sessionFetch(url, {
@@ -103,7 +106,12 @@ export const apiClient = {
       `/api/projects/${encodeURIComponent(id)}/git-changes`,
     ),
 
-  // Local folder picker (includes Windows drive roots)
+  // Local folder utilities. Only the explicit picker POST may display native UI.
+  selectWorkspaceFolder: () => request<WorkspaceFolderSelection>('/api/workspace/select-folder', {
+    method: 'POST',
+    headers: { 'X-Orkeva-Folder-Picker': '1' },
+    body: '{}',
+  }),
   browseFolders: (dirPath?: string) =>
     request<{
       currentPath: string;

@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { Project } from '@orkeva/shared';
-import { ArrowUp, Folder, FolderOpen, HardDrive } from 'lucide-react';
+import { FolderOpen, LoaderCircle } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
@@ -38,6 +38,20 @@ interface NewProjectDialogProps {
   returnFocus?: HTMLElement | null;
 }
 
+const folderNoteKeys = {
+  unavailable: 'project.folderPickerUnavailable',
+  busy: 'project.folderPickerBusy',
+  error: 'project.folderPickerFailed',
+} as const;
+type FolderNote = keyof typeof folderNoteKeys;
+
+/** The browser can validate path shape, but only the Orkeva host can verify the directory. */
+export function isAbsoluteProjectPath(input: string): boolean {
+  const value = input.trim();
+  return !value.includes('\0') && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) ||
+    /^\\\\[^\\/]+[\\/][^\\/]+/.test(value));
+}
+
 /** Shared form to register an existing local folder, with caller-controlled navigation. */
 export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFocus }: NewProjectDialogProps) {
   const { t } = useI18n();
@@ -45,46 +59,83 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
   const createProject = useProjectStore((s) => s.createProject);
   const fieldId = useId();
   const submittingRef = useRef(false);
-  const browseRequest = useRef(0);
+  const choosingRef = useRef(false);
+  const pickerRequest = useRef(0);
+  const pathRevision = useRef(0);
 
   const [repoPath, setRepoPath] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [folderNote, setFolderNote] = useState<FolderNote | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [browsePath, setBrowsePath] = useState('');
-  const [parentPath, setParentPath] = useState<string | null>(null);
-  const [folders, setFolders] = useState<Array<{ name: string; path: string }>>([]);
-  const [drives, setDrives] = useState<Array<{ name: string; path: string }>>([]);
+  useEffect(() => {
+    if (open) { setError(null); setFolderNote(null); setChoosing(false); }
+    return () => {
+      pickerRequest.current += 1;
+      choosingRef.current = false;
+    };
+  }, [open]);
 
-  const loadFolders = async (target?: string) => {
-    const request = ++browseRequest.current;
+  const dismiss = () => {
+    if (submittingRef.current) return;
+    pickerRequest.current += 1;
+    choosingRef.current = false;
+    onClose();
+  };
+
+  const chooseFolder = async () => {
+    if (choosingRef.current || submittingRef.current) return;
+    choosingRef.current = true;
+    const request = ++pickerRequest.current;
+    const revision = pathRevision.current;
+    setChoosing(true);
     try {
-      const res = await apiClient.browseFolders(target);
-      if (request !== browseRequest.current) return;
-      setBrowsePath(res.currentPath);
-      setParentPath(res.parentPath);
-      setFolders(res.folders);
-      if (res.drives) setDrives(res.drives);
-      if (res.currentPath !== '__DRIVES__') setRepoPath((current) => current || res.currentPath);
+      const result = await apiClient.selectWorkspaceFolder();
+      if (request !== pickerRequest.current) return;
+      switch (result.status) {
+        case 'selected':
+          if (typeof result.path !== 'string' || !isAbsoluteProjectPath(result.path)) {
+            setFolderNote('error');
+            break;
+          }
+          if (revision === pathRevision.current) {
+            setRepoPath(result.path);
+            setError(null);
+          }
+          setFolderNote(null);
+          break;
+        case 'cancelled':
+          break;
+        case 'unavailable':
+        case 'busy':
+        case 'error':
+          setFolderNote(result.status);
+          break;
+        default:
+          setFolderNote('error');
+      }
     } catch {
-      // ignore
+      if (request === pickerRequest.current) setFolderNote('error');
+    } finally {
+      if (request === pickerRequest.current) {
+        choosingRef.current = false;
+        setChoosing(false);
+      }
     }
   };
 
-  useEffect(() => {
-    if (open) {
-      setError(null);
-      void loadFolders();
-    }
-    return () => { browseRequest.current += 1; };
-  }, [open]);
+  const pathValid = isAbsoluteProjectPath(repoPath);
+  const pathInvalid = Boolean(repoPath.trim()) && !pathValid;
+  const folderMessage = choosing ? t('project.folderPickerPending') : folderNote && t(folderNoteKeys[folderNote]);
 
-  const dismiss = () => { if (!submittingRef.current) onClose(); };
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current || !repoPath.trim()) return;
+    if (submittingRef.current || !pathValid) return;
+    // The user has explicitly chosen to register this draft, even if a picker is still pending.
+    pathRevision.current += 1;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -94,13 +145,16 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
         name: name.trim() || undefined,
         description: description.trim() || undefined,
       });
+      pickerRequest.current += 1;
+      choosingRef.current = false;
+      setRepoPath('');
       setName('');
       setDescription('');
       onClose();
       onCreated(project);
       notify(project.name, { kind: 'success' });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed');
+      setError(err instanceof Error ? err.message : t('project.createFailed'));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -124,84 +178,46 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
           <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
           </label>
-          <Input
-            id={fieldId + '-path'}
-            data-dialog-initial-focus={trapFocus ? '' : undefined}
-            mono
-            value={repoPath}
-            onChange={(e) => setRepoPath(e.target.value)}
-            placeholder="D:\code\my-project"
-          />
-        </div>
-
-        <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-          {drives.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-              <HardDrive className="mr-1 h-3 w-3 text-[var(--text-muted)]" />
-              {drives.map((d) => {
-                const isActiveDrive = browsePath.toLowerCase().startsWith(d.path.toLowerCase());
-                return (
-                  <button
-                    key={d.path}
-                    type="button"
-                    onClick={() => {
-                      setRepoPath(d.path);
-                      void loadFolders(d.path);
-                    }}
-                    className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
-                      isActiveDrive
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {d.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-            <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              <span className="truncate">
-                {browsePath === '__DRIVES__' ? 'Drives' : browsePath}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {parentPath && (
-                <Button variant="ghost" size="xs" onClick={() => void loadFolders(parentPath)}>
-                  <ArrowUp className="h-3 w-3" />
-                  <span>{t('project.parentDir')}</span>
-                </Button>
-              )}
-              {browsePath && browsePath !== '__DRIVES__' && (
-                <Button variant="secondary" size="xs" onClick={() => setRepoPath(browsePath)}>
-                  {t('project.useCurrentDir')}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          <div className="grid max-h-44 grid-cols-2 gap-1 overflow-y-auto p-2">
-            {folders.map((f) => (
-              <button
-                key={f.path}
-                type="button"
-                onClick={() => {
-                  setRepoPath(f.path);
-                  void loadFolders(f.path);
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="min-w-[min(100%,11rem)] flex-1">
+              <Input
+                id={fieldId + '-path'}
+                mono
+                value={repoPath}
+                aria-invalid={pathInvalid || undefined}
+                aria-describedby={[pathInvalid && fieldId + '-invalid-path', folderMessage && fieldId + '-picker-status'].filter(Boolean).join(' ') || undefined}
+                onChange={(event) => {
+                  pathRevision.current += 1;
+                  setRepoPath(event.target.value);
+                  setError(null);
                 }}
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                <span className="truncate">{f.name}</span>
-              </button>
-            ))}
+                placeholder={t('project.pathPlaceholder')}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </div>
+            <Button
+              type="button"
+              size="md"
+              data-dialog-initial-focus={trapFocus ? '' : undefined}
+              onClick={() => void chooseFolder()}
+              disabled={choosing || submitting}
+            >
+              {choosing ? <LoaderCircle size={14} aria-hidden className="animate-spin" /> : <FolderOpen size={14} aria-hidden />}
+              {t('project.chooseFolder')}
+            </Button>
           </div>
+          {pathInvalid && <p id={fieldId + '-invalid-path'} className="mt-1.5 text-[11px] text-rose-500 dark:text-rose-200">
+            {t('project.absolutePathRequired')}
+          </p>}
+          {folderMessage && (
+            <p id={fieldId + '-picker-status'} role="status" className="mt-1.5 text-[11px] text-[var(--text-muted)]">
+              {folderMessage}
+            </p>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.nameLabel')}
@@ -236,7 +252,7 @@ export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFo
           <Button variant="ghost" onClick={dismiss} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          <Button variant="primary" type="submit" disabled={submitting || !repoPath.trim()}>
+          <Button variant="primary" type="submit" disabled={submitting || !pathValid}>
             {t('common.create')}
           </Button>
         </div>
