@@ -1,5 +1,5 @@
 import { AssetImage } from '../../components/ui/AssetImage';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatAttachment, Project, TaskSummary, ToolNodeKind } from '@orkeva/shared';
 import {
@@ -40,6 +40,7 @@ import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { captureChatNode, resolveChatNode, remainingDraftAttachments, type ChatNodeReference } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
+import { ComposerProjectPicker } from './ComposerProjectPicker';
 
 export type ComposerModeHint = 'explore' | 'image_gen' | 'write' | 'review';
 
@@ -241,6 +242,7 @@ interface RichComposerProps {
   taskModel?: Pick<TaskSummary, 'id' | 'projectId' | 'model'> | null;
   taskProject?: Project | null;
   onProjectChange?: (projectId: string) => void;
+  onAddProject?: (trigger: HTMLButtonElement | null) => void;
   showProjectSelector?: boolean;
   showModeSelector?: boolean;
   placeholder?: string;
@@ -257,6 +259,7 @@ export function RichComposer({
   taskModel,
   taskProject = null,
   onProjectChange,
+  onAddProject,
   showProjectSelector = false,
   showModeSelector = true,
   placeholder,
@@ -316,6 +319,8 @@ export function RichComposer({
   const [modeHint, setModeHint] = useState<ComposerModeHint | null>(null);
 
   // Portal-positioned dropdowns (zero CSS transform conflict!)
+  const projectMenuId = useId();
+  const projectPickerLabel = isZh ? '选择项目' : 'Select project';
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectMenuPos, setProjectMenuPos] = useState<AnchorPos | null>(null);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -423,7 +428,8 @@ export function RichComposer({
 
   const refreshOpenMenuPositions = useCallback(() => {
     if (projectMenuOpen) {
-      setProjectMenuPos(computePopoverAnchor(projectBtnRef.current, 240, 220, 'left'));
+      const width = Math.min(256, Math.max(0, window.innerWidth - 20));
+      setProjectMenuPos(computePopoverAnchor(projectBtnRef.current, width, 238, 'left'));
     }
     if (modeMenuOpen) {
       setModeMenuPos(computePopoverAnchor(modeBtnRef.current, 264, 150, 'left'));
@@ -566,18 +572,26 @@ export function RichComposer({
         setModeMenuOpen(false);
       }
     };
+    const closeProjectOnFocusLeave = (e: FocusEvent) => {
+      const target = e.target as Node;
+      if (projectMenuOpen && projectMenuRef.current && !projectMenuRef.current.contains(target) &&
+          !projectBtnRef.current?.contains(target)) {
+        setProjectMenuOpen(false);
+      }
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (projectMenuOpen) setProjectMenuOpen(false);
         if (modeMenuOpen) setModeMenuOpen(false);
       }
     };
 
+    document.addEventListener('focusin', closeProjectOnFocusLeave);
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', refreshOpenMenuPositions);
     window.addEventListener('scroll', refreshOpenMenuPositions, true);
     return () => {
+      document.removeEventListener('focusin', closeProjectOnFocusLeave);
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', refreshOpenMenuPositions);
@@ -837,7 +851,7 @@ export function RichComposer({
     }
   };
 
-  const showTopShelf = (showProjectSelector && projects.length > 0) || showModeSelector;
+  const showTopShelf = showProjectSelector || showModeSelector;
   const activeHintMeta = modeHint ? HINT_META[modeHint] : null;
   const ActiveHintIcon = activeHintMeta?.icon;
 
@@ -969,13 +983,20 @@ export function RichComposer({
         {showTopShelf && (
           <div className="flex items-center justify-between gap-2 px-3 py-1.5">
             <div className="flex min-w-0 items-center gap-1">
-              {showProjectSelector && projects.length > 0 && (
+              {showProjectSelector && (
                 <button
                   ref={projectBtnRef}
                   type="button"
+                  data-composer-project-trigger
+                  aria-label={projectPickerLabel}
+                  aria-description={activeProject?.name}
+                  aria-haspopup="dialog"
+                  aria-expanded={projectMenuOpen}
+                  aria-controls={projectMenuOpen ? projectMenuId : undefined}
                   onClick={() => {
                     setModeMenuOpen(false);
                     setPlusMenuOpen(false);
+                    setFilePickerOpen(false);
                     setProjectMenuOpen((v) => !v);
                   }}
                   className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition outline-none ${
@@ -988,7 +1009,7 @@ export function RichComposer({
                 >
                   <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.85} />
                   <span className="max-w-[160px] truncate">
-                    {activeProject?.name ?? (isZh ? '选择项目…' : 'Select project…')}
+                    {activeProject?.name ?? `${projectPickerLabel}…`}
                   </span>
                   <ChevronDown
                     className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
@@ -998,7 +1019,7 @@ export function RichComposer({
                 </button>
               )}
 
-              {showProjectSelector && projects.length > 0 && showModeSelector && (
+              {showProjectSelector && showModeSelector && (
                 <span className="mx-0.5 h-3.5 w-px bg-[var(--border-default)]" aria-hidden />
               )}
 
@@ -1266,39 +1287,25 @@ export function RichComposer({
             }}
             className="fixed z-[9998]"
           >
-            <div className="orkeva-pop-in w-[240px] overflow-hidden rounded-[16px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-[var(--shadow-dropdown)]">
-              <div className="max-h-[240px] overflow-y-auto space-y-0.5">
-                {projects.map((p) => {
-                  const selected = p.id === activeProject?.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        onProjectChange?.(p.id);
-                        setProjectMenuOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
-                        selected
-                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        <div className="min-w-0">
-                          <div className="truncate text-[12.5px] font-medium">{p.name}</div>
-                          <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                            {p.gitStatus?.branch ? p.gitStatus.branch : p.repoPath}
-                          </div>
-                        </div>
-                      </div>
-                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <ComposerProjectPicker
+              id={projectMenuId}
+              projects={projects}
+              selectedId={activeProject?.id ?? null}
+              maxHeight={Math.max(0, window.innerHeight - (projectMenuPos.top ?? projectMenuPos.bottom ?? 0) - 12)}
+              onSelect={(id) => {
+                onProjectChange?.(id);
+                setProjectMenuOpen(false);
+                projectBtnRef.current?.focus({ preventScroll: true });
+              }}
+              onDismiss={() => {
+                setProjectMenuOpen(false);
+                projectBtnRef.current?.focus({ preventScroll: true });
+              }}
+              onCreate={() => {
+                setProjectMenuOpen(false);
+                onAddProject?.(projectBtnRef.current);
+              }}
+            />
           </div>,
           document.body,
         )}

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { Project } from '@orkeva/shared';
 import { ArrowUp, Folder, FolderOpen, HardDrive } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -10,15 +11,41 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 
+/** Global entry points retain their behavior of opening a fresh task for the project. */
 export function NewProjectModal() {
-  const { t } = useI18n();
-  const notify = useNotificationStore((s) => s.notify);
-
   const open = useLayoutStore((s) => s.newProjectOpen);
   const setOpen = useLayoutStore((s) => s.setNewProjectOpen);
   const setRoute = useLayoutStore((s) => s.setRoute);
-  const createProject = useProjectStore((s) => s.createProject);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
+
+  return (
+    <NewProjectDialog
+      open={open}
+      onClose={() => setOpen(false)}
+      onCreated={(project) => {
+        clearActiveTask();
+        setRoute({ kind: 'new_task', projectId: project.id });
+      }}
+    />
+  );
+}
+
+interface NewProjectDialogProps {
+  open: boolean;
+  onClose: () => void;
+  onCreated: (project: Project) => void;
+  trapFocus?: boolean;
+  returnFocus?: HTMLElement | null;
+}
+
+/** Shared form to register an existing local folder, with caller-controlled navigation. */
+export function NewProjectDialog({ open, onClose, onCreated, trapFocus, returnFocus }: NewProjectDialogProps) {
+  const { t } = useI18n();
+  const notify = useNotificationStore((s) => s.notify);
+  const createProject = useProjectStore((s) => s.createProject);
+  const fieldId = useId();
+  const submittingRef = useRef(false);
+  const browseRequest = useRef(0);
 
   const [repoPath, setRepoPath] = useState('');
   const [name, setName] = useState('');
@@ -32,13 +59,15 @@ export function NewProjectModal() {
   const [drives, setDrives] = useState<Array<{ name: string; path: string }>>([]);
 
   const loadFolders = async (target?: string) => {
+    const request = ++browseRequest.current;
     try {
       const res = await apiClient.browseFolders(target);
+      if (request !== browseRequest.current) return;
       setBrowsePath(res.currentPath);
       setParentPath(res.parentPath);
       setFolders(res.folders);
       if (res.drives) setDrives(res.drives);
-      if (!repoPath && res.currentPath !== '__DRIVES__') setRepoPath(res.currentPath);
+      if (res.currentPath !== '__DRIVES__') setRepoPath((current) => current || res.currentPath);
     } catch {
       // ignore
     }
@@ -49,11 +78,14 @@ export function NewProjectModal() {
       setError(null);
       void loadFolders();
     }
+    return () => { browseRequest.current += 1; };
   }, [open]);
 
+  const dismiss = () => { if (!submittingRef.current) onClose(); };
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!repoPath.trim()) return;
+    if (submittingRef.current || !repoPath.trim()) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -62,15 +94,15 @@ export function NewProjectModal() {
         name: name.trim() || undefined,
         description: description.trim() || undefined,
       });
-      setOpen(false);
       setName('');
       setDescription('');
-      clearActiveTask();
-      setRoute({ kind: 'new_task', projectId: project.id });
+      onClose();
+      onCreated(project);
       notify(project.name, { kind: 'success' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -78,17 +110,23 @@ export function NewProjectModal() {
   return (
     <Dialog
       open={open}
-      onClose={() => setOpen(false)}
+      onClose={dismiss}
       title={t('project.newTitle')}
+      ariaLabel={t('project.newTitle')}
+      closeLabel={t('common.close')}
+      trapFocus={trapFocus}
+      returnFocus={returnFocus}
       description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]"
     >
-      <form onSubmit={handleSubmit} className="space-y-4 p-5">
+      <form onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5">
         <div>
-          <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+          <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
           </label>
           <Input
+            id={fieldId + '-path'}
+            data-dialog-initial-focus={trapFocus ? '' : undefined}
             mono
             value={repoPath}
             onChange={(e) => setRepoPath(e.target.value)}
@@ -165,20 +203,22 @@ export function NewProjectModal() {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.nameLabel')}
             </label>
             <Input
+              id={fieldId + '-name'}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('project.namePlaceholder')}
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-desc'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.descLabel')}
             </label>
             <Input
+              id={fieldId + '-desc'}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t('project.descPlaceholder')}
@@ -187,16 +227,16 @@ export function NewProjectModal() {
         </div>
 
         {error && (
-          <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-200">
+          <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-200">
             {error}
           </div>
         )}
 
         <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-          <Button variant="ghost" onClick={() => setOpen(false)}>
+          <Button variant="ghost" onClick={dismiss} disabled={submitting}>
             {t('common.cancel')}
           </Button>
-          <Button variant="primary" type="submit" disabled={submitting}>
+          <Button variant="primary" type="submit" disabled={submitting || !repoPath.trim()}>
             {t('common.create')}
           </Button>
         </div>
