@@ -15,6 +15,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { NewProjectDialog } from '../projects/NewProjectModal';
 import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 
@@ -32,6 +33,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const setRoute = useLayoutStore((s) => s.setRoute);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId ?? null);
+  const [projectDialog, setProjectDialog] = useState<{ returnFocus: HTMLButtonElement | null } | null>(null);
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
   const submittingRef = useRef(false);
 
@@ -170,6 +172,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           size="hero"
           projectId={effectiveProjectId}
           onProjectChange={setSelectedProjectId}
+          onAddProject={(trigger) => setProjectDialog({ returnFocus: trigger })}
           showProjectSelector
           showModeSelector
           externalDraft={draftInject}
@@ -259,6 +262,15 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           </button>
         </div>
       </div>
+      {projectDialog && (
+        <NewProjectDialog
+          open
+          onClose={() => setProjectDialog(null)}
+          onCreated={(project) => setSelectedProjectId(project.id)}
+          trapFocus
+          returnFocus={projectDialog.returnFocus}
+        />
+      )}
     </div>
   );
 }
