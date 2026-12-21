@@ -890,7 +890,7 @@ export function RichComposer({
       const result = await chooseComposerProjectFile(id, textareaRef.current, signal, suggestedRelativePath);
       if (signal.aborted) return;
       if (result.status === 'selected') handleAddRepoFile(result.relativePath);
-      else if (result.status === 'error') notify(isZh ? '无法选择项目文件' : 'Could not choose a project file', { kind: 'error' });
+      else if (result.status === 'error' && !result.reported) notify(isZh ? '无法选择项目文件' : 'Could not choose a project file', { kind: 'error' });
     });
   };
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderOpen, HardDrive } from 'lucide-react';
+import { Folder, FolderOpen, HardDrive, LoaderCircle } from 'lucide-react';
 import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -25,7 +25,20 @@ export function FileChooserHost() {
     });
   }, []);
   if (!session || session.phase === 'browser-owned' || session.phase === 'validating') return null;
+  if (session.phase === 'native-path') return <NativePathPending key={session.id} session={session} />;
   return <InteractiveSession key={session.id} session={session} />;
+}
+
+function NativePathPending({ session }: { session: ChooserSession }) {
+  const { t } = useI18n();
+  const message = t(session.request.kind === 'directory' ? 'fileChooser.waitingNativeFolder' : 'fileChooser.waitingNativeFile');
+  return (
+    <div data-workspace-native-picker-pending="" className="fixed right-4 bottom-4 z-[75] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-[12px] text-[var(--text-secondary)] shadow-lg">
+      <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />
+      <span role="status">{message}</span>
+      <Button size="xs" variant="ghost" onClick={() => cancelChoice(session)}>{t('common.cancel')}</Button>
+    </div>
+  );
 }
 
 function InteractiveSession({ session }: { session: ChooserSession }) {

@@ -52,6 +52,20 @@ describe('add local project with the internal picker', () => {
     } finally { store.dismiss(); }
   });
 
+  it('ends a centrally reported error without a duplicate project message or form', async () => {
+    const store = useProjectRegistrationStore.getState();
+    store.start();
+    try {
+      const request = useProjectRegistrationStore.getState().request!;
+      const notify = vi.fn();
+      chooser.choose.mockResolvedValueOnce({ status: 'error', reason: 'unavailable', reported: true });
+      await selectNewProjectDirectory(request.id, null, new AbortController().signal, notify);
+      expect(useProjectRegistrationStore.getState().request).toBeNull();
+      expect(notify).not.toHaveBeenCalled();
+      expect(renderToStaticMarkup(<NewProjectModal />)).toBe('');
+    } finally { store.dismiss(); }
+  });
+
   it('keeps the selected directory exact and read-only in the registration form', () => {
     const path = '/tmp/项目/Unicode e\u0301 ';
     const html = renderToStaticMarkup(<NewProjectDialog open initialPath={path} onClose={vi.fn()} onCreated={vi.fn()} />);

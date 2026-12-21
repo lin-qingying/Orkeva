@@ -231,18 +231,22 @@ try {
   if (policy === 'gate') {
     await exerciseWorkspacePickerShortcuts(page, { visits, requests });
 
-    // The System setting still delegates absolute project paths directly, but file
-    // attachment invokes the browser chooser. Playwright intercepts the native
-    // dialog request; this does not assert how the Windows dialog itself renders.
+    // System host paths and browser-backed file inputs are different. Native
+    // Windows paths are asserted separately by the headed Windows acceptance.
     const systemSetting = await page.request.patch(url + '/api/settings', { data: { filePickerProvider: 'system' } });
     assert(systemSetting.ok(), await systemSetting.text());
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await add.click();
-    await row(path.basename(visits[0].visible)).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Use Orkeva picker', exact: true }).count(), 0);
-    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await dialog.waitFor({ state: 'hidden' });
-    await page.getByRole('button', { name: 'Add items', exact: true }).click();
+    const addItems = page.getByRole('button', { name: 'Add items', exact: true });
+    await addItems.waitFor(); // Composer mounts only once persisted settings have loaded.
+    if (process.platform !== 'win32') {
+      await add.click();
+      await page.getByText('System path picker unavailable. Select Orkeva in Settings.', { exact: true }).waitFor();
+      assert.equal(await dialog.count(), 0, 'unsupported System path selection silently fell back');
+      assert.equal(await projectPath.count(), 0, 'unsupported System path selection opened a project form');
+    }
+    // Playwright intercepts the browser-owned file dialog request; it does not
+    // assert how the operating-system dialog itself renders.
+    await addItems.click();
     const [nativeChooser] = await Promise.all([
       page.waitForEvent('filechooser'),
       page.getByText('Add file', { exact: true }).click(),

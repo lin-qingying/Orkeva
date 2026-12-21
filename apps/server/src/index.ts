@@ -5,6 +5,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { localPorts } from '@orkeva/shared';
 import { WebSocketServer } from 'ws';
 import { createServerApp } from './app.js';
+import { closeNativeWorkspacePicker } from './infrastructure/fs/native-workspace-picker.js';
 import { closeWorkspacePicker, warmWorkspacePicker } from './infrastructure/fs/workspace-picker.js';
 
 async function main() {
@@ -53,6 +54,7 @@ async function main() {
     shuttingDown = true;
     terminalManager.shutdownAll();
     mcpManager.shutdown();
+    closeNativeWorkspacePicker();
     closeWorkspacePicker();
     for (const client of wss.clients) client.terminate();
     wss.close();

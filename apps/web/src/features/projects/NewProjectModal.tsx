@@ -9,8 +9,9 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 import { chooseFile } from '../../subsystems/file-chooser';
-import { useI18n } from '../../subsystems/i18n';
+import { resolveLocale, translate, useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 
 export async function selectNewProjectDirectory(id: number, returnFocus: HTMLElement | null | undefined, signal: AbortSignal, onError?: () => void) {
   if (signal.aborted) return { status: 'cancelled' } as const;
@@ -19,7 +20,7 @@ export async function selectNewProjectDirectory(id: number, returnFocus: HTMLEle
   const registration = useProjectRegistrationStore.getState();
   if (result.status === 'selected') registration.selectDirectory(id, result.path);
   else {
-    if (result.status === 'error' && registration.request?.id === id) onError?.();
+    if (result.status === 'error' && !result.reported && registration.request?.id === id) onError?.();
     registration.dismiss(id);
   }
   return result;
@@ -29,22 +30,25 @@ export function NewProjectModal() {
   const request = useProjectRegistrationStore(s => s.request);
   const setRoute = useLayoutStore(s => s.setRoute);
   const clearActiveTask = useGraphStore(s => s.clearActiveTask);
-  const { t } = useI18n();
   const notify = useNotificationStore(s => s.notify);
 
   useEffect(() => {
     if (request?.state !== 'picking') return;
     const controller = new AbortController();
+    const onError = () => {
+      // A locale change must not restart an ongoing selection.
+      const locale = resolveLocale(useSettingsStore.getState().settings?.locale);
+      notify(translate(locale, 'workspacePicker.unavailable'), { kind: 'error' });
+    };
     // Do not open a provider for a StrictMode effect already cleaned up.
-    void Promise.resolve().then(() => selectNewProjectDirectory(request.id, request.returnFocus, controller.signal,
-      () => notify(t('workspacePicker.unavailable'), { kind: 'error' }))).catch(() => {
+    void Promise.resolve().then(() => selectNewProjectDirectory(request.id, request.returnFocus, controller.signal, onError)).catch(() => {
         if (!controller.signal.aborted) {
           useProjectRegistrationStore.getState().dismiss(request.id);
-          notify(t('workspacePicker.unavailable'), { kind: 'error' });
+        onError();
         }
       });
     return () => controller.abort();
-  }, [notify, request, t]);
+  }, [notify, request]);
 
   useEffect(() => () => { useProjectRegistrationStore.getState().dismiss(); }, []);
   if (request?.state !== 'ready') return null;
@@ -94,7 +98,16 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   useEffect(() => () => { chooser.current?.abort(); }, []);
   const [error, setError] = useState<string | null>(null);
 
-  const dismiss = () => { if (!submittingRef.current && !chooser.current) onClose(); };
+  const dismiss = () => {
+    if (submittingRef.current) return;
+    const selection = chooser.current;
+    if (selection) {
+      // A reselect must be cancellable from this form without discarding the draft.
+      chooser.current = null;
+      selection.abort();
+      setChoosing(false);
+    } else onClose();
+  };
   const chooseAgain = async (anchor: HTMLButtonElement) => {
     if (submittingRef.current || chooser.current) return;
     const request = new AbortController();
@@ -106,7 +119,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
       if (result.status === 'selected') {
         setRepoPath(result.path);
         setError(null);
-      } else if (result.status === 'error') setError(t('workspacePicker.unavailable'));
+      } else if (result.status === 'error' && !result.reported) setError(t('workspacePicker.unavailable'));
     } catch {
       if (!request.signal.aborted) setError(t('workspacePicker.unavailable'));
     } finally {
@@ -139,7 +152,8 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   };
 
   return (
-    <Dialog open={open} onClose={dismiss} title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
+    <Dialog open={open} onClose={dismiss} onEscape={event => { if (!event.repeat) dismiss(); }}
+      title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
       closeLabel={t('common.close')} trapFocus returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
       <form onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5"

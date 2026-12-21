@@ -2,11 +2,14 @@ import { create } from 'zustand';
 import { apiClient } from '../../services/api-client';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { hasOpenDialogs } from '../../components/ui/Dialog';
+import { resolveLocale, translate } from '../i18n';
+import { useNotificationStore } from '../notifications/notificationStore';
 import { canGrantBrowserDirectory, requestBrowserDirectory } from './browser-directory-source';
+import { chooseSystemWorkspacePath, systemWorkspacePickerError } from './native-workspace-provider';
 import { chooseSystemFiles } from './system-provider';
 import type { FileChoiceRequest, FileChoiceResult, OpenFilesChoiceRequest } from './types';
 
-type Phase = 'browser-owned' | 'grant' | 'browsing' | 'validating';
+type Phase = 'browser-owned' | 'grant' | 'browsing' | 'validating' | 'native-path';
 export type ChooserSession = {
   id: number;
   request: FileChoiceRequest;
@@ -153,9 +156,20 @@ export function chooseFile<T extends FileChoiceRequest>(request: T, options?: { 
       }, () => session.settle({ status: 'error', reason: 'unavailable' }));
     } else if (request.kind === 'open-files' && provider === 'system') {
       startSystemFiles(session);
+    } else if (request.kind !== 'open-files' && provider === 'system') {
+      // No preliminaries, fallback dialog, or browser DOM picker for native path selection.
+      update(session, { phase: 'native-path' });
+      void chooseSystemWorkspacePath(request, controller.signal).then(result => {
+        if (!isActiveChooser(session)) return;
+        if (result.status === 'error') {
+          const locale = resolveLocale(useSettingsStore.getState().settings?.locale);
+          useNotificationStore.getState().notify(translate(locale, systemWorkspacePickerError(result.reason)), {
+            kind: 'error', announce: true, durationMs: 6000,
+          });
+          session.settle({ ...result, reported: true });
+        } else session.settle(result);
+      });
     } else {
-      // In the current web host only Orkeva can supply a verified OS or
-      // project path. There is no native path dialog to ask permission to skip.
       startOrkevaPicker(session);
     }
   });
