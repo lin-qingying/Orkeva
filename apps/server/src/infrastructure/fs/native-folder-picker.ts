@@ -33,7 +33,129 @@ interface NativeFolderPickerOptions {
 const cancelled = 'ORKEVA_PICKER_CANCELLED';
 const unavailable = 'ORKEVA_PICKER_UNAVAILABLE';
 const timeout = 120_000;
-// WinForms FolderBrowserDialog on the in-box Windows PowerShell runtime.
+// Windows SDK COM ABI. IFileDialog is flattened after IUnknown, with
+// IModalWindow.Show first; the unused slots preserve the native method order.
+// https://learn.microsoft.com/windows/win32/shell/common-file-dialog
+// https://source.dot.net/System.Windows.Forms.Primitives/Generated/Basic.CompilerLog.Util/Basic.CompilerLog.Util.Impl.BasicGeneratedFilesAnalyzerReference/Windows.Win32.IFileDialog.g.cs.html
+export const WINDOWS_FOLDER_DIALOG_SOURCE = String.raw`
+using System;
+using System.Runtime.InteropServices;
+
+[ComImport]
+[Guid("42F85136-DB7E-439C-85F1-E4075D135FC8")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileDialog
+{
+    [PreserveSig] int Show(IntPtr owner);
+    [PreserveSig] int SetFileTypes(uint count, IntPtr filterSpecs);
+    [PreserveSig] int SetFileTypeIndex(uint index);
+    [PreserveSig] int GetFileTypeIndex(out uint index);
+    [PreserveSig] int Advise(IntPtr events, out uint cookie);
+    [PreserveSig] int Unadvise(uint cookie);
+    [PreserveSig] int SetOptions(uint options);
+    [PreserveSig] int GetOptions(out uint options);
+    [PreserveSig] int SetDefaultFolder(IntPtr item);
+    [PreserveSig] int SetFolder(IntPtr item);
+    [PreserveSig] int GetFolder(out IntPtr item);
+    [PreserveSig] int GetCurrentSelection(out IntPtr item);
+    [PreserveSig] int SetFileName(IntPtr name);
+    [PreserveSig] int GetFileName(out IntPtr name);
+    [PreserveSig] int SetTitle(IntPtr title);
+    [PreserveSig] int SetOkButtonLabel(IntPtr label);
+    [PreserveSig] int SetFileNameLabel(IntPtr label);
+    [PreserveSig] int GetResult([MarshalAs(UnmanagedType.Interface)] out IShellItem item);
+    [PreserveSig] int AddPlace(IntPtr item, uint placement);
+    [PreserveSig] int SetDefaultExtension(IntPtr extension);
+    [PreserveSig] int Close(int hresult);
+    [PreserveSig] int SetClientGuid(ref Guid guid);
+    [PreserveSig] int ClearClientData();
+    [PreserveSig] int SetFilter(IntPtr filter);
+}
+
+[ComImport]
+[Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellItem
+{
+    [PreserveSig] int BindToHandler(IntPtr context, ref Guid handler, ref Guid type, out IntPtr result);
+    [PreserveSig] int GetParent(out IntPtr item);
+    [PreserveSig] int GetDisplayName(uint kind, out IntPtr name);
+    [PreserveSig] int GetAttributes(uint mask, out uint attributes);
+    [PreserveSig] int Compare(IntPtr item, uint hint, out int order);
+}
+
+public static class OrkevaWindowsFolderDialog
+{
+    private static readonly Guid CLSID_FileOpenDialog = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
+    private const uint FOS_NOCHANGEDIR = 0x00000008;
+    private const uint FOS_PICKFOLDERS = 0x00000020;
+    private const uint FOS_FORCEFILESYSTEM = 0x00000040;
+    private const uint FOS_ALLOWMULTISELECT = 0x00000200;
+    private const uint FOS_PATHMUSTEXIST = 0x00000800;
+    private const uint FolderOptions = FOS_NOCHANGEDIR | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+    private const uint SIGDN_FILESYSPATH = 0x80058000;
+    private const int UserCancelled = unchecked((int)0x800704C7);
+
+    private static object CreateDialog()
+    {
+        return Activator.CreateInstance(Type.GetTypeFromCLSID(CLSID_FileOpenDialog, true));
+    }
+
+    private static void Configure(IFileDialog dialog)
+    {
+        uint options;
+        Marshal.ThrowExceptionForHR(dialog.GetOptions(out options));
+        Marshal.ThrowExceptionForHR(dialog.SetOptions((options & ~FOS_ALLOWMULTISELECT) | FolderOptions));
+    }
+
+    // Windows CI smoke test: exercise activation and the option slots without opening a window.
+    public static void VerifyInterop()
+    {
+        object instance = CreateDialog();
+        try
+        {
+            var dialog = (IFileDialog)instance;
+            Configure(dialog);
+            uint options;
+            Marshal.ThrowExceptionForHR(dialog.GetOptions(out options));
+            if ((options & FolderOptions) != FolderOptions || (options & FOS_ALLOWMULTISELECT) != 0)
+                throw new InvalidOperationException("Native folder dialog rejected its configuration.");
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(instance);
+        }
+    }
+
+    public static string Pick(IntPtr owner)
+    {
+        object instance = CreateDialog();
+        IShellItem item = null;
+        IntPtr nativePath = IntPtr.Zero;
+        try
+        {
+            var dialog = (IFileDialog)instance;
+            Configure(dialog);
+            int status = dialog.Show(owner);
+            if (status == UserCancelled) return null;
+            Marshal.ThrowExceptionForHR(status);
+            Marshal.ThrowExceptionForHR(dialog.GetResult(out item));
+            Marshal.ThrowExceptionForHR(item.GetDisplayName(SIGDN_FILESYSPATH, out nativePath));
+            var path = Marshal.PtrToStringUni(nativePath);
+            if (String.IsNullOrEmpty(path))
+                throw new InvalidOperationException("Native folder dialog returned no filesystem path.");
+            return path;
+        }
+        finally
+        {
+            if (nativePath != IntPtr.Zero) Marshal.FreeCoTaskMem(nativePath);
+            if (item != null) Marshal.ReleaseComObject(item);
+            Marshal.ReleaseComObject(instance);
+        }
+    }
+}
+`;
+
 const windowsScript = [
   '$ErrorActionPreference = "Stop"',
   '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
@@ -41,23 +163,25 @@ const windowsScript = [
   '  [Console]::Write("' + unavailable + '")',
   '  exit 0',
   '}',
+  "$source = @'",
+  WINDOWS_FOLDER_DIALOG_SOURCE,
+  "'@",
+  'Add-Type -TypeDefinition $source -Language CSharp',
+  // WinForms supplies only an owned window. The picker itself is always the Common Item Dialog.
   'Add-Type -AssemblyName System.Windows.Forms',
-  '$dialog = [System.Windows.Forms.FolderBrowserDialog]::new()',
   '$owner = [System.Windows.Forms.Form]::new()',
   'try {',
-  '  $dialog.ShowNewFolderButton = $false',
   '  $owner.ShowInTaskbar = $false',
   '  $owner.Opacity = 0',
   '  $owner.TopMost = $true',
   '  $owner.Show()',
-  '  $result = $dialog.ShowDialog($owner)',
-  '  if ($result -eq [System.Windows.Forms.DialogResult]::OK) {',
-  '    [Console]::Write($dialog.SelectedPath)',
-  '  } else {',
+  '  $path = [OrkevaWindowsFolderDialog]::Pick($owner.Handle)',
+  '  if ($null -eq $path) {',
   '    [Console]::Write("' + cancelled + '")',
+  '  } else {',
+  '    [Console]::Write($path)',
   '  }',
   '} finally {',
-  '  $dialog.Dispose()',
   '  $owner.Dispose()',
   '}',
 ].join('\r\n');

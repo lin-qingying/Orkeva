@@ -15,7 +15,7 @@ import { useProjectStore } from '../../stores/projectStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
-import { NewProjectDialog } from '../projects/NewProjectModal';
+import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 
@@ -33,13 +33,17 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const setRoute = useLayoutStore((s) => s.setRoute);
 
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId ?? null);
-  const [projectDialog, setProjectDialog] = useState<{ returnFocus: HTMLButtonElement | null } | null>(null);
+  const [registrationOwner] = useState(() => Symbol('new-task-composer'));
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
   const submittingRef = useRef(false);
 
   useEffect(() => {
     setSelectedProjectId(initialProjectId ?? null);
   }, [initialProjectId]);
+
+  useEffect(() => () => {
+    useProjectRegistrationStore.getState().dismissScope(registrationOwner);
+  }, [registrationOwner]);
 
   const effectiveProjectId = selectedProjectId;
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
@@ -172,7 +176,12 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           size="hero"
           projectId={effectiveProjectId}
           onProjectChange={setSelectedProjectId}
-          onAddProject={(trigger) => setProjectDialog({ returnFocus: trigger })}
+          onAddProject={(trigger) => {
+            useProjectRegistrationStore.getState().start({
+              returnFocus: trigger,
+              scope: { owner: registrationOwner, onCreated: project => setSelectedProjectId(project.id) },
+            });
+          }}
           showProjectSelector
           showModeSelector
           externalDraft={draftInject}
@@ -262,15 +271,6 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           </button>
         </div>
       </div>
-      {projectDialog && (
-        <NewProjectDialog
-          open
-          onClose={() => setProjectDialog(null)}
-          onCreated={(project) => setSelectedProjectId(project.id)}
-          trapFocus
-          returnFocus={projectDialog.returnFocus}
-        />
-      )}
     </div>
   );
 }

@@ -29,8 +29,26 @@ describe('add local project folder form', () => {
     expect(html).toContain('>Directory path</label>');
     expect(html).toContain('placeholder="Absolute folder path"');
     expect(html).toContain('>Display name</label>');
-    expect(html).toMatch(/<button type="button"[^>]*data-dialog-initial-focus=""[^>]*>.*Choose folder…<\/button>/);
+    expect(html).toMatch(/<input[^>]*data-dialog-initial-focus=""[^>]*placeholder="Absolute folder path"/);
+    expect(html).toMatch(/<button type="button"[^>]*>.*Choose folder…<\/button>/);
     expect(html).toMatch(/<button type="submit"[^>]*disabled=""[^>]*>Create<\/button>/);
     expect(html).not.toContain('Select this folder');
+  });
+
+  it('prefills the exact selected folder and keeps explicit Create eligible', () => {
+    const path = 'C:\\项目';
+    const html = renderToStaticMarkup(<NewProjectDialog open trapFocus initialPath={path}
+      onClose={vi.fn()} onCreated={vi.fn()} />);
+    expect(html).toContain('value="' + path + '"');
+    expect(html).toMatch(/<input[^>]*data-dialog-initial-focus=""[^>]*placeholder="Defaults to folder name"/);
+    expect(html.match(/<button type="submit"[^>]*>/)?.[0]).not.toContain(' disabled=""');
+  });
+
+  it('keeps the manual fallback alongside a non-submit retry button', () => {
+    const html = renderToStaticMarkup(<NewProjectDialog open initialFolderNote="unavailable"
+      onClose={vi.fn()} onCreated={vi.fn()} />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('The system folder picker is unavailable. Enter the path manually.');
+    expect(html).toContain('Choose folder…');
   });
 });
