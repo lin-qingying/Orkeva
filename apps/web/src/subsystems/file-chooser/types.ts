@@ -26,10 +26,10 @@ export interface OpenFilesChoiceRequest extends ChoiceAnchor {
 }
 
 export type FileChoiceRequest = DirectoryChoiceRequest | ProjectFileChoiceRequest | OpenFilesChoiceRequest;
-export type FileChoiceError = 'busy' | 'unavailable' | 'invalid-selection' | 'too-large' | 'too-many';
+export type FileChoiceError = 'busy' | 'unavailable' | 'invalid-selection' | 'unsupported-location' | 'permission' | 'too-large' | 'too-many';
 export type FileChoiceFailure =
   | { status: 'cancelled' }
-  | { status: 'error'; reason: FileChoiceError };
+  | { status: 'error'; reason: FileChoiceError; reported?: true };
 
 type FileChoiceSelection<T extends FileChoiceRequest> =
   T extends DirectoryChoiceRequest ? { status: 'selected'; path: string }

@@ -1,5 +1,6 @@
 import { sessionFetch } from './local-session';
 import { reviewDocumentStartError } from './review-document-start-error';
+import { WorkspaceNativePickerResponseSchema } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -41,6 +42,7 @@ import type {
   UpdateSettingsRequest,
   UpdateTaskRequest,
   WorkspaceGitFileChange,
+  WorkspaceNativePickerRequest,
   WorkspacePickerRequest,
   WorkspacePickerResponse,
 } from '@orkeva/shared';
@@ -113,6 +115,13 @@ export const apiClient = {
       body: JSON.stringify(input),
       signal,
     }),
+  workspaceNativePicker: (input: WorkspaceNativePickerRequest, signal?: AbortSignal) =>
+    request<unknown>('/api/workspace/native-picker', {
+      method: 'POST',
+      headers: { 'X-Orkeva-Workspace-Picker': '1' },
+      body: JSON.stringify(input),
+      signal,
+    }).then(data => WorkspaceNativePickerResponseSchema.parse(data)),
 
   // Tasks
   listTasks: (projectId?: string, options?: { archived?: boolean }) => {

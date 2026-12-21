@@ -1,5 +1,9 @@
-import { WorkspacePickerRequestSchema, type WorkspacePickerRequest, type WorkspacePickerResponse } from '@orkeva/shared';
-import { Hono } from 'hono';
+import {
+  WorkspaceNativePickerRequestSchema, WorkspacePickerRequestSchema,
+  type WorkspaceNativePickerResponse, type WorkspacePickerRequest, type WorkspacePickerResponse,
+} from '@orkeva/shared';
+import { Hono, type Context } from 'hono';
+import { nativeWorkspacePicker, type NativeWorkspacePicker } from '../infrastructure/fs/native-workspace-picker.js';
 import { pickWorkspacePath } from '../infrastructure/fs/workspace-picker.js';
 import { WorkspaceBindingError } from '../services/workspace-binding.js';
 
@@ -47,33 +51,41 @@ async function readPickerJson(body: ReadableStream<Uint8Array> | null): Promise<
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)));
 }
 
-export function createWorkspaceRoutes(projects: RegisteredProjects, pick: PickPath = pickWorkspacePath) {
+async function readAuthorizedPickerRequest(c: Context): Promise<{ data: unknown } | Response> {
+  c.header('Cache-Control', 'private, no-store');
+  if (!isLocalSameOrigin(c.req.header('host'), c.req.header('origin'), c.req.header('sec-fetch-site'))
+      || c.req.header('x-orkeva-workspace-picker') !== '1') {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+  if (!jsonContentType.test(c.req.header('content-type') ?? '')) {
+    return c.json({ error: 'Expected application/json' }, 415);
+  }
+  const length = c.req.header('content-length');
+  if (length !== undefined && !/^\d+$/.test(length)) return c.json({ error: 'Invalid picker request' }, 400);
+  if (length !== undefined && Number(length) > MAX_REQUEST_BYTES) {
+    return c.json({ error: 'Picker request is too large' }, 413);
+  }
+
+  let raw: unknown;
+  try {
+    raw = await readPickerJson(c.req.raw.body);
+  } catch (error) {
+    return error instanceof PickerPayloadTooLarge
+      ? c.json({ error: 'Picker request is too large' }, 413)
+      : c.json({ error: 'Invalid picker request' }, 400);
+  }
+  return { data: raw };
+}
+
+export function createWorkspaceRoutes(
+  projects: RegisteredProjects, pick: PickPath = pickWorkspacePath, nativePick: NativeWorkspacePicker = nativeWorkspacePicker,
+) {
   const router = new Hono();
 
   router.post('/picker', async (c) => {
-    c.header('Cache-Control', 'private, no-store');
-    if (!isLocalSameOrigin(c.req.header('host'), c.req.header('origin'), c.req.header('sec-fetch-site'))
-        || c.req.header('x-orkeva-workspace-picker') !== '1') {
-      return c.json({ error: 'Forbidden' }, 403);
-    }
-    if (!jsonContentType.test(c.req.header('content-type') ?? '')) {
-      return c.json({ error: 'Expected application/json' }, 415);
-    }
-    const length = c.req.header('content-length');
-    if (length !== undefined && !/^\d+$/.test(length)) return c.json({ error: 'Invalid picker request' }, 400);
-    if (length !== undefined && Number(length) > MAX_REQUEST_BYTES) {
-      return c.json({ error: 'Picker request is too large' }, 413);
-    }
-
-    let raw: unknown;
-    try {
-      raw = await readPickerJson(c.req.raw.body);
-    } catch (error) {
-      return error instanceof PickerPayloadTooLarge
-        ? c.json({ error: 'Picker request is too large' }, 413)
-        : c.json({ error: 'Invalid picker request' }, 400);
-    }
-    const parsed = WorkspacePickerRequestSchema.safeParse(raw);
+    const input = await readAuthorizedPickerRequest(c);
+    if (input instanceof Response) return input;
+    const parsed = WorkspacePickerRequestSchema.safeParse(input.data);
     if (!parsed.success) return c.json({ error: 'Invalid picker request' }, 400);
 
     const request = parsed.data;
@@ -90,6 +102,33 @@ export function createWorkspaceRoutes(projects: RegisteredProjects, pick: PickPa
     } catch (error) {
       const reason = error instanceof WorkspaceBindingError && error.status === 404 ? 'not-found' : 'unavailable';
       return c.json<WorkspacePickerResponse>({ status: 'error', reason });
+    }
+  });
+
+  router.post('/native-picker', async (c) => {
+    const input = await readAuthorizedPickerRequest(c);
+    if (input instanceof Response) return input;
+    const parsed = WorkspaceNativePickerRequestSchema.safeParse(input.data);
+    if (!parsed.success) return c.json({ error: 'Invalid picker request' }, 400);
+
+    const request = parsed.data;
+    try {
+      const projectRoot = request.action === 'pick' && request.mode === 'file'
+        ? projects.requireRegisteredProject(request.projectId).repoPath : undefined;
+      const result = await nativePick(request, projectRoot, c.req.raw.signal);
+      // The browser may remain enabled during the OS dialog. Discard a now
+      // obsolete selection if that project was removed or changed meantime.
+      if (result.status === 'selected' && result.kind === 'file' && (request.action !== 'pick' ||
+          request.mode !== 'file' || projects.requireRegisteredProject(request.projectId).repoPath !== projectRoot)) {
+        return c.json<WorkspaceNativePickerResponse>({ status: 'error', reason: 'not-selectable' });
+      }
+      return c.json(result);
+    } catch (error) {
+      if (request.action === 'capability') {
+        return c.json<WorkspaceNativePickerResponse>({ status: 'capability', available: false, reason: 'unavailable' });
+      }
+      const reason = error instanceof WorkspaceBindingError && error.status === 404 ? 'not-selectable' : 'unavailable';
+      return c.json<WorkspaceNativePickerResponse>({ status: 'error', reason });
     }
   });
 

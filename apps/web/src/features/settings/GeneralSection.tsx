@@ -1,10 +1,13 @@
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Info } from 'lucide-react';
 import type { FilePickerProvider, LocalePreference, ThemePreference } from '@orkeva/shared';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useI18n } from '../../subsystems/i18n';
+import { checkSystemWorkspacePicker, type SystemWorkspacePickerCapability } from '../../subsystems/file-chooser';
+import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 
 const MONO_FONTS = [
   { value: 'JetBrains Mono', label: 'JetBrains Mono' },
@@ -12,6 +15,33 @@ const MONO_FONTS = [
   { value: 'Fira Code', label: 'Fira Code' },
   { value: 'ui-monospace', label: 'System Monospace' },
 ];
+
+const systemPickerStatus: Record<SystemWorkspacePickerCapability | 'checking', TranslationKey> = {
+  checking: 'settings.filePickerNativeChecking',
+  available: 'settings.filePickerNativeAvailable',
+  platform: 'settings.filePickerNativePlatform',
+  'non-interactive': 'settings.filePickerNativeNonInteractive',
+  unavailable: 'settings.filePickerNativeUnavailable',
+};
+
+function SystemWorkspacePickerStatus() {
+  const { t } = useI18n();
+  const [capability, setCapability] = useState<SystemWorkspacePickerCapability | 'checking'>('checking');
+  useEffect(() => {
+    const controller = new AbortController();
+    void checkSystemWorkspacePicker(controller.signal).then(status => {
+      if (!controller.signal.aborted) setCapability(status);
+    });
+    return () => controller.abort();
+  }, []);
+  const Icon = capability === 'available' ? CheckCircle2 : Info;
+  return (
+    <div role="status" className="flex items-start gap-2 px-4 py-2.5 text-[11.5px] text-[var(--text-muted)]">
+      <Icon size={14} aria-hidden className="mt-px shrink-0" />
+      <span>{t(systemPickerStatus[capability])}</span>
+    </div>
+  );
+}
 
 export function GeneralSection() {
   const { t } = useI18n();
@@ -129,6 +159,7 @@ export function GeneralSection() {
             />
           }
         />
+        {settings.filePickerProvider === 'system' && <SystemWorkspacePickerStatus />}
       </SectionCard>
 
       <SectionCard title={t('settings.startupSection')}>

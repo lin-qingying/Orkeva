@@ -4,19 +4,21 @@ import { fileURLToPath } from 'node:url';
 import { AppSettingsSchema, applySettingsPatch } from '@orkeva/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useNotificationStore } from '../notifications/notificationStore';
 import { chooseFile, grantBrowserFolder, useChooserSession, validateChosenFiles } from './choose-file';
+import { checkSystemWorkspacePicker } from './native-workspace-provider';
 import type { OpenFilesChoiceRequest } from './types';
 
-const { systemFiles, browserDirectory, workspacePath } = vi.hoisted(() => ({
-  systemFiles: vi.fn(), browserDirectory: vi.fn(), workspacePath: vi.fn(),
+const { systemFiles, browserDirectory, workspacePath, nativeWorkspacePath } = vi.hoisted(() => ({
+  systemFiles: vi.fn(), browserDirectory: vi.fn(), workspacePath: vi.fn(), nativeWorkspacePath: vi.fn(),
 }));
 vi.mock('./system-provider', () => ({ chooseSystemFiles: systemFiles }));
 vi.mock('./browser-directory-source', () => ({ canGrantBrowserDirectory: () => true, requestBrowserDirectory: browserDirectory }));
-vi.mock('../../services/api-client', () => ({ apiClient: { workspacePicker: workspacePath } }));
+vi.mock('../../services/api-client', () => ({ apiClient: { workspacePicker: workspacePath, workspaceNativePicker: nativeWorkspacePath } }));
 vi.mock('../../components/ui/Dialog', () => ({ hasOpenDialogs: () => false }));
 
 function setProvider(filePickerProvider: 'orkeva' | 'system') {
-  useSettingsStore.setState({ settings: AppSettingsSchema.parse({ filePickerProvider }) });
+  useSettingsStore.setState({ settings: AppSettingsSchema.parse({ filePickerProvider, locale: 'en-US' }) });
 }
 function session() {
   const active = useChooserSession.getState().active;
@@ -34,7 +36,10 @@ const imageRequest: OpenFilesChoiceRequest = { kind: 'open-files', accept: ['ima
 
 describe('central file chooser contract', () => {
   beforeEach(() => { vi.resetAllMocks(); setProvider('orkeva'); });
-  afterEach(() => { useChooserSession.getState().active?.settle({ status: 'cancelled' }); });
+  afterEach(() => {
+    useChooserSession.getState().active?.settle({ status: 'cancelled' });
+    useNotificationStore.setState({ items: [] });
+  });
 
   it('defaults existing settings to Orkeva and patches the provider without resetting other settings', () => {
     const settings = AppSettingsSchema.parse({ locale: 'zh-CN' });
@@ -42,20 +47,91 @@ describe('central file chooser contract', () => {
     expect(applySettingsPatch(settings, { filePickerProvider: 'system' })).toMatchObject({ filePickerProvider: 'system', locale: 'zh-CN' });
   });
 
-  it('opens a verified-path picker directly even when System is preferred', async () => {
+  it('opens the system path provider directly, with no capability preflight or internal dialog', async () => {
     setProvider('system');
-    const directory = chooseFile({ kind: 'directory', initialPath: '/work' });
-    expect(session()).toMatchObject({ phase: 'browsing', request: { initialPath: '/work' } });
+    const path = 'C:\\Orkeva\\项目 e\u0301';
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'selected', kind: 'directory', path });
+    const directory = chooseFile({ kind: 'directory', initialPath: path });
+    expect(session()).toMatchObject({ phase: 'native-path', request: { initialPath: path } });
+    expect(nativeWorkspacePath).toHaveBeenCalledExactlyOnceWith({
+      action: 'pick', mode: 'directory', initialPath: path,
+    }, expect.any(AbortSignal));
     expect(systemFiles).not.toHaveBeenCalled();
     expect(workspacePath).not.toHaveBeenCalled();
-    session().settle({ status: 'selected', path: '/work' });
-    await expect(directory).resolves.toEqual({ status: 'selected', path: '/work' });
+    await expect(directory).resolves.toEqual({ status: 'selected', path });
 
-    const project = chooseFile({ kind: 'project-file', projectId: 'registered' });
-    expect(session()).toMatchObject({ phase: 'browsing', request: { projectId: 'registered' } });
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'selected', kind: 'file', relativePath: 'docs/项目.md' });
+    const project = chooseFile({ kind: 'project-file', projectId: 'registered', extensions: ['.md'] });
+    expect(session()).toMatchObject({ phase: 'native-path', request: { projectId: 'registered' } });
+    expect(nativeWorkspacePath).toHaveBeenLastCalledWith({
+      action: 'pick', mode: 'file', projectId: 'registered', initialPath: undefined, extensions: ['.md'],
+    }, expect.any(AbortSignal));
+    await expect(project).resolves.toEqual({ status: 'selected', relativePath: 'docs/项目.md' });
+  });
+
+  it('checks capability without opening a prompt or creating a chooser session', async () => {
+    const signal = new AbortController().signal;
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'capability', available: false, reason: 'platform' });
+    await expect(checkSystemWorkspacePicker(signal)).resolves.toBe('platform');
+    expect(nativeWorkspacePath).toHaveBeenCalledExactlyOnceWith({ action: 'capability' }, signal);
+    expect(useChooserSession.getState().active).toBeNull();
+    expect(workspacePath).not.toHaveBeenCalled();
     expect(systemFiles).not.toHaveBeenCalled();
+    expect(useNotificationStore.getState().items).toEqual([]);
+
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'capability', available: true });
+    await expect(checkSystemWorkspacePicker(signal)).resolves.toBe('available');
+    nativeWorkspacePath.mockRejectedValueOnce(new Error('unreachable'));
+    await expect(checkSystemWorkspacePicker(signal)).resolves.toBe('unavailable');
+  });
+
+  it('settles a native cancel silently without opening another picker', async () => {
+    setProvider('system');
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'cancelled' });
+    await expect(chooseFile({ kind: 'directory' })).resolves.toEqual({ status: 'cancelled' });
+    expect(nativeWorkspacePath).toHaveBeenCalledTimes(1);
+    expect(workspacePath).not.toHaveBeenCalled();
+    expect(systemFiles).not.toHaveBeenCalled();
+    expect(useChooserSession.getState().active).toBeNull();
+    expect(useNotificationStore.getState().items).toEqual([]);
+  });
+
+  it.each([
+    ['unavailable', 'unavailable', 'System path picker unavailable. Select Orkeva in Settings.'],
+    ['busy', 'busy', 'The system path picker is already open.'],
+    ['unsupported-location', 'unsupported-location', 'This location is not supported by the system path picker.'],
+    ['not-selectable', 'invalid-selection', 'This item cannot be selected here.'],
+    ['permission', 'permission', 'Access to this location was denied.'],
+  ])('reports native %s once, without fallback', async (providerReason, reason, message) => {
+    setProvider('system');
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'error', reason: providerReason });
+    await expect(chooseFile({ kind: 'directory' })).resolves.toEqual({ status: 'error', reason, reported: true });
+    expect(useNotificationStore.getState().items).toEqual([expect.objectContaining({ kind: 'error', announce: true, message })]);
+    expect(workspacePath).not.toHaveBeenCalled();
+    expect(systemFiles).not.toHaveBeenCalled();
+    expect(useChooserSession.getState().active).toBeNull();
+  });
+
+  it('never reports an error or restores a native selection after its caller aborts', async () => {
+    setProvider('system');
+    const late = deferred<{ status: 'error'; reason: 'unavailable' }>();
+    nativeWorkspacePath.mockReturnValue(late.promise);
+    const abort = new AbortController();
+    const directory = chooseFile({ kind: 'directory' }, { signal: abort.signal });
+    const transportSignal = nativeWorkspacePath.mock.calls[0]?.[1] as AbortSignal;
+    abort.abort();
+    await expect(directory).resolves.toEqual({ status: 'cancelled' });
+    expect(transportSignal.aborted).toBe(true);
+
+    setProvider('orkeva');
+    const next = chooseFile({ kind: 'directory' });
+    await expect(chooseFile({ kind: 'directory' })).resolves.toEqual({ status: 'error', reason: 'busy' });
+    late.resolve({ status: 'error', reason: 'unavailable' });
+    await late.promise;
+    expect(session().phase).toBe('browsing');
+    expect(useNotificationStore.getState().items).toEqual([]);
     session().settle({ status: 'cancelled' });
-    await expect(project).resolves.toEqual({ status: 'cancelled' });
+    await expect(next).resolves.toEqual({ status: 'cancelled' });
   });
 
   it('opens the actual native-file provider synchronously and never falls back after cancel', async () => {
@@ -86,7 +162,8 @@ describe('central file chooser contract', () => {
     await expect(result).resolves.toEqual({ status: 'cancelled' });
   });
 
-  it('validates explicit quick @ selections in the registered scope, not through a parallel provider', async () => {
+  it.each(['orkeva', 'system'] as const)('validates explicit quick @ selections within the registered scope in %s without a second chooser', async provider => {
+    setProvider(provider);
     workspacePath.mockResolvedValue({ status: 'selected', kind: 'file', path: '/work/docs/说明.md', relativePath: 'docs/说明.md' });
     const request = { kind: 'project-file', projectId: 'registered', suggestedRelativePath: 'docs/说明.md' } as const;
     await expect(chooseFile(request)).resolves.toEqual({ status: 'selected', relativePath: 'docs/说明.md' });
@@ -94,6 +171,7 @@ describe('central file chooser contract', () => {
       action: 'select', mode: 'file', projectId: 'registered', relativePath: 'docs/说明.md',
     }, expect.any(AbortSignal));
     expect(systemFiles).not.toHaveBeenCalled();
+    expect(nativeWorkspacePath).not.toHaveBeenCalled();
   });
 
   it('rejects late completion after caller abort and never replaces an active chooser', async () => {
@@ -134,9 +212,12 @@ function* featureSources(root: string): Generator<string> {
 }
 it('prevents feature and shell code from directly using a chooser provider or branching on the preference', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
-  const bypass = /WorkspacePathPicker|workspacePicker\s*\(|show(?:OpenFile|SaveFile|Directory)Picker\b|createGrantedDirectorySource|chooseSystemFiles|<input\b[^>]*\btype=["']file["']|filePickerProvider/;
+  const bypass = /WorkspacePathPicker|workspace(?:Native)?Picker\s*\(|show(?:OpenFile|SaveFile|Directory)Picker\b|createGrantedDirectorySource|chooseSystem(?:Files|WorkspacePath)|<input\b[^>]*\btype=["']file["']/;
   for (const path of [...featureSources(join(root, 'features')), ...featureSources(join(root, 'shell'))]) {
-    if (path.endsWith(join('settings', 'GeneralSection.tsx'))) continue; // preference editor, not chooser consumer
-    expect(readFileSync(path, 'utf8'), path).not.toMatch(bypass);
+    const source = readFileSync(path, 'utf8');
+    expect(source, path).not.toMatch(bypass);
+    if (!path.endsWith(join('settings', 'GeneralSection.tsx'))) {
+      expect(source, path).not.toMatch(/\bfilePickerProvider\b/);
+    }
   }
 });

@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { type WorkspacePickerRequest, type WorkspacePickerResponse, WorkspacePickerResponseSchema } from '@orkeva/shared';
+import { WorkspaceNativePickerResponseSchema, type WorkspacePickerRequest, type WorkspacePickerResponse, WorkspacePickerResponseSchema } from '@orkeva/shared';
 import { Hono } from 'hono';
+import type { NativeWorkspacePicker } from '../infrastructure/fs/native-workspace-picker.js';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import { createWorkspaceRoutes } from './workspace.js';
@@ -241,4 +242,78 @@ describe('workspace chooser protocol', () => {
     }
     // This is the only route case that starts the real Windows metadata helper.
   }, process.platform === 'win32' ? 20_000 : undefined);
+});
+
+
+describe('native workspace picker route', () => {
+  const selected = { status: 'selected', kind: 'file', relativePath: '子目录/文件.md' } as const;
+  const requestFile = { action: 'pick', mode: 'file', projectId: 'registered', extensions: ['.md'] };
+  const root = 'C:\\Registered';
+  const nativeUrl = endpoint.replace(/picker$/, 'native-picker');
+
+  function nativeFixture() {
+    const native = vi.fn<NativeWorkspacePicker>().mockResolvedValue(selected);
+    const requireRegisteredProject = vi.fn((_id: string) => ({ repoPath: root }));
+    const app = new Hono().route('/api/workspace', createWorkspaceRoutes({ requireRegisteredProject }, undefined, native));
+    return { native, requireRegisteredProject, app };
+  }
+
+  function nativeRequest(app: Hono, body: unknown, extra = {}) {
+    return app.request(nativeUrl, {
+      method: 'POST', headers: { ...headers, ...extra },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  }
+
+  it('passes a guarded request and its abort signal with the registered file scope', async () => {
+    const { app, native, requireRegisteredProject } = nativeFixture();
+    const controller = new AbortController();
+    const req = new Request(nativeUrl, { method: 'POST', headers, signal: controller.signal, body: JSON.stringify(requestFile) });
+    native.mockImplementationOnce(async (_body, _scope, signal) => {
+      expect(signal).toBe(req.signal);
+      return selected;
+    });
+    const response = await app.fetch(req);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(WorkspaceNativePickerResponseSchema.parse(await response.json())).toEqual(selected);
+    expect(native).toHaveBeenCalledExactlyOnceWith(requestFile, root, req.signal);
+    expect(requireRegisteredProject.mock.calls).toEqual([['registered'], ['registered']]);
+  });
+
+  it('never exposes results for a project that was changed while the native dialog was open', async () => {
+    const { app, native, requireRegisteredProject } = nativeFixture();
+    requireRegisteredProject.mockReturnValueOnce({ repoPath: root }).mockReturnValueOnce({ repoPath: 'C:\\Reassigned' });
+    const response = await nativeRequest(app, requestFile);
+    expect(await response.json()).toEqual({ status: 'error', reason: 'not-selectable' });
+    expect(native).toHaveBeenCalledOnce();
+  });
+
+  it('guards content and origin before reading any native request or opening the helper', async () => {
+    const { app, native, requireRegisteredProject } = nativeFixture();
+    const wrongOrigin = new Request(nativeUrl, { method: 'POST',
+      headers: { ...headers, origin: 'https://not-the-workbench.invalid' }, body: 'invalid',
+    });
+    expect((await app.fetch(wrongOrigin)).status).toBe(403);
+    expect(wrongOrigin.bodyUsed).toBe(false);
+    expect((await nativeRequest(app, requestFile, { 'sec-fetch-site': 'same-site' })).status).toBe(403);
+    expect((await nativeRequest(app, requestFile, { 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await nativeRequest(app, ' '.repeat(32_769))).status).toBe(413);
+    expect((await nativeRequest(app, { action: 'pick', mode: 'file' })).status).toBe(400);
+    expect((await nativeRequest(app, { ...requestFile, root })).status).toBe(400);
+    expect((await nativeRequest(app, { action: 'pick', mode: 'directory', projectId: 'registered' })).status).toBe(400);
+    expect((await nativeRequest(app, { ...requestFile, extensions: ['.md;*.exe'] })).status).toBe(400);
+    expect((await nativeRequest(app, { action: 'capability', initialPath: root })).status).toBe(400);
+    expect(native).not.toHaveBeenCalled();
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
+  });
+
+  it('never resolves a project or returns a path on a capability request', async () => {
+    const { app, native, requireRegisteredProject } = nativeFixture();
+    native.mockResolvedValueOnce({ status: 'capability', available: false, reason: 'non-interactive' });
+    const response = await nativeRequest(app, { action: 'capability' });
+    expect(await response.json()).toEqual({ status: 'capability', available: false, reason: 'non-interactive' });
+    expect(requireRegisteredProject).not.toHaveBeenCalled();
+    expect(native).toHaveBeenCalledExactlyOnceWith({ action: 'capability' }, undefined, expect.any(AbortSignal));
+  });
 });

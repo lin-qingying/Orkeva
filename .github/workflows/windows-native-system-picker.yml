@@ -1,0 +1,60 @@
+name: Windows native System picker
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/scripts/native-system-picker-*'
+      - '.github/workflows/windows-native-system-picker.yml'
+      - 'apps/server/src/infrastructure/fs/*picker*'
+      - 'apps/server/src/routes/workspace*'
+      - 'apps/web/src/features/chat/RichComposer.tsx'
+      - 'apps/web/src/features/projects/NewProjectModal.tsx'
+      - 'apps/web/src/features/settings/GeneralSection.tsx'
+      - 'apps/web/src/subsystems/file-chooser/**'
+      - 'packages/shared/src/protocol/workspace-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-system-picker-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-system-picker-product:
+    name: Built Orkeva and real native Windows dialogs in headed Edge
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.x'
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Install pinned Edge driver library in runner temporary storage
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'orkeva-native-product-tools'
+          npm install --prefix $directory --ignore-scripts --no-save --no-package-lock --no-fund --no-audit playwright-core@1.66.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "ORKEVA_BROWSER_TOOLS=$directory" >> $env:GITHUB_ENV
+      - name: Select, cancel, reselect, and close against the real local native picker
+        run: |
+          node .github/scripts/native-system-picker-browser.mjs (Join-Path $env:RUNNER_TEMP 'orkeva-native-product.json')
+          exit $LASTEXITCODE
+      - name: Summarize actual Windows product observations
+        if: always()
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'orkeva-native-product.json'
+          "## Real Windows native Orkeva acceptance" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path $report) {
+            '~~~json' >> $env:GITHUB_STEP_SUMMARY
+            Get-Content $report >> $env:GITHUB_STEP_SUMMARY
+            '~~~' >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "No native product acceptance report was produced." >> $env:GITHUB_STEP_SUMMARY
+          }
