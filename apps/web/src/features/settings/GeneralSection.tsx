@@ -1,4 +1,4 @@
-import type { LocalePreference, ThemePreference } from '@orkeva/shared';
+import type { FilePickerProvider, LocalePreference, ThemePreference } from '@orkeva/shared';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Select } from '../../components/ui/Select';
@@ -108,6 +108,24 @@ export function GeneralSection() {
             <Switch
               checked={app.reduceMotion}
               onChange={(reduceMotion) => void patchSettings({ appearance: { reduceMotion } })}
+            />
+          }
+        />
+      </SectionCard>
+
+      <SectionCard title={t('settings.filePickerSection')}>
+        <FieldRow
+          label={t('settings.filePickerProvider')}
+          description={t('settings.filePickerDesc')}
+          control={
+            <SegmentedControl<FilePickerProvider>
+              ariaLabel={t('settings.filePickerProvider')}
+              value={settings.filePickerProvider}
+              onChange={(filePickerProvider) => void patchSettings({ filePickerProvider })}
+              options={[
+                { value: 'orkeva', label: t('fileChooser.orkeva') },
+                { value: 'system', label: t('fileChooser.system') },
+              ]}
             />
           }
         />

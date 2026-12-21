@@ -186,6 +186,16 @@ describe('workspace chooser protocol', () => {
     expect(pick).not.toHaveBeenCalled();
   });
 
+  it.each(['../repo-extra/note.md', '/root/note.md', 'dir\\note.md', 'dir//note.md'])(
+    'rejects a malformed project-relative selection %j before accessing the filesystem', async relativePath => {
+      const { app, pick, requireRegisteredProject } = fixture();
+      const result = await request(app, { action: 'select', mode: 'file', projectId: 'registered', relativePath });
+      expect(result.status).toBe(400);
+      expect(requireRegisteredProject).not.toHaveBeenCalled();
+      expect(pick).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps real file selection inside the registered canonical root', async () => {
     const parent = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'orkeva-picker-route-'));
     try {
@@ -202,7 +212,7 @@ describe('workspace chooser protocol', () => {
       }));
       const pickFile = { action: 'select', mode: 'file', projectId: 'registered' };
       const started = performance.now();
-      const selected = await (await request(app, { ...pickFile, path: inside })).json();
+      const selected = await (await request(app, { ...pickFile, relativePath: 'note.md' })).json();
       if (process.platform === 'win32' && process.env.CI) {
         console.info(`Windows picker first guarded file selection: ${Math.round(performance.now() - started)} ms`);
       }

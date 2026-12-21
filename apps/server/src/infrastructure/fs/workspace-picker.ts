@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import fs from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
-import type { WorkspacePickerRequest, WorkspacePickerResponse } from '@orkeva/shared';
+import { isWorkspacePickerRelativePath, type WorkspacePickerRequest, type WorkspacePickerResponse } from '@orkeva/shared';
 
 type Listing = Extract<WorkspacePickerResponse, { status: 'listing' }>;
 type Reason = Extract<WorkspacePickerResponse, { status: 'error' }>['reason'];
@@ -166,19 +166,26 @@ try {
       exit 0
     }
     $count = 0
-    foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($target)) {
-      $count++
-      if ($count -gt 10000) { $truncated = $true; break }
-      try { $attr = [IO.File]::GetAttributes($entry) }
-      catch { continue }
-      if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
-      $dir = ($attr -band [IO.FileAttributes]::Directory) -ne 0
-      if (-not $dir -and $request.mode -ne 'file') { continue }
-      $name = [IO.Path]::GetFileName($entry)
-      $itemKind = if ($dir) { 'directory' } else { 'file' }
-      $hidden = $name.StartsWith('.') -or ($attr -band [IO.FileAttributes]::Hidden) -ne 0
-      $entries.Add(@{ name = $name; kind = $itemKind; hidden = $hidden })
-    }
+    # EnumerateFileSystemInfos prepopulates Attributes. Avoid a second metadata
+    # lookup per name; selection still checks every component afresh above.
+    # Drive the enumerator explicitly: PowerShell foreach may collect its RHS.
+    $iterator = ([IO.DirectoryInfo]::new($target)).EnumerateFileSystemInfos().GetEnumerator()
+    try {
+      while ($iterator.MoveNext()) {
+        $entry = $iterator.Current
+        $count++
+        if ($count -gt 10000) { $truncated = $true; break }
+        try { $attr = $entry.Attributes }
+        catch { continue }
+        if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        $dir = ($attr -band [IO.FileAttributes]::Directory) -ne 0
+        if (-not $dir -and $request.mode -ne 'file') { continue }
+        $name = $entry.Name
+        $itemKind = if ($dir) { 'directory' } else { 'file' }
+        $hidden = $name.StartsWith('.') -or ($attr -band [IO.FileAttributes]::Hidden) -ne 0
+        $entries.Add(@{ name = $name; kind = $itemKind; hidden = $hidden })
+      }
+    } finally { $iterator.Dispose() }
   }
   WriteResult @{ path = $target; kind = $kind; drives = $drives; entries = $entries.ToArray(); truncated = $truncated }
 } catch {
@@ -216,6 +223,78 @@ function inspectWindows(path: string | undefined, browse: boolean, mode: Kind, f
   });
 }
 
+
+// Only the names from a successfully checked listing are reusable. Its entries
+// are never evidence that a path still exists or is still safe to select.
+const SNAPSHOT_TTL_MS = 5_000;
+const MAX_DIRECTORIES = 12;
+const MAX_NAMES = 20_000;
+const MAX_ACTIVE_LISTINGS = 4;
+const MAX_PENDING_LISTINGS = 16;
+type CachedListing = { snapshot: Snapshot; expires: number; timer: NodeJS.Timeout };
+const listings = new Map<string, CachedListing>();
+const pending = new Map<string, Promise<Snapshot>>();
+let namesCached = 0;
+let activeListings = 0;
+const waiters: Array<() => void> = [];
+
+function evict(key: string) {
+  const previous = listings.get(key);
+  if (!previous) return;
+  namesCached -= previous.snapshot.entries.length;
+  clearTimeout(previous.timer);
+  listings.delete(key);
+}
+
+function storeListing(key: string, snapshot: Snapshot) {
+  evict(key);
+  while (listings.size >= MAX_DIRECTORIES || namesCached + snapshot.entries.length > MAX_NAMES) {
+    const oldest = listings.keys().next();
+    if (oldest.done) break;
+    evict(oldest.value);
+  }
+  const expires = Date.now() + SNAPSHOT_TTL_MS;
+  const timer = setTimeout(() => evict(key), SNAPSHOT_TTL_MS);
+  timer.unref();
+  namesCached += snapshot.entries.length;
+  listings.set(key, { snapshot, expires, timer });
+}
+
+async function readListing(
+  key: string, loadingKey: string, resultKey: (snapshot: Snapshot) => string,
+  refresh: boolean | undefined, load: () => Promise<Snapshot>,
+): Promise<Snapshot> {
+  const current = pending.get(loadingKey);
+  if (current) return current;
+  const cached = listings.get(key);
+  if (cached && !refresh && cached.expires > Date.now()) {
+    // Touch LRU order, not expiration: repeated queries cannot keep a stale folder alive.
+    listings.delete(key);
+    listings.set(key, cached);
+    return cached.snapshot;
+  }
+  evict(key);
+  if (pending.size >= MAX_PENDING_LISTINGS) throw new PickerError('unavailable');
+  const result = (async () => {
+    if (activeListings >= MAX_ACTIVE_LISTINGS) await new Promise<void>(resolve => waiters.push(resolve));
+    else activeListings++;
+    try {
+      const snapshot = await load();
+      snapshot.entries.sort((a, b) => a.kind !== b.kind ? (a.kind === 'directory' ? -1 : 1) :
+        nameOrder.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      storeListing(resultKey(snapshot), snapshot);
+      return snapshot;
+    } finally {
+      const next = waiters.shift();
+      if (next) next(); // hand over our reserved slot
+      else activeListings--;
+    }
+  })();
+  pending.set(loadingKey, result);
+  try { return await result; }
+  finally { pending.delete(loadingKey); }
+}
+
 function crumbTrail(base: string, target: string, baseName?: string): Listing['breadcrumbs'] {
   const relative = relativeTo(base, target) ?? '';
   const items = [{ name: baseName ?? (paths.basename(base) || base), path: base }];
@@ -236,11 +315,19 @@ export async function pickWorkspacePath(
 ): Promise<WorkspacePickerResponse> {
   try {
     if (request.mode === 'file' && !projectRoot) return { status: 'error', reason: 'not-selectable' };
-    if (request.action === 'select' && !request.path) return { status: 'error', reason: 'invalid-path' };
+    if (request.action === 'select' && !request.path && request.relativePath === undefined) return { status: 'error', reason: 'invalid-path' };
     const root = projectRoot ? requirePath(projectRoot).path : undefined;
+    let explicit = request.path;
+    if (request.relativePath !== undefined) {
+      if (!root || !request.projectId || request.mode !== 'file' || request.action !== 'select' ||
+          explicit !== undefined || !isWorkspacePickerRelativePath(request.relativePath)) {
+        return { status: 'error', reason: 'invalid-path' };
+      }
+      explicit = paths.join(root, ...request.relativePath.split('/'));
+    }
     const defaultPath = parsePath(homedir());
     const home = 'path' in defaultPath ? defaultPath.path : undefined;
-    const target = request.path !== undefined ? requirePath(request.path)
+    const target = explicit !== undefined ? requirePath(explicit)
       : root ? requirePath(root) : home ? requirePath(home) : undefined;
     const browse = request.action === 'browse';
     if (root && (!target || relativeTo(root, target.path) === undefined)) {
@@ -251,9 +338,19 @@ export async function pickWorkspacePath(
     if (root && target && !windows && relativeTo(root, target.path)?.includes('\\')) {
       return { status: 'error', reason: 'not-selectable' };
     }
-    const snapshot = windows
-      ? await inspectWindows(target?.path, browse, request.mode, browse && !root && request.path === undefined)
-      : await inspectPosix(target?.path ?? '/', target?.parts ?? [], browse, request.mode);
+    const fallback = windows && browse && !root && request.path === undefined;
+    const inspect = () => windows
+      ? inspectWindows(target?.path, browse, request.mode, fallback)
+      : inspectPosix(target?.path ?? '/', target?.parts ?? [], browse, request.mode);
+    const keyFor = (path?: string) => JSON.stringify([root ?? null, request.projectId ?? null, request.mode, path ?? null]);
+    const key = keyFor(target?.path);
+    // A default Windows Home lookup can fall back to a drive. Never coalesce it
+    // with an explicit lookup, or cache that drive under the rejected Home path.
+    const snapshot = browse ? await readListing(key, fallback ? key + ':default' : key, value => {
+      const resultPath = requirePath(value.path).path;
+      if (root && relativeTo(root, resultPath) === undefined) throw new PickerError('unsupported-location');
+      return keyFor(resultPath);
+    }, request.refresh, inspect) : await inspect();
     const selected = requirePath(snapshot.path).path;
     if (root && relativeTo(root, selected) === undefined) throw new PickerError('unsupported-location');
     const extensions = (request.extensions ?? []).map((value) => '.' + value.replace(/^\./, '').toLowerCase());
@@ -279,23 +376,31 @@ export async function pickWorkspacePath(
       ];
     const query = request.query?.trim().toLowerCase() ?? '';
     const descending = request.sort === 'name-desc';
-    const entries = snapshot.entries.filter((entry) =>
-      (request.showHidden || !entry.hidden) && (!root || windows || !entry.name.includes('\\')) &&
-      (!query || entry.name.toLowerCase().includes(query)) &&
-      (entry.kind === 'directory' || supportsFile(entry.name, extensions)),
-    ).sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-      const byName = nameOrder.compare(a.name, b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
-      return descending ? -byName : byName;
-    });
+    // The whole snapshot is sorted once. Traverse its two contiguous name
+    // groups in either direction, materializing only the requested page.
+    const source = snapshot.entries;
+    const firstFile = descending ? source.findIndex(entry => entry.kind === 'file') : -1;
+    const folders = firstFile === -1 ? source.length : firstFile;
     const offset = request.offset ?? 0;
-    const page = entries.slice(offset, offset + PAGE_SIZE).map((entry) => ({ ...entry, path: paths.join(selected, entry.name) }));
+    const page: Listing['entries'] = [];
+    let matched = 0;
+    let more = false;
+    for (let index = 0; index < source.length; index++) {
+      const position = !descending ? index : index < folders ? folders - 1 - index : source.length - 1 - (index - folders);
+      const entry = source[position]!;
+      if ((!request.showHidden && entry.hidden) || (root && !windows && entry.name.includes('\\')) ||
+          (query && !entry.name.toLowerCase().includes(query)) ||
+          (entry.kind === 'file' && !supportsFile(entry.name, extensions))) continue;
+      if (matched++ < offset) continue;
+      if (page.length === PAGE_SIZE) { more = true; break; }
+      page.push({ ...entry, path: paths.join(selected, entry.name) });
+    }
     return {
       status: 'listing', path: selected,
       parentPath: selected === base ? null : paths.dirname(selected),
       breadcrumbs: crumbTrail(base, selected, root && paths.basename(root) || undefined),
       locations, entries: page,
-      nextOffset: offset + page.length < entries.length ? offset + page.length : null,
+      nextOffset: more ? offset + page.length : null,
       truncated: snapshot.truncated,
     };
   } catch (error) {

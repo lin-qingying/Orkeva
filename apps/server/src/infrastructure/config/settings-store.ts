@@ -32,6 +32,7 @@ export class LocalSettingsStore {
     // Only the sections listed in the confirmation dialog may be reset here.
     return this.update({
       locale: defaults.locale,
+      filePickerProvider: defaults.filePickerProvider,
       appearance: defaults.appearance,
       network: defaults.network,
       keybindings: defaults.keybindings,

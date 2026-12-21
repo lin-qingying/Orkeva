@@ -382,8 +382,12 @@ export const KeymapSettingsSchema = z.object({
 });
 export type KeymapSettings = z.infer<typeof KeymapSettingsSchema>;
 
+export const FilePickerProviderSchema = z.enum(['orkeva', 'system']);
+export type FilePickerProvider = z.infer<typeof FilePickerProviderSchema>;
+
 export const AppSettingsSchema = z.object({
   locale: LocalePreferenceSchema.default('system'),
+  filePickerProvider: FilePickerProviderSchema.default('orkeva'),
   appearance: AppearanceSettingsSchema.default({}),
   network: NetworkSettingsSchema.default({}),
   canvas: CanvasSettingsSchema.default({}),
@@ -414,6 +418,7 @@ export function applySettingsPatch(current: AppSettings, patch: AppSettingsPatch
   return {
     ...current,
     locale: patch.locale ?? current.locale,
+    filePickerProvider: patch.filePickerProvider ?? current.filePickerProvider,
     appearance: { ...current.appearance, ...patch.appearance },
     network: { ...current.network, ...patch.network },
     canvas: { ...current.canvas, ...patch.canvas },

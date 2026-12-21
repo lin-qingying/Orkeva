@@ -7,15 +7,19 @@ interface SegmentedControlProps<T extends string> {
   value: T;
   options: Array<SegmentedOption<T>>;
   onChange: (value: T) => void;
+  ariaLabel?: string;
 }
 
 export function SegmentedControl<T extends string>({
   value,
   options,
   onChange,
+  ariaLabel,
 }: SegmentedControlProps<T>) {
   return (
     <div
+      role={ariaLabel ? 'group' : undefined}
+      aria-label={ariaLabel}
       style={{ backgroundColor: 'var(--seg-track)' }}
       className="inline-flex items-center gap-0.5 rounded-[10px] border border-[var(--border-subtle)] p-[3px]"
     >
@@ -25,6 +29,7 @@ export function SegmentedControl<T extends string>({
           <button
             key={opt.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(opt.value)}
             style={
               active

@@ -2,7 +2,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { AppSettingsSchema, type AppSettings } from '@orkeva/shared';
-import { KeybindingsSection } from './KeybindingsSection';
+import { MAX_KEYMAP_IMPORT_BYTES } from '../../subsystems/keybindings/keymap';
+import { KeybindingsSection, chooseKeymapImport } from './KeybindingsSection';
+
+const chooser = vi.hoisted(() => ({ choose: vi.fn() }));
+vi.mock('../../subsystems/file-chooser', () => ({ chooseFile: chooser.choose }));
 
 const fixture = vi.hoisted(() => ({ settings: null as AppSettings | null, patchSettings: vi.fn() }));
 vi.mock('../../stores/settingsStore', () => ({
@@ -51,5 +55,32 @@ describe('Settings > Keybindings action tree', () => {
     expect(html).toContain('>或</span>');
     expect(html).toContain('当前快捷键方案：'); expect(html).toContain('更多快捷键操作');
     expect(fixture.patchSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('keymap input through the shared chooser', () => {
+  it('requests one bounded JSON file and does not mutate settings when selection is cancelled', async () => {
+    fixture.patchSettings.mockClear();
+    const controller = new AbortController();
+    chooser.choose.mockResolvedValueOnce({ status: 'cancelled' });
+    expect(await chooseKeymapImport(null, controller.signal)).toEqual({ status: 'cancelled' });
+    expect(chooser.choose).toHaveBeenLastCalledWith({
+      kind: 'open-files', accept: ['.json', 'application/json'], multiple: false, maxFiles: 1,
+      maxFileBytes: MAX_KEYMAP_IMPORT_BYTES, returnFocus: null,
+    }, { signal: controller.signal });
+    expect(fixture.patchSettings).not.toHaveBeenCalled();
+  });
+
+  it('checks the import byte cap before reading and parses a selected valid JSON document', async () => {
+    const signal = new AbortController().signal;
+    const oversized = new File([new Uint8Array(MAX_KEYMAP_IMPORT_BYTES + 1)], 'keymaps.json');
+    const text = vi.spyOn(oversized, 'text');
+    chooser.choose.mockResolvedValueOnce({ status: 'selected', files: [oversized] });
+    expect(await chooseKeymapImport(null, signal)).toMatchObject({ status: 'error' });
+    expect(text).not.toHaveBeenCalled();
+    const file = new File(['{"format":"orkeva-keybindings","version":1,"keybindings":{}}'], 'keymaps.json',
+      { type: 'application/json' });
+    chooser.choose.mockResolvedValueOnce({ status: 'selected', files: [file] });
+    expect(await chooseKeymapImport(null, signal)).toMatchObject({ status: 'selected', patch: { keybindings: {} } });
   });
 });

@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WorkspacePickerRequestSchema } from '@orkeva/shared';
 import { pickWorkspacePath } from './workspace-picker.js';
 
 const temporary: string[] = [];
@@ -63,6 +64,30 @@ describe('workspace picker', () => {
     await expect(pickWorkspacePath({ action: 'select', mode: 'file', path: target, extensions: ['txt'] }, root))
       .resolves.toEqual({ status: 'error', reason: 'not-selectable' });
   });
+
+  it('resolves an explicit quick file reference under the registered root and validates selection afresh', async () => {
+    const root = await fixture();
+    const dir = path.join(root, 'docs');
+    const file = path.join(dir, '文档 📘.md');
+    await fs.mkdir(dir);
+    await fs.writeFile(file, '');
+    const request = { action: 'select', mode: 'file', projectId: 'registered', relativePath: 'docs/文档 📘.md' } as const;
+    expect(WorkspacePickerRequestSchema.safeParse(request).success).toBe(true);
+    await expect(pickWorkspacePath(request, root)).resolves.toEqual({
+      status: 'selected', kind: 'file', path: file, relativePath: request.relativePath,
+    });
+    await fs.unlink(file);
+    await expect(pickWorkspacePath(request, root)).resolves.toEqual({ status: 'error', reason: 'not-found' });
+    for (const relativePath of ['a/../outside', 'a/./b', 'a//b', '/etc', 'dir/', 'a\\b', 'a\0b', 'a\ud800b']) {
+      const invalid = { ...request, relativePath };
+      expect(WorkspacePickerRequestSchema.safeParse(invalid).success).toBe(false);
+      await expect(pickWorkspacePath(invalid, root)).resolves.toEqual({ status: 'error', reason: 'invalid-path' });
+    }
+    for (const invalid of [{ ...request, path: file }, { ...request, action: 'browse' },
+      { ...request, mode: 'directory' }, { ...request, projectId: undefined }]) {
+      expect(WorkspacePickerRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  }, process.platform === 'win32' ? 35_000 : undefined);
 
   it('requires a registered scope for file mode and rejects escapes before traversing the target', async () => {
     const root = await fixture();
@@ -126,6 +151,72 @@ describe('workspace picker', () => {
     expect(second.nextOffset).toBeNull();
     expect(first.truncated).toBe(false);
   });
+
+  it('reuses names across simultaneous views, never reuses them for selection, and refreshes on demand', async () => {
+    const root = await fixture();
+    const first = path.join(root, 'first');
+    const later = path.join(root, 'later');
+    await fs.mkdir(first);
+    const request = { action: 'browse', mode: 'directory', path: root } as const;
+    const reads = vi.spyOn(fs, 'opendir');
+    try {
+      await Promise.all([{}, { query: 'f' }, { sort: 'name-desc' as const }, { showHidden: true }]
+        .map(patch => expect(pickWorkspacePath({ ...request, ...patch })).resolves.toMatchObject({
+          status: 'listing', entries: [{ name: 'first' }],
+        })));
+      if (process.platform !== 'win32') expect(reads).toHaveBeenCalledTimes(1);
+      await fs.rm(first, { recursive: true });
+      await fs.mkdir(later);
+      // A listing is a short-lived display snapshot; submitting a row must check the disk now.
+      await expect(pickWorkspacePath({ ...request, query: 'later' })).resolves.toMatchObject({ status: 'listing', entries: [] });
+      await expect(pickWorkspacePath({ action: 'select', mode: 'directory', path: first }))
+        .resolves.toEqual({ status: 'error', reason: 'not-found' });
+      await expect(pickWorkspacePath({ ...request, refresh: true })).resolves.toMatchObject({
+        status: 'listing', entries: [{ name: 'later' }],
+      });
+      if (process.platform !== 'win32') expect(reads).toHaveBeenCalledTimes(2);
+    } finally { reads.mockRestore(); }
+  }, process.platform === 'win32' ? 45_000 : undefined);
+
+  it('does not share snapshots between project scopes, and reads do not extend their lifetime', async () => {
+    const root = await fixture();
+    const request = { action: 'browse', mode: 'file', path: root, projectId: 'one' } as const;
+    const time = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await expect(pickWorkspacePath(request, root)).resolves.toMatchObject({ status: 'listing', entries: [] });
+      await fs.writeFile(path.join(root, 'new.txt'), '');
+      time.mockReturnValue(1_004_000);
+      await expect(pickWorkspacePath(request, root)).resolves.toMatchObject({ status: 'listing', entries: [] });
+      await expect(pickWorkspacePath({ ...request, projectId: 'two' }, root))
+        .resolves.toMatchObject({ status: 'listing', entries: [{ name: 'new.txt' }] });
+      time.mockReturnValue(1_006_000);
+      await expect(pickWorkspacePath(request, root)).resolves.toMatchObject({ status: 'listing', entries: [{ name: 'new.txt' }] });
+    } finally { time.mockRestore(); }
+  }, process.platform === 'win32' ? 45_000 : undefined);
+
+  it('filters and pages a real 2,048-entry directory without reopening it for either view', async () => {
+    const root = await fixture();
+    for (let i = 0; i < 2048; i += 64) {
+      await Promise.all(Array.from({ length: 64 }, (_, j) => fs.mkdir(path.join(root, 'item-' + (i + j)))));
+    }
+    const request = { action: 'browse', mode: 'directory', path: root } as const;
+    const reads = vi.spyOn(fs, 'opendir');
+    try {
+      const start = performance.now();
+      const first = await pickWorkspacePath(request);
+      const indexed = performance.now();
+      const page = await pickWorkspacePath({ ...request, offset: 2000 });
+      const paged = performance.now();
+      const filtered = await pickWorkspacePath({ ...request, query: 'item-2047' });
+      const done = performance.now();
+      expect(first).toMatchObject({ status: 'listing', nextOffset: 100 });
+      expect(page).toMatchObject({ status: 'listing', nextOffset: null });
+      if (page.status === 'listing') expect(page.entries).toHaveLength(48);
+      expect(filtered).toMatchObject({ status: 'listing', entries: [{ name: 'item-2047' }], nextOffset: null });
+      if (process.platform !== 'win32') expect(reads).toHaveBeenCalledTimes(1);
+      console.info(`Picker 2048 entries (${process.platform}): initial ${(indexed - start).toFixed(1)} ms; page ${(paged - indexed).toFixed(1)} ms; filter ${(done - paged).toFixed(1)} ms`);
+    } finally { reads.mockRestore(); }
+  }, 60_000);
 
   it.skipIf(process.platform === 'win32')('bounds unusually large directory scans', async () => {
     const root = await fixture();

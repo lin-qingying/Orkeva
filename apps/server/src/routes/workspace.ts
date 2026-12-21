@@ -77,7 +77,7 @@ export function createWorkspaceRoutes(projects: RegisteredProjects, pick: PickPa
     if (!parsed.success) return c.json({ error: 'Invalid picker request' }, 400);
 
     const request = parsed.data;
-    if (request.action === 'select' && !request.path) {
+    if (request.action === 'select' && !request.path && !request.relativePath) {
       return c.json<WorkspacePickerResponse>({ status: 'error', reason: 'invalid-path' });
     }
     if (request.mode === 'file' && !request.projectId) {
