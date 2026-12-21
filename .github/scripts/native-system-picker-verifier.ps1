@@ -10,7 +10,35 @@ using System.Text;
 
 public static class OrkevaNativeAcceptance {
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseInput {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr Extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KeyInput {
+        public ushort VirtualKey, Scan;
+        public uint Flags, Time;
+        public UIntPtr Extra;
+    }
+    [StructLayout(LayoutKind.Explicit)]
+    private struct InputData {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyInput Key;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Input {
+        public uint Type;
+        public InputData Data;
+    }
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr control);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, [In] Input[] inputs, int size);
+    [DllImport("kernel32.dll")] private static extern bool ProcessIdToSessionId(uint process, out uint session);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -65,20 +93,50 @@ public static class OrkevaNativeAcceptance {
         }, IntPtr.Zero);
         return result;
     }
+    private static bool IsExactActiveDialog(IntPtr dialog, uint expectedProcess) {
+        uint testSession, dialogSession;
+        return dialog != IntPtr.Zero && expectedProcess != 0 && ProcessFor(dialog) == expectedProcess &&
+            ClassOf(dialog) == "#32770" && IsWindowVisible(dialog) && IsWindowEnabled(dialog) &&
+            ProcessIdToSessionId(GetCurrentProcessId(), out testSession) && testSession != 0 &&
+            ProcessIdToSessionId(expectedProcess, out dialogSession) && dialogSession == testSession &&
+            String.Equals(StationName(), "WinSta0", StringComparison.OrdinalIgnoreCase) &&
+            String.Equals(DesktopName(), "Default", StringComparison.OrdinalIgnoreCase) &&
+            String.Equals(InputDesktopName(), "Default", StringComparison.OrdinalIgnoreCase) &&
+            GetForegroundWindow() == dialog;
+    }
+    private static bool IsNativeButton(IntPtr button, IntPtr dialog, uint expectedProcess, int controlId) {
+        return button != IntPtr.Zero && ProcessFor(button) == expectedProcess &&
+            GetAncestor(button, 2) == dialog && GetDlgCtrlID(button) == controlId && // GA_ROOT
+            String.Equals(ClassOf(button), "Button", StringComparison.OrdinalIgnoreCase) &&
+            IsWindowVisible(button) && IsWindowEnabled(button);
+    }
     public static bool ClickNativeDialogButton(IntPtr dialog, uint expectedProcess, int controlId) {
-        // Test only: never act on an arbitrary foreground window or activate one.
-        if ((controlId != 1 && controlId != 2) || ProcessFor(dialog) != expectedProcess ||
-            ClassOf(dialog) != "#32770" || GetForegroundWindow() != dialog || !IsWindowVisible(dialog))
-            return false;
+        if ((controlId != 1 && controlId != 2) || !IsExactActiveDialog(dialog, expectedProcess)) return false;
         IntPtr button = GetDlgItem(dialog, controlId);
-        if (button == IntPtr.Zero || ProcessFor(button) != expectedProcess ||
-            GetAncestor(button, 2) != dialog || // GA_ROOT
-            !String.Equals(ClassOf(button), "Button", StringComparison.OrdinalIgnoreCase) ||
-            !IsWindowVisible(button) || !IsWindowEnabled(button))
-            return false;
+        if (!IsNativeButton(button, dialog, expectedProcess, controlId)) {
+            button = IntPtr.Zero;
+            EnumChildWindows(dialog, delegate(IntPtr candidate, IntPtr _) {
+                if (!IsNativeButton(candidate, dialog, expectedProcess, controlId)) return true;
+                button = candidate;
+                return false;
+            }, IntPtr.Zero);
+        }
+        if (button == IntPtr.Zero || !IsExactActiveDialog(dialog, expectedProcess)) return false;
         UIntPtr result;
-        return SendMessageTimeout(button, 0x00F5, IntPtr.Zero, IntPtr.Zero, 2, 2000, out result)
+        return SendMessageTimeout(button, 0x00F5, IntPtr.Zero, IntPtr.Zero, 2, 1200, out result)
             != IntPtr.Zero || !IsWindowVisible(dialog); // BM_CLICK; SMTO_ABORTIFHUNG
+    }
+    public static bool SendExactDialogKey(IntPtr dialog, uint expectedProcess, int controlId) {
+        if (controlId != 1 && controlId != 2) return false;
+        // Equivalent to the tester pressing Escape or Enter in the actual
+        // foreground native dialog. Never activate another window.
+        ushort key = (ushort)(controlId == 2 ? 0x1B : 0x0D);
+        var inputs = new[] {
+            new Input { Type = 1, Data = new InputData { Key = new KeyInput { VirtualKey = key } } },
+            new Input { Type = 1, Data = new InputData { Key = new KeyInput { VirtualKey = key, Flags = 2 } } }
+        };
+        return IsExactActiveDialog(dialog, expectedProcess) &&
+            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(Input))) == (uint)inputs.Length;
     }
     public static string TitleOf(IntPtr window) {
         var text = new StringBuilder(1024);
@@ -111,35 +169,43 @@ function Until($timeoutMs, [ScriptBlock] $get) {
 function InvokeButton($root, $window, $helperProcess, $id, $observation) {
   $observation.stage = 'find-native-button'
   $observation.buttonId = $id
-  $conditions = [System.Windows.Automation.Condition[]] @(
-    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
-    [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
-  )
-  $condition = [System.Windows.Automation.AndCondition]::new($conditions)
-  $button = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-  $observation.uiaButtonFound = $null -ne $button
-  $invoke = $null
-  if ($null -ne $button -and $button.Current.IsEnabled -and -not $button.Current.IsOffscreen -and
-      $button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref] $invoke)) {
+  $observation.uiaButtonFound = $false
+  $expectedNames = if ($id -eq '2') { @('Cancel', '取消') } else { @('Select Folder', 'Open', '选择文件夹', '打开') }
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  $invoke = Until 900 {
+    if (-not [OrkevaNativeAcceptance]::IsWindowVisible($window)) { return }
+    foreach ($button in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+      try {
+        $control = $button.Current
+        if ($control.ProcessId -ne $helperProcess -or -not $control.IsEnabled -or $control.IsOffscreen -or
+            ($control.AutomationId -ne $id -and $control.Name.Replace('&', '').Trim() -notin $expectedNames)) { continue }
+        $observation.uiaButtonFound = $true
+        $candidate = $null
+        if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref] $candidate)) { return $candidate }
+      } catch [System.Windows.Automation.ElementNotAvailableException] { continue }
+    }
+  }
+  if ($null -ne $invoke) {
     $observation.stage = 'invoke-uia-button'
-    try {
-      $invoke.Invoke()
+    try { $invoke.Invoke() } catch { $observation.uiaInvokeFailed = $true }
+    if (Until 650 { if (-not [OrkevaNativeAcceptance]::IsWindowVisible($window)) { $true } }) {
       $observation.buttonMethod = 'UIAutomation.Invoke'
       return
-    } catch {
-      $observation.uiaInvokeError = $_.Exception.GetBaseException().Message
-      if (-not [OrkevaNativeAcceptance]::IsWindowVisible($window)) {
-        $observation.buttonMethod = 'UIAutomation.Invoke'
-        return
-      }
     }
   }
   $observation.stage = 'click-native-button'
-  if ([OrkevaNativeAcceptance]::ClickNativeDialogButton($window, $helperProcess, [int] $id)) {
+  if ([OrkevaNativeAcceptance]::ClickNativeDialogButton($window, $helperProcess, [int] $id) -and
+      (Until 500 { if (-not [OrkevaNativeAcceptance]::IsWindowVisible($window)) { $true } })) {
     $observation.buttonMethod = 'Win32.BM_CLICK'
     return
   }
-  throw "Windows did not expose an invokable control or a matching visible foreground native button with ID $id"
+  $observation.stage = 'native-dialog-key'
+  if ([OrkevaNativeAcceptance]::SendExactDialogKey($window, $helperProcess, [int] $id)) {
+    $observation.buttonMethod = if ($id -eq '2') { 'Win32.SendInput.Escape' } else { 'Win32.SendInput.Enter' }
+    return
+  }
+  throw "Windows did not expose a usable control, and the exact verified foreground dialog did not accept the keyboard fallback for ID $id"
 }
 
 $action = $env:ORKEVA_ACCEPT_ACTION
@@ -263,7 +329,9 @@ try {
       }
     }
     if ($null -eq $item) { throw 'Exact fixture row did not expose a real native selection control' }
+    $observation.stage = 'select-native-fixture-row'
     $item.Select()
+    $observation.fixtureRowSelected = $true
     InvokeButton $tree $window $nativeProcess.Id '1' $observation
   } elseif ($action -eq 'select-fixture-path') {
     $observation.stage = 'find-native-file-name-editor'
