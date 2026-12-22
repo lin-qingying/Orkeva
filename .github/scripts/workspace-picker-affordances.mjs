@@ -250,7 +250,7 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   await packageFile.waitFor();
   await fileList.focus();
   await keys(['Control'], async () => {
-    await expectBadge(filePicker, 'filePicker.cancel', /Ctrl.*F9/i);
+    await expectBadge(button(filePicker, 'Cancel'), 'filePicker.cancel', /Ctrl.*F9/i);
     assert(await fileConfirm.isDisabled());
     await expectQuiet(filePicker, 'unselected file advertised Confirm', 'filePicker.confirm');
   });
