@@ -1,4 +1,4 @@
-import { Fragment, useLayoutEffect, type ReactNode } from 'react';
+import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useI18n } from '../../subsystems/i18n';
 import { isGestureModifier, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
@@ -69,23 +69,45 @@ const hintPositions: Record<ShortcutHintPlacement, string> = {
 export function shortcutHintPlacementClass(placement?: ShortcutHintPlacement, constraint?: ShortcutHintConstraint) {
   if (!placement) return '';
   const width = constraint === 'picker' ? 'max-w-[min(12rem,calc(100cqw-3rem))]' :
-    constraint === 'field' ? 'max-w-[min(12rem,calc(100cqw-8rem))]' : 'max-w-48';
+    constraint === 'field' ? 'max-w-[min(12rem,calc(100cqw-8rem))]' : 'max-w-[calc(100vw-1rem)]';
   const offset = placement.startsWith('above') ? (constraint ? 'mb-0.5' : 'mb-1') :
     placement.startsWith('below') ? (constraint ? 'mt-0.5' : 'mt-1') :
     placement === 'before' ? (constraint ? 'mr-0.5' : 'mr-1') :
     placement === 'after' ? (constraint ? 'ml-0.5' : 'ml-1') : '';
-  return 'absolute z-30 overflow-hidden whitespace-nowrap ' + hintPositions[placement] + ' ' + width + (offset ? ' ' + offset : '');
+  return 'absolute z-30 w-max overflow-hidden whitespace-nowrap ' + hintPositions[placement] + ' ' + width + (offset ? ' ' + offset : '');
 }
 
 type BadgeStyle = { className?: string; variant?: KbdVariant };
-type BadgeProps = BadgeStyle & { reserve: EffectiveKeybinding };
+type BadgeProps = BadgeStyle & { reserve: EffectiveKeybinding; positioned?: boolean };
 
 function ShortcutBadge({
-  reserve, active, className = '', variant, matched, visible,
+  reserve, active, className = '', variant, matched, visible, positioned,
 }: BadgeProps & { active?: EffectiveKeybinding; matched?: readonly number[]; visible: boolean }) {
   const binding = active ?? reserve;
   const alternate = binding.combo !== reserve.combo;
+  const surface = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const node = surface.current;
+    const window = node?.ownerDocument.defaultView;
+    if (!positioned || !visible || !node || !window) return;
+    // Shift just enough to keep edge-anchored chords inside the viewport. This
+    // is a decorative out-of-flow surface; the control never moves.
+    const fitEdge = () => {
+      node.style.transform = '';
+      const rect = node.getBoundingClientRect();
+      const right = node.ownerDocument.documentElement.clientWidth - 4;
+      const shift = rect.left < 4 ? 4 - rect.left : rect.right > right ? right - rect.right : 0;
+      if (shift) node.style.transform = `translateX(${shift}px)`;
+    };
+    fitEdge();
+    window.addEventListener('resize', fitEdge);
+    return () => { window.removeEventListener('resize', fitEdge); node.style.transform = ''; };
+  }, [positioned, visible, binding.combo, className]);
+  const fitLine = positioned
+    ? 'max-w-full h-auto! flex-wrap whitespace-normal! [overflow-wrap:anywhere] ' + (variant === 'compact' ? 'min-h-4' : 'min-h-[18px]')
+    : undefined;
   return <span
+    ref={surface}
     aria-hidden="true"
     data-shortcut-command={binding.commandId}
     data-shortcut-scope={binding.scope}
@@ -94,11 +116,15 @@ function ShortcutBadge({
     className={'pointer-events-none inline-flex items-center transition-opacity duration-150 ease-out motion-reduce:transition-none ' +
       (visible ? 'opacity-100 ' : 'opacity-0 ') + className}
   >
-    <span className="relative inline-flex">
-      <ShortcutKeycap combo={reserve.combo} variant={variant} className={alternate ? 'invisible' : undefined}
-        matched={alternate ? undefined : matched} />
-      {alternate && <ShortcutKeycap combo={binding.combo} variant={variant} className="absolute right-0 top-0" matched={matched} />}
-    </span>
+    {/* Anchored hints are already outside layout. Size them from the actual
+        gesture, never from a possibly shorter, invisible primary binding. */}
+    {positioned || !alternate
+      ? <ShortcutKeycap combo={binding.combo} variant={variant} matched={matched} className={fitLine} />
+      : <span className="relative inline-flex">
+        <ShortcutKeycap combo={reserve.combo} variant={variant} className="invisible" />
+        <ShortcutKeycap combo={binding.combo} variant={variant}
+          className="absolute right-0 top-0 z-10 w-max" matched={matched} />
+      </span>}
   </span>;
 }
 
@@ -157,7 +183,7 @@ export function ShortcutAffordance({
   });
   const hintClass = [shortcutHintPlacementClass(placement, constraint), className].filter(Boolean).join(' ');
   const hint = discover
-    ? binding && <ShortcutBadge reserve={binding} className={hintClass} variant={variant} visible />
-    : reserve && <HeldShortcutBadge reserve={reserve} ranked={presentation.ranked} commandId={commandId} scope={scope} platform={platform} className={hintClass} variant={variant} />;
+    ? binding && <ShortcutBadge reserve={binding} positioned={Boolean(placement)} className={hintClass} variant={variant} visible />
+    : reserve && <HeldShortcutBadge reserve={reserve} ranked={presentation.ranked} commandId={commandId} scope={scope} platform={platform} positioned={Boolean(placement)} className={hintClass} variant={variant} />;
   return children({ triggerProps, hint });
 }

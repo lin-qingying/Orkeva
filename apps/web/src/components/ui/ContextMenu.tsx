@@ -1,17 +1,13 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../../subsystems/i18n';
-import { MenuSurface } from './MenuSurface';
+import { MenuSurface, type MenuSurfaceItem } from './MenuSurface';
 
-export interface ContextMenuItem {
-  id: string;
-  label: string;
-  icon?: ReactNode;
-  danger?: boolean;
-  disabled?: boolean;
-  dividerAbove?: boolean;
-  onSelect: () => void;
-}
+export type ContextMenuItem = Omit<MenuSurfaceItem, 'separatorBefore'> & { dividerAbove?: boolean };
+export type ContextMenuGroup = { id: string; label: string; items: readonly ContextMenuItem[] };
+type ContextMenuContents =
+  | { items: readonly ContextMenuItem[]; groups?: never }
+  | { groups: readonly ContextMenuGroup[]; items?: never };
 
 export type ContextMenuOpening = {
   x: number;
@@ -23,11 +19,11 @@ export type ContextMenuOpening = {
 interface ContextMenuPanelProps {
   x: number;
   y: number;
-  items: readonly ContextMenuItem[];
   label: string;
   onClose: () => void;
   openingEvent?: Event;
   returnFocus?: HTMLElement | null;
+  keepOpenOnTrigger?: boolean;
 }
 
 export function dismissContextMenu<Opening extends ContextMenuOpening>(current: Opening | null, opening: Opening): Opening | null {
@@ -55,7 +51,7 @@ export function contextMenuOpening(event: MouseEvent | KeyboardEvent, trigger?: 
 }
 
 export function ContextMenu({ label, openingEvent, returnFocus, ...props }:
-  Omit<ContextMenuPanelProps, 'label'> & { label?: string } & ContextMenuOpening) {
+  Omit<ContextMenuPanelProps, 'label'> & { label?: string } & ContextMenuOpening & ContextMenuContents) {
   const { t } = useI18n();
   const trigger = useMemo(() => {
     if (returnFocus !== undefined) return returnFocus;
@@ -70,7 +66,11 @@ export function ContextMenu({ label, openingEvent, returnFocus, ...props }:
   );
 }
 
-export function ContextMenuPanel({ x, y, openingEvent, returnFocus, label, items, onClose }: ContextMenuPanelProps) {
-  return <MenuSurface x={x} y={y} label={label} openingEvent={openingEvent} returnFocus={returnFocus}
-    items={items.map(({ dividerAbove, ...item }) => ({ ...item, separatorBefore: dividerAbove }))} onDismiss={onClose} />;
+export function ContextMenuPanel({ x, y, openingEvent, returnFocus, label, items, groups, onClose, keepOpenOnTrigger }:
+  ContextMenuPanelProps & ContextMenuContents) {
+  const menuItem = ({ dividerAbove, ...item }: ContextMenuItem): MenuSurfaceItem => ({ ...item, separatorBefore: dividerAbove });
+  const contents = groups ? { groups: groups.map(group => ({ ...group, items: group.items.map(menuItem) })) }
+    : { items: items.map(menuItem) };
+  return <MenuSurface {...contents} x={x} y={y} label={label} openingEvent={openingEvent} returnFocus={returnFocus}
+    keepOpenOnTrigger={keepOpenOnTrigger} onDismiss={onClose} />;
 }

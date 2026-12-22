@@ -106,6 +106,29 @@ describe('shared command-menu surface', () => {
     expect(markup).toContain('id="' + relations[1]![2] + '" class="mt-0.5 block text-[11px] leading-snug text-[var(--text-muted)]">Wait for your approval');
   });
 
+  it('keeps typed context actions in accessible ordered groups without adding tab stops', () => {
+    const markup = renderToStaticMarkup(<ContextMenuPanel x={16} y={24} label="Create node here" onClose={vi.fn()} groups={[
+      { id: 'engineering', label: 'Engineering & Code', items: [
+        { id: 'code', label: 'Code', icon: <svg />, onSelect: vi.fn() },
+        { id: 'verify', label: 'Verify', description: 'Check the result', dividerAbove: true, onSelect: vi.fn() },
+      ] },
+      { id: 'creative', label: 'Creative & Media', items: [
+        { id: 'write', label: 'Write', onSelect: vi.fn() },
+      ] },
+    ]} />);
+    expect(markup).toContain('role="menu" aria-label="Create node here"');
+    const groupNameIds = [...markup.matchAll(/role="group" aria-labelledby="([^"]+)"/g)];
+    expect(groupNameIds).toHaveLength(2);
+    expect(markup).toContain('id="' + groupNameIds[0]![1] + '"');
+    expect(markup).toContain('Engineering &amp; Code');
+    expect(markup).toContain('Creative &amp; Media');
+    expect(markup.match(/role="menuitem"/g)).toHaveLength(3);
+    expect(markup.match(/tabindex="-1"/g)).toHaveLength(4);
+    expect(markup.indexOf('>Code<')).toBeLessThan(markup.indexOf('>Verify<'));
+    expect(markup.indexOf('>Verify<')).toBeLessThan(markup.indexOf('>Write<'));
+    expect(markup).toMatch(/role="separator".*aria-describedby/);
+  });
+
   it('renders named menu, native out-of-tab-order actions, separators and disabled states', () => {
     const markup = renderToStaticMarkup(<ContextMenuPanel x={16} y={24} label="Node actions" onClose={vi.fn()} items={[
       { id: 'rerun', label: 'Rerun', onSelect: vi.fn() },

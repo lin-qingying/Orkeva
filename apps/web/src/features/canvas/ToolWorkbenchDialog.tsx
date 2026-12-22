@@ -24,7 +24,7 @@ import { useEditorComposition } from '../../components/ui/editor-composition';
 import { Input, Textarea } from '../../components/ui/Input';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { Select } from '../../components/ui/Select';
-import { fixedEditorConfirmation, fixedEditorConfirmationDecision } from '../../components/ui/fixed-editor-shortcut';
+import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -67,6 +67,7 @@ export function ToolWorkbenchDialog() {
   const [running, setRunning] = useState(false);
   const runInFlight = useRef(false);
   const composition = useEditorComposition();
+  const queryConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(Boolean(nodeId && cfg?.toolKind === 'database' && !running));
   const stdinId = useId();
   const previewCodeId = useId();
   const termPreRef = useRef<HTMLPreElement>(null);
@@ -499,7 +500,7 @@ export function ToolWorkbenchDialog() {
           variant="primary"
           size="sm"
           label={runSqlLabel}
-          fixedShortcut={fixedEditorConfirmation}
+          fixedShortcut={queryConfirmation.shortcut} hintPlacement="below-end" className="relative"
           disabled={running}
           onClick={() => void persistAndRun({ dbPath, sql })}
         >
@@ -541,16 +542,9 @@ export function ToolWorkbenchDialog() {
             <Textarea
               mono
               rows={4}
-              {...composition.bindings}
               value={sql}
               onChange={(e) => setSql(e.target.value)}
-              onKeyDown={(event) => {
-                if (event.defaultPrevented || composition.isProtected(event)) return;
-                const decision = fixedEditorConfirmationDecision(event.nativeEvent);
-                if (decision === 'pass') return;
-                event.preventDefault();
-                if (decision === 'activate') void persistAndRun({ dbPath, sql });
-              }}
+              {...queryConfirmation.bind(() => void persistAndRun({ dbPath, sql }))}
             />
           } />
 

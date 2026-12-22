@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
 import { useFieldControlLabels } from './field-control-labels';
+import { consumeRepeatedNativeActivation } from './native-activation';
 
 export interface SelectOption {
   value: string;
@@ -99,7 +100,7 @@ export function Select({
             return;
           }
           if (event.key === 'Enter' || event.key === ' ') {
-            if (event.repeat) { event.preventDefault(); event.stopPropagation(); return; }
+            if (consumeRepeatedNativeActivation(event)) return;
             if (!open) { event.stopPropagation(); return; } // Let the native button click open it.
             if (!popup.ownsKey(native)) return;
             event.preventDefault(); event.stopPropagation();

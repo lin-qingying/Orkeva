@@ -10,6 +10,13 @@ type EditorKey = Pick<KeyboardEvent,
 export interface FixedEditorShortcut {
   readonly combo: string;
   readonly ariaKeyshortcuts?: string;
+  /** Exact modifier indexes currently held on the owning editor, not global keys. */
+  readonly matched?: readonly number[];
+}
+
+export function fixedConfirmationModifier(event: Pick<EditorKey, 'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey'>): 'Ctrl' | 'Meta' | undefined {
+  if (event.altKey || event.shiftKey || event.ctrlKey === event.metaKey) return undefined;
+  return event.ctrlKey ? 'Ctrl' : 'Meta';
 }
 
 /**
@@ -17,8 +24,7 @@ export interface FixedEditorShortcut {
  * repeats belong to the shortcut, but must not run (or inject a native newline).
  */
 export function fixedEditorConfirmationDecision(event: EditorKey): 'pass' | 'repeat' | 'activate' {
-  if (isProtectedEditorKey(event) || event.key !== confirmationKey || event.altKey || event.shiftKey ||
-      event.ctrlKey === event.metaKey) return 'pass';
+  if (isProtectedEditorKey(event) || event.key !== confirmationKey || !fixedConfirmationModifier(event)) return 'pass';
   return event.repeat ? 'repeat' : 'activate';
 }
 

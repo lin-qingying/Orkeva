@@ -3,6 +3,8 @@ import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, useDialogOwnedPor
 
 import { isProtectedEditorKey } from './editor-composition';
 
+const noPosition = () => {};
+
 export function plainPopoverKey(event: KeyboardEvent, composing = false): boolean {
   return !event.defaultPrevented && !isProtectedEditorKey(event, composing) &&
     !event.altKey && !event.ctrlKey && !event.metaKey;
@@ -11,16 +13,16 @@ export function plainPopoverKey(event: KeyboardEvent, composing = false): boolea
 /** Shared lifecycle for anchored listboxes/comboboxes. Navigation and activation
  * are handled by the controls, never a window Enter/arrow handler. */
 export function useAnchoredPopover({
-  id, open, mounted, trigger, panel, onClose, position, focusOnOpen = false,
+  id, open, mounted, trigger, panel, onClose, onEscape, position = noPosition, focusOnOpen = false,
 }: {
   id: string; open: boolean; mounted: boolean; trigger: RefObject<HTMLElement | null>; panel: RefObject<HTMLElement | null>;
-  onClose: () => void; position: () => void; focusOnOpen?: boolean;
+  onClose: () => void; onEscape?: () => boolean; position?: () => void; focusOnOpen?: boolean;
 }) {
   useDialogOwnedPortal(panel, mounted);
   const closing = useRef(false);
   const composing = useRef<EventTarget | null>(null);
-  const latest = useRef({ open, onClose, position });
-  latest.current = { open, onClose, position };
+  const latest = useRef({ open, onClose, onEscape, position });
+  latest.current = { open, onClose, onEscape, position };
   const owns = useCallback((target: EventTarget | null) => target instanceof Node &&
     Boolean(trigger.current?.contains(target) || panel.current?.contains(target)), [trigger, panel]);
   const close = useCallback((restoreFocus = false) => {
@@ -34,11 +36,13 @@ export function useAnchoredPopover({
     latest.current.onClose();
     return true;
   }, [owns, trigger]);
-  const ownsKey = useCallback((event: KeyboardEvent) => {
+  const ownsFocus = useCallback(() => {
     const control = trigger.current;
     return Boolean(latest.current.open && !closing.current && isTopPopoverLayer(id) &&
-      control && owns(event.target) && owns(control.ownerDocument.activeElement) && plainPopoverKey(event, composing.current === event.target));
+      control && owns(control.ownerDocument.activeElement));
   }, [id, owns, trigger]);
+  const ownsKey = useCallback((event: KeyboardEvent) =>
+    ownsFocus() && owns(event.target) && plainPopoverKey(event, composing.current === event.target), [ownsFocus, owns]);
 
   useLayoutEffect(() => {
     if (!open) {
@@ -67,7 +71,7 @@ export function useAnchoredPopover({
       if (event.key !== 'Escape' || event.shiftKey || !ownsKey(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      close(true);
+      if (latest.current.onEscape?.() !== true) close(true);
     };
     const beginInput = (event: CompositionEvent) => { if (owns(event.target)) composing.current = event.target; };
     const endInput = (event: CompositionEvent) => { if (composing.current === event.target) composing.current = null; };
@@ -94,5 +98,5 @@ export function useAnchoredPopover({
       win.removeEventListener('scroll', reposition, true);
     };
   }, [id, mounted, trigger, panel, focusOnOpen, owns, ownsKey, close]);
-  return { close, ownsKey };
+  return { close, ownsFocus, ownsKey };
 }

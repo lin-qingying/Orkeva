@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Brain } from 'lucide-react';
 import { plainPopoverKey, useAnchoredPopover } from '../../components/ui/anchored-popover';
 import { useI18n } from '../../subsystems/i18n';
+import { consumeRepeatedNativeActivation } from '../../components/ui/native-activation';
 
 function formatEffortLabel(level: string, isZh: boolean): string {
   const key = level.trim().toLowerCase();
@@ -181,8 +182,7 @@ export function ReasoningEffortPicker({
         }}
         onKeyDown={event => {
           if ((event.key !== 'Enter' && event.key !== ' ') || event.shiftKey || !plainPopoverKey(event.nativeEvent)) return;
-          event.stopPropagation();
-          if (event.repeat) event.preventDefault();
+          if (!consumeRepeatedNativeActivation(event)) event.stopPropagation();
         }}
         className={`inline-flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
           open

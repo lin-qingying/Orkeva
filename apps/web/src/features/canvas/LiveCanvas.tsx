@@ -39,7 +39,7 @@ import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import {
   ContextMenu, contextMenuOpening, dismissContextMenu, isContextMenuKey,
-  type ContextMenuItem, type ContextMenuOpening,
+  type ContextMenuGroup, type ContextMenuItem, type ContextMenuOpening,
 } from '../../components/ui/ContextMenu';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
@@ -298,11 +298,12 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
 
   const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string }) | null>(null);
-  const [paneCreateMenu, setPaneCreateMenu] = useState<{
-    screenX: number;
-    screenY: number;
-    flowPos: { x: number; y: number };
-  } | null>(null);
+  const [paneCreateMenu, setPaneCreateMenu] = useState<(ContextMenuOpening & {
+    flowPos: Position;
+    visit: number;
+    taskId: string;
+    graphIdentity: NodeInspectionGraphIdentity;
+  }) | null>(null);
   const [pendingDeleteNodeId, setPendingDeleteNodeId] = useState<string | null>(null);
   const [retryingPlan, setRetryingPlan] = useState(false);
 
@@ -319,15 +320,6 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     obs.observe(el);
     return () => obs.disconnect();
   }, [hasNodes]);
-
-  useEffect(() => {
-    if (!paneCreateMenu) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPaneCreateMenu(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [paneCreateMenu]);
 
   // Restore saved viewport when switching tasks
   useEffect(() => {
@@ -493,12 +485,44 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     [activeTaskId, canvasSettings?.defaultEdgePayloadMode, isZh, notify],
   );
 
-  const handleCreateStandaloneNode = (nodeType: NodeType) => {
-    if (!paneCreateMenu) return;
-    const pos = paneCreateMenu.flowPos;
-    setPaneCreateMenu(null);
-    openNodeComposer({ mode: 'standalone', position: pos, defaultType: nodeType });
+  const openPaneCreateMenu = (event: MouseEvent | KeyboardEvent) => {
+    const target = containerRef.current;
+    const current = useGraphStore.getState();
+    if (!target || !activeTaskId || current.activeTaskId !== activeTaskId || current.loadingTask || !graph ||
+        !isSameNodeInspectionGraph(current.graph, graph)) return false;
+    const opening = contextMenuOpening(event, target);
+    const rect = target.getBoundingClientRect();
+    const triggerPoint = event.type === 'keydown' ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      : { x: opening.x, y: opening.y };
+    keyboardInspection.current = null;
+    setNodeMenu(null);
+    setPaneCreateMenu({ ...opening, ...triggerPoint, flowPos: screenToFlowPosition(triggerPoint),
+      visit: current.getTaskVisit(), taskId: activeTaskId, graphIdentity: { id: graph.id, createdAt: graph.createdAt } });
+    return true;
   };
+
+  const isCurrentPaneCreate = (opening: NonNullable<typeof paneCreateMenu>) => {
+    const current = useGraphStore.getState();
+    return current.activeTaskId === opening.taskId && current.getTaskVisit() === opening.visit && !current.loadingTask &&
+      isSameNodeInspectionGraph(current.graph, opening.graphIdentity);
+  };
+
+  const paneCreateGroups = (opening: NonNullable<typeof paneCreateMenu>): ContextMenuGroup[] => NODE_FAMILIES.map(family => ({
+    id: family.id,
+    label: isZh ? family.labelZh : family.labelEn,
+    items: family.types.map(type => {
+      const meta = NODE_TYPE_META[type];
+      return {
+        id: type,
+        label: isZh ? meta.labelZh : meta.labelEn,
+        icon: <span style={{ color: meta.accentHex }}><NodeRoleIcon type={type} className="h-3.5 w-3.5" /></span>,
+        onSelect: () => {
+          if (!isCurrentPaneCreate(opening)) return;
+          openNodeComposer({ mode: 'standalone', position: opening.flowPos, defaultType: type });
+        },
+      };
+    }),
+  }));
 
   const handleRetryPlanning = async () => {
     if (!activeTaskId || !graph?.rootGoal || retryingPlan) return;
@@ -821,6 +845,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     <div
       ref={containerRef}
       data-canvas-workspace-surface
+      role="region" aria-label={isZh ? '画布' : 'Canvas'} tabIndex={0}
       onPointerDownCapture={(event) => {
         if (event.isPrimary) lastPointer.current = event.pointerId;
       }}
@@ -830,6 +855,12 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       onDrop={(e) => void handleDropFiles(e, false)}
       onKeyDownCapture={(event) => {
         const target = event.target;
+        const openContext = isContextMenuKey(event.nativeEvent);
+        if (openContext && target === event.currentTarget && openPaneCreateMenu(event.nativeEvent)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (target instanceof HTMLElement &&
             ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
           if (hasMoveSelection && target.matches('.react-flow__node[data-id], .react-flow__nodesselection-rect')) {
@@ -852,7 +883,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
             singleArrow.current = { event: event.nativeEvent, nodeId };
           }
         }
-        const openNodeMenu = isContextMenuKey(event.nativeEvent);
+        const openNodeMenu = openContext;
         if (
           (!openNodeMenu && !isNodeInspectionKey(event.nativeEvent)) || event.defaultPrevented ||
           !(target instanceof HTMLElement) || !target.matches('.react-flow__node[data-id]')
@@ -880,7 +911,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (nodeId === selectedNodeId) nodeInspectionRef.current?.focus({ preventScroll: true });
         else selectNode(nodeId);
       }}
-      className="@container/orkeva-canvas relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
+      className="@container/orkeva-canvas relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
     >
       <ReactFlow
         nodes={flowNodes}
@@ -953,18 +984,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           selectNode(node.id);
           setNodeMenu({ ...contextMenuOpening(e.nativeEvent, e.currentTarget instanceof HTMLElement ? e.currentTarget : null), nodeId: node.id });
         }}
-        onPaneContextMenu={(e) => {
-          e.preventDefault();
-          setNodeMenu(null);
-          const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-          const rect = containerRef.current?.getBoundingClientRect();
-          const localX = rect ? e.clientX - rect.left : e.clientX;
-          const localY = rect ? e.clientY - rect.top : e.clientY;
-          setPaneCreateMenu({
-            screenX: Math.max(12, Math.min(localX, canvasSize.width - 316)),
-            screenY: Math.max(12, Math.min(localY, canvasSize.height - 360)),
-            flowPos,
-          });
+        onPaneContextMenu={(event) => {
+          if (openPaneCreateMenu('nativeEvent' in event ? event.nativeEvent : event)) event.preventDefault();
         }}
         onPaneClick={() => {
           keyboardInspection.current = null;
@@ -1083,44 +1104,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         </div>
       )}
 
-      {/* Right-Click Blank Canvas -> 4-Family Create Node Picker */}
-      {paneCreateMenu && (
-        <div
-          style={{ left: paneCreateMenu.screenX, top: paneCreateMenu.screenY }}
-          onClick={(e) => e.stopPropagation()}
-          className="orkeva-dialog-in absolute z-40 w-[304px] max-h-[calc(100%-24px)] max-w-[calc(100%-24px)] space-y-2 overflow-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 shadow-[var(--shadow-dropdown)]"
-        >
-          <div className="flex items-center justify-between px-0.5">
-            <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-              {t('canvas.createNodeHere')}
-            </span>
-          </div>
-          {NODE_FAMILIES.map((fam) => (
-            <div key={fam.id}>
-              <div className="mb-1 px-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                {isZh ? fam.labelZh : fam.labelEn}
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {fam.types.map((nt) => {
-                  const m = NODE_TYPE_META[nt];
-                  return (
-                    <button
-                      key={nt}
-                      type="button"
-                      onClick={() => void handleCreateStandaloneNode(nt)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                    >
-                      <span style={{ color: m.accentHex }}>
-                        <NodeRoleIcon type={nt} className="h-3 w-3" />
-                      </span>
-                      <span>{isZh ? m.labelZh : m.labelEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
+      {paneCreateMenu && isCurrentPaneCreate(paneCreateMenu) && (
+        <ContextMenu {...paneCreateMenu} label={t('canvas.createNodeHere')} keepOpenOnTrigger={false}
+          groups={paneCreateGroups(paneCreateMenu)}
+          onClose={() => setPaneCreateMenu(current => dismissContextMenu(current, paneCreateMenu))} />
       )}
 
       {hasMoveSelection && (

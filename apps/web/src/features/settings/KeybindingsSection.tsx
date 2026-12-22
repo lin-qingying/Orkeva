@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronsDown, ChevronsUp, Download, Ellipsis, Info, Layers, Pencil, Plus, RotateCcw, Search, Settings2, Upload, X } from 'lucide-react';
 import { KeymapSettingsSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, type AppSettingsPatch, type KeymapBinding, type KeymapPatch, type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -353,13 +353,13 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
 
   return <div className="@container flex h-full min-h-0 flex-col gap-2 text-[var(--text-primary)]">
     <div className="flex shrink-0 items-center gap-2">
-      <button type="button" aria-label={t('kb.schemeLabel', { name: schemeAccessible })} title={t('kb.schemeLabel', { name: schemeAccessible })}
+      <ActionButton variant="plain" label={t('kb.schemeLabel', { name: schemeAccessible })} aria-label={t('kb.schemeLabel', { name: schemeAccessible })}
         aria-haspopup="menu" aria-expanded={menu?.type === 'profile'}
         onClick={e => menu?.type === 'profile' ? dismissMenu(true) : openMenu('profile', menuAnchor(e.currentTarget, false))}
         className="flex h-8 min-w-0 max-w-[58%] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]">
         <Layers size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
         <span className="truncate">{schemeLabel}</span>
-      </button>
+      </ActionButton>
       {activeProfile && <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]" title={t('kb.basedOn', { preset: inheritedScheme })}>
         {t('kb.basedOn', { preset: inheritedScheme })}
       </span>}

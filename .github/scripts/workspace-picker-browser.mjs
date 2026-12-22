@@ -9,6 +9,12 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
 import { exerciseComponentAccessibility } from './component-accessibility-browser.mjs';
+import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
+import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
+import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
+import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
+import { exerciseSearchEverywhere } from './search-everywhere-browser.mjs';
+import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
 import { exerciseActionButtons } from './action-buttons-browser.mjs';
@@ -273,9 +279,15 @@ try {
     await nativeChooser.setFiles(path.join(home, 'ordinary file.txt'));
     await page.getByText('ordinary file.txt', { exact: true }).waitFor();
     await exerciseActionButtons(page, { url, projectRoot: latest, requests });
+    await exerciseTooltipHitTesting(browser, { url });
     await exerciseComponentAccessibility(browser, { url, projectRoot: latest, alternateProjectRoot: old });
     await exercisePickerEditableShortcut(page, { url, requests });
     await exerciseNativeEditorForms(page, { url });
+    await exerciseSettingsTransactions(browser, { url });
+    await exerciseSearchEverywhere(browser, { url });
+    await exerciseCanvasEditing(browser, { url });
+    await exerciseComposerPopovers(browser, { url, projectRoot: latest });
+    await exerciseShortcutAlternatePaint(browser, { url });
     assert.deepEqual(pageErrors, []);
 
     // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.

@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react';
+import { consumeRepeatedNativeActivation } from './native-activation';
 
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'plain' | 'navigation';
@@ -33,14 +34,20 @@ export function Button({
   size = 'sm',
   iconOnly,
   className = '',
+  onKeyDown,
   children,
   ...props
 }: ButtonProps) {
+  const popup = props['aria-haspopup'];
+  const opensPopup = Boolean(popup && popup !== 'false');
   return (
     <button
       type="button"
       className={variant === 'plain' ? className : `shrink-0 cursor-pointer items-center transition-colors duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${variant === 'navigation' ? 'flex' : 'inline-flex'} ${variant !== 'navigation' ? 'justify-center' : ''} ${VARIANT_CLASS[variant]} ${iconOnly ? '' : SIZE_CLASS[size]} ${className}`}
       {...props}
+      onKeyDown={opensPopup ? event => {
+        if (!consumeRepeatedNativeActivation(event)) onKeyDown?.(event);
+      } : onKeyDown}
     >
       {children}
     </button>

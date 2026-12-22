@@ -30,6 +30,7 @@ import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog, popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -354,12 +355,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     }
   };
 
-  const flushNodeDrafts = async (): Promise<boolean> => {
+  const flushNodeDrafts = async (leaving?: { field: 'title' | 'prompt'; value: string }): Promise<boolean> => {
     const patch: { title?: string; prompt?: string } = {};
-    const nextTitle = titleDraft.trim();
-    const nextPrompt = promptDraft.trim();
-    if (!isGoal && nextTitle && nextTitle !== node.title) patch.title = nextTitle;
-    if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
+    // Blurring one field should not retry another field's rejected write.
+    // The deliberate Run action still flushes both current draft values.
+    if (!isGoal && (!leaving || leaving.field === 'title')) {
+      const nextTitle = (leaving?.value ?? titleDraft).trim();
+      if (nextTitle && nextTitle !== node.title) patch.title = nextTitle;
+    }
+    if (!leaving || leaving.field === 'prompt') {
+      const nextPrompt = (leaving?.value ?? promptDraft).trim();
+      if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
+    }
     if (Object.keys(patch).length === 0) return true;
     try {
       await apiClient.updateNode(activeTaskId, node.id, patch);
@@ -928,39 +935,24 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* NODE CONFIG TAB (Real per-node editing: title, prompt, model, budget, permissions) */}
         {activeTab === 'config' && (
           <div className="space-y-3.5">
-            {!isGoal && (
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {isZh ? '节点标题' : 'Node title'}
-                </label>
-                <Input
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  onBlur={(e) => {
-                    if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
-                  }}
-                />
-              </div>
-            )}
+            {!isGoal && <FieldRow layout="stacked" label={isZh ? '节点标题' : 'Node title'} control={
+              <Input value={titleDraft} onChange={event => setTitleDraft(event.target.value)}
+                onCommit={event => event.currentTarget.blur()}
+                onBlur={event => {
+                  if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) {
+                    void flushNodeDrafts({ field: 'title', value: event.currentTarget.value });
+                  }
+                }} />
+            } />}
 
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {isZh ? '节点指令 (Prompt)' : 'Node prompt'}
-              </label>
-              <Textarea
-                rows={3}
-                value={promptDraft}
-                onChange={(e) => setPromptDraft(e.target.value)}
-                onBlur={(e) => {
-                  if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
-                }}
-              />
-            </div>
+            <FieldRow layout="stacked" label={isZh ? '节点指令 (Prompt)' : 'Node prompt'} control={
+              <Textarea rows={3} value={promptDraft} onChange={event => setPromptDraft(event.target.value)}
+                onBlur={event => {
+                  if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) {
+                    void flushNodeDrafts({ field: 'prompt', value: event.currentTarget.value });
+                  }
+                }} />
+            } />
 
             {!isGoal && (
               <>

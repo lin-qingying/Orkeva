@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { shortcutKeyFromEvent, type ShortcutEventKey } from '../../subsystems/keybindings/input-engine';
 import type { WorkbenchShortcutContext } from '../../subsystems/keybindings/runtime';
 import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
-import { ShortcutAffordance, ShortcutKeycap, shortcutAriaKeyshortcuts, shortcutHintPlacementClass } from './ShortcutHint';
+import { ShortcutAffordance, ShortcutKeycap, shortcutAriaKeyshortcuts, shortcutHintPlacementClass, type ShortcutHintPlacement } from './ShortcutHint';
 
 const fixture = vi.hoisted(() => ({
   bindings: [] as EffectiveKeybinding[], keys: [] as ShortcutEventKey[], context: undefined as WorkbenchShortcutContext | undefined, enabled: true,
@@ -45,9 +45,10 @@ beforeEach(() => {
 describe('shared shortcut titles and hints', () => {
   it('provides out-of-flow, bounded hint locations without reserving control width', () => {
     expect(shortcutHintPlacementClass()).toBe('');
-    expect(shortcutHintPlacementClass('above-end')).toContain('absolute');
+    expect(shortcutHintPlacementClass('above-end')).toContain('absolute z-30 w-max');
     expect(shortcutHintPlacementClass('above-end')).toContain('bottom-full right-0');
     expect(shortcutHintPlacementClass('above-end')).toContain('mb-1');
+    expect(shortcutHintPlacementClass('above-end')).toContain('max-w-[calc(100vw-1rem)]');
     expect(shortcutHintPlacementClass('before', 'picker')).toContain('max-w-[min(12rem,calc(100cqw-3rem))]');
     expect(shortcutHintPlacementClass('below-start', 'field')).toContain('max-w-[min(12rem,calc(100cqw-8rem))]');
   });
@@ -105,7 +106,7 @@ describe('shared shortcut titles and hints', () => {
 });
 
 
-function Control(options: { disabled?: boolean; title?: string; tooltip?: boolean; description?: string } = {}) {
+function Control(options: { disabled?: boolean; title?: string; tooltip?: boolean; description?: string; placement?: ShortcutHintPlacement } = {}) {
   return <ShortcutAffordance commandId="filePicker.confirm" scope="file-picker" label="Select folder"
     className="absolute" {...options}>
     {({ triggerProps, hint }) => <button {...triggerProps} aria-label="Select folder" disabled={options.disabled}>{hint}</button>}
@@ -173,6 +174,13 @@ describe('one shortcut affordance per control', () => {
     expect(held).toContain('title="Select folder (Shift+Alt+ArrowLeft)"');
     expect(held).toContain('data-shortcut-visible="true" data-shortcut-binding="filePicker.confirm.extra"');
     expect(held).toMatch(/<kbd[^>]+invisible[^>]*>.*?<kbd[^>]+absolute right-0 top-0/);
+    const positioned = renderToStaticMarkup(<Control placement="before" />);
+    expect(positioned).toContain('data-shortcut-visible="true" data-shortcut-binding="filePicker.confirm.extra"');
+    expect(positioned).toContain('w-max overflow-hidden whitespace-nowrap right-full');
+    expect(positioned.match(/<kbd/g)).toHaveLength(1);
+    expect(positioned).toContain('flex-wrap whitespace-normal!');
+    expect(positioned).toMatch(/<kbd[^>]*>.*>ArrowLeft<.*<\/kbd>/);
+    expect(positioned).not.toMatch(/<kbd[^>]*>.*>Enter<.*<\/kbd>/);
 
     fixture.keys = [shortcutKeyFromEvent({ key: 'Control', code: 'ControlLeft' }, false)];
     expect(renderToStaticMarkup(<Control />)).toContain('data-shortcut-visible="false"');

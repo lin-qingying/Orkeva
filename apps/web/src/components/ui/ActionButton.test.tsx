@@ -72,18 +72,23 @@ describe('shared action buttons', () => {
     expect(html).not.toMatch(/aria-pressed|px-2\.5/);
   });
 
-  it('supports local editor metadata and only renders a local keycap on explicit request', () => {
+  it('shows local editor metadata only when supplied, and a shared keycap for the held modifier or active recorder', () => {
     const control = renderToStaticMarkup(<ActionButton label="Run query" fixedShortcut={fixedEditorConfirmation}>
       Run query
     </ActionButton>);
     expect(control).toContain('aria-keyshortcuts="Control+Enter Meta+Enter"');
     expect(control).toMatch(/data-tooltip-content="Run query \([^"]*Enter\)"/);
     expect(control).not.toContain('<kbd');
+    const held = renderToStaticMarkup(<ActionButton label="Run query" fixedShortcut={{ ...fixedEditorConfirmation, combo: 'Ctrl+Enter', matched: [0] }} hintPlacement="below-end">Run query</ActionButton>);
+    expect(held).toMatch(/absolute z-30[^<]*><kbd/);
+    expect(held).toMatch(/font-semibold[^>]*>Ctrl/);
+    const inactive = renderToStaticMarkup(<ActionButton label="Run query">Run query</ActionButton>);
+    expect(inactive).not.toMatch(/aria-keyshortcuts|<kbd|Ctrl/);
     const bare = renderToStaticMarkup(<ActionButton label="OK" fixedShortcut={fixedBindingEditorConfirmation}
       hintMode="always" hintClassName="fixed-hint">OK</ActionButton>);
     expect(bare).toContain('data-tooltip-content="OK (Enter)"');
     expect(bare).toContain('aria-description=');
     expect(bare).not.toContain('aria-keyshortcuts');
-    expect(bare).toMatch(/aria-hidden="true" class="fixed-hint"><kbd/);
+    expect(bare).toMatch(/aria-hidden="true" class="pointer-events-none fixed-hint"><kbd/);
   });
 });

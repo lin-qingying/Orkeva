@@ -18,6 +18,20 @@ interface TooltipProps {
 }
 
 const hoverGraceMs = 110;
+type HoverRect = Pick<DOMRectReadOnly, 'left' | 'top' | 'right' | 'bottom'>;
+
+/** The actual tooltip plus the small gap between its edge and the trigger. */
+export function inTooltipHoverRegion(anchor: HoverRect, popup: HoverRect, x: number, y: number): boolean {
+  if (x >= popup.left && x <= popup.right && y >= popup.top && y <= popup.bottom) return true;
+  const above = popup.bottom < anchor.top;
+  if (!above && anchor.bottom >= popup.top) return false;
+  const [top, bottom] = above ? [popup, anchor] : [anchor, popup];
+  if (y < top.bottom || y > bottom.top) return false;
+  const progress = (y - top.bottom) / (bottom.top - top.bottom);
+  const left = top.left + (bottom.left - top.left) * progress;
+  const right = top.right + (bottom.right - top.right) * progress;
+  return x >= left && x <= right;
+}
 
 /** Pointer and keyboard tooltip. No native title competes with this popup. */
 export function Tooltip({ content, children, decorative = false, disabled = false }: TooltipProps) {
@@ -25,6 +39,7 @@ export function Tooltip({ content, children, decorative = false, disabled = fals
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const hover = useRef(false);
   const popupHover = useRef(false);
+  const portalRef = useRef<HTMLDivElement>(null);
   const focus = useRef(false);
   const dismissed = useRef(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -59,23 +74,51 @@ export function Tooltip({ content, children, decorative = false, disabled = fals
   useEffect(() => () => clearTimer(), []);
 
   useEffect(() => {
-    if (!anchorDocument) return;
-    const win = anchorDocument.defaultView;
+    if (!anchor) return;
+    const doc = anchor.ownerDocument;
+    const win = doc.defaultView;
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) close();
     };
-    // Observe, do not consume: dialog/shortcut Escape remains usable.
+    const trackHover = (event: PointerEvent) => {
+      const popup = portalRef.current;
+      if (!popup || event.pointerType === 'touch' || hover.current) return;
+      const inside = inTooltipHoverRegion(anchor.getBoundingClientRect(), popup.getBoundingClientRect(),
+        event.clientX, event.clientY);
+      if (inside === popupHover.current) return;
+      popupHover.current = inside;
+      if (inside) clearTimer();
+      else maybeHide(true);
+    };
+    const leaveDocument = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' || event.relatedTarget !== null) return;
+      hover.current = popupHover.current = false;
+      maybeHide();
+    };
+    const leaveTrigger = (event: Event) => {
+      if (!event.composedPath().includes(anchor)) close();
+    };
+    // The overlay never receives input. Observe the geometry without
+    // consuming, replaying or moving focus on the underlying event.
     win?.addEventListener('keydown', escape, true);
     win?.addEventListener('blur', close);
     win?.addEventListener('resize', close);
-    anchorDocument.addEventListener('scroll', close, true);
+    doc.addEventListener('scroll', close, true);
+    doc.addEventListener('pointermove', trackHover, { capture: true, passive: true });
+    doc.addEventListener('pointerout', leaveDocument, { capture: true, passive: true });
+    doc.addEventListener('pointerdown', leaveTrigger, { capture: true, passive: true });
+    doc.addEventListener('focusin', leaveTrigger, true);
     return () => {
       win?.removeEventListener('keydown', escape, true);
       win?.removeEventListener('blur', close);
       win?.removeEventListener('resize', close);
-      anchorDocument.removeEventListener('scroll', close, true);
+      doc.removeEventListener('scroll', close, true);
+      doc.removeEventListener('pointermove', trackHover, true);
+      doc.removeEventListener('pointerout', leaveDocument, true);
+      doc.removeEventListener('pointerdown', leaveTrigger, true);
+      doc.removeEventListener('focusin', leaveTrigger, true);
     };
-  }, [anchorDocument]);
+  }, [anchor]);
 
   const visible = Boolean(anchor && content && !dismissed.current && anchor.isConnected);
   const trigger: TooltipTrigger = {
@@ -85,10 +128,12 @@ export function Tooltip({ content, children, decorative = false, disabled = fals
       if (event.pointerType === 'touch' || !content) return;
       clearTimer();
       hover.current = true;
+      popupHover.current = false;
       dismissed.current = false;
       setAnchor(event.currentTarget);
     },
-    onPointerLeave: () => {
+    onPointerLeave: event => {
+      if (event.pointerType === 'touch') return;
       hover.current = false;
       maybeHide(true);
     },
@@ -109,18 +154,15 @@ export function Tooltip({ content, children, decorative = false, disabled = fals
   const width = anchorDocument?.defaultView?.innerWidth ?? 0;
   const below = rect !== undefined && rect.top < 42;
   const margin = Math.min(148, width / 2);
-  const portalRef = useRef<HTMLDivElement>(null);
   useDialogOwnedPortal(portalRef, Boolean(rect && anchorDocument));
   const popup = rect && anchorDocument && createPortal(
     <div ref={portalRef} id={id} role="tooltip" aria-hidden={decorative || undefined}
-      onPointerEnter={() => { clearTimer(); popupHover.current = true; }}
-      onPointerLeave={() => { popupHover.current = false; maybeHide(true); }}
       style={{
         left: Math.max(margin, Math.min(rect.left + rect.width / 2, width - margin)),
         top: below ? rect.bottom + 6 : rect.top - 6,
         transform: below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
       }}
-      className="fixed z-[9999] max-w-[min(280px,calc(100vw_-_16px))] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+      className="pointer-events-none fixed z-[9999] max-w-[min(280px,calc(100vw_-_16px))] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
     >
       {content}
     </div>, anchorDocument.body,

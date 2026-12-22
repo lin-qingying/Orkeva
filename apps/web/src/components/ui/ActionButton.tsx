@@ -67,9 +67,9 @@ export function ActionButton({
   );
   const fixed = suppressShortcut ? undefined : fixedShortcut;
   const shortcutLabel = fixed ? formatComboLabel(fixed.combo, t) : undefined;
-  // Local editor confirmations normally describe, not actively track, keys being edited.
-  const hint = fixed && hintMode === 'always'
-    ? <span aria-hidden="true" className={[shortcutHintPlacementClass(hintPlacement, hintConstraint), hintClassName].filter(Boolean).join(' ')}><ShortcutKeycap combo={fixed.combo} variant={hintVariant} /></span>
+  // Editor-owned modifier feedback uses the same keycaps as command buttons; no global editable-input listening.
+  const hint = fixed && (hintMode === 'always' || fixed.matched?.length)
+    ? <span aria-hidden="true" className={['pointer-events-none', shortcutHintPlacementClass(hintPlacement, hintConstraint), hintClassName].filter(Boolean).join(' ')}><ShortcutKeycap combo={fixed.combo} variant={hintVariant} matched={fixed.matched} /></span>
     : undefined;
   return render(describeShortcutTrigger(label, shortcutLabel, fixed?.ariaKeyshortcuts, accessibleDescription, {
     tooltip, shortcutCaption: t('kb.shortcutColumn'),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDiff,
   FolderGit2,
@@ -14,7 +14,9 @@ import {
   Undo2,
   Workflow as WorkflowIcon,
 } from 'lucide-react';
-import { Dialog } from '../components/ui/Dialog';
+import { Dialog, type DialogLayer } from '../components/ui/Dialog';
+import { useEditorComposition } from '../components/ui/editor-composition';
+import { useComboboxResults } from '../components/ui/combobox-results';
 import { ActionButton } from '../components/ui/ActionButton';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -33,6 +35,8 @@ interface SearchItem extends SearchableItem {
   icon: typeof Search;
   action: () => void;
 }
+
+export { comboboxOptionId as searchOptionId } from '../components/ui/combobox-results';
 
 export function SearchEverywhere() {
   const { t, locale } = useI18n();
@@ -54,9 +58,11 @@ export function SearchEverywhere() {
   const undoCount = useGraphStore((s) => s.undoStack.length);
   const redoCount = useGraphStore((s) => s.redoStack.length);
 
+  const input = useRef<HTMLInputElement>(null);
+  const layer = useRef<DialogLayer>(null);
+  const activated = useRef(false);
+  const composition = useEditorComposition();
   const [query, setQuery] = useState('');
-  const [activeIndex, setActiveIndex] = useState(0);
-  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const allItems = useMemo<SearchItem[]>(() => {
     const cmdGroup = t('cmd.group.commands');
@@ -228,93 +234,112 @@ export function SearchEverywhere() {
 
   const filtered = useMemo(() => filterSearchItems(allItems, query), [allItems, query]);
 
-  useEffect(() => {
-    setActiveIndex(0);
-  }, [query, open]);
+  const results = useComboboxResults(filtered, open, item => item.id);
+  useLayoutEffect(() => { activated.current = false; }, [open]);
 
-  useEffect(() => {
-    itemRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
-  }, [activeIndex]);
-
-  const executeItem = (item: SearchItem | undefined) => {
-    if (!item) return;
+  const close = () => {
     setOpen(false);
     setQuery('');
+    results.reset();
+  };
+  const executeItem = (item: SearchItem | undefined) => {
+    if (!item || !open || activated.current || !layer.current?.isTopmost()) return;
+    activated.current = true;
+    close();
     item.action();
   };
-
-  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || filtered.length === 0) return;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setActiveIndex((i) => (i + 1) % filtered.length);
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setActiveIndex((i) => (i - 1 + filtered.length) % filtered.length);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      executeItem(filtered[activeIndex]);
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!layer.current?.isTopmost() || event.defaultPrevented || composition.isProtected(event) ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.stopPropagation();
+      if (results.move(event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault();
+      return;
+    }
+    const enter = composition.plainEnterDecision(event);
+    if (enter !== 'pass') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (enter === 'activate') executeItem(results.active);
     }
   };
 
   return (
     <Dialog
       open={open}
-      onClose={() => {
-        setOpen(false);
-        setQuery('');
-      }}
+      onClose={close}
+      layerRef={layer}
+      delegateEscape
+      panelFocusTarget={input}
       hideHeader
       ariaLabel={t('keybinding.searchEverywhere')}
       maxWidthClass="max-w-[520px]"
     >
       <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
-        <Search className="h-4 w-4 text-[var(--text-muted)]" />
+        <Search aria-hidden="true" className="h-4 w-4 text-[var(--text-muted)]" />
         <input
+          ref={input}
           type="text"
+          role="combobox"
           data-dialog-initial-focus
           aria-label={t('cmd.placeholder')}
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={results.listId}
+          aria-activedescendant={results.activeOptionId}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(event) => { results.reset(); setQuery(event.target.value); }}
           onKeyDown={handleInputKeyDown}
+          {...composition.bindings}
           placeholder={t('cmd.placeholder')}
           className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
         />
       </div>
 
       <div className="max-h-[360px] overflow-y-auto p-1.5">
-        {filtered.length === 0 ? (
-          <div className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
-            {t('cmd.noResults')}
-          </div>
-        ) : (
-          filtered.map((item, idx) => {
+        <div ref={results.listRef} id={results.listId} role="listbox" aria-label={locale === 'zh-CN' ? '搜索结果' : 'Search results'}>
+          {filtered.map((item) => {
             const Icon = item.icon;
-            const active = idx === activeIndex;
+            const selected = item.id === results.active?.id;
+            const option = results.optionId(item);
+            const group = option + '-group';
+            const details = option + '-details';
             return (
               <ActionButton
                 key={item.id}
+                id={option}
+                role="option"
+                aria-selected={selected}
+                aria-label={item.label}
+                aria-describedby={item.sublabel ? group + ' ' + details : group}
+                tabIndex={-1}
                 commandId={item.shortcutCommand}
                 label={item.label}
                 variant="plain"
                 hintMode="always"
                 tooltip={false}
-                trailing={<span className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>}
+                trailing={<span id={group} className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>}
                 trailingClassName="flex shrink-0 items-center gap-2"
-                ref={(el) => {
-                  itemRefs.current[idx] = el;
-                }}
                 type="button"
-                onMouseEnter={() => setActiveIndex(idx)}
+                onPointerMove={(event) => {
+                  if (event.pointerType !== 'touch' && layer.current?.isTopmost()) results.highlight(item);
+                }}
+                onMouseDown={(event) => { if (event.button === 0) event.preventDefault(); }}
                 onClick={() => executeItem(item)}
                 className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
-                  active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+                  selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <Icon
+                  <Icon aria-hidden="true"
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      active ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                      selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
                     }`}
                   />
                   <div className="min-w-0">
@@ -322,7 +347,7 @@ export function SearchEverywhere() {
                       {item.label}
                     </div>
                     {item.sublabel && (
-                      <div className="truncate text-[11px] text-[var(--text-muted)]">
+                      <div id={details} className="truncate text-[11px] text-[var(--text-muted)]">
                         {item.sublabel}
                       </div>
                     )}
@@ -330,7 +355,12 @@ export function SearchEverywhere() {
                 </div>
               </ActionButton>
             );
-          })
+          })}
+        </div>
+        {!filtered.length && (
+          <div role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+            {t('cmd.noResults')}
+          </div>
         )}
       </div>
     </Dialog>

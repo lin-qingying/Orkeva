@@ -126,7 +126,7 @@ async function exerciseKeyboard(page, { url, project, alternateProject, task, ti
   });
   const assertBackground = async () => {
     assert.equal(await draft.inputValue({ timeout: 1_000 }), prompt);
-    assert.equal(await page.getByRole('textbox', { name: 'Type to filter items', exact: true, includeHidden: true }).count(), 0,
+    assert.equal(await page.getByRole('combobox', { name: 'Type to filter items', exact: true, includeHidden: true }).count(), 0,
       'a backdrop attachment menu opened');
     assert.equal(await page.getByRole('dialog', { name: 'Select project', exact: true, includeHidden: true }).count(), 0,
       'a backdrop project menu opened');
@@ -419,8 +419,59 @@ async function exerciseExecutionMode(page, url, touch = false) {
   await closedState('Autopilot', launch('Autopilot'));
   assert.deepEqual(modeWrites, [], 'escape or navigation changed execution mode');
 
-  await page.keyboard.press('ArrowDown');
+  // Space uses the native release activation; repeats while held must
+  // preserve that exactly-once click without selecting a menu item.
+  await launch('Autopilot').evaluate(element => {
+    const win = element.ownerDocument.defaultView;
+    win.__orkevaSpaceLauncherClicks = 0;
+    element.addEventListener('click', event => {
+      if (event.isTrusted) win.__orkevaSpaceLauncherClicks += 1;
+    });
+  });
+  await page.keyboard.down('Space');
+  try {
+    await page.keyboard.down('Space');
+    await nextPaint(page);
+    assert.equal(await menu.count(), 0, 'Space launcher opened before the native release');
+    assert.equal(await page.evaluate(() => window.__orkevaSpaceLauncherClicks), 0);
+    assert.deepEqual(modeWrites, []);
+  } finally { await page.keyboard.up('Space'); }
   await openState('Autopilot');
+  assert.equal(await page.evaluate(() => window.__orkevaSpaceLauncherClicks), 1, 'held Space did not open exactly once on release');
+  await page.keyboard.down('ArrowDown');
+  try {
+    await focused(option('Plan first'));
+    await page.keyboard.down('ArrowDown');
+    await focused(option('Autopilot')); // A native held arrow still navigates and wraps.
+  } finally { await page.keyboard.up('ArrowDown'); }
+  await page.keyboard.press('Escape');
+  await closedState('Autopilot', launch('Autopilot'));
+  assert.deepEqual(modeWrites, [], 'Space or native repeated navigation changed execution mode');
+
+  // Enter moves focus from the real launcher to the checked option while
+  // the physical key is still held. Native repeats now belong to that menu
+  // item, but must not activate it, persist, or bounce back to the launcher.
+  await page.keyboard.down('Enter');
+  try {
+    await openState('Autopilot');
+    await menu.evaluate(element => {
+      const win = element.ownerDocument.defaultView;
+      win.__orkevaMenuRepeat = null;
+      win.addEventListener('keydown', event => {
+        win.__orkevaMenuRepeat = { key: event.key, repeat: event.repeat, targetInsideMenu: element.contains(event.target) };
+      }, { capture: true, once: true });
+    });
+    await page.keyboard.down('Enter');
+    await nextPaint(page);
+    assert.deepEqual(await page.evaluate(() => window.__orkevaMenuRepeat), {
+      key: 'Enter', repeat: true, targetInsideMenu: true,
+    }, 'test did not dispatch a genuine native repeat to the focused menu item');
+    assert(await menu.isVisible(), 'held Enter activated or reopened Execution mode');
+    assert.deepEqual(modeWrites, [], 'a native Enter repeat wrote execution mode');
+    await focused(option('Autopilot'));
+  } finally { await page.keyboard.up('Enter'); }
+  await openState('Autopilot');
+  assert.deepEqual(modeWrites, [], 'releasing the opener Enter wrote execution mode');
   await page.keyboard.press('ArrowDown');
   await focused(option('Plan first'));
   await selectMode(() => page.keyboard.press('Enter'), 'plan_first', 'Plan first');

@@ -29,20 +29,21 @@ describe('composer project picker', () => {
   it('renders an accessible search and list with one indicated selection and a separate creation button', () => {
     state.settings.locale = 'en-US';
     const html = renderToStaticMarkup(<ComposerProjectPicker id="project-picker" projects={projects} selectedId="b" maxHeight={180}
-      onSelect={vi.fn()} onCreate={vi.fn()} onDismiss={vi.fn()} />);
+      onSelect={vi.fn()} onCreate={vi.fn()} ownsKey={() => true} onTabBoundary={vi.fn()} />);
     expect(html).toContain('role="dialog" aria-label="Select project"');
+    expect(html).toContain('data-popup-initial-focus=""');
     expect(html).toContain('role="combobox"');
     expect(html).toContain('aria-controls="project-picker-list"');
     expect(html).toContain('aria-activedescendant="project-picker-list-b"');
     expect(html).toMatch(/id="project-picker-list-b" type="button" role="option" aria-selected="true"/);
-    expect(html.match(/role="option"/g)).toHaveLength(3);
+    expect(html.match(/role="option" aria-selected="(?:true|false)" tabindex="-1"/g)).toHaveLength(3);
     expect(html).toContain('New project</button>');
   });
 
   it('keeps project creation visible in the Chinese empty state', () => {
     state.settings.locale = 'zh-CN';
     const html = renderToStaticMarkup(<ComposerProjectPicker id="project-picker" projects={[]} selectedId={null} maxHeight={180}
-      onSelect={vi.fn()} onCreate={vi.fn()} onDismiss={vi.fn()} />);
+      onSelect={vi.fn()} onCreate={vi.fn()} ownsKey={() => true} onTabBoundary={vi.fn()} />);
     expect(html).toContain('placeholder="搜索项目"');
     expect(html).toContain('暂无项目');
     expect(html).toContain('新建项目</button>');

@@ -54,9 +54,12 @@ export function EditorForm({
         // Do not cancel the native key: it still belongs to the IME.
         return;
       }
-      if (event.key === 'Enter' && event.repeat && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
-          (event.target instanceof HTMLInputElement ||
-            event.target instanceof HTMLButtonElement && event.target.type === 'submit')) {
+      const implicitInput = event.target instanceof HTMLInputElement;
+      const submitButton = event.target instanceof HTMLButtonElement && event.target.type === 'submit';
+      const modified = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+      // Native implicit submit can be fired even with Shift+Enter. Only
+      // plain Enter commits from the field; textareas retain their own keys.
+      if (event.key === 'Enter' && ((implicitInput && (modified || event.repeat)) || (submitButton && event.repeat))) {
         event.preventDefault();
       }
     }}

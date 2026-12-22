@@ -93,6 +93,7 @@ export function BindingEditor({
   const [special, setSpecial] = useState<number | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [acceptingField, setAcceptingField] = useState<number | null>(null);
   const savingRequest = useRef(false);
   const [failed, setFailed] = useState(false);
 
@@ -235,6 +236,7 @@ export function BindingEditor({
           {enabled ? <ShortcutCaptureField ref={element => { captureFields.current[index] = element; }}
             label={label} value={visibleSteps[index] ?? ''} interval={interval}
             physical={physical} allowRepeat={index === 0 && !secondEnabled} showStatus
+            onAcceptAvailableChange={available => setAcceptingField(current => available ? index : current === index ? null : current)}
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
             <div aria-hidden="true" className="min-h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] opacity-50" />}
           <IconButton ref={element => { specialButtons.current[index] = element; }} size="auto"
@@ -362,8 +364,8 @@ export function BindingEditor({
         </Button>}
         <ActionButton label={saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
           variant="primary" data-shortcut-keep={exact.length > 0 ? "" : undefined}
-          fixedShortcut={!exact.length && !saving ? fixedBindingEditorConfirmation : undefined}
-          hintMode="always" hintVariant="compact" hintClassName="order-first hidden opacity-65 sm:inline-flex"
+          className="relative" fixedShortcut={acceptingField !== null && !exact.length && !saving ? fixedBindingEditorConfirmation : undefined}
+          hintMode="always" hintPlacement="above-end" hintVariant="compact"
           disabled={!ready || Boolean(error) || reserved || saving} onClick={() => void save()}>
           {saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
         </ActionButton>

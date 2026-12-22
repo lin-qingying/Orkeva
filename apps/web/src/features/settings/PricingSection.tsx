@@ -185,11 +185,7 @@ export function PricingSection() {
                         );
                       }
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        (e.target as HTMLInputElement).blur();
-                      }
-                    }}
+                    onCommit={event => event.currentTarget.blur()}
                   />
                 </div>
                 <span className="font-mono text-[11px] text-[var(--text-muted)]">×</span>

@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
+import { consumeRepeatedNativeActivation } from './native-activation';
 import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, useDialogOwnedPortal } from './Dialog';
 
 export interface MenuSurfaceItem {
@@ -13,6 +14,11 @@ export interface MenuSurfaceItem {
   separatorBefore?: boolean;
   onSelect: () => void;
 }
+
+export type MenuSurfaceGroup = { id: string; label: string; items: readonly MenuSurfaceItem[] };
+type MenuSurfaceContents =
+  | { items: readonly MenuSurfaceItem[]; groups?: never }
+  | { groups: readonly MenuSurfaceGroup[]; items?: never };
 
 export function menuPlacement(x: number, y: number, width: number, height: number,
   viewportWidth: number, viewportHeight: number, alignEnd: boolean) {
@@ -62,8 +68,8 @@ export function listenForOutsideMenu(
 
 /** Shared command menu. Editable listboxes/comboboxes keep their own semantics. */
 export function MenuSurface({
-  id: panelId, x = 0, y = 0, alignEnd = false, anchor, returnFocus, openingEvent, label, items, onDismiss,
-  initialFocus = 'first', reserveIconSpace = false,
+  id: panelId, x = 0, y = 0, alignEnd = false, anchor, returnFocus, openingEvent, label, items, groups, onDismiss,
+  initialFocus = 'first', reserveIconSpace = false, keepOpenOnTrigger = true,
 }: {
   id?: string;
   x?: number;
@@ -74,12 +80,15 @@ export function MenuSurface({
   returnFocus?: HTMLElement | null;
   openingEvent?: Event;
   label: string;
-  items: readonly MenuSurfaceItem[];
   onDismiss: () => void;
   reserveIconSpace?: boolean;
-}) {
+  /** A canvas can be the return-focus region without making its whole area inside the menu. */
+  keepOpenOnTrigger?: boolean;
+} & MenuSurfaceContents) {
   const id = useId();
-  const described = items.some(item => Boolean(item.description));
+  const described = items?.some(item => Boolean(item.description)) ??
+    groups?.some(group => group.items.some(item => Boolean(item.description)));
+  const restoring = useRef(false);
   const ref = useRef<HTMLDivElement>(null);
   useDialogOwnedPortal(ref);
   const close = useRef(onDismiss);
@@ -87,7 +96,9 @@ export function MenuSurface({
   const restore = () => {
     const panel = ref.current;
     if (panel?.contains(panel.ownerDocument.activeElement)) {
-      usableTrigger(returnFocus)?.focus({ preventScroll: true });
+      restoring.current = true;
+      try { usableTrigger(returnFocus)?.focus({ preventScroll: true }); }
+      finally { restoring.current = false; }
     }
   };
   const dismiss = (restoreFocus = false) => {
@@ -116,8 +127,8 @@ export function MenuSurface({
       : options[0];
     (first ?? panel).focus({ preventScroll: true });
     const ownsFocus = () => panel.contains(panel.ownerDocument.activeElement);
-    const inside = (target: EventTarget | null) => target instanceof Node &&
-      (panel.contains(target) || Boolean(returnFocus?.contains(target)));
+    const inside = (target: EventTarget | null) => restoring.current || target instanceof Node &&
+      (panel.contains(target) || keepOpenOnTrigger && Boolean(returnFocus?.contains(target)));
     const unlisten = listenForOutsideMenu(win, openingEvent, inside, () => close.current());
     const escape = (event: KeyboardEvent) => {
       if (!ownsFocus() || !isTopPopoverLayer(id) || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
@@ -140,7 +151,36 @@ export function MenuSurface({
       if (anchor) win.removeEventListener('scroll', scroll, true);
       popPopoverLayer(id);
     };
-  }, [x, y, alignEnd, anchor, returnFocus, openingEvent, initialFocus, id]);
+  }, [x, y, alignEnd, anchor, returnFocus, openingEvent, initialFocus, id, keepOpenOnTrigger]);
+
+  const renderItem = (item: MenuSurfaceItem, index: string) => {
+    const labelId = id + '-label-' + index;
+    const descriptionId = id + '-description-' + index;
+    return (
+      <div key={item.id} role="none">
+        {item.separatorBefore && <div role="separator" className="my-1 h-px bg-[var(--border-subtle)]" />}
+        <button type="button" data-menu-item="" role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+          aria-checked={item.checked} disabled={item.disabled} tabIndex={-1}
+          aria-labelledby={item.description ? labelId : undefined}
+          aria-describedby={item.description ? descriptionId : undefined}
+          onClick={() => { dismiss(true); item.onSelect(); }}
+          className={'flex w-full cursor-pointer gap-2 rounded-lg px-2.5 text-left text-[12px] outline-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-45 ' +
+            (item.description ? 'items-start py-2 ' : 'items-center py-1.5 ') +
+            (item.danger ? 'text-rose-500 dark:text-rose-300' : 'text-[var(--text-primary)]')}>
+          {(reserveIconSpace || item.checked !== undefined || item.icon) &&
+            <span aria-hidden="true" className={'grid size-3.5 shrink-0 place-items-center ' + (item.description ? 'mt-0.5 ' : '') +
+              (item.checked && item.description ? 'text-[var(--accent)]' : '')}>
+              {item.description && item.icon ? item.icon : item.checked === undefined ? item.icon : item.checked ? <Check size={13} /> : null}
+            </span>}
+          <span className="min-w-0 flex-1 break-words">
+            <span id={item.description ? labelId : undefined} className={item.description ? 'block font-medium' : undefined}>{item.label}</span>
+            {item.description && <span id={descriptionId} className="mt-0.5 block text-[11px] leading-snug text-[var(--text-muted)]">{item.description}</span>}
+          </span>
+          {item.description && item.icon && item.checked && <Check aria-hidden="true" size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />}
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div id={panelId} ref={ref} role="menu" aria-label={label} tabIndex={-1} style={{ left: x, top: y }}
@@ -148,6 +188,7 @@ export function MenuSurface({
         (described ? 'w-[min(16.5rem,calc(100vw-16px))]' : 'w-max')}
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
+        if (consumeRepeatedNativeActivation(event)) return;
         const native = event.nativeEvent;
         if (event.defaultPrevented || native.isComposing || native.keyCode === 229 || native.getModifierState('AltGraph') ||
             event.altKey || event.ctrlKey || event.metaKey) return;
@@ -170,34 +211,14 @@ export function MenuSurface({
         event.stopPropagation();
         buttons[next]?.focus();
       }}>
-      {items.map((item, index) => {
-        const labelId = id + '-label-' + index;
-        const descriptionId = id + '-description-' + index;
-        return (
-          <div key={item.id} role="none">
-            {item.separatorBefore && <div role="separator" className="my-1 h-px bg-[var(--border-subtle)]" />}
-            <button type="button" data-menu-item="" role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
-              aria-checked={item.checked} disabled={item.disabled} tabIndex={-1}
-              aria-labelledby={item.description ? labelId : undefined}
-              aria-describedby={item.description ? descriptionId : undefined}
-              onClick={() => { dismiss(true); item.onSelect(); }}
-              className={'flex w-full cursor-pointer gap-2 rounded-lg px-2.5 text-left text-[12px] outline-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-45 ' +
-                (item.description ? 'items-start py-2 ' : 'items-center py-1.5 ') +
-                (item.danger ? 'text-rose-500 dark:text-rose-300' : 'text-[var(--text-primary)]')}>
-              {(reserveIconSpace || item.checked !== undefined || item.icon) &&
-                <span aria-hidden="true" className={'grid size-3.5 shrink-0 place-items-center ' + (item.description ? 'mt-0.5 ' : '') +
-                  (item.checked && item.description ? 'text-[var(--accent)]' : '')}>
-                  {item.description && item.icon ? item.icon : item.checked === undefined ? item.icon : item.checked ? <Check size={13} /> : null}
-                </span>}
-              <span className="min-w-0 flex-1 break-words">
-                <span id={item.description ? labelId : undefined} className={item.description ? 'block font-medium' : undefined}>{item.label}</span>
-                {item.description && <span id={descriptionId} className="mt-0.5 block text-[11px] leading-snug text-[var(--text-muted)]">{item.description}</span>}
-              </span>
-              {item.description && item.icon && item.checked && <Check aria-hidden="true" size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />}
-            </button>
-          </div>
-        );
-      })}
+      {groups ? groups.map((group, index) => {
+        const groupLabelId = id + '-group-' + index;
+        return <div key={group.id} role="group" aria-labelledby={groupLabelId}
+          className={index ? 'mt-1 border-t border-[var(--border-subtle)] pt-1' : undefined}>
+          <div id={groupLabelId} className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-[var(--text-muted)]">{group.label}</div>
+          {group.items.map((item, itemIndex) => renderItem(item, index + '-' + itemIndex))}
+        </div>;
+      }) : items?.map((item, index) => renderItem(item, String(index)))}
     </div>
   );
 }

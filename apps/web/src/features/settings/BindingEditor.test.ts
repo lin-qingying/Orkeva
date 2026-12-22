@@ -61,12 +61,12 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('in Editor Actions');
     const first = html.indexOf('aria-label="First stroke"');
     const second = html.indexOf('Second stroke', first);
-    const saveButton = /<button\b[^>]*data-tooltip-content="OK \(Enter\)"[^>]*>OK[\s\S]*?<\/button>/.exec(html);
+    const saveButton = /<button\b[^>]*data-tooltip-content="OK"[^>]*>OK[\s\S]*?<\/button>/.exec(html);
     const footer = saveButton?.index ?? -1;
     expect(first).toBeGreaterThan(0);
     expect(second).toBeGreaterThan(first);
     expect(footer).toBeGreaterThan(second);
-    expect(saveButton?.[0]).toMatch(/<kbd[^>]*>.*Enter.*<\/kbd>/);
+    expect(saveButton?.[0]).not.toContain('<kbd');
     expect(saveButton?.[0]).not.toContain('aria-keyshortcuts');
     const firstStatus = /<button type="button" aria-label="First stroke" aria-describedby="([^"]+)" aria-keyshortcuts="Enter Space" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
     expect(firstStatus?.[1]).toBeDefined();

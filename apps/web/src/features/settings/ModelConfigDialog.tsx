@@ -382,12 +382,7 @@ export function ModelConfigDialog({
                 mono
                 value={customEffortInput}
                 onChange={(e) => setCustomEffortInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addCustomEffort();
-                  }
-                }}
+                onCommit={addCustomEffort}
                 placeholder={isZh ? '自定义强度标识（如 ultra）' : 'Custom effort level (e.g. ultra)'}
               />
               <Button variant="secondary" size="sm" onClick={addCustomEffort}>

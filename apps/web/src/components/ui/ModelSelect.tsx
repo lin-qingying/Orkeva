@@ -5,6 +5,8 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useModelCatalog, type CatalogModelOption } from '../../subsystems/providers/useModelCatalog';
 import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
+import { useEditorComposition } from './editor-composition';
+import { consumeRepeatedNativeActivation } from './native-activation';
 import { useFieldControlLabels } from './field-control-labels';
 
 interface ModelGroup {
@@ -45,6 +47,7 @@ export function ModelPickerPanel({
 
   const listId = useId();
   const searchLabel = isZh ? '搜索模型' : 'Search models';
+  const composition = useEditorComposition();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -102,7 +105,7 @@ export function ModelPickerPanel({
   }, [activeIdx, flatValues]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!ownsKey(e.nativeEvent) || e.shiftKey) return;
+    if (composition.isProtected(e) || !ownsKey(e.nativeEvent) || e.shiftKey) return;
     if (e.key === 'ArrowDown' && flatValues.length > 0) {
       e.stopPropagation();
       e.preventDefault();
@@ -146,6 +149,7 @@ export function ModelPickerPanel({
           aria-activedescendant={flatValues[activeIdx] !== undefined ? optionId(activeIdx) : undefined}
           value={query}
           onChange={(e) => { setActiveIdx(0); setQuery(e.target.value); }}
+          {...composition.bindings}
           onKeyDown={handleKeyDown}
           placeholder={isZh ? '搜索模型...' : 'Search models...'}
           className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
@@ -358,8 +362,7 @@ export function ModelSelect({
         onKeyDown={event => {
           if (!plainPopoverKey(event.nativeEvent) || event.shiftKey) return;
           if (event.key === 'Enter' || event.key === ' ') {
-            if (event.repeat) event.preventDefault();
-            event.stopPropagation(); // Leave native activation to the launcher.
+            if (!consumeRepeatedNativeActivation(event)) event.stopPropagation(); // Keep the first native launcher click.
             return;
           }
           if (event.key === 'ArrowDown' && !open) {

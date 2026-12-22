@@ -100,6 +100,9 @@ export function ProviderEditor({
   const [moreEndpointsOpen, setMoreEndpointsOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
   const [manualModelId, setManualModelId] = useState('');
+  const manualModelDraft = useRef('');
+  const manualLookup = useRef(false);
+  const [lookingUpManualModel, setLookingUpManualModel] = useState(false);
   const [editingModel, setEditingModel] = useState<ProviderModelEntry | null>(null);
   const [newHeaderKey, setNewHeaderKey] = useState('');
   const [newHeaderVal, setNewHeaderVal] = useState('');
@@ -258,37 +261,52 @@ export function ProviderEditor({
   };
 
   const handleAddManualModel = async () => {
-    const id = manualModelId.trim();
-    if (!id || draft.models.some((m) => m.id === id)) return;
-    const lookup = await apiClient.lookupCatalogModel(id, preset?.id).catch(() => ({ fact: null }));
-    const fact = lookup.fact;
-    const entry: ProviderModelEntry = {
-      id,
-      displayName: fact?.displayName || id,
-      maker: fact ? fact.family || 'Catalog' : 'Manual',
-      family: fact?.family,
-      releaseDate: fact?.releaseDate,
-      modalities: fact?.modalities ?? { input: ['text'], output: ['text'] },
-      capabilities: fact?.capabilities ?? {
-        reasoning: false,
-        toolCall: true,
-        structuredOutput: false,
-        attachment: false,
-        promptCache: false,
-        webSearch: false,
-        temperature: true,
-      },
-      reasoningConfig: fact?.reasoningConfig ?? { supportedEfforts: [], defaultEffort: '' },
-      limit: fact?.limit ?? {},
-      pricing: fact?.pricing,
-      metadataSource: fact ? 'catalog' : 'manual',
-      userEdited: false,
-      picked: true,
-      source: 'manual',
-    };
-    setDraft((d) => ({ ...d, models: [...d.models, entry] }));
-    setManualModelId('');
-    setEditingModel(entry);
+    const submitted = manualModelDraft.current;
+    const id = submitted.trim();
+    if (manualLookup.current || !id || draft.models.some((m) => m.id === id)) return;
+    // Enter and the pointer enter the same action, even before React has
+    // painted the busy Add button. A failed lookup still allows a manual ID.
+    manualLookup.current = true;
+    setLookingUpManualModel(true);
+    try {
+      const lookup = await apiClient.lookupCatalogModel(id, preset?.id).catch(() => ({ fact: null }));
+      const fact = lookup.fact;
+      const entry: ProviderModelEntry = {
+        id,
+        displayName: fact?.displayName || id,
+        maker: fact ? fact.family || 'Catalog' : 'Manual',
+        family: fact?.family,
+        releaseDate: fact?.releaseDate,
+        modalities: fact?.modalities ?? { input: ['text'], output: ['text'] },
+        capabilities: fact?.capabilities ?? {
+          reasoning: false,
+          toolCall: true,
+          structuredOutput: false,
+          attachment: false,
+          promptCache: false,
+          webSearch: false,
+          temperature: true,
+        },
+        reasoningConfig: fact?.reasoningConfig ?? { supportedEfforts: [], defaultEffort: '' },
+        limit: fact?.limit ?? {},
+        pricing: fact?.pricing,
+        metadataSource: fact ? 'catalog' : 'manual',
+        userEdited: false,
+        picked: true,
+        source: 'manual',
+      };
+      // The catalog browser may also have supplied this ID while we awaited.
+      setDraft(current => current.models.some(model => model.id === id)
+        ? current : { ...current, models: [...current.models, entry] });
+      if (manualModelDraft.current === submitted) {
+        manualModelDraft.current = '';
+        setManualModelId('');
+        setEditingModel(current => current ?? entry);
+      }
+    } finally {
+      manualLookup.current = false;
+      setLookingUpManualModel(false);
+    }
   };
 
   const toggleModelPicked = (modelId: string) => {
@@ -747,16 +765,13 @@ export function ProviderEditor({
           <Input
             mono
             value={manualModelId}
-            onChange={(e) => setManualModelId(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleAddManualModel();
-              }
-            }}
+            aria-label={t('provider.editor.manualModelPlaceholder')}
+            onChange={(event) => { manualModelDraft.current = event.target.value; setManualModelId(event.target.value); }}
+            onCommit={() => void handleAddManualModel()}
             placeholder={t('provider.editor.manualModelPlaceholder')}
           />
-          <Button variant="secondary" size="sm" onClick={() => void handleAddManualModel()}>
+          <Button variant="secondary" size="sm" disabled={!manualModelId.trim() || lookingUpManualModel}
+            aria-busy={lookingUpManualModel || undefined} onClick={() => void handleAddManualModel()}>
             {t('common.add')}
           </Button>
         </div>
