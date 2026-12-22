@@ -27,7 +27,7 @@ function sourceFiles(dir = sourceRoot): string[] {
 }
 
 type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'local-icon-button' | 'fixed-props-spread' |
-  'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus';
+  'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus' | 'missing-icon-tooltip';
 type Violation = { line: number; kind: ViolationKind };
 const auditedButtonTags = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
 const applicationCommand = /\b(?:invokeShortcutCommand|shortcutCommands\.dispatch)\s*\(/;
@@ -37,15 +37,24 @@ function auditActionButtons(path: string, contents: string): Violation[] {
   const violations: Violation[] = [];
   const iconNames = new Set(['svg']);
   const names = new Map<string, string>();
+  const componentNamespaces = new Set<string>();
+  const iconNamespaces = new Set<string>();
   const definitions = new Map<string, ts.Expression | undefined>();
+  const functionDefinitions = new Map<string, ts.FunctionDeclaration | undefined>();
   for (const node of file.statements) {
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) continue;
     const bindings = node.importClause?.namedBindings;
+    const icons = node.moduleSpecifier.text === 'lucide-react';
+    const controls = /(?:^|\/)(?:ActionButton|Button|Tooltip|ShortcutHint)$/.test(node.moduleSpecifier.text);
+    if (bindings && ts.isNamespaceImport(bindings)) {
+      if (icons) iconNamespaces.add(bindings.name.text);
+      if (controls) componentNamespaces.add(bindings.name.text);
+    }
     if (!bindings || !ts.isNamedImports(bindings)) continue;
     for (const binding of bindings.elements) {
       const exported = (binding.propertyName ?? binding.name).text;
-      if (node.moduleSpecifier.text === 'lucide-react') iconNames.add(binding.name.text);
-      if (/(?:^|\/)(?:ActionButton|Button|Tooltip|ShortcutHint)$/.test(node.moduleSpecifier.text)) names.set(binding.name.text, exported);
+      if (icons) iconNames.add(binding.name.text);
+      if (controls) names.set(binding.name.text, exported);
     }
   }
   // Recognize hand-spread shortcut props through a local alias, not only if
@@ -55,6 +64,10 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       const name = node.name.text;
       definitions.set(name, definitions.has(name) ? undefined : node.initializer);
+    }
+    if (ts.isFunctionDeclaration(node) && node.name) {
+      const name = node.name.text;
+      functionDefinitions.set(name, functionDefinitions.has(name) ? undefined : node);
     }
     ts.forEachChild(node, collect);
   };
@@ -72,10 +85,35 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     }
     return ts.isParenthesizedExpression(node) && hasFixedShortcutProps(node.expression, visited);
   };
-  const tagName = (tag: ts.JsxTagNameExpression) => {
-    const spelling = tag.getText(file);
-    return names.get(spelling) ?? spelling;
+  function unalias(spelling: string, visited = new Set<string>()): string {
+    if (visited.has(spelling)) return spelling;
+    visited.add(spelling);
+    const declaration = definitions.get(spelling);
+    if (declaration && (ts.isIdentifier(declaration) || ts.isPropertyAccessExpression(declaration))) {
+      return unalias(declaration.getText(file), visited);
+    }
+    return spelling;
+  }
+  function tagName(tag: ts.JsxTagNameExpression): string {
+    const spelling = unalias(tag.getText(file));
+    const [owner, member] = spelling.split('.');
+    return member && owner && componentNamespaces.has(owner) ? member : names.get(spelling) ?? spelling;
+  }
+  const attrValue = (attr?: ts.JsxAttributeLike): ts.Expression | undefined => {
+    if (!attr || !ts.isJsxAttribute(attr)) return undefined;
+    const value = attr.initializer;
+    return !value ? undefined : ts.isJsxExpression(value) ? value.expression : value;
   };
+  const stringLiteral = (value?: ts.Expression) =>
+    value && (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) ? value.text : undefined;
+
+  function dispatchesCommand(value: ts.Node | undefined, seen = new Set<string>()): boolean {
+    if (!value) return false;
+    if (applicationCommand.test(value.getText(file))) return true;
+    if (!ts.isIdentifier(value) || seen.has(value.text)) return false;
+    seen.add(value.text);
+    return dispatchesCommand(definitions.get(value.text) ?? functionDefinitions.get(value.text), seen);
+  }
   const add = (node: ts.Node, kind: ViolationKind) => violations.push({
     line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
     kind,
@@ -96,8 +134,16 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const opening = ts.isJsxElement(node) ? node.openingElement : node;
       const tag = tagName(opening.tagName);
-      if (iconNames.has(tag) || /Icon$/.test(tag)) return 'glyph';
-      if (ts.isJsxElement(node) && ['span', 'div', 'i'].includes(tag)) return combine(node.children);
+      const spelling = unalias(opening.tagName.getText(file));
+      const [owner, member] = spelling.split('.');
+      if (iconNames.has(spelling) || Boolean(member && owner && iconNamespaces.has(owner))) return 'glyph';
+      if (ts.isJsxElement(node) && ['span', 'div', 'i'].includes(tag)) {
+        const className = stringLiteral(attrValue(opening.attributes.properties.find(prop =>
+          ts.isJsxAttribute(prop) && prop.name.getText(file) === 'className')));
+        const tokens = className?.split(/\s+/) ?? [];
+        if (tokens.includes('sr-only') && !tokens.some(token => token.endsWith('not-sr-only'))) return 'empty';
+        return combine(node.children);
+      }
       return 'text';
     }
     if (ts.isJsxFragment(node)) return combine(node.children);
@@ -129,13 +175,20 @@ function auditActionButtons(path: string, contents: string): Violation[] {
         if (attr('aria-keyshortcuts') && !(path.endsWith('ShortcutCaptureField.tsx') && attr('data-shortcut-capture'))) {
           add(opening, 'manually-declared-shortcut');
         }
-        if (tag === 'IconButton' && !attr('label')) add(opening, 'missing-icon-label');
+        if (tag === 'IconButton') {
+          const label = attr('label');
+          const labelValue = attrValue(label);
+          const labelText = stringLiteral(labelValue);
+          if (!labelValue || labelText !== undefined && !labelText.trim() ||
+              labelValue.kind === ts.SyntaxKind.NullKeyword || labelValue.kind === ts.SyntaxKind.FalseKeyword) add(opening, 'missing-icon-label');
+          if (attrValue(attr('tooltip'))?.kind === ts.SyntaxKind.FalseKeyword) add(opening, 'missing-icon-tooltip');
+        }
         if (tag === 'IconButton' && /(?:^|[\s:"'!`])outline-(?:none|hidden|0|transparent)(?:[\s"'`!]|$)/.test(attr('className')?.getText(file) ?? '')) {
           add(opening, 'erases-icon-focus');
         }
         if (attrs.some(node => ts.isJsxSpreadAttribute(node) &&
             hasFixedShortcutProps(node.expression))) add(opening, 'fixed-props-spread');
-        if (raw && applicationCommand.test(attr('onClick')?.getText(file) ?? '')) add(opening, 'raw-command-action');
+        if (raw && dispatchesCommand(attrValue(attr('onClick')))) add(opening, 'raw-command-action');
       }
       tooltip ||= tag === 'Tooltip';
       affordance ||= tag === 'ShortcutAffordance';
@@ -212,6 +265,13 @@ describe('shared shortcut presentation', () => {
     ['<button onClick={() => invokeShortcutCommand("newTask")}>New task</button>', 'raw-command-action'],
     ['<IconButton icon={<svg />} />', 'missing-icon-label'],
     ['<IconButton label="Open" icon={<svg />} className="focus-visible:outline-none" />', 'erases-icon-focus'],
+    ['import { Tooltip } from "./Tooltip"; const Tip = Tooltip; <Tip><button>Copy</button></Tip>', 'wrapped-button'],
+    ['import * as Icons from "lucide-react"; const Glyph = Icons.X; <button><Glyph /></button>', 'raw-icon-action'],
+    ['import { X } from "lucide-react"; <button><X /><span className="sr-only">Close</span></button>', 'raw-icon-action'],
+    ['const clicked = () => invokeShortcutCommand("newTask"); <button onClick={clicked}>New task</button>', 'raw-command-action'],
+    ['function clicked() { shortcutCommands.dispatch("newTask"); } <Button onClick={clicked}>New task</Button>', 'raw-command-action'],
+    ['<IconButton label="   " icon={<svg />} />', 'missing-icon-label'],
+    ['<IconButton label="Open" tooltip={false} icon={<svg />} />', 'missing-icon-tooltip'],
   ] as const)('rejects an injected production bypass: %s', (source, kind) => {
     expect(auditActionButtons('features/probe.tsx', source).map(item => item.kind)).toContain(kind);
   });
@@ -221,6 +281,7 @@ describe('shared shortcut presentation', () => {
       <><ShortcutAffordance>{({ triggerProps }) => <input {...triggerProps} />}</ShortcutAffordance>
       <Tooltip content="Model capability"><span><Info /></span></Tooltip>
       <button role="option"><Info />Local project</button>
+      <button><TextBearingIcon /></button>
       <ActionButton label="Run" fixedShortcut={fixedEditorConfirmation}>Run</ActionButton></>`;
     expect(auditActionButtons('features/probe.tsx', source)).toEqual([]);
   });
