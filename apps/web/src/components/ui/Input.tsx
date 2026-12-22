@@ -1,8 +1,9 @@
-import { useState, type InputHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { useState, type InputHTMLAttributes, type KeyboardEventHandler, type TextareaHTMLAttributes } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
 import { useFieldControlLabels } from './field-control-labels';
+import { useEditorComposition } from './editor-composition';
 
 /**
  * Standard compact field surface for native controls that are deliberately
@@ -16,11 +17,17 @@ export function compactFieldClassName(className = '') {
 
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   mono?: boolean;
+  /** Explicit plain Return action; composing or repeated Return is never a commit. */
+  onCommit?: KeyboardEventHandler<HTMLInputElement>;
 }
 
-export function Input({ mono = false, type = 'text', className = '', ...props }: InputProps) {
+export function Input({
+  mono = false, type = 'text', className = '', onCommit, onKeyDown,
+  onCompositionStart, onCompositionEnd, onBlur, ...props
+}: InputProps) {
   const { t } = useI18n();
   const field = useFieldControlLabels();
+  const composition = useEditorComposition();
   const [revealed, setRevealed] = useState(false);
   const isPassword = type === 'password';
 
@@ -32,6 +39,26 @@ export function Input({ mono = false, type = 'text', className = '', ...props }:
           mono ? 'font-mono text-[12px]' : ''
         } ${isPassword ? 'pr-8' : ''} ${className}`}
         {...props}
+        onCompositionStart={onCommit ? event => {
+          composition.bindings.onCompositionStart(event);
+          onCompositionStart?.(event);
+        } : onCompositionStart}
+        onCompositionEnd={onCommit ? event => {
+          composition.bindings.onCompositionEnd(event);
+          onCompositionEnd?.(event);
+        } : onCompositionEnd}
+        onBlur={onCommit ? event => {
+          composition.bindings.onBlur(event);
+          onBlur?.(event);
+        } : onBlur}
+        onKeyDown={onCommit ? event => {
+          onKeyDown?.(event);
+          if (event.defaultPrevented) return;
+          const decision = composition.plainEnterDecision(event);
+          if (decision === 'pass') return;
+          event.preventDefault();
+          if (decision === 'activate') onCommit(event);
+        } : onKeyDown}
         aria-labelledby={props['aria-labelledby'] ?? (props['aria-label'] ? undefined : field.labelledBy)}
         aria-describedby={props['aria-describedby'] ?? field.describedBy}
       />

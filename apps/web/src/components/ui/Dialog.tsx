@@ -160,25 +160,38 @@ export function Dialog({
       recentFocus.current = ownedPortalFocus.current = null;
       // StrictMode can reattach the effect without removing the panel. Never
       // jump to the old trigger if another control intentionally gained focus.
-      const restoreAfterRemoval = (lastAttempt: boolean) => {
-        if (panel.isConnected) return false;
+      let returnLayer: ReturnType<typeof topDialogFor> | null = null;
+      const restoreAfterRemoval = (frame = 0) => {
+        const nextFrame = () => win?.requestAnimationFrame(() => restoreAfterRemoval(frame + 1));
+        if (panel.isConnected) {
+          if (frame === 0) nextFrame();
+          return;
+        }
+        if (frame > 0 && !doc.hasFocus()) return;
         const focus = doc.activeElement;
-        if (focus && focus !== doc.body && !panel.contains(focus)) return true;
+        if (focus && focus !== doc.body && !panel.contains(focus)) return;
         const top = topDialogFor(doc);
+        if (returnLayer === null) returnLayer = top;
+        else if (returnLayer !== top) return;
         if (opener && isPresentFocusTarget(opener) &&
             (!top || top.panel.contains(opener) || isOwnedDialogPortal(top.id, opener))) {
-          if (!isDisabledFocusTarget(opener)) opener.focus({ preventScroll: true });
-          // A caller awaiting this modal's result may still be committing
-          // the opener's enabled state. Don't preempt that focus return with
-          // the parent's fallback, but never defer beyond the next frame.
-          else if (awaitOpener && !lastAttempt && win) return false;
+          if (!isDisabledFocusTarget(opener)) {
+            opener.focus({ preventScroll: true });
+            // A real focus() can be ignored during a just-revealed layout.
+            // Retry only while the same eligible opener still leaves focus on body.
+            if (doc.activeElement === doc.body && doc.hasFocus() && win && frame < 2) {
+              nextFrame();
+              return;
+            }
+          } else if (awaitOpener && frame === 0 && win) {
+            // The chooser's async caller gets one frame to re-enable its opener.
+            nextFrame();
+            return;
+          }
         }
         if (doc.activeElement === doc.body) top?.refocus();
-        return true;
       };
-      queueMicrotask(() => {
-        if (!restoreAfterRemoval(false)) win?.requestAnimationFrame(() => restoreAfterRemoval(true));
-      });
+      queueMicrotask(restoreAfterRemoval);
     };
   }, [id, open, focusScopeName, parentScope, presentation]);
   const handlers = useRef({ onClose, onEscape, delegateEscape });

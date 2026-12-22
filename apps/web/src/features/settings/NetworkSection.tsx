@@ -124,9 +124,7 @@ export function NetworkSection() {
               value={proxyUrlDraft}
               onChange={(e) => setProxyUrlDraft(e.target.value)}
               onBlur={commitProxyUrl}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-              }}
+              onCommit={event => event.currentTarget.blur()}
               placeholder="http://127.0.0.1:7890"
             />
           </div>
@@ -144,9 +142,7 @@ export function NetworkSection() {
             value={noProxyDraft}
             onChange={(e) => setNoProxyDraft(e.target.value)}
             onBlur={commitNoProxy}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            }}
+            onCommit={event => event.currentTarget.blur()}
             placeholder="localhost,127.0.0.1,::1"
           />
         </div>
@@ -166,9 +162,7 @@ export function NetworkSection() {
                 value={timeoutDraft}
                 onChange={(e) => setTimeoutDraft(e.target.value)}
                 onBlur={commitTimeout}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                }}
+                onCommit={event => event.currentTarget.blur()}
               />
             </div>
           }
@@ -187,9 +181,7 @@ export function NetworkSection() {
                 value={retriesDraft}
                 onChange={(e) => setRetriesDraft(e.target.value)}
                 onBlur={commitRetries}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                }}
+                onCommit={event => event.currentTarget.blur()}
               />
             </div>
           }

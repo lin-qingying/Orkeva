@@ -1,5 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { isProtectedEditorKey } from './editor-composition';
+import { isProtectedEditorKey, plainEditorEnterDecision } from './editor-composition';
+
+function key(overrides: Partial<Parameters<typeof plainEditorEnterDecision>[0]> = {}) {
+  return {
+    key: 'Enter', keyCode: 13, isComposing: false, repeat: false, defaultPrevented: false,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
+    getModifierState: () => false,
+    ...overrides,
+  };
+}
+
+describe('plain editor Enter', () => {
+  it('activates once and lets a caller consume subsequent repeats without re-running', () => {
+    expect(plainEditorEnterDecision(key())).toBe('activate');
+    expect(plainEditorEnterDecision(key({ repeat: true }))).toBe('repeat');
+  });
+
+  it('never consumes a browser composition or a protected layout key', () => {
+    expect(plainEditorEnterDecision(key(), true)).toBe('pass');
+    for (const native of [
+      key({ isComposing: true }), key({ keyCode: 229 }), key({ key: 'Process' }),
+      key({ key: 'Dead' }), key({ getModifierState: symbol => symbol === 'AltGraph' }),
+    ]) expect(plainEditorEnterDecision(native)).toBe('pass');
+  });
+
+  it('leaves modified Enter, native prevented events and all other keys alone', () => {
+    for (const override of [
+      { ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true },
+      { defaultPrevented: true }, { key: 'Escape' },
+    ]) expect(plainEditorEnterDecision(key(override))).toBe('pass');
+  });
+});
 
 describe('editor action composition boundary', () => {
   const enter = { key: 'Enter', keyCode: 13, isComposing: false, getModifierState: () => false };

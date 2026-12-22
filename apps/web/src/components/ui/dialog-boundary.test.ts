@@ -72,6 +72,29 @@ function inspectDialogBoundary(contents: string): Violation[] {
 }
 
 describe('workbench modal component boundary', () => {
+  it('keeps side-effecting native forms behind the common composing-Enter boundary', () => {
+    const approved = new Set([
+      'components/ui/EditorForm.tsx',
+      // Address navigation owns a separate compose, modified Enter and apply-path contract.
+      'components/ui/WorkspacePathPicker.tsx',
+    ]);
+    const findings: string[] = [];
+    for (const path of sourceFiles()) {
+      const name = relative(root, path).split(sep).join('/');
+      if (approved.has(name)) continue;
+      const source = ts.createSourceFile(name, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const walk = (node: ts.Node) => {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(source) === 'form' &&
+            node.attributes.properties.some(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(source) === 'onSubmit')) {
+          findings.push(name + ':' + (source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1));
+        }
+        ts.forEachChild(node, walk);
+      };
+      walk(source);
+    }
+    expect(findings).toEqual([]);
+  });
+
   it('requires one modal composition, safe default focus isolation and a name in app production', () => {
     const findings = sourceFiles().flatMap(path => {
       const name = relative(root, path).split(sep).join('/');

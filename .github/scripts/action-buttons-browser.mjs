@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { exerciseToolWorkbenchInputs } from './tool-workbench-input-browser.mjs';
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 
@@ -119,8 +120,9 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   const run = button(workbench, 'Run SQL');
   assert.equal(await run.getAttribute('aria-keyshortcuts'), 'Control+Enter Meta+Enter');
   await expectStyledTooltip(page, run, /^Run SQL .*Ctrl.*Enter/i);
-  const editor = workbench.locator('textarea');
-  assert.equal(await editor.count(), 1, 'SQLite workbench should have one query editor');
+  const editor = workbench.getByRole('textbox', { name: 'SQL query', exact: true });
+  await editor.waitFor();
+  await workbench.getByRole('textbox', { name: 'SQLite file', exact: true }).waitFor();
   const command = 'SELECT 42 AS qa_answer;';
   const nodeRoute = nodes + '/' + node.id;
   const runRoute = nodeRoute + '/tool/run';
@@ -155,9 +157,54 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   await workbench.getByRole('columnheader', { name: 'qa_answer', exact: true }).waitFor();
   await workbench.getByRole('cell', { name: '42', exact: true }).waitFor();
   assert.deepEqual(runs().map(request => request.body.sql), [command], 'one Ctrl+Enter must run one query');
+
+  let laterWrites = 0;
+  const recordWrite = request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === nodeRoute) laterWrites++;
+  };
+  page.on('request', recordWrite);
+  const waitRun = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === runRoute && response.request().method() === 'POST');
+  const settled = async () => page.waitForFunction(element => !element.disabled, await run.elementHandle());
+  try {
+    await settled();
+    for (const keys of ['Control+Shift+Enter', 'Meta+Shift+Enter', 'Control+Meta+Enter']) {
+      await editor.press(keys);
+      await nextPaint(page);
+      assert.equal(laterWrites, 0, keys + ' wrote the SQL node despite its advertised exact shortcut');
+      assert.equal(runs().length, 1, keys + ' ran a query despite its extra modifiers');
+    }
+    const heldQuery = 'SELECT 43 AS one_held_query;';
+    await editor.fill(heldQuery);
+    await page.keyboard.down('Control');
+    try {
+      const [response] = await Promise.all([waitRun(), page.keyboard.down('Enter')]);
+      assert(response.ok(), await response.text());
+      await workbench.getByRole('cell', { name: '43', exact: true }).waitFor();
+      await settled();
+      // A second CDP down for the still-held physical Enter has repeat=true.
+      // Wait until the first request settled so the busy button can't hide a bug.
+      await page.keyboard.down('Enter');
+      await nextPaint(page);
+      assert.equal(laterWrites, 1, 'held Enter repeated the node write after the first query settled');
+      assert.deepEqual(runs().map(request => request.body.sql), [command, heldQuery]);
+    } finally {
+      await page.keyboard.up('Enter');
+      await page.keyboard.up('Control');
+    }
+    const metaQuery = 'SELECT 44 AS meta_confirmation;';
+    await editor.fill(metaQuery);
+    const [meta] = await Promise.all([waitRun(), editor.press('Meta+Enter')]);
+    assert(meta.ok(), await meta.text());
+    await workbench.getByRole('cell', { name: '44', exact: true }).waitFor();
+    assert.equal(laterWrites, 2);
+    assert.deepEqual(runs().map(request => request.body.sql), [command, heldQuery, metaQuery]);
+  } finally { page.off('request', recordWrite); }
+
   await page.keyboard.press('Escape');
   await workbench.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('#root').getAttribute('inert'), null);
   await page.waitForFunction(element => document.activeElement === element, await openWorkbench.elementHandle());
+  await exerciseToolWorkbenchInputs(page, { url, project });
   console.log('Action buttons: actual composer + menu and draft, styled tooltips without native or AT duplicate, shortcut settings menu, canvas zoom step, and one real read-only SQLite Ctrl+Enter with Chromium composition suppression');
 }

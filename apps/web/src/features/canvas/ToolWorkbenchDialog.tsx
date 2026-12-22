@@ -1,5 +1,5 @@
 import { localToolExample } from '../../services/tool-example';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
@@ -20,9 +20,11 @@ import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
+import { useEditorComposition } from '../../components/ui/editor-composition';
 import { Input, Textarea } from '../../components/ui/Input';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { Select } from '../../components/ui/Select';
-import { fixedEditorConfirmation, matchesFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
+import { fixedEditorConfirmation, fixedEditorConfirmationDecision } from '../../components/ui/fixed-editor-shortcut';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -63,6 +65,10 @@ export function ToolWorkbenchDialog() {
   const [previewFormat, setPreviewFormat] = useState<'html' | 'svg' | 'mermaid'>('html');
   const [previewCode, setPreviewCode] = useState('');
   const [running, setRunning] = useState(false);
+  const runInFlight = useRef(false);
+  const composition = useEditorComposition();
+  const stdinId = useId();
+  const previewCodeId = useId();
   const termPreRef = useRef<HTMLPreElement>(null);
 
   useEffect(() => {
@@ -93,6 +99,8 @@ export function ToolWorkbenchDialog() {
   if (!activeTaskId || !node || !cfg) return null;
 
   const persistAndRun = async (patch: Partial<ToolNodeConfig>) => {
+    if (runInFlight.current) return;
+    runInFlight.current = true;
     setRunning(true);
     try {
       await apiClient.updateNode(activeTaskId, node.id, {
@@ -102,6 +110,7 @@ export function ToolWorkbenchDialog() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Execution failed', { kind: 'error' });
     } finally {
+      runInFlight.current = false;
       setRunning(false);
     }
   };
@@ -122,18 +131,16 @@ export function ToolWorkbenchDialog() {
 
   const renderTerminal = () => (
     <div className="flex h-[560px] max-h-[78vh] flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-        <div className="min-w-[220px] flex-1">
+      <div className="flex flex-wrap items-end gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+        <FieldRow layout="stacked" label={isZh ? '终端命令' : 'Terminal command'} className="flex-1 basis-[220px]" control={
           <Input
             mono
             value={command}
             onChange={(e) => setCommand(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void persistAndRun({ command });
-            }}
+            onCommit={(event) => void persistAndRun({ command: event.currentTarget.value })}
             placeholder={isZh ? '输入命令（例如 pnpm dev 或 pnpm test）' : 'Command (e.g. pnpm dev)'}
           />
-        </div>
+        } />
         <Button variant="primary" size="sm" disabled={running} onClick={() => void persistAndRun({ command })}>
           <Play className="h-3.5 w-3.5" />
           <span>{snap?.status === 'running' ? (isZh ? '重启' : 'Restart') : isZh ? '运行' : 'Run'}</span>
@@ -211,16 +218,23 @@ export function ToolWorkbenchDialog() {
       </pre>
 
       <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2.5">
-        <span className="font-mono text-[12px] text-[var(--text-muted)]">$</span>
+        <label htmlFor={stdinId} className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+          {isZh ? '终端输入' : 'Terminal input'}
+        </label>
         <input
+          id={stdinId}
           type="text"
+          {...composition.bindings}
           value={stdinLine}
           onChange={(e) => setStdinLine(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && stdinLine.trim()) {
-              void apiClient.sendToolInput(activeTaskId, node.id, stdinLine);
-              setStdinLine('');
-            }
+          onKeyDown={(event) => {
+            const decision = composition.plainEnterDecision(event);
+            if (decision === 'pass') return;
+            event.preventDefault();
+            const text = event.currentTarget.value;
+            if (decision !== 'activate' || snap?.status !== 'running' || !text.trim()) return;
+            void apiClient.sendToolInput(activeTaskId, node.id, text);
+            setStdinLine('');
           }}
           placeholder={
             snap?.status === 'running'
@@ -240,8 +254,9 @@ export function ToolWorkbenchDialog() {
 
   const renderBrowser = () => {
     const frameW = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : '100%';
-    const commitBrowserUrl = () => {
-      const trimmed = url.trim();
+    const commitBrowserUrl = (draft = url) => {
+      if (runInFlight.current) return;
+      const trimmed = draft.trim();
       if (!/^https?:\/\//i.test(trimmed)) {
         notify(
           isZh ? '请输入以 http:// 或 https:// 开头的完整地址' : 'URL must start with http:// or https://',
@@ -256,18 +271,16 @@ export function ToolWorkbenchDialog() {
     const safeIframeSrc = /^https?:\/\//i.test(committedUrl.trim()) ? committedUrl.trim() : 'about:blank';
     return (
       <div className="flex h-[620px] max-h-[80vh] flex-col">
-        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-          <div className="min-w-[240px] flex-1">
+        <div className="flex flex-wrap items-end gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+          <FieldRow layout="stacked" label={isZh ? '浏览器地址' : 'Browser address'} className="flex-1 basis-[240px]" control={
             <Input
               mono
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitBrowserUrl();
-              }}
+              onCommit={(event) => commitBrowserUrl(event.currentTarget.value)}
               placeholder={localToolExample()}
             />
-          </div>
+          } />
 
           <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
             {(
@@ -317,7 +330,7 @@ export function ToolWorkbenchDialog() {
             variant="secondary"
             size="sm"
             disabled={running}
-            onClick={commitBrowserUrl}
+            onClick={() => commitBrowserUrl()}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />
             <span>{isZh ? '刷新探测' : 'Reload'}</span>
@@ -400,17 +413,19 @@ export function ToolWorkbenchDialog() {
 
   const renderHttpClient = () => (
     <div className="flex h-[560px] max-h-[78vh] flex-col">
-      <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-        <Select
-          size="sm"
-          value={method}
-          onChange={(v) => setMethod(v as NonNullable<ToolNodeConfig['method']>)}
-          options={['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].map((m) => ({ value: m, label: m }))}
-          className="w-28"
-        />
-        <div className="flex-1">
+      <div className="flex items-end gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+        <FieldRow layout="stacked" label={isZh ? 'HTTP 方法' : 'HTTP method'} control={
+          <Select
+            size="sm"
+            value={method}
+            onChange={(v) => setMethod(v as NonNullable<ToolNodeConfig['method']>)}
+            options={['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].map((m) => ({ value: m, label: m }))}
+            className="w-28"
+          />
+        } />
+        <FieldRow layout="stacked" label={isZh ? '请求地址' : 'Request URL'} className="flex-1" control={
           <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder={localToolExample()} />
-        </div>
+        } />
         <Button
           variant="primary"
           size="sm"
@@ -442,15 +457,13 @@ export function ToolWorkbenchDialog() {
 
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
         <div className="space-y-3 overflow-y-auto p-4">
-          <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Headers (JSON)</label>
+          <FieldRow layout="stacked" label={isZh ? '请求头（JSON）' : 'Headers (JSON)'} control={
             <Textarea mono rows={4} value={headersJson} onChange={(e) => setHeadersJson(e.target.value)} />
-          </div>
+          } />
           {method !== 'GET' && method !== 'HEAD' && (
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Body</label>
+            <FieldRow layout="stacked" label={isZh ? '请求正文' : 'Request body'} control={
               <Textarea mono rows={8} value={reqBody} onChange={(e) => setReqBody(e.target.value)} />
-            </div>
+            } />
           )}
         </div>
 
@@ -473,15 +486,15 @@ export function ToolWorkbenchDialog() {
 
   const renderDatabase = () => (
     <div className="flex h-[580px] max-h-[80vh] flex-col">
-      <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-        <div className="flex-1">
+      <div className="flex items-end gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+        <FieldRow layout="stacked" label={isZh ? 'SQLite 文件' : 'SQLite file'} className="flex-1" control={
           <Input
             mono
             value={dbPath}
             onChange={(e) => setDbPath(e.target.value)}
             placeholder={isZh ? 'SQLite 文件路径（留空默认打开当前工作台库）' : 'SQLite path (empty = workspace db)'}
           />
-        </div>
+        } />
         <ActionButton
           variant="primary"
           size="sm"
@@ -524,18 +537,22 @@ export function ToolWorkbenchDialog() {
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
-          <Textarea
-            mono
-            rows={4}
-            value={sql}
-            onChange={(e) => setSql(e.target.value)}
-            onKeyDown={(e) => {
-              if (matchesFixedEditorConfirmation(e.nativeEvent)) {
-                e.preventDefault();
-                if (!running) void persistAndRun({ dbPath, sql });
-              }
-            }}
-          />
+          <FieldRow layout="stacked" label={isZh ? 'SQL 查询' : 'SQL query'} control={
+            <Textarea
+              mono
+              rows={4}
+              {...composition.bindings}
+              value={sql}
+              onChange={(e) => setSql(e.target.value)}
+              onKeyDown={(event) => {
+                if (event.defaultPrevented || composition.isProtected(event)) return;
+                const decision = fixedEditorConfirmationDecision(event.nativeEvent);
+                if (decision === 'pass') return;
+                event.preventDefault();
+                if (decision === 'activate') void persistAndRun({ dbPath, sql });
+              }}
+            />
+          } />
 
           <div className="mt-3 min-h-0 flex-1 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
             {snap?.error ? (
@@ -581,27 +598,35 @@ export function ToolWorkbenchDialog() {
 
   const renderLivePreview = () => (
     <div className="flex h-[580px] max-h-[80vh] flex-col">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
-        <Select
-          size="sm"
-          value={previewFormat}
-          onChange={(v) => setPreviewFormat(v as 'html' | 'svg' | 'mermaid')}
-          options={[
-            { value: 'html', label: 'HTML / CSS / JS' },
-            { value: 'svg', label: 'SVG Vector' },
-          ]}
-          className="w-44"
-        />
+      <div className="flex items-end justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
+        <FieldRow layout="stacked" label={isZh ? '预览格式' : 'Preview format'} control={
+          <Select
+            size="sm"
+            value={previewFormat}
+            onChange={(v) => setPreviewFormat(v as 'html' | 'svg' | 'mermaid')}
+            options={[
+              { value: 'html', label: 'HTML / CSS / JS' },
+              { value: 'svg', label: 'SVG Vector' },
+            ]}
+            className="w-44"
+          />
+        } />
         <Button variant="primary" size="sm" onClick={() => void persistAndRun({ previewFormat, previewCode })}>
           <span>{isZh ? '保存并同步到画布' : 'Save to node'}</span>
         </Button>
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
-        <textarea
-          value={previewCode}
-          onChange={(e) => setPreviewCode(e.target.value)}
-          className="h-full w-full resize-none bg-[var(--bg-input)] p-4 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] outline-none"
-        />
+        <div className="flex min-h-0 flex-col bg-[var(--bg-input)]">
+          <label htmlFor={previewCodeId} className="px-4 pt-2.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            {isZh ? '预览代码' : 'Preview code'}
+          </label>
+          <textarea
+            id={previewCodeId}
+            value={previewCode}
+            onChange={(e) => setPreviewCode(e.target.value)}
+            className="min-h-0 w-full flex-1 resize-none bg-[var(--bg-input)] p-4 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] outline-none"
+          />
+        </div>
         <iframe
           sandbox="allow-scripts"
           srcDoc={previewFormat === 'svg' ? `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;">${previewCode}</body></html>` : previewCode}

@@ -1,3 +1,4 @@
+import { EditorForm } from '../../components/ui/EditorForm';
 import { localToolExample } from '../../services/tool-example';
 import { useEffect, useId, useState } from 'react';
 import type {
@@ -237,7 +238,7 @@ export function NodeComposerDialog() {
       }
       maxWidthClass="max-w-[560px]"
     >
-      <form onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
+      <EditorForm onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
         {/* Coding-First Universal 4-Family Node Type Picker */}
         <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5">
           {NODE_FAMILIES.map((fam) => (
@@ -491,7 +492,7 @@ export function NodeComposerDialog() {
                   : 'Create node'}
           </Button>
         </div>
-      </form>
+      </EditorForm>
     </Dialog>
   );
 }

@@ -1,3 +1,4 @@
+import { EditorForm } from '../../../components/ui/EditorForm';
 import { useState } from 'react';
 import type { GraphNode } from '@orkeva/shared';
 import { Check, GitFork, Send } from 'lucide-react';
@@ -128,7 +129,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
         )}
 
         {(ds?.allowCustom ?? true) && (
-          <form
+          <EditorForm
             className="flex gap-1.5 pt-0.5"
             onSubmit={(e) => {
               e.preventDefault();
@@ -150,7 +151,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
               label={isZh ? '提交决定' : 'Submit decision'}
               icon={<Send className="h-3 w-3" />}
             />
-          </form>
+          </EditorForm>
         )}
       </div>
     </div>

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { exerciseComposerReasoning } from './composer-reasoning-browser.mjs';
+import { exerciseInlineCommit } from './inline-commit-browser.mjs';
 import { exerciseTransactionalControls } from './transactional-controls-browser.mjs';
 import { exerciseNarrowTouchWorkbench, exerciseWinningShortcutPresentation } from './component-responsive-browser.mjs';
 
@@ -470,6 +472,8 @@ export async function exerciseComponentAccessibility(browser, { url, projectRoot
       narrow => exerciseNarrowTouchWorkbench(narrow, { url, project }));
     await exerciseWinningShortcutPresentation(page);
     await exerciseTransactionalControls(browser, { url, project, usePage });
+    await exerciseComposerReasoning(browser, { url, usePage });
+    await usePage(browser, url, desktop, renamePage => exerciseInlineCommit(renamePage, { url, project }));
   });
   console.log('Component accessibility: coarse touch Archive and PNG remove, compact mouse/keyboard actions, narrow Settings and nested focus isolation, desktop right-click and ContextMenu navigation, Project settings/Move to project isolation, execution-mode keyboard/pointer/touch with exact focus restore');
 }

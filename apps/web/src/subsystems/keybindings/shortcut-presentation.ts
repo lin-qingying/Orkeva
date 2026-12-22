@@ -1,6 +1,7 @@
 import { isDefinitelySystemReserved, selectShortcutBindings } from './candidate-selection';
+import { filePickerNativeGesture } from './file-picker-native-input';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from './file-picker-shortcut-definitions';
-import { isGestureModifier, parseGestureExpression } from './gesture-expression';
+import { parseGestureExpression } from './gesture-expression';
 import type { ShortcutEventKey } from './input-engine';
 import { getHeldShortcutMatch } from './reveal';
 import type { EffectiveKeybinding } from './keymap';
@@ -54,11 +55,9 @@ function fullyCovered(broad: GestureShape, narrow: GestureShape) {
 function displayable(binding: EffectiveKeybinding, platform: Platform) {
   const gesture = parseGestureExpression(binding.combo);
   if (!gesture || isDefinitelySystemReserved(binding.combo, platform) || (binding.scope === FILE_PICKER_SCOPE) !== isFilePickerShortcut(binding.commandId)) return false;
-  if (binding.scope !== FILE_PICKER_SCOPE) return true;
-  const gestureShape = shape(binding.combo, platform)!;
-  // Keep Tab and Shift+Tab native even if an imported assignment lists them.
-  return !gestureShape.steps.some(tokens => tokens.some(t => t === 'Tab' || t === 'Code:Tab') &&
-    !tokens.some(t => isGestureModifier(t) && !/Shift/.test(t)));
+  // Globally native Tab doesn't reserve hint space even without an active frame.
+  return binding.scope !== FILE_PICKER_SCOPE ||
+    !filePickerNativeGesture(binding.combo, { typing: false, activation: false }, platform);
 }
 
 function byCommand(bindings: Candidates): DisplayIndex {

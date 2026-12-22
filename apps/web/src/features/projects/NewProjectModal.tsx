@@ -1,3 +1,4 @@
+import { EditorForm } from '../../components/ui/EditorForm';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { Project } from '@orkeva/shared';
 import { FolderOpen } from 'lucide-react';
@@ -156,8 +157,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
       title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
       closeLabel={t('common.close')} returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
-      <form onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5"
-        onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }}>
+      <EditorForm onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5">
         <div>
           <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
@@ -195,7 +195,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
           <Button variant="ghost" onClick={dismiss} disabled={submitting}>{t('common.cancel')}</Button>
           <Button variant="primary" type="submit" disabled={submitting || !repoPath || choosing}>{t('common.create')}</Button>
         </div>
-      </form>
+      </EditorForm>
     </Dialog>
   );
 }

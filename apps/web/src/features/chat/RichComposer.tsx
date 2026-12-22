@@ -29,7 +29,7 @@ import {
 import { MenuSurface, type MenuInitialFocus } from '../../components/ui/MenuSurface';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { useEditorComposition } from '../../components/ui/editor-composition';
-import { fixedEditorConfirmation, matchesFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
+import { fixedEditorConfirmation, fixedEditorConfirmationDecision } from '../../components/ui/fixed-editor-shortcut';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -891,9 +891,10 @@ export function RichComposer({
 
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.defaultPrevented || composerComposition.isProtected(e)) return;
-    if (activeProject && matchesFixedEditorConfirmation(e.nativeEvent)) {
+    const confirm = activeProject ? fixedEditorConfirmationDecision(e.nativeEvent) : 'pass';
+    if (confirm !== 'pass') {
       e.preventDefault();
-      openProjectFileBrowser();
+      if (confirm === 'activate') openProjectFileBrowser();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       setFilePickerOpen(false);

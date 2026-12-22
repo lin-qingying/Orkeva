@@ -20,6 +20,7 @@ export interface WorkbenchShortcutContext {
   protectedInput: boolean;
   via: 'shortcut' | 'ui';
   filePickerSessionId?: number;
+  filePickerNativeActivation?: boolean;
 }
 export const shortcutCommands = new CommandRegistry<WorkbenchShortcutContext>();
 const emptyContext: WorkbenchShortcutContext = {

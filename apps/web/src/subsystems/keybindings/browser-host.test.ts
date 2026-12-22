@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { attachBrowserShortcuts } from './browser-host';
+import { hasFilePickerNativeActivation } from './file-picker-native-input';
 import type { EffectiveKeybinding } from './keymap';
 import { isShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
 import type { WorkbenchShortcutContext } from './runtime';
@@ -18,7 +19,7 @@ function setup(bindings: EffectiveKeybinding[]) {
   let epoch = 'one';
   const stop = attachBrowserShortcuts({
     win: win as unknown as Window, platform: 'other', tapTimeoutMs: 300,
-    snapshot: () => ({ context: current, bindings, epoch }),
+    snapshot: element => ({ context: { ...current, filePickerNativeActivation: hasFilePickerNativeActivation(element) }, bindings, epoch }),
     isEnabled: () => true, execute: item => executed.push(item.id),
   });
   const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown') => {
@@ -147,6 +148,26 @@ describe('browser shortcut adapter', () => {
       expect(send('Escape', { code: 'Escape', keyCode: 229 })).toBe(false);
       expect(send('Escape', { code: 'Escape' })).toBe(true);
       expect(executed).toEqual(['enter', 'confirm', 'cancel']);
+    } finally { stop(); }
+  });
+
+  it('does not consume a sequence prefix or a layout alias for a native picker editing chord', () => {
+    const bindings = [binding('refresh', 'Ctrl+A'), binding('reserved-step', 'Seq:Ctrl+K>>Ctrl+C'),
+      binding('physical', 'Ctrl+Code:KeyA'), binding('alternative', 'Ctrl+F8')]
+      .map(item => ({ ...item, scope: 'file-picker', allowWhileTyping: true, priority: item.id === 'refresh' ? 100 : 0 }));
+    const { send, stop, update, executed } = setup(bindings);
+    try {
+      update({ filePickerSessionId: 1, scopes: ['file-picker'], modal: true });
+      expect(send('a', { code: 'KeyA', ctrlKey: true })).toBe(true);
+      send('a', { code: 'KeyA', ctrlKey: true }, 'keyup');
+      update({ typing: true });
+      expect(send('a', { code: 'KeyA', ctrlKey: true })).toBe(false);
+      expect(send('k', { code: 'KeyK', ctrlKey: true })).toBe(false);
+      send('k', { code: 'KeyK', ctrlKey: true }, 'keyup');
+      expect(send('q', { code: 'KeyA', ctrlKey: true })).toBe(true);
+      send('q', { code: 'KeyA', ctrlKey: true }, 'keyup');
+      expect(send('F8', { code: 'F8', ctrlKey: true })).toBe(true);
+      expect(executed).toEqual(['refresh', 'physical', 'alternative']);
     } finally { stop(); }
   });
 

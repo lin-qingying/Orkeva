@@ -11,6 +11,7 @@ import type { TranslationKey } from '../subsystems/i18n';
 import { attachBrowserShortcuts, shortcutFocusedElement, shortcutInputKind } from '../subsystems/keybindings/browser-host';
 import { type CommandDefinition, type CommandUndoAction } from '../subsystems/keybindings/commands';
 import { compileWhen, inheritShortcutContext } from '../subsystems/keybindings/context';
+import { hasFilePickerNativeActivation } from '../subsystems/keybindings/file-picker-native-input';
 import { FILE_PICKER_SCOPE, FILE_PICKER_SHORTCUT_DEFINITIONS, isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
 import {
   canRunFilePickerShortcut, filePickerShortcutFrame, runFilePickerShortcut, subscribeFilePickerShortcutSessions,
@@ -92,6 +93,7 @@ function createContext(element: Element | null) {
   const context: WorkbenchShortcutContext = {
     values, scopes: filePicker.active ? scopes : [...new Set([...extensions.scopes, ...scopes])],
     typing, preview, protectedInput, filePickerSessionId: filePicker.focusedSession,
+    filePickerNativeActivation: filePicker.focusedSession !== undefined && hasFilePickerNativeActivation(element),
     modal: dialog || changesDrawer, via: 'shortcut',
   };
   const targetKey = layout.route.kind === 'task' ? layout.route.taskId : layout.route.projectId;

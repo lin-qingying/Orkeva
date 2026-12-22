@@ -1,3 +1,4 @@
+import { useEditorComposition } from '../components/ui/editor-composition';
 import { SidebarReveal } from './SidebarReveal';
 import { graphPlanInput, isWorkflowProcess, type Graph } from '@orkeva/shared';
 import { useMemo, useState } from 'react';
@@ -34,6 +35,7 @@ async function sendReviewedGraph(
 }
 
 export function TitleBar() {
+  const renameComposition = useEditorComposition();
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -128,12 +130,25 @@ export function TitleBar() {
                 <input
                   type="text"
                   autoFocus
+                  aria-label={t('common.rename') + ': ' + activeTask.title}
                   value={titleDraft}
                   onChange={(e) => setTitleDraft(e.target.value)}
-                  onBlur={() => void commitTitle()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void commitTitle();
-                    if (e.key === 'Escape') setEditingTitle(false);
+                  {...renameComposition.bindings}
+                  onBlur={event => {
+                    const provisional = renameComposition.isActive(event.currentTarget);
+                    renameComposition.bindings.onBlur(event);
+                    if (!provisional) void commitTitle();
+                  }}
+                  onKeyDown={event => {
+                    if (event.defaultPrevented || renameComposition.isProtected(event)) return;
+                    const decision = renameComposition.plainEnterDecision(event);
+                    if (decision !== 'pass') {
+                      event.preventDefault();
+                      if (decision === 'activate') event.currentTarget.blur();
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      setEditingTitle(false);
+                    }
                   }}
                   className="w-56 rounded-md bg-[var(--bg-input)] px-2 py-0.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                 />

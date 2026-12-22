@@ -3,7 +3,7 @@ import { relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import ts from 'typescript';
-import { matchesFixedEditorConfirmation } from './fixed-editor-shortcut';
+import { fixedEditorConfirmationDecision, matchesFixedEditorConfirmation } from './fixed-editor-shortcut';
 import { describeShortcutTrigger } from './shortcut-trigger-props';
 
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
@@ -322,7 +322,8 @@ describe('shared shortcut presentation', () => {
 
   it('keeps fixed editor confirmation inside its keyboard event and protects composition', () => {
     const keyboard = {
-      key: 'Enter', ctrlKey: false, metaKey: false, keyCode: 13, isComposing: false, getModifierState: () => false,
+      key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false,
+      keyCode: 13, isComposing: false, getModifierState: () => false,
     };
     expect(matchesFixedEditorConfirmation(keyboard)).toBe(false);
     expect(matchesFixedEditorConfirmation({ ...keyboard, ctrlKey: true })).toBe(true);
@@ -331,6 +332,13 @@ describe('shared shortcut presentation', () => {
     expect(matchesFixedEditorConfirmation({ ...keyboard, ctrlKey: true, isComposing: true })).toBe(false);
     expect(matchesFixedEditorConfirmation({ ...keyboard, ctrlKey: true, keyCode: 229 })).toBe(false);
     expect(matchesFixedEditorConfirmation({ ...keyboard, ctrlKey: true, getModifierState: key => key === 'AltGraph' })).toBe(false);
+    expect(fixedEditorConfirmationDecision({ ...keyboard, ctrlKey: true, repeat: true })).toBe('repeat');
+    expect(fixedEditorConfirmationDecision({ ...keyboard, metaKey: true, repeat: true })).toBe('repeat');
+    expect(fixedEditorConfirmationDecision({ ...keyboard, ctrlKey: true, shiftKey: true })).toBe('pass');
+    expect(fixedEditorConfirmationDecision({ ...keyboard, metaKey: true, altKey: true })).toBe('pass');
+    expect(fixedEditorConfirmationDecision({ ...keyboard, ctrlKey: true, metaKey: true })).toBe('pass');
+    expect(fixedEditorConfirmationDecision({ ...keyboard, ctrlKey: true, isComposing: true, repeat: true })).toBe('pass');
+
   });
 
   it('keeps executable command consumers from splitting tooltip, aria and badge presentation', () => {

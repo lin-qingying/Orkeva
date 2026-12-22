@@ -1,3 +1,4 @@
+import { useEditorComposition } from '../components/ui/editor-composition';
 import { useMemo, useState, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
@@ -78,6 +79,7 @@ type MenuState =
   | (ContextMenuOpening & { kind: 'project'; project: Project });
 
 export function Sidebar() {
+  const renameComposition = useEditorComposition();
   const { t } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
 
@@ -277,14 +279,27 @@ export function Sidebar() {
           <input
             type="text"
             autoFocus
+            aria-label={t('common.rename') + ': ' + task.title}
             value={renameDraft}
             onClick={(e) => e.stopPropagation()}
             onChange={(e) => setRenameDraft(e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
-            onBlur={() => void commitRename(task.id)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void commitRename(task.id);
-              if (e.key === 'Escape') setRenamingId(null);
+            {...renameComposition.bindings}
+            onBlur={event => {
+              const provisional = renameComposition.isActive(event.currentTarget);
+              renameComposition.bindings.onBlur(event);
+              if (!provisional) void commitRename(task.id);
+            }}
+            onKeyDown={event => {
+              if (event.defaultPrevented || renameComposition.isProtected(event)) return;
+              const decision = renameComposition.plainEnterDecision(event);
+              if (decision !== 'pass') {
+                event.preventDefault();
+                if (decision === 'activate') event.currentTarget.blur();
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                setRenamingId(null);
+              }
             }}
             className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
           />
@@ -466,14 +481,27 @@ export function Sidebar() {
                         <input
                           type="text"
                           autoFocus
+                          aria-label={t('common.rename') + ': ' + proj.name}
                           value={projectRenameDraft}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => setProjectRenameDraft(e.target.value)}
                           onFocus={(e) => e.currentTarget.select()}
-                          onBlur={() => void commitProjectRename(proj.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void commitProjectRename(proj.id);
-                            if (e.key === 'Escape') setRenamingProjectId(null);
+                          {...renameComposition.bindings}
+                          onBlur={event => {
+                            const provisional = renameComposition.isActive(event.currentTarget);
+                            renameComposition.bindings.onBlur(event);
+                            if (!provisional) void commitProjectRename(proj.id);
+                          }}
+                          onKeyDown={event => {
+                            if (event.defaultPrevented || renameComposition.isProtected(event)) return;
+                            const decision = renameComposition.plainEnterDecision(event);
+                            if (decision !== 'pass') {
+                              event.preventDefault();
+                              if (decision === 'activate') event.currentTarget.blur();
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              setRenamingProjectId(null);
+                            }
                           }}
                           className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                         />
