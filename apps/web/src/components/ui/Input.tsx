@@ -3,6 +3,16 @@ import { Eye, EyeOff } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
 
+/**
+ * Standard compact field surface for native controls that are deliberately
+ * kept as inputs, textareas or selects (including advanced settings).
+ */
+export function compactFieldClassName(className = '') {
+  return 'min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] ' +
+    'outline-none focus:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]' +
+    (className ? ' ' + className : '');
+}
+
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   mono?: boolean;
 }

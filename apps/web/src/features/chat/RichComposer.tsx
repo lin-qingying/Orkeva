@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { fixedEditorConfirmation, matchesFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -1153,16 +1153,15 @@ export function RichComposer({
 
               {attachments.map((att, idx) =>
                 att.kind === 'image' && att.assetUrl ? (
-                  <div
+                  <ContextActionGroup
                     key={`${att.value}-${idx}`}
-                    className="group relative h-11 w-11 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-input)]"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-input)] pr-0.5"
                   >
-                    <AssetImage src={att.assetUrl} alt={att.label} className="h-full w-full object-cover" />
-                    <IconButton size="xs" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
-                      icon={<X className="h-2.5 w-2.5" />}
-                      onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))}
-                      className="!absolute top-0.5 right-0.5 !size-4 !rounded-full !bg-black/70 !text-white opacity-0 transition focus-visible:opacity-100 group-hover:opacity-100" />
-                  </div>
+                    <AssetImage src={att.assetUrl} alt={att.label} className="size-11 rounded-[11px] object-cover" />
+                    <IconButton size="xs" visibility="contextual" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
+                      icon={<X className="size-3.5" />}
+                      onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
+                  </ContextActionGroup>
                 ) : (
                   <span
                     key={`${att.value}-${idx}`}
@@ -1180,8 +1179,8 @@ export function RichComposer({
                     >
                       {att.label}
                     </button>
-                    <IconButton size="xs" className="!size-4" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
-                      icon={<X className="h-2.5 w-2.5" />} onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
+                    <IconButton size="xs" touchTarget="comfortable" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
+                      icon={<X className="size-3.5" />} onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
                   </span>
                 ),
               )}

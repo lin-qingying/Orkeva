@@ -1,0 +1,30 @@
+.orkeva-action-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Don't hide anything on a touch-first or hybrid device, or enlarge hitboxes
+   with out-of-flow pseudo-elements. The actual button expands in layout. */
+@media (any-pointer: coarse) {
+  .orkeva-action-button[data-action-touch-target="comfortable"] {
+    min-inline-size: max(2rem, 32px);
+    min-block-size: max(2rem, 32px);
+  }
+}
+
+/* Hidden desktop actions remain tabbable, but have no invisible hit target.
+   Swap both properties instantly; a fade must not conceal a clickable action. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  [data-context-actions] [data-contextual-action] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-context-actions]:is(:hover, :has(:focus-visible)) [data-contextual-action],
+  [data-context-actions] [data-contextual-action]:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  [data-context-actions]:is(:hover, :has(:focus-visible)) [data-contextual-action]:disabled {
+    opacity: 0.35;
+  }
+}

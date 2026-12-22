@@ -12,21 +12,15 @@ import type {
 } from '@orkeva/shared';
 import {
   ArrowLeft,
-  Brain,
   Check,
   ChevronDown,
   ChevronRight,
-  Eye,
-  FileText,
-  Image as ImageIcon,
   KeyRound,
   Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
   Trash2,
-  Volume2,
-  Wrench,
   X,
 } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
@@ -36,6 +30,7 @@ import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
 import { Tooltip } from '../../components/ui/Tooltip';
+import { describeModelCapabilities, ModelCapabilityBadges } from './ModelCapabilityBadges';
 import { apiClient } from '../../services/api-client';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useProviderStore } from '../../stores/providerStore';
@@ -665,10 +660,6 @@ export function ProviderEditor({
                 <div className="flex flex-wrap gap-1.5">
                   {models.map((m) => {
                     const ctxBadge = formatCompactContext(m.limit.context);
-                    const hasImageIn = m.modalities.input.includes('image');
-                    const hasAudioIn = m.modalities.input.includes('audio');
-                    const hasPdfIn = m.modalities.input.includes('pdf');
-                    const hasImageOut = m.modalities.output.includes('image');
                     const nameCollides =
                       Boolean(m.displayName) && (displayNameCounts.get(m.displayName!) ?? 0) > 1;
                     const primaryLabel = nameCollides ? m.id : m.displayName || m.id;
@@ -683,15 +674,6 @@ export function ProviderEditor({
                             m.limit.output ? ` · Max output ${m.limit.output.toLocaleString()}` : ''
                           }`
                       : '';
-                    const reasoningTooltip =
-                      m.reasoningConfig.supportedEfforts.length > 0
-                        ? isZh
-                          ? `深度思考 / 推理 · 强度档位：${m.reasoningConfig.supportedEfforts.join(' / ')}`
-                          : `Reasoning · Efforts: ${m.reasoningConfig.supportedEfforts.join(' / ')}`
-                        : isZh
-                          ? '支持深度思考 / 推理'
-                          : 'Supports reasoning / thinking';
-
                     return (
                       <div
                         key={m.id}
@@ -703,6 +685,9 @@ export function ProviderEditor({
                       >
                         <button
                           type="button"
+                          aria-pressed={m.picked}
+                          aria-label={primaryLabel}
+                          aria-description={describeModelCapabilities(m, isZh)}
                           onClick={() => toggleModelPicked(m.id)}
                           className="flex cursor-pointer items-center gap-1.5"
                         >
@@ -739,36 +724,7 @@ export function ProviderEditor({
                               </span>
                             </Tooltip>
                           )}
-                          {hasImageIn && (
-                            <Tooltip content={isZh ? '支持图像输入（视觉理解）' : 'Image input (Vision)'}>
-                              <Eye className="h-3 w-3 text-sky-400" />
-                            </Tooltip>
-                          )}
-                          {hasAudioIn && (
-                            <Tooltip content={isZh ? '支持音频输入' : 'Audio input'}>
-                              <Volume2 className="h-3 w-3 text-emerald-400" />
-                            </Tooltip>
-                          )}
-                          {hasPdfIn && (
-                            <Tooltip content={isZh ? '支持 PDF / 文档输入' : 'PDF / Document input'}>
-                              <FileText className="h-3 w-3 text-cyan-400" />
-                            </Tooltip>
-                          )}
-                          {hasImageOut && (
-                            <Tooltip content={isZh ? '支持图像生成（生图）' : 'Image generation'}>
-                              <ImageIcon className="h-3 w-3 text-violet-400" />
-                            </Tooltip>
-                          )}
-                          {m.capabilities.reasoning && (
-                            <Tooltip content={reasoningTooltip}>
-                              <Brain className="h-3 w-3 text-amber-400" />
-                            </Tooltip>
-                          )}
-                          {m.capabilities.toolCall && (
-                            <Tooltip content={isZh ? '支持工具调用（Function Calling）' : 'Tool / Function calling'}>
-                              <Wrench className="h-2.5 w-2.5 opacity-65" />
-                            </Tooltip>
-                          )}
+                          <ModelCapabilityBadges model={m} chinese={isZh} decorative />
                         </button>
 
                         {/* Per-Model Deep Config Trigger */}

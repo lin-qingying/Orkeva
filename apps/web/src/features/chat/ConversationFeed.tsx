@@ -24,7 +24,7 @@ import {
 import { Button } from '../../components/ui/Button';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore';
@@ -375,7 +375,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
                 if (isUser) {
                   return (
-                    <div key={msg.id} className="group flex flex-col items-end">
+                    <ContextActionGroup key={msg.id} className="flex flex-col items-end">
                       {isEditing ? renderEditor(msg) : (
                         <>
                           <div
@@ -424,12 +424,11 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                             <div className="whitespace-pre-wrap">{msg.content}</div>
                           </div>
 
-                          {/* Subtle hover actions for User Message */}
-                          <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                            <IconButton size="xs" label={isZh ? '复制' : 'Copy'}
+                          <div className="mt-1 flex items-center gap-1">
+                            <IconButton size="xs" visibility="contextual" label={isZh ? '复制' : 'Copy'}
                               icon={copiedId === msg.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                               onClick={() => handleCopy(msg.id, msg.content)} />
-                            <IconButton size="xs" label={isZh ? '编辑并重发' : 'Edit & resend'}
+                            <IconButton size="xs" visibility="contextual" label={isZh ? '编辑并重发' : 'Edit & resend'}
                               icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || chatRevision < 0}
                               onClick={() => {
                                 if (!activeTaskId || chatRevision < 0) return;
@@ -439,7 +438,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                           </div>
                         </>
                       )}
-                    </div>
+                    </ContextActionGroup>
                   );
                 }
 
@@ -487,7 +486,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 const costStr = formatCostUsd(msg.usage?.costUsd);
 
                 return (
-                  <div key={msg.id} className="group space-y-2">
+                  <ContextActionGroup key={msg.id} className="space-y-2">
                     <div className="flex items-center gap-2">
                       <OrkevaMark size={18} className="shrink-0" />
                       <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -552,16 +551,14 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     )}
 
                     {/* Calm Message Action & Telemetry Bar */}
-                    <div
-                      className={`flex items-center justify-between gap-3 pt-0.5 transition-opacity ${
-                        isLast ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'
-                      }`}
-                    >
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
                       <div className="flex items-center gap-0.5">
-                        <IconButton size="xs" label={isZh ? '复制回复' : 'Copy reply'}
+                        <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
+                          label={isZh ? '复制回复' : 'Copy reply'}
                           icon={copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
                           onClick={() => handleCopy(msg.id, msg.content)} />
-                        <IconButton size="xs" label={isZh ? '重新生成' : 'Regenerate'}
+                        <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
+                          label={isZh ? '重新生成' : 'Regenerate'}
                           icon={<RotateCw className="h-3.5 w-3.5" />} disabled={sendingMessage || chatRevision < 0}
                           onClick={() => void handleRegenerate(msg)} />
                       </div>
@@ -576,7 +573,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         {costStr && <span>· {costStr}</span>}
                       </div>
                     </div>
-                  </div>
+                  </ContextActionGroup>
                 );
               })}
 

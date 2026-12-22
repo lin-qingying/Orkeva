@@ -79,6 +79,32 @@ export function ShortcutKeycap({ combo, className, variant, matched }: {
   </Kbd>;
 }
 
+export type ShortcutHintPlacement =
+  'above-start' | 'above-end' | 'below-start' | 'below-end' | 'before' | 'after' | 'row-end';
+export type ShortcutHintConstraint = 'picker' | 'field';
+
+const hintPositions: Record<ShortcutHintPlacement, string> = {
+  'above-start': 'bottom-full left-0',
+  'above-end': 'bottom-full right-0',
+  'below-start': 'top-full left-0',
+  'below-end': 'top-full right-0',
+  before: 'right-full top-1/2 -translate-y-1/2',
+  after: 'left-full top-1/2 -translate-y-1/2',
+  'row-end': 'right-4 top-1/2 -translate-y-1/2',
+};
+
+/** Position a badge without altering the trigger's measured width or height. */
+export function shortcutHintPlacementClass(placement?: ShortcutHintPlacement, constraint?: ShortcutHintConstraint) {
+  if (!placement) return '';
+  const width = constraint === 'picker' ? 'max-w-[min(12rem,calc(100cqw-3rem))]' :
+    constraint === 'field' ? 'max-w-[min(12rem,calc(100cqw-8rem))]' : 'max-w-48';
+  const offset = placement.startsWith('above') ? (constraint ? 'mb-0.5' : 'mb-1') :
+    placement.startsWith('below') ? (constraint ? 'mt-0.5' : 'mt-1') :
+    placement === 'before' ? (constraint ? 'mr-0.5' : 'mr-1') :
+    placement === 'after' ? (constraint ? 'ml-0.5' : 'ml-1') : '';
+  return 'absolute z-30 overflow-hidden whitespace-nowrap ' + hintPositions[placement] + ' ' + width + (offset ? ' ' + offset : '');
+}
+
 type BadgeStyle = { className?: string; variant?: KbdVariant };
 type BadgeProps = BadgeStyle & { reserve: EffectiveKeybinding };
 
@@ -140,6 +166,8 @@ function describedBinding(alternatives: readonly EffectiveKeybinding[], discover
 
 type TriggerProps = ReturnType<typeof describeShortcutTrigger>;
 interface ShortcutAffordanceProps extends BadgeStyle {
+  placement?: ShortcutHintPlacement;
+  constraint?: ShortcutHintConstraint;
   commandId: string;
   scope?: string;
   mode?: 'held' | 'always';
@@ -157,7 +185,7 @@ interface ShortcutAffordanceProps extends BadgeStyle {
  * and optional visual hint. This component adds no DOM or layout wrapper.
  */
 export function ShortcutAffordance({
-  commandId, scope, label, disabled, tooltip = true, title, description, children, mode, className, variant,
+  commandId, scope, label, disabled, tooltip = true, title, description, children, mode, className, variant, placement, constraint,
 }: ShortcutAffordanceProps) {
   const platform = isMacPlatform() ? 'mac' : 'other';
   const alternatives = useCommandBindings(commandId, scope, platform);
@@ -170,9 +198,10 @@ export function ShortcutAffordance({
   const triggerProps = describeShortcutTrigger(label, shortcutLabel, aria, description, {
     title, tooltip, shortcutCaption: t('kb.shortcutColumn'),
   });
+  const hintClass = [shortcutHintPlacementClass(placement, constraint), className].filter(Boolean).join(' ');
   const hint = reserve ? discover
-    ? <ShortcutBadge reserve={reserve} className={className} variant={variant} visible />
-    : <HeldShortcutBadge reserve={reserve} alternatives={alternatives} className={className} variant={variant} />
+    ? <ShortcutBadge reserve={reserve} className={hintClass} variant={variant} visible />
+    : <HeldShortcutBadge reserve={reserve} alternatives={alternatives} className={hintClass} variant={variant} />
     : null;
   return children({ triggerProps, hint });
 }

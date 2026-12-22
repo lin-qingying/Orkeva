@@ -1,4 +1,4 @@
-import { IconButton } from '../../../components/ui/ActionButton';
+import { IconActionLink, IconButton } from '../../../components/ui/ActionButton';
 import { useAssetSource } from '../../../components/ui/AssetImage';
 import { useState } from 'react';
 import type { GraphNode } from '@orkeva/shared';
@@ -16,7 +16,6 @@ import {
   X,
 } from 'lucide-react';
 import { MarkdownView } from '../../../components/ui/MarkdownView';
-import { Tooltip } from '../../../components/ui/Tooltip';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
@@ -134,35 +133,22 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
             )}
           </div>
 
-          {/* Hover Bottom Glass Bar */}
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="absolute right-2 bottom-2 left-2 flex items-center justify-between rounded-xl bg-black/65 px-2.5 py-1.5 text-white opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
-          >
-            <span className="flex min-w-0 items-center gap-1 truncate font-mono text-[10px] text-white/80">
+        </div>
+        <div onClick={(e) => e.stopPropagation()}
+          className="nodrag nopan nokey flex items-center justify-between gap-1 px-2.5 py-1 text-[var(--text-secondary)]"
+        >
+            <span className="flex min-w-0 items-center gap-1 truncate font-mono text-[10px] text-[var(--text-secondary)]">
               <Sparkles className="h-3 w-3 shrink-0 text-pink-300" />
               <span className="truncate">
                 {entity?.provenance?.modelUsed?.split('/').pop() || 'image'}
               </span>
             </span>
             <div className="flex items-center gap-1">
-              <Tooltip content={downloadLabel} decorative>
-                {(triggerProps) => (
-                  <a
-                    {...triggerProps}
-                    href={assetUrl}
-                    download={entity?.fileName || `${node.title}.png`}
-                    aria-label={downloadLabel}
-                    className="rounded p-1 text-white/80 hover:bg-white/15 hover:text-white"
-                  >
-                    <Download aria-hidden="true" className="h-3 w-3" />
-                  </a>
-                )}
-              </Tooltip>
+              <IconActionLink label={downloadLabel} href={assetUrl}
+                download={entity?.fileName || `${node.title}.png`} icon={<Download className="size-3" />} />
               <NodeHoverActions node={node} />
             </div>
           </div>
-        </div>
       </div>
     );
   }
@@ -276,14 +262,13 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
           )}
           {!editing && (
             <IconButton
-              size="xs"
+              size="xs" touchTarget="comfortable"
               label={isZh ? '编辑内容' : 'Edit content'}
               icon={<Pencil className="h-3 w-3" />}
               onClick={() => {
                 setDraftText(bodyText);
                 setEditing(true);
               }}
-              className="opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
             />
           )}
         </div>

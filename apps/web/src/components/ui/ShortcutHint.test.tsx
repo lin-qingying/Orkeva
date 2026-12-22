@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { shortcutKeyFromEvent, type ShortcutEventKey } from '../../subsystems/keybindings/input-engine';
 import type { WorkbenchShortcutContext } from '../../subsystems/keybindings/runtime';
 import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
-import { ShortcutAffordance, ShortcutKeycap, shortcutAriaKeyshortcuts } from './ShortcutHint';
+import { ShortcutAffordance, ShortcutKeycap, shortcutAriaKeyshortcuts, shortcutHintPlacementClass } from './ShortcutHint';
 
 const fixture = vi.hoisted(() => ({
   bindings: [] as EffectiveKeybinding[], keys: [] as ShortcutEventKey[], context: undefined as WorkbenchShortcutContext | undefined, enabled: true,
@@ -38,6 +38,15 @@ beforeEach(() => {
   fixture.enabled = true;
 });
 describe('shared shortcut titles and hints', () => {
+  it('provides out-of-flow, bounded hint locations without reserving control width', () => {
+    expect(shortcutHintPlacementClass()).toBe('');
+    expect(shortcutHintPlacementClass('above-end')).toContain('absolute');
+    expect(shortcutHintPlacementClass('above-end')).toContain('bottom-full right-0');
+    expect(shortcutHintPlacementClass('above-end')).toContain('mb-1');
+    expect(shortcutHintPlacementClass('before', 'picker')).toContain('max-w-[min(12rem,calc(100cqw-3rem))]');
+    expect(shortcutHintPlacementClass('below-start', 'field')).toContain('max-w-[min(12rem,calc(100cqw-8rem))]');
+  });
+
   it('uses the scoped configured value for native title and hides its badge and accessible text while idle', () => {
     const html = renderToStaticMarkup(<Example />);
     expect(html).toContain('title="Select folder (Ctrl+Enter)"');

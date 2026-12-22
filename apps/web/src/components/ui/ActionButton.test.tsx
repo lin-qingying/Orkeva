@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ActionButton, IconButton } from './ActionButton';
+import { ActionButton, ContextActionGroup, IconActionLink, IconButton } from './ActionButton';
 import { fixedBindingEditorConfirmation, fixedEditorConfirmation } from './fixed-editor-shortcut';
 
 describe('shared action buttons', () => {
@@ -21,7 +21,7 @@ describe('shared action buttons', () => {
     expect(html).toContain('aria-pressed="false"');
     expect(html).toContain('data-tooltip-content="Hidden items"');
     expect(html).toContain('absolute right-0 h-5 w-6');
-    expect(html).toContain('focus-visible:outline-2');
+    expect(html).toContain('orkeva-action-button');
     expect(html).toContain('enabled:hover:bg-rose-500/12');
     expect(html).toContain('disabled:opacity-35');
     expect(html).not.toContain('size-7');
@@ -50,6 +50,26 @@ describe('shared action buttons', () => {
     expect(action).toContain('aria-describedby="location-id"');
     expect(action).toContain('aria-description="A directory is selected"');
     expect(action).toContain('Select folder<span>Details</span>');
+  });
+
+  it('does not turn contextual desktop visibility into disabled or remove keyboard access from touch actions', () => {
+    const html = renderToStaticMarkup(<ContextActionGroup>
+      <IconButton label="Archive" visibility="contextual" size="xs" icon={<svg />} />
+      <IconActionLink label="Download" href="/example.png" download="chart.png" icon={<svg />} />
+    </ContextActionGroup>);
+    expect(html).toContain('data-context-actions=""');
+    expect(html).toMatch(/<button[^>]*data-contextual-action=""[^>]*data-action-touch-target="comfortable"/);
+    expect(html).not.toMatch(/tabindex="-1"|aria-hidden="true"[^>]*><button|<button[^>]* disabled=/i);
+    expect(html).toMatch(/<a[^>]*href="\/example.png"[^>]*download="chart.png"/);
+    expect(html).not.toContain('title=');
+  });
+
+  it('uses native current page metadata, not toggle-pressed semantics, for navigation', () => {
+    const html = renderToStaticMarkup(<ActionButton label="Keybindings" variant="navigation" size="auto"
+      aria-current="page">Keybindings</ActionButton>);
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain('aria-[current=page]:bg-');
+    expect(html).not.toMatch(/aria-pressed|px-2\.5/);
   });
 
   it('supports local editor metadata and only renders a local keycap on explicit request', () => {

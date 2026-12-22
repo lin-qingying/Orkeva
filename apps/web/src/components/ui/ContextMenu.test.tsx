@@ -1,144 +1,99 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { closeCurrentContextMenu, ContextMenuPanel, dismissContextMenu, listenForContextMenuDismissal,
-  type ContextMenuOpening } from './ContextMenu';
+import { contextMenuOpening, ContextMenuPanel, dismissContextMenu, isContextMenuKey } from './ContextMenu';
+import { listenForOutsideMenu, menuPlacement, nextMenuItemIndex } from './MenuSurface';
 
-function contextClick() {
-  return new Event('contextmenu', { bubbles: true, cancelable: true });
+function menuKey(key: string, extra: Partial<KeyboardEvent> = {}): KeyboardEvent {
+  return { key, type: 'keydown', shiftKey: false, getModifierState: () => false, ...extra } as KeyboardEvent;
 }
 
-function keyDown(key: string) {
-  return Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key });
-}
+describe('context opener and dismissal', () => {
+  it('does not dismiss a menu for the native event that just opened it', () => {
+    const window = new EventTarget();
+    const opener = new Event('contextmenu');
+    const onDismiss = vi.fn();
+    const remove = listenForOutsideMenu(window, opener, () => false, onDismiss);
+    window.dispatchEvent(opener);
+    expect(onDismiss).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('contextmenu'));
+    expect(onDismiss).toHaveBeenCalledOnce();
+    remove();
+    window.dispatchEvent(new Event('pointerdown'));
+    window.dispatchEvent(new Event('keydown'));
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
 
-function menu(id: string) {
-  return { x: 16, y: 24, openingEvent: contextClick(), id };
-}
-
-describe('native context menu opening and dismissal', () => {
-  it('does not dismiss or consume the specific native event that just opened it', () => {
-    const target = new EventTarget();
-    const close = vi.fn();
-    const current = menu('first');
-    const remove = listenForContextMenuDismissal(target, current.openingEvent, close);
-    expect(target.dispatchEvent(current.openingEvent)).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    expect(target.dispatchEvent(contextClick())).toBe(true);
-    expect(close).toHaveBeenCalledOnce();
+  it('ignores portal/trigger descendants and dismisses on genuine outside focus or click', () => {
+    const window = new EventTarget();
+    const inside = vi.fn(() => true);
+    const onDismiss = vi.fn();
+    const remove = listenForOutsideMenu(window, undefined, inside, onDismiss);
+    for (const type of ['click', 'pointerdown', 'contextmenu', 'focusin']) window.dispatchEvent(new Event(type));
+    expect(onDismiss).not.toHaveBeenCalled();
+    inside.mockReturnValue(false);
+    window.dispatchEvent(new Event('focusin'));
+    expect(onDismiss).toHaveBeenCalledOnce();
     remove();
   });
 
-  it('preserves the native More button opener while an unrelated click still dismisses', () => {
-    const target = new EventTarget();
-    const openedByMore = new Event('click', { bubbles: true, cancelable: true });
-    const close = vi.fn();
-    const remove = listenForContextMenuDismissal(target, openedByMore, close);
-    expect(target.dispatchEvent(openedByMore)).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    target.dispatchEvent(new Event('click'));
-    expect(close).toHaveBeenCalledOnce();
-    remove();
+  it('cannot dismiss a replacement with the stale opening closure', () => {
+    const before = { x: 10, y: 20, openingEvent: new Event('contextmenu') };
+    const after = { x: 12, y: 22, openingEvent: new Event('contextmenu') };
+    expect(dismissContextMenu(after, before)).toBe(after);
+    expect(dismissContextMenu(after, after)).toBeNull();
   });
 
-  it('a listener for the old opening cannot dismiss its replacement before React updates the listener', () => {
-    const target = new EventTarget();
-    const old = menu('old');
-    const next = menu('next');
-    let current: ContextMenuOpening | null = old;
-    const removeOld = listenForContextMenuDismissal(target, old.openingEvent, () => {
-      current = dismissContextMenu(current, old);
-    });
-    current = next;
-    const removeNext = listenForContextMenuDismissal(target, next.openingEvent, () => {
-      current = dismissContextMenu(current, next);
-    });
-    target.dispatchEvent(next.openingEvent);
-    expect(current).toBe(next);
-    removeOld();
-    target.dispatchEvent(new Event('click'));
-    expect(current).toBeNull();
-    removeNext();
+  it('recognizes only actual unmodified menu-key or Shift+F10 gestures, never IME/AltGraph', () => {
+    expect(isContextMenuKey(menuKey('ContextMenu'))).toBe(true);
+    expect(isContextMenuKey(menuKey('F10', { shiftKey: true }))).toBe(true);
+    for (const input of [
+      menuKey('F10'), menuKey('ContextMenu', { shiftKey: true }), menuKey('F10', { shiftKey: true, altKey: true }),
+      menuKey('ContextMenu', { defaultPrevented: true }), menuKey('ContextMenu', { repeat: true }),
+      menuKey('ContextMenu', { isComposing: true }), menuKey('ContextMenu', { keyCode: 229 }),
+      menuKey('ContextMenu', { getModifierState: k => k === 'AltGraph' }),
+    ]) expect(isContextMenuKey(input)).toBe(false);
   });
 
-  it('an opener on another surface still dismisses the previous menu', () => {
-    const target = new EventTarget();
-    const canvas = menu('node');
-    const sidebar = menu('task');
-    const closeOld = vi.fn();
-    const closeNew = vi.fn();
-    const removeOld = listenForContextMenuDismissal(target, canvas.openingEvent, closeOld);
-    const removeNew = listenForContextMenuDismissal(target, sidebar.openingEvent, closeNew);
-    target.dispatchEvent(sidebar.openingEvent);
-    expect(closeOld).toHaveBeenCalledOnce();
-    expect(closeNew).not.toHaveBeenCalled();
-    removeOld();
-    target.dispatchEvent(keyDown('Escape'));
-    expect(closeNew).toHaveBeenCalledOnce();
-    removeNew();
+  it('anchors keyboard open to the actual trigger and preserves pointer coordinates and event identity', () => {
+    const trigger = { getBoundingClientRect: () => ({ left: 40, bottom: 60 }) } as HTMLElement;
+    const keyboard = menuKey('ContextMenu');
+    expect(contextMenuOpening(keyboard, trigger)).toEqual({ x: 48, y: 64, openingEvent: keyboard, returnFocus: trigger });
+    const pointer = { type: 'contextmenu', clientX: 105, clientY: 120 } as MouseEvent;
+    expect(contextMenuOpening(pointer, trigger)).toEqual({ x: 105, y: 120, openingEvent: pointer, returnFocus: trigger });
+    expect(contextMenuOpening({ ...pointer, clientX: 0, clientY: 0 }, trigger)).toMatchObject({ x: 48, y: 64 });
+  });
+});
+
+describe('shared command-menu surface', () => {
+  it('wraps arrow navigation, handles Home and End, and tolerates no enabled entries', () => {
+    expect(nextMenuItemIndex(3, 2, 'ArrowDown')).toBe(0);
+    expect(nextMenuItemIndex(3, 0, 'ArrowUp')).toBe(2);
+    expect(nextMenuItemIndex(3, -1, 'ArrowDown')).toBe(0);
+    expect(nextMenuItemIndex(3, -1, 'ArrowUp')).toBe(2);
+    expect(nextMenuItemIndex(3, 1, 'Home')).toBe(0);
+    expect(nextMenuItemIndex(3, 1, 'End')).toBe(2);
+    expect(nextMenuItemIndex(0, -1, 'Home')).toBe(-1);
+    expect(nextMenuItemIndex(3, 1, 'Tab')).toBe(-1);
   });
 
-  it('keeps a same-opening Escape subscription when an earlier Shell listener refreshes the close callback', () => {
-    const target = new EventTarget();
-    const openingEvent = contextClick();
-    const beforeRender = vi.fn();
-    const afterRender = vi.fn();
-    let current = { openingEvent, onClose: beforeRender };
-    const shellClearsSelection = vi.fn(() => { current = { openingEvent, onClose: afterRender }; });
-    target.addEventListener('keydown', shellClearsSelection);
-    const remove = listenForContextMenuDismissal(target, openingEvent, () => closeCurrentContextMenu(openingEvent, current));
-    const escape = keyDown('Escape');
-    expect(target.dispatchEvent(escape)).toBe(true);
-    expect(shellClearsSelection).toHaveBeenCalledOnce();
-    expect(shellClearsSelection).toHaveBeenCalledWith(escape);
-    expect(beforeRender).not.toHaveBeenCalled();
-    expect(afterRender).toHaveBeenCalledOnce();
-    remove();
+  it('positions by actual measured dimensions without overflowing the viewport edge', () => {
+    expect(menuPlacement(20, 30, 160, 85, 900, 540, false)).toEqual({ x: 20, y: 30 });
+    expect(menuPlacement(850, 520, 230, 100, 900, 540, false)).toEqual({ x: 662, y: 432 });
+    expect(menuPlacement(500, 45, 200, 100, 900, 540, true)).toEqual({ x: 300, y: 45 });
+    expect(menuPlacement(0, 0, 320, 540, 240, 300, true)).toEqual({ x: 8, y: 8 });
   });
 
-  it('does not use a replacement close callback from a previous opening before cleanup', () => {
-    const target = new EventTarget();
-    const old = contextClick();
-    const replacement = contextClick();
-    const oldClose = vi.fn();
-    const newClose = vi.fn();
-    let current = { openingEvent: old, onClose: oldClose };
-    const removeOld = listenForContextMenuDismissal(target, old, () => closeCurrentContextMenu(old, current));
-    current = { openingEvent: replacement, onClose: newClose };
-    target.dispatchEvent(replacement);
-    expect(oldClose).not.toHaveBeenCalled();
-    expect(newClose).not.toHaveBeenCalled();
-    removeOld();
-    const removeNew = listenForContextMenuDismissal(target, replacement,
-      () => closeCurrentContextMenu(replacement, current));
-    target.dispatchEvent(keyDown('Escape'));
-    expect(newClose).toHaveBeenCalledOnce();
-    removeNew();
-  });
-
-  it('keeps other keys native, and removes all listeners on cleanup', () => {
-    const target = new EventTarget();
-    const close = vi.fn();
-    const remove = listenForContextMenuDismissal(target, contextClick(), close);
-    for (const key of ['Tab', 'Enter', ' ', 'ArrowDown']) expect(target.dispatchEvent(keyDown(key))).toBe(true);
-    expect(close).not.toHaveBeenCalled();
-    expect(target.dispatchEvent(keyDown('Escape'))).toBe(true);
-    expect(close).toHaveBeenCalledOnce();
-    remove();
-    target.dispatchEvent(keyDown('Escape'));
-    target.dispatchEvent(new Event('click'));
-    target.dispatchEvent(contextClick());
-    expect(close).toHaveBeenCalledOnce();
-  });
-
-  it('renders the original positioned native action buttons without autofocus', () => {
-    const markup = renderToStaticMarkup(<ContextMenuPanel x={16} y={24} onClose={vi.fn()} items={[
+  it('renders named menu, native out-of-tab-order actions, separators and disabled states', () => {
+    const markup = renderToStaticMarkup(<ContextMenuPanel x={16} y={24} label="Node actions" onClose={vi.fn()} items={[
       { id: 'rerun', label: 'Rerun', onSelect: vi.fn() },
-      { id: 'append', label: 'Append', onSelect: vi.fn() },
+      { id: 'append', label: 'Append', disabled: true, dividerAbove: true, onSelect: vi.fn() },
     ]} />);
     expect(markup).toContain('style="left:16px;top:24px"');
-    expect(markup.match(/<button type="button"/g)).toHaveLength(2);
-    expect(markup).toContain('Rerun');
-    expect(markup).toContain('Append');
-    expect(markup).not.toMatch(/autofocus|tabindex="-1"/i);
+    expect(markup).toContain('role="menu" aria-label="Node actions"');
+    expect(markup.match(/role="menuitem"/g)).toHaveLength(2);
+    expect(markup.match(/tabindex="-1"/g)).toHaveLength(3);
+    expect(markup).toContain('role="separator"');
+    expect(markup).toContain('disabled=""');
+    expect(markup).not.toMatch(/autofocus/i);
   });
 });

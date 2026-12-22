@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
-import { hasOpenDialogs, hasOpenPopovers } from '../components/ui/Dialog';
+import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
 import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
@@ -94,10 +94,11 @@ function createContext(element: Element | null) {
     modal: dialog || changesDrawer, via: 'shortcut',
   };
   const targetKey = layout.route.kind === 'task' ? layout.route.taskId : layout.route.projectId;
+  const settingsToggleAllowed = layout.settingsOpen && ownsDialogFocus('settings', element);
   return {
-    context, extensions, workspaceId, filePickerActive: filePicker.active,
+    context, extensions, workspaceId, filePickerActive: filePicker.active, settingsToggleAllowed,
     epoch: [targetKey, workspaceId, context.scopes.join(','), dialog, changesDrawer, filePicker.focusedSession,
-      layout.searchEverywhereOpen, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
+      layout.searchEverywhereOpen, settingsToggleAllowed, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
   };
 }
 
@@ -256,12 +257,14 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     let previousExtensions: ReturnType<typeof shortcutExtensionSnapshot> | undefined;
     let bindings: ReturnType<typeof resolveKeymap> = [];
     let pickerBindings: typeof bindings = [];
+    let settingsBindings: typeof bindings = [];
+    let settingsWithToggle: typeof bindings = [];
     const uninstallInput = attachBrowserShortcuts({
       win: window,
       platform: platform === 'mac' ? 'mac' : 'other',
       tapTimeoutMs,
       snapshot: element => {
-        const { context, extensions, workspaceId, epoch, filePickerActive } = createContext(element);
+        const { context, extensions, workspaceId, epoch, filePickerActive, settingsToggleAllowed } = createContext(element);
         const settings = settingsState();
         if (settings?.keymap !== previousKeymap || settings?.keybindings !== previousLegacy ||
             workspaceId !== previousWorkspace || extensions !== previousExtensions) {
@@ -276,8 +279,19 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
           // User or extension bindings for other commands must not borrow the
           // exclusive picker scope. Its only actions belong to the owned picker.
           pickerBindings = bindings.filter(binding => isFilePickerShortcut(binding.commandId));
+          settingsBindings = bindings.filter(binding => binding.commandId !== 'openSettings');
+          // Move only the existing, editable toggle into its own modal.
+          // A child dialog/menu never borrows it or any other global command.
+          settingsWithToggle = [
+            ...settingsBindings,
+            ...bindings.filter(binding => binding.commandId === 'openSettings' &&
+              ['global', 'application', 'window', 'settings'].includes(binding.scope))
+              .map(binding => ({ ...binding, scope: 'settings' })),
+          ];
         }
-        return { epoch, context, bindings: filePickerActive ? pickerBindings : bindings };
+        return { epoch, context, bindings: filePickerActive ? pickerBindings : context.values.settingsOpen
+          ? settingsToggleAllowed ? settingsWithToggle : settingsBindings
+          : bindings };
       },
       isEnabled: (binding, context) => shortcutCommands.isEnabled(binding.commandId, context, binding.args),
       execute: (binding, context) => {

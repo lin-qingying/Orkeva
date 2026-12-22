@@ -36,7 +36,10 @@ import {
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../../components/ui/ContextMenu';
+import {
+  ContextMenu, contextMenuOpening, dismissContextMenu, isContextMenuKey,
+  type ContextMenuItem, type ContextMenuOpening,
+} from '../../components/ui/ContextMenu';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -848,8 +851,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
             singleArrow.current = { event: event.nativeEvent, nodeId };
           }
         }
+        const openNodeMenu = isContextMenuKey(event.nativeEvent);
         if (
-          !isNodeInspectionKey(event.nativeEvent) || event.defaultPrevented ||
+          (!openNodeMenu && !isNodeInspectionKey(event.nativeEvent)) || event.defaultPrevented ||
           !(target instanceof HTMLElement) || !target.matches('.react-flow__node[data-id]')
         ) return;
         const nodeId = target.dataset.id;
@@ -857,10 +861,16 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (!activeTaskId || opened.activeTaskId !== activeTaskId || opened.loadingTask || !graph ||
             !isSameNodeInspectionGraph(opened.graph, graph) || !nodeId || !nodesById.has(nodeId)) return;
 
-        // Consume only Enter on the wrapper, not the buttons and editors inside it.
+        // Consume only keys on the node wrapper, not its buttons or editors.
         event.preventDefault();
         event.stopPropagation();
         setPaneCreateMenu(null);
+        if (openNodeMenu) {
+          keyboardInspection.current = null;
+          selectNode(nodeId);
+          setNodeMenu({ ...contextMenuOpening(event.nativeEvent, target), nodeId });
+          return;
+        }
         setNodeMenu(null);
         keyboardInspection.current = {
           taskId: activeTaskId, graphIdentity: { id: graph.id, createdAt: graph.createdAt },
@@ -940,7 +950,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           e.preventDefault();
           setPaneCreateMenu(null);
           selectNode(node.id);
-          setNodeMenu({ x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, nodeId: node.id });
+          setNodeMenu({ ...contextMenuOpening(e.nativeEvent, e.currentTarget instanceof HTMLElement ? e.currentTarget : null), nodeId: node.id });
         }}
         onPaneContextMenu={(e) => {
           e.preventDefault();
@@ -1142,7 +1152,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
         <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="plain" shortcutDisabled={!graph?.nodes.length}
           onClick={() => void handleAutoLayout()}
-          hintClassName="absolute right-0 bottom-full z-30 mb-1"
+          hintPlacement="above-end"
           className="relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <LayoutGrid className="h-3.5 w-3.5" />
@@ -1190,11 +1200,13 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       <NodeComposerDialog />
       <ToolWorkbenchDialog />
 
-      {nodeMenu && (
+      {nodeMenu && nodeContextMenuItems.length > 0 && (
         <ContextMenu
           x={nodeMenu.x}
           y={nodeMenu.y}
           openingEvent={nodeMenu.openingEvent}
+          returnFocus={nodeMenu.returnFocus}
+          label={t('kb.actions') + ': ' + nodesById.get(nodeMenu.nodeId)?.title}
           items={nodeContextMenuItems}
           onClose={() => setNodeMenu((current) => dismissContextMenu(current, nodeMenu))}
         />

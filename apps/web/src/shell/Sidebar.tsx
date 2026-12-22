@@ -26,12 +26,14 @@ import {
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import {
   ContextMenu,
+  contextMenuOpening,
   dismissContextMenu,
+  isContextMenuKey,
   type ContextMenuItem,
   type ContextMenuOpening,
 } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
-import { ActionButton, IconButton } from '../components/ui/ActionButton';
+import { ActionButton, ContextActionGroup, IconButton } from '../components/ui/ActionButton';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
@@ -256,15 +258,16 @@ export function Sidebar() {
     const StatusIcon = status?.icon;
 
     return (
-      <div
+      <ContextActionGroup
         key={task.id}
         style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
         onClick={() => {
           if (!isRenaming) handleOpenTask(task);
         }}
         onContextMenu={(e) => {
+          if (isRenaming) return;
           e.preventDefault();
-          setMenuState({ kind: 'task', x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, task });
+          setMenuState({ ...contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'task', task });
         }}
         className={`group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -286,10 +289,15 @@ export function Sidebar() {
             className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
           />
         ) : (
-          <button
-            type="button"
-            aria-current={active ? 'page' : undefined}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+          <ActionButton label={task.title} tooltip={false} variant="plain"
+            aria-current={active ? 'page' : undefined} data-row-navigation=""
+            onKeyDown={(event) => {
+              if (!isContextMenuKey(event.nativeEvent)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setMenuState({ ...contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'task', task });
+            }}
+            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
           >
             <span
               aria-hidden
@@ -298,35 +306,35 @@ export function Sidebar() {
               <Layers className="h-3.5 w-3.5" />
             </span>
             <span className="truncate text-[12.5px]">{task.title}</span>
-          </button>
+          </ActionButton>
         )}
 
         {!isRenaming && (
-          <span className="relative flex h-6 w-12 shrink-0 items-center justify-end">
+          <span className="flex shrink-0 items-center gap-0.5">
             {status && StatusIcon ? (
               <span
                 role="img"
                 aria-label={t(status.labelKey)}
                 title={t(status.labelKey)}
-                className="flex items-center justify-end transition group-hover:opacity-0 group-focus-within:opacity-0"
+                className="flex items-center justify-end"
               >
                 <StatusIcon
                   className={`h-3.5 w-3.5 ${status.className} ${status.spin ? 'animate-spin' : ''}`}
                 />
               </span>
             ) : (
-              <span className="text-[11px] tabular-nums text-[var(--text-muted)] transition group-hover:opacity-0 group-focus-within:opacity-0">
+              <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
                 {formatTaskTime(task.updatedAt)}
               </span>
             )}
-            <IconButton size="auto" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
+            <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
               onClick={(e) => {
                 e.stopPropagation();
                 void handleArchive(task);
               }}
-              className="absolute! right-6 h-6 w-6 opacity-0 transition! hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             />
-            <IconButton size="auto" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+            <IconButton size="xs" visibility="contextual" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+              aria-haspopup="menu" aria-expanded={menuState?.kind === 'task' && menuState.task.id === task.id}
               onClick={(e) => {
                 e.stopPropagation();
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -335,14 +343,14 @@ export function Sidebar() {
                   x: rect.right - 184,
                   y: rect.bottom + 4,
                   openingEvent: e.nativeEvent,
+                  returnFocus: e.currentTarget,
                   task,
                 });
               }}
-              className="absolute! right-0 h-6 w-6 opacity-0 transition! hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             />
           </span>
         )}
-      </div>
+      </ContextActionGroup>
     );
   };
 
@@ -365,8 +373,7 @@ export function Sidebar() {
         <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
           icon={<PanelLeftClose className="h-4 w-4" />}
           onClick={() => void invokeShortcutCommand('toggleSidebar')}
-          hintClassName="absolute right-full top-1/2 z-20 mr-1 -translate-y-1/2"
-          className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]" />
+          hintPlacement="before" size="md" />
       </div>
 
       {/* Primary Actions */}
@@ -396,26 +403,24 @@ export function Sidebar() {
       <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4 [scrollbar-gutter:stable]">
         {/* Projects */}
         <div>
-          <div className="group/header mb-1 flex h-7 items-center justify-between pr-1 pl-1.5">
-            <button
-              type="button"
+          <div className="mb-1 flex min-h-7 items-center justify-between pr-1 pl-1.5">
+            <ActionButton label={t('sidebar.projects')} tooltip={false} variant="ghost" size="auto" touchTarget="comfortable"
               onClick={() => setProjectsExpanded((v) => !v)}
               aria-expanded={projectsExpanded}
               className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
             >
               <span>{t('sidebar.projects')}</span>
               {projectsExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover/header:opacity-100" />
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover/header:opacity-100" />
+                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden />
               )}
-            </button>
+            </ActionButton>
 
-            <IconButton commandId="newProject" label={t('sidebar.newProject')} variant="plain"
-              icon={<FolderPlus className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover/header:opacity-100 group-focus-visible/new-project:opacity-100 group-hover/new-project:opacity-100" />}
+            <IconButton commandId="newProject" label={t('sidebar.newProject')} touchTarget="comfortable"
+              icon={<FolderPlus className="h-3.5 w-3.5" />}
               onClick={(event) => setNewProjectOpen(true, event.currentTarget)}
-              hintClassName="absolute right-full top-1/2 z-20 mr-1 -translate-y-1/2"
-              className="group/new-project relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]" />
+              hintPlacement="before" />
           </div>
 
           {projectsExpanded && (
@@ -430,7 +435,7 @@ export function Sidebar() {
 
                 return (
                   <div key={proj.id}>
-                    <div
+                    <ContextActionGroup
                       style={{
                         paddingTop: 'var(--list-item-py)',
                         paddingBottom: 'var(--list-item-py)',
@@ -439,14 +444,9 @@ export function Sidebar() {
                         setExpandedProjectIds((p) => ({ ...p, [proj.id]: !isExpanded }))
                       }
                       onContextMenu={(e) => {
+                        if (isRenamingProject) return;
                         e.preventDefault();
-                        setMenuState({
-                          kind: 'project',
-                          project: proj,
-                          x: e.clientX,
-                          y: e.clientY,
-                          openingEvent: e.nativeEvent,
-                        });
+                        setMenuState({ ...contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'project', project: proj });
                       }}
                       className="group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
@@ -477,18 +477,23 @@ export function Sidebar() {
                           className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                         />
                       ) : (
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center text-left"
+                        <ActionButton label={proj.name} tooltip={false} variant="plain"
+                          aria-expanded={isExpanded} data-row-navigation=""
+                          onKeyDown={(event) => {
+                            if (!isContextMenuKey(event.nativeEvent)) return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setMenuState({ ...contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
+                          }}
+                          className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
                         >
                           <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
-                        </button>
+                        </ActionButton>
                       )}
 
-                      <span className="relative flex h-6 shrink-0 items-center justify-end">
+                      <span className="flex shrink-0 items-center gap-0.5">
                         {hasGit && (
-                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-[11px] text-[var(--text-muted)] transition group-hover:opacity-0 group-focus-within:opacity-0">
+                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
                             <GitBranch className="h-3 w-3 shrink-0" />
                             <span className="truncate">{gitBranch}</span>
                             {gitDirty > 0 && (
@@ -502,16 +507,16 @@ export function Sidebar() {
                             )}
                           </span>
                         )}
-                        <span className="absolute top-0 right-0 h-6 w-6">
-                          <IconButton size="auto" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
+                        {!isRenamingProject && <>
+                          <IconButton size="xs" visibility="contextual" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleNewTask(proj.id);
                             }}
                             aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
-                            className="absolute! top-0 right-0 h-6 w-6 opacity-0 transition-all! duration-150 hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                           />
-                          <IconButton size="auto" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                          <IconButton size="xs" visibility="contextual" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                            aria-haspopup="menu" aria-expanded={menuState?.kind === 'project' && menuState.project.id === proj.id}
                             onClick={(e) => {
                               e.stopPropagation();
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -521,13 +526,13 @@ export function Sidebar() {
                                 x: rect.right - 184,
                                 y: rect.bottom + 4,
                                 openingEvent: e.nativeEvent,
+                                returnFocus: e.currentTarget,
                               });
                             }}
-                            className="absolute! top-0 right-0 h-6 w-6 opacity-0 transition-all! duration-150 hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:-translate-x-[22px] group-hover:opacity-100 group-focus-within:-translate-x-[22px] group-focus-within:opacity-100"
                           />
-                        </span>
+                        </>}
                       </span>
-                    </div>
+                    </ContextActionGroup>
 
                     {isExpanded && (
                       <div className="mt-0.5 ml-4 space-y-0.5 pl-1.5">
@@ -572,7 +577,8 @@ export function Sidebar() {
         <ContextMenu
           x={menuState.x}
           y={menuState.y}
-          openingEvent={menuState.openingEvent}
+          openingEvent={menuState.openingEvent} returnFocus={menuState.returnFocus}
+          label={menuState.kind === 'task' ? `${t('sidebar.taskActions')}: ${menuState.task.title}` : `${t('sidebar.projectActions')}: ${menuState.project.name}`}
           items={menuItems}
           onClose={() => setMenuState((current) => dismissContextMenu(current, menuState))}
         />

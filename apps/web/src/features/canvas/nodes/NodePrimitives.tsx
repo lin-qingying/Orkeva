@@ -219,10 +219,10 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
 
   // XYFlow's nokey boundary keeps native button keys out of canvas selection and movement.
   return (
-    <div className="nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-140 group-hover:opacity-100 group-focus-within:opacity-100">
+    <div className="nodrag nopan nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5">
       {node.type !== 'goal' && (
         <IconButton
-          size="xs"
+          size="xs" touchTarget="comfortable"
           label={t('canvas.rerun')}
           icon={<Play className="h-3 w-3" />}
           onClick={(e) => {
@@ -235,7 +235,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
         />
       )}
       <IconButton
-        size="xs"
+        size="xs" touchTarget="comfortable"
         label={t('canvas.fork')}
         icon={<GitBranch className="h-3 w-3" />}
         onClick={(e) => {
@@ -245,7 +245,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
         }}
       />
       <IconButton
-        size="xs"
+        size="xs" touchTarget="comfortable"
         label={t('canvas.append')}
         icon={<Plus className="h-3 w-3" />}
         onClick={(e) => {

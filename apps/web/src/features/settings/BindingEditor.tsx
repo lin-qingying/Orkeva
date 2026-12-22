@@ -1,3 +1,4 @@
+import { compactFieldClassName } from '../../components/ui/Input';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, Plus, X } from 'lucide-react';
 import { isKeymapJson, type KeymapBinding, type KeymapJson } from '@orkeva/shared';
@@ -15,7 +16,6 @@ import { suspendWorkbenchShortcutInput } from '../../subsystems/keybindings/reco
 import { ShortcutCaptureField } from './ShortcutCaptureField';
 import { bindingOverlaps, validCondition } from './keybinding-settings-model';
 
-export const kbInput = 'min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]';
 const MAX_STROKES = 8;
 const specialKeys = ['Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete'] as const;
 
@@ -330,23 +330,23 @@ export function BindingEditor({
               </Button>}
             </div>
             <label className="grid gap-1">{t('kb.combo')}
-              <input className={kbInput + ' font-mono'} value={displayExpression} maxLength={256} title={t('kb.grammar')}
+              <input className={compactFieldClassName('font-mono')} value={displayExpression} maxLength={256} title={t('kb.grammar')}
                 onChange={e => { setRaw(e.target.value); setFailed(false); }} placeholder="Hold:500:Space" />
             </label>
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={physical} onChange={e => setPhysical(e.target.checked)} />{zh ? '物理键位' : 'Physical key codes'}</label>
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
-              <label className="grid gap-1">{t('kb.scope')}<input className={kbInput} value={pickerCommand ? proposedScope : scope}
+              <label className="grid gap-1">{t('kb.scope')}<input className={compactFieldClassName()} value={pickerCommand ? proposedScope : scope}
                 readOnly={pickerCommand} title={pickerCommand ? t('kb.filePickerFixedScope') : undefined}
                 onChange={pickerCommand ? undefined : e => setScope(e.target.value)} maxLength={120} /></label>
-              <label className="grid gap-1">{t('kb.priority')}<input className={kbInput} type="number" value={priority} min="-1000" max="1000" onChange={e => setPriority(e.target.value)} /></label>
+              <label className="grid gap-1">{t('kb.priority')}<input className={compactFieldClassName()} type="number" value={priority} min="-1000" max="1000" onChange={e => setPriority(e.target.value)} /></label>
             </div>
             <label className="grid gap-1">{t('kb.when')}
-              <input className={kbInput + ' font-mono'} value={when} maxLength={512} onChange={e => setWhen(e.target.value)} placeholder="canvasFocus && !editorFocus" />
+              <input className={compactFieldClassName('font-mono')} value={when} maxLength={512} onChange={e => setWhen(e.target.value)} placeholder="canvasFocus && !editorFocus" />
             </label>
             <label className="grid gap-1">{zh ? '参数（JSON）' : 'Arguments (JSON)'}
-              <textarea className={kbInput + ' min-h-14 font-mono'} maxLength={8192} value={args} onChange={e => setArgs(e.target.value)} />
+              <textarea className={compactFieldClassName('min-h-14 font-mono')} maxLength={8192} value={args} onChange={e => setArgs(e.target.value)} />
             </label>
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={typing} onChange={e => setTyping(e.target.checked)} />{zh ? '编辑文本时允许' : 'Allow while typing'}</label>

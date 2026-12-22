@@ -95,6 +95,10 @@ export function TitleBar() {
   const isPlanning = graph?.status === 'planning';
   const costLabel = formatCostUsd(taskTelemetry.totalCostUsd);
   const changesLabel = isZh ? '变更与快照' : 'Changes';
+  const runLabel = isBlocked ? (isZh ? '重试' : 'Retry') : t('titlebar.runRunnable', { count: taskTelemetry.runnableNodes });
+  const pauseLabel = isRunning ? t('titlebar.pause') : t('titlebar.resume');
+  const canvasLabel = isZh ? '切换到画布' : 'Open canvas';
+  const backToChatLabel = isZh ? '返回对话' : 'Back to chat';
   const changesSummary = taskTelemetry.files > 0
     ? `+${taskTelemetry.insertions} −${taskTelemetry.deletions} · ${taskTelemetry.files} ${isZh ? '个文件' : 'files'}`
     : undefined;
@@ -112,19 +116,15 @@ export function TitleBar() {
           <IconButton commandId="toggleSidebar" label={t('sidebar.expand')} variant="plain"
             icon={<PanelLeftOpen className="h-4 w-4" />}
             onClick={() => void invokeShortcutCommand('toggleSidebar')}
-            hintClassName="absolute left-0 top-full z-30 mt-1"
-            className="relative inline-flex cursor-pointer items-center justify-center rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]" />
+            hintPlacement="below-start" touchTarget="comfortable" />
         )}
 
         <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
           {currentProject && (
-            <button
-              type="button"
-              onClick={() => openProjectSettings(currentProject.id)}
-              className="max-w-[160px] shrink-0 cursor-pointer truncate rounded-md px-1.5 py-0.5 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              {currentProject.name}
-            </button>
+            <ActionButton variant="ghost" size="xs" label={t('project.settings')}
+              onClick={() => openProjectSettings(currentProject.id)} touchTarget="comfortable" className="max-w-[160px]">
+              <span className="truncate">{currentProject.name}</span>
+            </ActionButton>
           )}
 
           {route.kind === 'task' && activeTask && (
@@ -144,16 +144,16 @@ export function TitleBar() {
                   className="w-56 rounded-md bg-[var(--bg-input)] px-2 py-0.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                 />
               ) : (
-                <button
-                  type="button"
-                  onDoubleClick={() => {
+                <ActionButton variant="ghost" size="xs"
+                  label={`${t('common.rename')}: ${activeTask.title}`}
+                  aria-label={`${t('common.rename')}: ${activeTask.title}`}
+                  onClick={() => {
                     setTitleDraft(activeTask.title);
                     setEditingTitle(true);
                   }}
-                  className="max-w-[280px] cursor-text truncate rounded-md px-1.5 py-0.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                >
-                  {activeTask.title}
-                </button>
+                  touchTarget="comfortable" className="max-w-[280px] min-w-0">
+                  <span className="truncate font-medium text-[var(--text-primary)]">{activeTask.title}</span>
+                </ActionButton>
               )}
             </>
           )}
@@ -180,11 +180,10 @@ export function TitleBar() {
         )}
 
         {route.kind === 'task' && (taskTelemetry.files > 0 || activeProject) && (
-          <ActionButton commandId="showChanges" label={changesLabel} variant="plain" shortcutDisabled={!graph}
+          <ActionButton commandId="showChanges" label={changesLabel} variant="secondary" shortcutDisabled={!graph} touchTarget="comfortable"
             aria-label={changesLabel} description={changesSummary}
             onClick={() => void invokeShortcutCommand('showChanges')}
-            hintClassName="absolute right-0 top-full z-30 mt-1"
-            className="tabular-nums relative flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
+            hintPlacement="below-end" className="tabular-nums relative font-mono text-[11px]"
           >
             <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             {taskTelemetry.files > 0 ? (
@@ -203,8 +202,7 @@ export function TitleBar() {
           !isPaused &&
           !isPlanning &&
           taskTelemetry.runnableNodes > 0 && (
-            <button
-              type="button"
+            <ActionButton label={runLabel} variant="primary" touchTarget="comfortable"
               onClick={() => {
                 const scope = captureReviewStartAttempt(activeTask.id, graph);
                 void sendReviewedGraph(activeTask.id, graph, apiClient.runGraph).catch((err) => {
@@ -213,18 +211,16 @@ export function TitleBar() {
                   }
                 });
               }}
-              className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] transition hover:bg-[var(--btn-primary-hover)]"
             >
-              <Play className="h-3 w-3 fill-current" />
-              <span>{isBlocked ? (isZh ? '重试' : 'Retry') : t('titlebar.runRunnable', { count: taskTelemetry.runnableNodes })}</span>
-            </button>
+              <Play className="h-3 w-3 fill-current" aria-hidden />
+              <span>{runLabel}</span>
+            </ActionButton>
           )}
 
         {route.kind === 'task' && activeTask && (isRunning || isPaused || isPlanning) && (
           <div className="flex items-center gap-1">
             {(isRunning || isPaused) && (
-              <button
-                type="button"
+              <ActionButton label={pauseLabel} variant="secondary" touchTarget="comfortable"
                 onClick={() => {
                   const scope = isRunning ? undefined : captureReviewStartAttempt(activeTask.id, graph);
                   const op = isRunning
@@ -236,13 +232,12 @@ export function TitleBar() {
                     }
                   });
                 }}
-                className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-elevated)]"
               >
-                {isRunning ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                <span>{isRunning ? t('titlebar.pause') : t('titlebar.resume')}</span>
-              </button>
+                {isRunning ? <Pause className="h-3 w-3" aria-hidden /> : <Play className="h-3 w-3" aria-hidden />}
+                <span>{pauseLabel}</span>
+              </ActionButton>
             )}
-            <IconButton commandId="stopGraph" label={t('titlebar.stop')} variant="plain"
+            <IconButton commandId="stopGraph" label={t('titlebar.stop')} variant="danger" touchTarget="comfortable"
               icon={<Square className="h-3 w-3 fill-current" />}
               onClick={() =>
                 void apiClient
@@ -251,43 +246,31 @@ export function TitleBar() {
                     notify(err instanceof Error ? err.message : 'Stop failed', { kind: 'error' }),
                   )
               }
-              hintClassName="absolute right-0 top-full z-30 mt-1"
-              className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-500 transition hover:bg-rose-500/15" />
+              hintPlacement="below-end" />
           </div>
         )}
 
         {route.kind === 'task' && activeTask && !inCanvasView && (
-          <button
-            type="button"
-            onClick={() => setForceCanvasTask(activeTask.id)}
-            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-          >
-            <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span>{isZh ? '切换到画布' : 'Open canvas'}</span>
-          </button>
+          <ActionButton variant="secondary" label={canvasLabel} touchTarget="comfortable"
+            onClick={() => setForceCanvasTask(activeTask.id)}>
+            <Workflow className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden />
+            <span>{canvasLabel}</span>
+          </ActionButton>
         )}
 
         {route.kind === 'task' && activeTask && inCanvasView && !hasGraphNodes && (
-          <button
-            type="button"
-            onClick={() => setForceCanvasTask(null)}
-            className="flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span>{isZh ? '返回对话' : 'Back to chat'}</span>
-          </button>
+          <ActionButton variant="secondary" label={backToChatLabel} touchTarget="comfortable"
+            onClick={() => setForceCanvasTask(null)}>
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden />
+            <span>{backToChatLabel}</span>
+          </ActionButton>
         )}
 
         {route.kind === 'task' && inCanvasView && (
           <IconButton commandId="toggleAssistant" label={t('titlebar.assistant')} variant="plain"
             icon={<PanelRight className="h-4 w-4" strokeWidth={1.75} />}
             onClick={() => void invokeShortcutCommand('toggleAssistant')}
-            hintClassName="absolute right-0 top-full z-30 mt-1"
-            className={`relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
-              assistantOpen
-                ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-            }`} />
+            hintPlacement="below-end" touchTarget="comfortable" aria-pressed={assistantOpen} />
         )}
       </div>
     </header>
