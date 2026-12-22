@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { suppressRepeatedButtonClick } from '../../components/ui/native-activation';
 import { attachBrowserShortcuts } from './browser-host';
 import { hasFilePickerNativeActivation } from './file-picker-native-input';
 import type { EffectiveKeybinding } from './keymap';
@@ -22,9 +23,11 @@ function setup(bindings: EffectiveKeybinding[]) {
     snapshot: element => ({ context: { ...current, filePickerNativeActivation: hasFilePickerNativeActivation(element) }, bindings, epoch }),
     isEnabled: () => true, execute: item => executed.push(item.id),
   });
-  const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown') => {
-    const event = new Event(type, { cancelable: true });
+  const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown',
+    beforeDispatch?: (event: KeyboardEvent) => void) => {
+    const event = new Event(type, { cancelable: true }) as KeyboardEvent;
     Object.assign(event, { key, getModifierState: (name: string) => name === 'AltGraph' && flags.altGraph === true, ...flags });
+    beforeDispatch?.(event);
     win.dispatchEvent(event);
     return event.defaultPrevented;
   };
@@ -44,6 +47,37 @@ describe('browser shortcut adapter', () => {
     expect(executed).toEqual(['sidebar']);
     stop();
     expect(send('b', { code: 'KeyB', ctrlKey: true })).toBe(false);
+  });
+
+  it('dispatches an explicit Repeat after only the shared native-click veto, never for another cancellation', () => {
+    const { send, stop, executed } = setup([binding('edit.repeat', 'Repeat:Enter')]);
+    const down = () => send('Enter', { code: 'Enter' });
+    const up = () => send('Enter', { code: 'Enter' }, 'keyup');
+    const sharedVeto = (nativeEvent: KeyboardEvent) => {
+      expect(suppressRepeatedButtonClick({ nativeEvent, defaultPrevented: false,
+        preventDefault: () => nativeEvent.preventDefault() })).toBe(true);
+    };
+    const repeat = (before: (native: KeyboardEvent) => void) => send('Enter', { code: 'Enter', repeat: true }, 'keydown', before);
+
+    expect(down()).toBe(false);
+    expect(repeat(sharedVeto)).toBe(true);
+    expect(executed).toEqual(['edit.repeat']);
+    up();
+
+    expect(down()).toBe(false);
+    expect(repeat(event => event.preventDefault())).toBe(true);
+    expect(repeat(sharedVeto)).toBe(true); // lost the original press when the other component took ownership
+    expect(executed).toEqual(['edit.repeat']);
+    up();
+
+    expect(down()).toBe(false);
+    expect(send('Enter', { code: 'Enter', repeat: true, isComposing: true }, 'keydown', event => {
+      expect(suppressRepeatedButtonClick({ nativeEvent: event, defaultPrevented: false,
+        preventDefault: () => event.preventDefault() })).toBe(false);
+    })).toBe(false);
+    expect(repeat(sharedVeto)).toBe(true);
+    expect(executed).toEqual(['edit.repeat']);
+    stop();
   });
 
   it('abandons sequences across focus changes, protected input, and composition', () => {

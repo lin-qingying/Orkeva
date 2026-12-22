@@ -1,3 +1,6 @@
+import { Button } from './Button';
+import { useFieldControlLabels } from './field-control-labels';
+
 interface SegmentedOption<T extends string> {
   value: T;
   label: string;
@@ -16,19 +19,25 @@ export function SegmentedControl<T extends string>({
   onChange,
   ariaLabel,
 }: SegmentedControlProps<T>) {
+  const field = useFieldControlLabels();
+  const label = ariaLabel || undefined;
+  const labelledBy = label ? undefined : field.labelledBy;
   return (
     <div
-      role={ariaLabel ? 'group' : undefined}
-      aria-label={ariaLabel}
+      role={label || labelledBy ? 'group' : undefined}
+      aria-label={label}
+      aria-labelledby={labelledBy}
+      aria-describedby={field.describedBy}
       style={{ backgroundColor: 'var(--seg-track)' }}
       className="inline-flex items-center gap-0.5 rounded-[10px] border border-[var(--border-subtle)] p-[3px]"
     >
       {options.map((opt) => {
         const active = opt.value === value;
         return (
-          <button
+          <Button
             key={opt.value}
             type="button"
+            variant="plain"
             aria-pressed={active}
             onClick={() => onChange(opt.value)}
             style={
@@ -46,7 +55,7 @@ export function SegmentedControl<T extends string>({
             }`}
           >
             {opt.label}
-          </button>
+          </Button>
         );
       })}
     </div>

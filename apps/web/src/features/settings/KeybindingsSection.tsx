@@ -4,6 +4,7 @@ import { KeymapSettingsSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, ty
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
+import { restoreVisibleMenuTrigger } from '../../components/ui/MenuSurface';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useGraphStore } from '../../stores/graphStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -272,8 +273,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const restoreLauncher = () => {
     const trigger = launcher.current;
     launcher.current = null;
-    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-    else search.current?.focus({ preventScroll: true });
+    restoreVisibleMenuTrigger(trigger, search.current);
   };
   const closeEditor = () => { setEditor(null); restoreLauncher(); };
   const closeSheet = () => { setSheet(null); restoreLauncher(); };
@@ -285,7 +285,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   };
   const openMenu = (type: Menu['type'], anchor: ShortcutMenuAnchor) => setMenu({ type, anchor });
   const dismissMenu = (restoreFocus?: boolean) => {
-    if (restoreFocus) menu?.anchor.focus.focus({ preventScroll: true });
+    if (restoreFocus) restoreVisibleMenuTrigger(menu?.anchor.focus, search.current);
     setMenu(null);
   };
   const unbindRule = (id: string) => {
@@ -355,7 +355,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     <div className="flex shrink-0 items-center gap-2">
       <ActionButton variant="plain" label={t('kb.schemeLabel', { name: schemeAccessible })} aria-label={t('kb.schemeLabel', { name: schemeAccessible })}
         aria-haspopup="menu" aria-expanded={menu?.type === 'profile'}
-        onClick={e => menu?.type === 'profile' ? dismissMenu(true) : openMenu('profile', menuAnchor(e.currentTarget, false))}
+        onClick={e => menu?.type === 'profile' ? dismissMenu(true) : openMenu('profile', menuAnchor(e.currentTarget, false, e.nativeEvent))}
         className="flex h-8 min-w-0 max-w-[58%] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]">
         <Layers size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
         <span className="truncate">{schemeLabel}</span>
@@ -364,7 +364,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         {t('kb.basedOn', { preset: inheritedScheme })}
       </span>}
       <IconButton label={t('kb.more')} icon={<Ellipsis size={18} />} className="ml-auto" aria-haspopup="menu" aria-expanded={menu?.type === 'tools'}
-        onClick={e => menu?.type === 'tools' ? dismissMenu(true) : openMenu('tools', menuAnchor(e.currentTarget))} />
+        onClick={e => menu?.type === 'tools' ? dismissMenu(true) : openMenu('tools', menuAnchor(e.currentTarget, true, e.nativeEvent))} />
     </div>
     <div className="flex shrink-0 items-center gap-1.5" role="toolbar" aria-label={t('kb.toolbar')}>
       <IconButton label={t('kb.expandCategories')} icon={<ChevronsDown size={15} />} disabled={!visible.length} onClick={() => tree.current?.expandAll(true)} />
@@ -394,7 +394,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     {message && <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
       <span>{message}</span><IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setMessage('')} />
     </div>}
-    {menu && <ShortcutSettingsMenu key={typeof menu.type === 'object' ? ('rowId' in menu.type ? menu.type.rowId : menu.type.commandId) : menu.type} anchor={menu.anchor}
+    {menu && <ShortcutSettingsMenu key={typeof menu.type === 'object' ? ('rowId' in menu.type ? menu.type.rowId : menu.type.commandId) : menu.type} anchor={menu.anchor} fallbackFocus={search.current}
       label={t(menu.type === 'profile' ? 'kb.profile' : menu.type === 'tools' ? 'kb.more' : 'kb.actions')} items={menuItems()} onDismiss={dismissMenu} />}
     {editor && <BindingEditor key={editor.id} initial={editor} siblings={effective} interval={interval} onSave={saveRule}
       onClose={closeEditor} commandLabel={bindingLabel(editor)} commandGroup={bindingGroup(editor)}

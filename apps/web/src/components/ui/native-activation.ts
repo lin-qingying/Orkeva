@@ -1,3 +1,5 @@
+import { isProtectedEditorKey } from './editor-composition';
+
 interface NativeActivationEvent {
   key: string;
   repeat: boolean;
@@ -15,6 +17,29 @@ export function consumeRepeatedNativeActivation(event: NativeActivationEvent): b
   event.preventDefault();
   event.stopPropagation();
   return true;
+}
+
+// The browser shouldn't manufacture another click, but a user-configured
+// Repeat binding still owns keyboard dispatch. This is not an editor/modal
+// cancellation and the marker never survives beyond the one native event.
+const suppressedButtonClicks = new WeakSet<KeyboardEvent>();
+
+export function suppressRepeatedButtonClick(event: {
+  nativeEvent: KeyboardEvent;
+  defaultPrevented: boolean;
+  preventDefault(): void;
+}): boolean {
+  const key = event.nativeEvent;
+  if (event.defaultPrevented || key.defaultPrevented || key.type !== 'keydown' || !key.cancelable || !key.repeat ||
+      (key.key !== 'Enter' && key.key !== ' ') || isProtectedEditorKey(key)) return false;
+  event.preventDefault();
+  if (!key.defaultPrevented) return false;
+  suppressedButtonClicks.add(key);
+  return true;
+}
+
+export function takeSuppressedButtonClick(event: KeyboardEvent): boolean {
+  return suppressedButtonClicks.delete(event);
 }
 
 interface OwnedEscapeEvent {

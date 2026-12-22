@@ -27,25 +27,52 @@ const emptyContext: WorkbenchShortcutContext = {
   values: {}, scopes: ['global'], typing: false, modal: false, preview: false, protectedInput: false, via: 'ui',
 };
 let captureContext: () => WorkbenchShortcutContext = () => emptyContext;
+const commandContextListeners = new Set<() => void>();
+const publishContextChange = () => {
+  for (const notify of commandContextListeners) notify();
+};
 
 let capturePresentationFrame: (() => ShortcutPresentationFrame) | undefined;
 export function installWorkbenchShortcutContext(provider: () => WorkbenchShortcutContext,
   presentationFrame?: () => ShortcutPresentationFrame): () => void {
   captureContext = provider;
   capturePresentationFrame = presentationFrame;
+  publishContextChange();
   invalidateShortcutPresentation();
   return () => {
     if (captureContext !== provider) return;
     captureContext = () => emptyContext;
     capturePresentationFrame = undefined;
+    publishContextChange();
     invalidateShortcutPresentation();
   };
 }
 export function currentWorkbenchShortcutContext(): WorkbenchShortcutContext {
   return captureContext();
 }
+function uiCommandContext(): WorkbenchShortcutContext {
+  return { ...captureContext(), via: 'ui' };
+}
+
 export function invokeShortcutCommand(id: string, options?: CommandDispatchOptions) {
-  return shortcutCommands.dispatch(id, { ...captureContext(), via: 'ui' }, options);
+  return shortcutCommands.dispatch(id, uiCommandContext(), options);
+}
+
+export interface UiCommandRequest { id: string; args?: unknown }
+const noSubscription = () => () => {};
+const emptyFlags = () => '';
+
+/** UI affordances enumerate the same registered commands/context as dispatch.
+ * A keyboard shortcut's modal/focus binding eligibility is a different question. */
+export function useUiCommandAvailability(requests: readonly UiCommandRequest[], active = true) {
+  const observe = active && requests.length > 0;
+  const flags = useSyncExternalStore(observe ? subscribeWorkbenchContextChanges : noSubscription, () => {
+    if (!observe) return '';
+    const context = uiCommandContext();
+    return requests.map(({ id, args }) => shortcutCommands.isEnabled(id, context, args) ? '1' : '0').join('');
+  }, emptyFlags);
+  return useMemo<ReadonlySet<UiCommandRequest>>(() =>
+    new Set(requests.filter((_, index) => flags[index] === '1')), [flags, requests]);
 }
 
 type CommandMeta = { id: string; title: string; category?: string; description?: string };
@@ -260,37 +287,43 @@ export function invalidateShortcutPresentation() {
     for (const listener of presentationListeners) listener();
   });
 }
+function subscribeWorkbenchContextChanges(refresh: () => void) {
+  commandContextListeners.add(refresh);
+  const stops = [
+    useLayoutStore.subscribe(refresh), useGraphStore.subscribe(refresh),
+    useSettingsStore.subscribe(refresh), useTaskStore.subscribe(refresh),
+    shortcutCommands.subscribe(refresh), subscribeShortcutExtensions(refresh),
+  ];
+  const doc = typeof document !== 'undefined' ? document : null;
+  const win = doc?.defaultView;
+  const events = ['focusin', 'focusout', 'selectionchange', 'input'] as const;
+  // A trusted input event can checkpoint microtasks between DOM listeners.
+  // Wait for React's delegated handler to commit the controlled value.
+  let pendingFrame: number | undefined;
+  const refreshAfterDispatch = () => {
+    if (pendingFrame === undefined && win) pendingFrame = win.requestAnimationFrame(() => {
+      pendingFrame = undefined;
+      refresh();
+    });
+  };
+  for (const type of events) doc?.addEventListener(type, refreshAfterDispatch);
+  doc?.addEventListener('visibilitychange', refresh);
+  return () => {
+    commandContextListeners.delete(refresh);
+    for (const stop of stops) stop();
+    for (const type of events) doc?.removeEventListener(type, refreshAfterDispatch);
+    doc?.removeEventListener('visibilitychange', refresh);
+    if (pendingFrame !== undefined) win?.cancelAnimationFrame(pendingFrame);
+  };
+}
+
 let detachPresentation: (() => void) | undefined;
 function subscribeShortcutPresentation(listener: () => void) {
   presentationListeners.add(listener);
   if (presentationListeners.size === 1 && typeof document !== 'undefined') {
-    const refresh = invalidateShortcutPresentation;
-    const stops = [
-      useLayoutStore.subscribe(refresh), useGraphStore.subscribe(refresh),
-      useSettingsStore.subscribe(refresh), useTaskStore.subscribe(refresh),
-      shortcutCommands.subscribe(refresh), subscribeShortcutExtensions(refresh),
-      subscribeShortcutInputBoundary(refresh),
-    ];
-    const events = ['focusin', 'focusout', 'selectionchange', 'input'] as const;
-    // A trusted input event can checkpoint microtasks between DOM listeners.
-    // Wait until React's delegated handler has committed the controlled value
-    // before allowing a synchronous external-store refresh to render it again.
-    let pendingFrame: number | undefined;
-    const refreshAfterDispatch = () => {
-      if (pendingFrame !== undefined) return;
-      pendingFrame = window.requestAnimationFrame(() => {
-        pendingFrame = undefined;
-        refresh();
-      });
-    };
-    for (const type of events) document.addEventListener(type, refreshAfterDispatch);
-    document.addEventListener('visibilitychange', refresh);
-    detachPresentation = () => {
-      for (const stop of stops) stop();
-      for (const type of events) document.removeEventListener(type, refreshAfterDispatch);
-      document.removeEventListener('visibilitychange', refresh);
-      if (pendingFrame !== undefined) window.cancelAnimationFrame(pendingFrame);
-    };
+    const stopContext = subscribeWorkbenchContextChanges(invalidateShortcutPresentation);
+    const stopInput = subscribeShortcutInputBoundary(invalidateShortcutPresentation);
+    detachPresentation = () => { stopContext(); stopInput(); };
   }
   invalidateShortcutPresentation();
   return () => {

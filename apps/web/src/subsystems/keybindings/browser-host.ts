@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { takeSuppressedButtonClick } from '../../components/ui/native-activation';
 import { selectShortcutBindings } from './candidate-selection';
 import { areShortcutDiagnosticsEnabled, publishShortcutDiagnostics } from './diagnostics';
 import { gestureConflictKind } from './gesture-expression';
@@ -139,7 +140,9 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
   const keyboard = (e: KeyboardEvent) => {
     const unsafe = e.isComposing || e.keyCode === 229 || e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified';
     if (unsafe || e.getModifierState('AltGraph')) { reset(); return; }
-    if (e.defaultPrevented) { reset(); return; }
+    // Only the shared Button's native-click veto may coexist with an explicit
+    // Repeat binding; input already owned by other components is still out.
+    if (e.defaultPrevented && !takeSuppressedButtonClick(e)) { reset(); return; }
     process(e, {
       kind: 'key', phase: e.type === 'keydown' ? 'down' : 'up', at: now(),
       key: e.key, code: e.code, location: e.location, repeat: e.repeat, ...flags(e),

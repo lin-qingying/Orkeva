@@ -1,11 +1,14 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react';
-import { consumeRepeatedNativeActivation } from './native-activation';
+import { isProtectedEditorKey } from './editor-composition';
+import { consumeRepeatedNativeActivation, suppressRepeatedButtonClick } from './native-activation';
 
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'plain' | 'navigation';
   size?: 'xs' | 'sm' | 'md' | 'auto';
   /** Square or caller-sized action; the IconButton supplies its own geometry. */
   iconOnly?: boolean;
+  /** Only for controls intentionally activated repeatedly by a held Enter/Space. */
+  allowRepeatedActivation?: boolean;
   children: ReactNode;
 }
 
@@ -35,6 +38,7 @@ export function Button({
   iconOnly,
   className = '',
   onKeyDown,
+  allowRepeatedActivation = false,
   children,
   ...props
 }: ButtonProps) {
@@ -45,9 +49,14 @@ export function Button({
       type="button"
       className={variant === 'plain' ? className : `shrink-0 cursor-pointer items-center transition-colors duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${variant === 'navigation' ? 'flex' : 'inline-flex'} ${variant !== 'navigation' ? 'justify-center' : ''} ${VARIANT_CLASS[variant]} ${iconOnly ? '' : SIZE_CLASS[size]} ${className}`}
       {...props}
-      onKeyDown={opensPopup ? event => {
-        if (!consumeRepeatedNativeActivation(event)) onKeyDown?.(event);
-      } : onKeyDown}
+      onKeyDown={event => {
+        // Popup launchers retain their stricter ownership. Ordinary controls
+        // cancel only the repeated native click, not application shortcuts.
+        if (!allowRepeatedActivation && opensPopup && !isProtectedEditorKey(event.nativeEvent) &&
+            consumeRepeatedNativeActivation(event)) return;
+        onKeyDown?.(event);
+        if (!allowRepeatedActivation && !opensPopup) suppressRepeatedButtonClick(event);
+      }}
     >
       {children}
     </button>

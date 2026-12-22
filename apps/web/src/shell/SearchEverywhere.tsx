@@ -26,16 +26,16 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
 import { isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
-import { invokeShortcutCommand, useShortcutCommands } from '../subsystems/keybindings/runtime';
+import {
+  invokeShortcutCommand, useShortcutCommands, useUiCommandAvailability, type UiCommandRequest,
+} from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import { filterSearchItems, nodeSearchText, type SearchableItem } from './search-everywhere-search';
 
-interface SearchItem extends SearchableItem {
-  id: string;
-  shortcutCommand?: string;
-  icon: typeof Search;
-  action: () => void;
-}
+type SearchItem = SearchableItem & { id: string; icon: typeof Search } & (
+  | { command: UiCommandRequest; action?: never }
+  | { command?: never; action: () => void }
+);
 
 export { comboboxOptionId as searchOptionId } from '../components/ui/combobox-results';
 
@@ -56,9 +56,6 @@ export function SearchEverywhere() {
   const openTask = useGraphStore((s) => s.openTask);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
   const selectNode = useGraphStore((s) => s.selectNode);
-  const undoCount = useGraphStore((s) => s.undoStack.length);
-  const redoCount = useGraphStore((s) => s.redoStack.length);
-
   const input = useRef<HTMLInputElement>(null);
   const layer = useRef<DialogLayer>(null);
   const activated = useRef(false);
@@ -67,96 +64,26 @@ export function SearchEverywhere() {
 
   const allItems = useMemo<SearchItem[]>(() => {
     const cmdGroup = t('cmd.group.commands');
-    const dispatch = (id: string, args?: unknown) => {
-      void invokeShortcutCommand(id, { args }).then(result => {
-        if (result.status === 'failed') {
-          useNotificationStore.getState().notify(result.error instanceof Error ? result.error.message : String(result.error), { kind: 'error' });
-        }
-      });
-    };
     const list: SearchItem[] = [
-      {
-        id: 'act-new-task',
-        group: cmdGroup,
-        label: t('keybinding.newTask'),
-        shortcutCommand: 'newTask',
-        icon: Plus,
-        action: () => dispatch('newTask'),
-      },
-      {
-        id: 'act-new-project',
-        group: cmdGroup,
-        label: t('sidebar.newProject'),
-        shortcutCommand: 'newProject',
-        icon: FolderPlus,
-        action: () => dispatch('newProject'),
-      },
-      {
-        id: 'act-assistant',
-        group: cmdGroup,
-        label: t('keybinding.toggleAssistant'),
-        shortcutCommand: 'toggleAssistant',
-        icon: MessageSquare,
-        action: () => dispatch('toggleAssistant'),
-      },
-      {
-        id: 'act-layout',
-        group: cmdGroup,
-        label: t('keybinding.autoLayout'),
-        shortcutCommand: 'autoLayout',
-        icon: LayoutGrid,
-        action: () => dispatch('autoLayout'),
-      },
-      {
-        id: 'act-settings',
-        group: cmdGroup,
-        label: t('keybinding.openSettings'),
-        shortcutCommand: 'openSettings',
-        icon: Settings,
-        action: () => dispatch('openSettings'),
-      },
+      { id: 'act-new-task', command: { id: 'newTask' },
+        group: cmdGroup, label: t('keybinding.newTask'), icon: Plus },
+      { id: 'act-new-project', command: { id: 'newProject' },
+        group: cmdGroup, label: t('sidebar.newProject'), icon: FolderPlus },
+      { id: 'act-assistant', command: { id: 'toggleAssistant' },
+        group: cmdGroup, label: t('keybinding.toggleAssistant'), icon: MessageSquare },
+      { id: 'act-layout', command: { id: 'autoLayout' },
+        group: cmdGroup, label: t('keybinding.autoLayout'), icon: LayoutGrid },
+      { id: 'act-settings', command: { id: 'openSettings' },
+        group: cmdGroup, label: t('keybinding.openSettings'), icon: Settings },
+      { id: 'act-changes', command: { id: 'showChanges' },
+        group: cmdGroup, label: t('changes.title'), icon: FileDiff },
+      { id: 'act-stop', command: { id: 'stopGraph' },
+        group: cmdGroup, label: t('titlebar.stop'), icon: Square },
+      { id: 'act-undo', command: { id: 'undoCanvas' },
+        group: cmdGroup, label: t('canvas.undo'), icon: Undo2 },
+      { id: 'act-redo', command: { id: 'redoCanvas' },
+        group: cmdGroup, label: t('canvas.redo'), icon: Redo2 },
     ];
-
-    if (activeTaskId && graph) {
-      list.push({
-        id: 'act-changes',
-        group: cmdGroup,
-        label: t('changes.title'),
-        shortcutCommand: 'showChanges',
-        icon: FileDiff,
-        action: () => dispatch('showChanges'),
-      });
-      if (graph.status === 'running' || graph.status === 'paused' || graph.status === 'planning') {
-        list.push({
-          id: 'act-stop',
-          group: cmdGroup,
-          label: t('titlebar.stop'),
-          shortcutCommand: 'stopGraph',
-          icon: Square,
-          action: () => dispatch('stopGraph'),
-        });
-      }
-      if (undoCount > 0) {
-        list.push({
-          id: 'act-undo',
-          group: cmdGroup,
-          label: t('canvas.undo'),
-          shortcutCommand: 'undoCanvas',
-          icon: Undo2,
-          action: () => dispatch('undoCanvas'),
-        });
-      }
-      if (redoCount > 0) {
-        list.push({
-          id: 'act-redo',
-          group: cmdGroup,
-          label: t('canvas.redo'),
-          shortcutCommand: 'redoCanvas',
-          icon: Redo2,
-          action: () => dispatch('redoCanvas'),
-        });
-      }
-    }
 
     const alreadyShown = new Set([
       'newTask', 'newProject', 'searchEverywhere', 'toggleAssistant', 'autoLayout', 'openSettings', 'showChanges',
@@ -165,12 +92,11 @@ export function SearchEverywhere() {
     for (const command of shortcutCommands) {
       if (alreadyShown.has(command.id) || isFilePickerShortcut(command.id)) continue;
       list.push({ id: 'command-' + command.id, group: cmdGroup, label: command.title, sublabel: command.id,
-        shortcutCommand: command.id,
-        icon: Settings, action: () => dispatch(command.id) });
+        command: { id: command.id }, icon: Settings });
     }
     for (const macro of savedMacros ?? []) {
       list.push({ id: 'macro-' + macro.id, group: cmdGroup, label: macro.name, icon: WorkflowIcon,
-        action: () => dispatch('shortcut.runMacro', { id: macro.id }) });
+        command: { id: 'shortcut.runMacro', args: { id: macro.id } } });
     }
 
     for (const p of projects) {
@@ -180,7 +106,7 @@ export function SearchEverywhere() {
         label: p.name,
         sublabel: p.repoPath,
         icon: FolderGit2,
-        action: () => dispatch('newTask', { projectId: p.id }),
+        command: { id: 'newTask', args: { projectId: p.id } },
       });
     }
 
@@ -225,15 +151,17 @@ export function SearchEverywhere() {
     locale,
     openTask,
     projects,
-    redoCount,
     selectNode,
     setRoute,
     t,
     tasks,
-    undoCount,
   ]);
 
-  const filtered = useMemo(() => filterSearchItems(allItems, query), [allItems, query]);
+  const commandRequests = useMemo(() => allItems.flatMap(item => item.command ? [item.command] : []), [allItems]);
+  const available = useUiCommandAvailability(commandRequests, open);
+  const actionable = useMemo(() =>
+    allItems.filter(item => !item.command || available.has(item.command)), [allItems, available]);
+  const filtered = useMemo(() => filterSearchItems(actionable, query), [actionable, query]);
 
   const results = useComboboxResults(filtered, open, item => item.id);
   const resultsScroll = useRef<HTMLDivElement>(null);
@@ -266,9 +194,21 @@ export function SearchEverywhere() {
   };
   const executeItem = (item: SearchItem | undefined) => {
     if (!item || !open || activated.current || !layer.current?.isTopmost()) return;
-    activated.current = true;
-    close();
-    item.action();
+    const accept = () => {
+      activated.current = true;
+      layer.current?.handoffReturnFocus();
+      close();
+    };
+    if (item.command) {
+      void invokeShortcutCommand(item.command.id, { args: item.command.args, onAccepted: accept }).then(result => {
+        if (result.status === 'failed') {
+          useNotificationStore.getState().notify(result.error instanceof Error ? result.error.message : String(result.error), { kind: 'error' });
+        }
+      });
+    } else {
+      accept();
+      item.action();
+    }
   };
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (!layer.current?.isTopmost() || event.defaultPrevented || composition.isProtected(event) ||
@@ -341,7 +281,7 @@ export function SearchEverywhere() {
                   aria-label={item.label}
                   aria-describedby={item.sublabel ? group + ' ' + details : group}
                   tabIndex={-1}
-                  commandId={item.shortcutCommand}
+                  commandId={item.command?.args === undefined ? item.command?.id : undefined}
                   label={item.label}
                   variant="plain"
                   hintMode="always"

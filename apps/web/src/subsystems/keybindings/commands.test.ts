@@ -23,6 +23,33 @@ describe('CommandRegistry', () => {
     expect(changed).toHaveBeenCalledTimes(3);
   });
 
+  it('accepts a currently available invocation synchronously before execution', async () => {
+    const registry = new CommandRegistry<{ enabled: boolean }>();
+    const calls: string[] = [];
+    const ui = { enabled: true };
+    const options = { args: 'permitted', onAccepted: () => calls.push('accept') };
+    const remove = registry.register({
+      id: 'sample', title: 'Sample',
+      isEnabled: (context, args) => context.enabled && args === 'permitted',
+      execute: () => { calls.push('execute'); throw new Error('execution failed'); },
+    });
+
+    expect(registry.isEnabled('sample', ui, options.args)).toBe(true);
+    ui.enabled = false; // The visible result can become stale before user activation.
+    await expect(registry.dispatch('sample', ui, options)).resolves.toEqual({ status: 'disabled' });
+    ui.enabled = true;
+    await expect(registry.dispatch('sample', ui, { ...options, args: 'different' })).resolves.toEqual({ status: 'disabled' });
+    await expect(registry.dispatch('sample', ui, { ...options, signal: AbortSignal.abort() })).resolves.toEqual({ status: 'cancelled' });
+    expect(calls).toEqual([]);
+
+    const accepted = registry.dispatch('sample', ui, options);
+    expect(calls).toEqual(['accept', 'execute']);
+    await expect(accepted).resolves.toMatchObject({ status: 'failed', error: new Error('execution failed') });
+    remove();
+    await expect(registry.dispatch('sample', ui, options)).resolves.toEqual({ status: 'missing' });
+    expect(calls).toEqual(['accept', 'execute']);
+  });
+
   it('removes all of an owner before aborting its running work', async () => {
     const registry = new CommandRegistry();
     const plugin = Symbol();

@@ -92,12 +92,14 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
   };
   const keyboardMenu = (event: KeyboardEvent<HTMLElement>, target: TreeMenuTarget) => {
     event.preventDefault(); event.stopPropagation();
-    const rect = event.currentTarget.getBoundingClientRect();
-    onMenu(target, { x: rect.left + 16, y: rect.bottom + 2, focus: event.currentTarget });
+    onMenu(target, menuAnchor(event.currentTarget, false, event.nativeEvent));
   };
   const pointerMenu = (event: MouseEvent<HTMLElement>, target: TreeMenuTarget) => {
     event.preventDefault(); event.stopPropagation();
-    onMenu(target, { x: event.clientX, y: event.clientY, focus: event.currentTarget });
+    if (!event.clientX && !event.clientY) {
+      onMenu(target, menuAnchor(event.currentTarget, false, event.nativeEvent));
+    } else onMenu(target, { kind: 'pointer', x: event.clientX, y: event.clientY,
+      focus: event.currentTarget, openingEvent: event.nativeEvent });
   };
   const focusClass = (key: string) => active === key ? ' bg-[var(--bg-active)]' : '';
   const menuCommand = openMenu && 'commandId' in openMenu ? openMenu.commandId : undefined;
@@ -181,7 +183,7 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                 <IconButton size="xs" label={t('kb.actions') + ': ' + command.title} icon={<Ellipsis size={15} />}
                   visibility={selected ? 'always' : 'contextual'} touchTarget="comfortable"
                   tabIndex={tabbable === childKey ? 0 : -1} aria-haspopup="menu" aria-expanded={menuCommand === command.id}
-                  onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget))} />
+                  onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget, true, e.nativeEvent))} />
               </ContextActionGroup>;
             })}
           </div>}

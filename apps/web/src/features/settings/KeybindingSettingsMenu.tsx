@@ -13,19 +13,24 @@ export type ShortcutMenuItem = {
   action: () => void;
 };
 
-export type ShortcutMenuAnchor = { x: number; y: number; focus: HTMLElement; alignEnd?: boolean };
+export type ShortcutMenuAnchor = { focus: HTMLElement; openingEvent?: Event } &
+  ({ kind: 'trigger'; alignEnd: boolean } | { kind: 'pointer'; x: number; y: number });
 
-export function menuAnchor(button: HTMLButtonElement, alignEnd = true): ShortcutMenuAnchor {
-  const rect = button.getBoundingClientRect();
-  return { x: alignEnd ? rect.right : rect.left, y: rect.bottom + 4, focus: button, alignEnd };
+export function menuAnchor(focus: HTMLElement, alignEnd = true, openingEvent?: Event): ShortcutMenuAnchor {
+  return { kind: 'trigger', focus, alignEnd, openingEvent };
 }
 
-export function ShortcutSettingsMenu({ anchor, label, items, onDismiss }: {
-  anchor: ShortcutMenuAnchor; label: string; items: ShortcutMenuItem[]; onDismiss: () => void;
+export function ShortcutSettingsMenu({ anchor, fallbackFocus, label, items, onDismiss }: {
+  anchor: ShortcutMenuAnchor; fallbackFocus?: HTMLElement | null;
+  label: string; items: ShortcutMenuItem[]; onDismiss: () => void;
 }) {
   if (typeof document === 'undefined') return null;
+  const placement = anchor.kind === 'trigger'
+    ? { anchor: anchor.focus, alignEnd: anchor.alignEnd }
+    : { x: anchor.x, y: anchor.y, dismissOnScroll: true };
   return createPortal(
-    <MenuSurface x={anchor.x} y={anchor.y} alignEnd={anchor.alignEnd} returnFocus={anchor.focus} label={label}
+    <MenuSurface {...placement} openingEvent={anchor.openingEvent}
+      returnFocus={anchor.focus} returnFocusFallback={fallbackFocus} label={label}
       reserveIconSpace items={items.map(({ selected, separator, action, ...item }) =>
         ({ ...item, checked: selected, separatorBefore: separator, onSelect: action }))} onDismiss={onDismiss} />,
     document.body,

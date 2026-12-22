@@ -13,7 +13,10 @@ import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
-import { exerciseSearchEverywhere, exerciseShortSearchEverywhere } from './search-everywhere-browser.mjs';
+import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
+import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
+import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
+import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
@@ -287,12 +290,16 @@ try {
     await exerciseNativeEditorForms(page, { url });
     await exerciseSettingsTransactions(browser, { url });
     await exerciseSearchEverywhere(browser, { url });
-    await exerciseShortSearchEverywhere(browser, { url });
+    await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
     await exerciseShortcutAlternatePaint(browser, { url });
     await exerciseNumpadShortcutDecision(browser, { url });
     await exerciseTitleBarHitTargets(browser, { url });
+    await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
+    await exerciseSettingsSegmentedAccessibility(browser, { url });
+    await exerciseKeybindingMenuAnchors(browser, { url });
+    await exerciseShortSearchEverywhere(browser, { url });
     assert.deepEqual(pageErrors, []);
 
     // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.

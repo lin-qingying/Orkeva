@@ -7,7 +7,8 @@ import { consumeOwnedEscape } from './native-activation';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 
 import {
-  DialogFocusScope, isOwnedDialogPortal, isTopDialog, ownsDialogEscape, registerDialogLayer, topDialogFor,
+  DialogFocusScope, isOwnedDialogPortal, isTopDialog, offerDialogFocusHandoff, ownsDialogEscape, registerDialogLayer,
+  takeDialogFocusHandoff, topDialogFor,
 } from './dialog-layer';
 
 export {
@@ -91,7 +92,7 @@ export function Dialog({
   const childScope = useMemo(() => [...parentScope, id], [id, parentScope]);
   const panelRef = useRef<HTMLDivElement>(null);
   const backdropPointer = useRef<number | null>(null);
-  const opening = useRef<{ panel: HTMLElement; opener: HTMLElement | null; awaitOpener: boolean }>(null);
+  const opening = useRef<{ panel: HTMLElement; opener: HTMLElement | null; awaitOpener: boolean; handoff?: boolean }>(null);
   const logicalFocusEvent = useRef<FocusEvent | undefined>(undefined);
   const ownedPortalFocus = useRef<HTMLElement | null>(null);
   const recentFocus = useRef<HTMLElement | null>(null);
@@ -102,8 +103,9 @@ export function Dialog({
     const win = doc.defaultView;
     const active = doc.activeElement;
     if (opening.current?.panel !== panel) {
-      opening.current = { panel, opener: returnFocus ?? (active instanceof HTMLElement ? active : null),
-        awaitOpener: Boolean(returnFocus && returnFocusAfterCommit) };
+      const handoff = takeDialogFocusHandoff(doc, panel);
+      opening.current = { panel, opener: returnFocus ?? handoff?.opener ?? (active instanceof HTMLElement ? active : null),
+        awaitOpener: returnFocus ? returnFocusAfterCommit : Boolean(handoff?.awaitOpener) };
     }
     const { opener, awaitOpener } = opening.current;
     const first = () => {
@@ -158,6 +160,10 @@ export function Dialog({
       doc.removeEventListener('keydown', portalTab);
       if (recoveryFrame !== undefined) win?.cancelAnimationFrame(recoveryFrame);
       unregister();
+      if (opener && opening.current?.panel === panel && opening.current.handoff) {
+        opening.current.handoff = false;
+        offerDialogFocusHandoff(panel, opener, awaitOpener);
+      }
       recentFocus.current = ownedPortalFocus.current = null;
       // StrictMode can reattach the effect without removing the panel. Never
       // jump to the old trigger if another control intentionally gained focus.
@@ -197,7 +203,12 @@ export function Dialog({
   }, [id, open, focusScopeName, parentScope, presentation]);
   const handlers = useRef({ onClose, onEscape, delegateEscape });
   handlers.current = { onClose, onEscape, delegateEscape };
-  useImperativeHandle(layerRef, () => ({ isTopmost: () => ownsDialogEscape(id) }), [id]);
+  useImperativeHandle(layerRef, () => ({
+    isTopmost: () => ownsDialogEscape(id),
+    handoffReturnFocus: () => {
+      if (ownsDialogEscape(id) && opening.current) opening.current.handoff = true;
+    },
+  }), [id]);
 
   useEffect(() => {
     if (!open) return;

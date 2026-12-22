@@ -165,6 +165,25 @@ async function stableDialog(palette) {
 }
 
 export async function exerciseShortSearchEverywhere(browser, { url }) {
+  // Availability now omits dormant commands. Use enough saved, harmless
+  // task entries to keep this genuinely a scrolling regression, even in
+  // the standalone runner with no product workspace open on load.
+  const seedContext = await browser.newContext();
+  try {
+    const taskResponse = await seedContext.request.get(url + '/api/tasks');
+    assert(taskResponse.ok(), await taskResponse.text());
+    const { tasks } = await taskResponse.json();
+    const project = tasks.find(task => task.title === 'Action buttons QA task')?.projectId;
+    assert(project, 'earlier isolated browser gate did not seed its project');
+    const missing = Math.max(0, 10 - tasks.length);
+    for (let index = 0; index < missing; index++) {
+      const created = await seedContext.request.post(url + '/api/tasks', { data: {
+        projectId: project, title: 'Short viewport selectable QA result ' + (index + 1),
+      } });
+      assert(created.ok(), await created.text());
+    }
+  } finally { await seedContext.close(); }
+
   for (const { width, height, touch } of shortSizes) {
     const page = await browser.newPage({
       locale: 'en-US', viewport: { width, height }, reducedMotion: 'reduce', hasTouch: touch,
@@ -268,4 +287,141 @@ export async function exerciseShortSearchEverywhere(browser, { url }) {
     } finally { await page.close(); }
   }
   console.log('Short Search Everywhere: 740×360 keyboard/pointer and 667×320 trusted touch/focus/results scroll; input, painted active rows and real selection stay reachable');
+}
+
+export async function exerciseSearchCommandEligibility(browser, { url }) {
+  const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 820 }, reducedMotion: 'reduce' });
+  page.setDefaultTimeout(12_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    await page.context().route('**/*', route => new URL(route.request().url()).origin === url
+      ? route.continue() : route.abort('blockedbyclient'));
+    await page.context().routeWebSocket('**/*', socket => new URL(socket.url()).origin === url.replace(/^http:/, 'ws:')
+      ? socket.connectToServer() : socket.close());
+    const tasks = await page.request.get(url + '/api/tasks');
+    assert(tasks.ok(), await tasks.text());
+    const task = (await tasks.json()).tasks.find(item => item.title === 'Action buttons QA task');
+    assert(task, 'earlier official gate did not create its isolated graph');
+    const endpoint = url + '/api/tasks/' + encodeURIComponent(task.id);
+    const layoutRequest = endpoint + '/graph/positions';
+    const layouts = [];
+    await page.route(layoutRequest, route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      layouts.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true } }); // No persistent graph change outside this page.
+    });
+
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const search = button(page, 'Search Everywhere');
+    const palette = page.getByRole('dialog', { name: 'Search Everywhere', exact: true });
+    const input = palette.getByRole('combobox', { name: queryName, exact: true });
+    const results = palette.getByRole('listbox', { name: 'Search results', exact: true });
+    const option = name => results.getByRole('option', { name, exact: true });
+    const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Accessibility.enable');
+    const noResult = async query => {
+      await input.fill(query);
+      // Direct count first makes the old lying actionable row an explicit
+      // failure rather than a later timeout on the no-results state.
+      await paint(page);
+      assert.equal(await option(query).count(), 0, query + ' advertised an unavailable action');
+      await palette.getByRole('status').filter({ hasText: /^No results found$/ }).waitFor();
+      assert.equal(await results.getByRole('option').count(), 0);
+      assert.equal(await input.getAttribute('aria-activedescendant'), null);
+      await page.keyboard.press('Enter');
+      await focused(page, input);
+      assert(await palette.isVisible(), query + ' silently closed an empty palette');
+      assert.deepEqual(layouts, []);
+    };
+    try {
+      await button(page, 'New task').click();
+      await page.getByPlaceholder(/Describe your goal/).waitFor();
+      const realLauncher = await search.elementHandle();
+      await search.click();
+      await noResult('Auto-layout graph');
+      await noResult('Toggle chat panel');
+      await input.fill('Open settings');
+      await accessibleResult(page, cdp, input, results, option('Open settings'), 'Open settings');
+      await page.keyboard.press('Enter');
+      await palette.waitFor({ state: 'hidden' });
+      await settings.waitFor();
+      await page.keyboard.press('Escape');
+      await settings.waitFor({ state: 'hidden' });
+      assert(realLauncher);
+      await page.waitForFunction(element => element.isConnected && element === document.activeElement, realLauncher);
+      await page.keyboard.press('Tab');
+      assert(await realLauncher.evaluate(previous => {
+        const next = document.activeElement;
+        return next && next !== document.body && next !== previous && document.querySelector('#root').contains(next)
+          && next.getBoundingClientRect().width > 0;
+      }), 'native Tab could not continue from the Search launcher after the handoff closed');
+      await realLauncher.dispose();
+
+      // Hold the real graph GET at the browser boundary. The palette must
+      // refresh eligibility while it is still open; do not re-open it.
+      const reached = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const holdGraph = async route => {
+        if (route.request().method() !== 'GET') return route.continue();
+        try {
+          const response = await route.fetch();
+          reached.resolve(response.ok());
+          await release.promise;
+          await route.fulfill({ response });
+        } catch (error) {
+          reached.reject(error);
+          await route.abort().catch(() => {});
+        }
+      };
+      await page.route(endpoint, holdGraph);
+      try {
+        // A real palette task result is not limited to recent sidebar
+        // rows. Its navigation starts the actual workspace request.
+        await search.click();
+        await input.fill(task.title);
+        const taskOption = option(task.title);
+        await accessibleResult(page, cdp, input, results, taskOption, task.title);
+        const request = page.waitForRequest(req => req.url() === endpoint && req.method() === 'GET');
+        void request.catch(() => {});
+        await taskOption.click();
+        await palette.waitFor({ state: 'hidden' });
+        await request;
+        assert(await reached.promise);
+        await search.click();
+        await noResult('Auto-layout graph');
+        const sameInput = await input.elementHandle();
+        release.resolve();
+        await accessibleResult(page, cdp, input, results, option('Auto-layout graph'), 'Auto-layout graph');
+        assert(await sameInput.evaluate(element => element.isConnected && document.activeElement === element));
+        await sameInput.dispose();
+      } finally {
+        release.resolve();
+        await page.unroute(endpoint, holdGraph);
+      }
+
+      const [positioned] = await Promise.all([
+        page.waitForResponse(res => res.url() === layoutRequest && res.request().method() === 'PATCH'),
+        page.keyboard.press('Enter'),
+      ]);
+      assert(positioned.ok(), await positioned.text());
+      await palette.waitFor({ state: 'hidden' });
+      assert.equal(layouts.length, 1);
+      assert(layouts[0].positions.length > 0 && layouts[0].positions.every(pos =>
+        typeof pos.nodeId === 'string' && Number.isFinite(pos.x) && Number.isFinite(pos.y) && pos.userPositioned === false));
+      const chat = button(page, 'Chat');
+      const before = await chat.getAttribute('aria-pressed');
+      assert(['true', 'false'].includes(before));
+      await search.click();
+      await input.fill('Toggle chat panel');
+      await accessibleResult(page, cdp, input, results, option('Toggle chat panel'), 'Toggle chat panel');
+      await option('Toggle chat panel').click();
+      await palette.waitFor({ state: 'hidden' });
+      await page.waitForFunction(({ element, value }) =>
+        element.getAttribute('aria-pressed') === value, { element: await chat.elementHandle(), value: String(before === 'false') });
+      assert.deepEqual(errors, []);
+    } finally { await cdp.detach(); }
+    console.log('Search command eligibility: absent actions cannot close empty search, Settings handoff restores exact launcher/Tab, and live graph availability appears without re-opening to execute actual Auto-layout and Chat');
+  } finally { await page.close(); }
 }

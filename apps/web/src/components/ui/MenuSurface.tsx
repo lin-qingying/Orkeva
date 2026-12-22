@@ -51,8 +51,45 @@ export function nextMenuItemIndex(length: number, current: number, key: string):
 const enabledItems = (panel: HTMLElement) =>
   [...panel.querySelectorAll<HTMLButtonElement>('button[data-menu-item]:not(:disabled)')];
 
-const usableTrigger = (target?: HTMLElement | null) => target?.isConnected &&
-  target.tabIndex >= -1 && !target.matches(':disabled,[aria-disabled="true"],[inert] *') ? target : null;
+type MenuBounds = Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>;
+type MenuClip = { rect: MenuBounds; x: boolean; y: boolean };
+
+/** Viewport and scroll panes both clip real anchors; layout alone is not visibility. */
+export function hasVisibleMenuBounds(rect: MenuBounds, viewport: MenuBounds, clips: readonly MenuClip[]): boolean {
+  let left = Math.max(rect.left, viewport.left);
+  let top = Math.max(rect.top, viewport.top);
+  let right = Math.min(rect.right, viewport.right);
+  let bottom = Math.min(rect.bottom, viewport.bottom);
+  for (const clip of clips) {
+    if (clip.x) { left = Math.max(left, clip.rect.left); right = Math.min(right, clip.rect.right); }
+    if (clip.y) { top = Math.max(top, clip.rect.top); bottom = Math.min(bottom, clip.rect.bottom); }
+  }
+  return right - left >= 1 && bottom - top >= 1;
+}
+
+function menuAnchorVisible(target: HTMLElement): boolean {
+  const { ownerDocument: doc } = target;
+  const win = doc.defaultView;
+  if (!win || !target.isConnected || target.closest('[inert],[hidden]') || !target.getClientRects().length ||
+      win.getComputedStyle(target).visibility !== 'visible') return false;
+  const clips: MenuClip[] = [];
+  const clipped = (overflow: string) => /^(?:auto|scroll|hidden|clip|overlay)$/.test(overflow);
+  for (let parent = target.parentElement; parent && parent !== doc.documentElement; parent = parent.parentElement) {
+    const { overflowX, overflowY } = win.getComputedStyle(parent);
+    const x = clipped(overflowX);
+    const y = clipped(overflowY);
+    if (x || y) clips.push({ rect: parent.getBoundingClientRect(), x, y });
+  }
+  return hasVisibleMenuBounds(target.getBoundingClientRect(), { left: 0, top: 0,
+    right: doc.documentElement.clientWidth, bottom: doc.documentElement.clientHeight }, clips);
+}
+
+export function restoreVisibleMenuTrigger(target?: HTMLElement | null, fallback?: HTMLElement | null) {
+  const usable = (element?: HTMLElement | null): element is HTMLElement => Boolean(element &&
+    element.tabIndex >= -1 && !element.matches(':disabled,[aria-disabled="true"]') && menuAnchorVisible(element));
+  const next = usable(target) ? target : usable(fallback) ? fallback : null;
+  next?.focus({ preventScroll: true });
+}
 
 export function listenForOutsideMenu(
   win: EventTarget, openingEvent: Event | undefined, inside: (target: EventTarget | null) => boolean, onDismiss: () => void,
@@ -68,7 +105,7 @@ export function listenForOutsideMenu(
 
 /** Shared command menu. Editable listboxes/comboboxes keep their own semantics. */
 export function MenuSurface({
-  id: panelId, x = 0, y = 0, alignEnd = false, anchor, returnFocus, openingEvent, label, items, groups, onDismiss,
+  id: panelId, x = 0, y = 0, alignEnd = false, anchor, returnFocus, returnFocusFallback, dismissOnScroll, openingEvent, label, items, groups, onDismiss,
   initialFocus = 'first', reserveIconSpace = false, keepOpenOnTrigger = true,
 }: {
   id?: string;
@@ -78,6 +115,10 @@ export function MenuSurface({
   anchor?: HTMLElement;
   initialFocus?: MenuInitialFocus;
   returnFocus?: HTMLElement | null;
+  /** Safe visible target for an opener that left its scroll pane. */
+  returnFocusFallback?: HTMLElement | null;
+  /** Point menus can close on an external scroll instead of following an anchor. */
+  dismissOnScroll?: boolean;
   openingEvent?: Event;
   label: string;
   onDismiss: () => void;
@@ -89,6 +130,7 @@ export function MenuSurface({
   const described = items?.some(item => Boolean(item.description)) ??
     groups?.some(group => group.items.some(item => Boolean(item.description)));
   const restoring = useRef(false);
+  const closing = useRef(false);
   const ref = useRef<HTMLDivElement>(null);
   useDialogOwnedPortal(ref);
   const close = useRef(onDismiss);
@@ -97,21 +139,25 @@ export function MenuSurface({
     const panel = ref.current;
     if (panel?.contains(panel.ownerDocument.activeElement)) {
       restoring.current = true;
-      try { usableTrigger(returnFocus)?.focus({ preventScroll: true }); }
+      try { restoreVisibleMenuTrigger(returnFocus, returnFocusFallback); }
       finally { restoring.current = false; }
     }
   };
   const dismiss = (restoreFocus = false) => {
+    if (closing.current) return false;
+    closing.current = true;
     if (restoreFocus) restore();
     close.current();
+    return true;
   };
 
   useLayoutEffect(() => {
     const panel = ref.current;
     const win = panel?.ownerDocument.defaultView;
     if (!panel || !win) return;
+    closing.current = false;
     const position = () => {
-      if (anchor && !anchor.isConnected) { dismiss(); return false; }
+      if (anchor && !menuAnchorVisible(anchor)) { dismiss(true); return false; }
       const { width, height } = panel.getBoundingClientRect();
       const placed = anchor ? menuAnchorPlacement(anchor.getBoundingClientRect(), width, height, win.innerWidth, win.innerHeight, alignEnd)
         : menuPlacement(x, y, width, height, win.innerWidth, win.innerHeight, alignEnd);
@@ -129,7 +175,7 @@ export function MenuSurface({
     const ownsFocus = () => panel.contains(panel.ownerDocument.activeElement);
     const inside = (target: EventTarget | null) => restoring.current || target instanceof Node &&
       (panel.contains(target) || keepOpenOnTrigger && Boolean(returnFocus?.contains(target)));
-    const unlisten = listenForOutsideMenu(win, openingEvent, inside, () => close.current());
+    const unlisten = listenForOutsideMenu(win, openingEvent, inside, () => dismiss());
     const escape = (event: KeyboardEvent) => {
       if (!ownsFocus() || !isTopPopoverLayer(id) || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
           event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -137,19 +183,28 @@ export function MenuSurface({
     };
     const resize = () => { if (anchor) position(); else dismiss(true); };
     const scroll = (event: Event) => {
-      if (anchor && (!(event.target instanceof Node) || !panel.contains(event.target))) position();
+      const target = event.target;
+      if (target instanceof Node && panel.contains(target)) return;
+      if (anchor) position();
+      else if (dismissOnScroll && (target === win || target === panel.ownerDocument ||
+        (target instanceof Node && returnFocus && target.contains(returnFocus)))) dismiss(true);
     };
+    const observer = anchor && typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+      if (entries.some(entry => !entry.isIntersecting)) dismiss(true);
+    }) : undefined;
+    if (anchor) observer?.observe(anchor);
     win.addEventListener('keydown', escape, true);
     win.addEventListener('resize', resize);
-    if (anchor) win.addEventListener('scroll', scroll, true);
+    if (anchor || dismissOnScroll) win.addEventListener('scroll', scroll, true);
     return () => {
+      observer?.disconnect();
       unlisten();
       win.removeEventListener('keydown', escape, true);
       win.removeEventListener('resize', resize);
-      if (anchor) win.removeEventListener('scroll', scroll, true);
+      if (anchor || dismissOnScroll) win.removeEventListener('scroll', scroll, true);
       popPopoverLayer(id);
     };
-  }, [x, y, alignEnd, anchor, returnFocus, openingEvent, initialFocus, id, keepOpenOnTrigger]);
+  }, [x, y, alignEnd, anchor, returnFocus, returnFocusFallback, dismissOnScroll, openingEvent, initialFocus, id, keepOpenOnTrigger]);
 
   const renderItem = (item: MenuSurfaceItem, index: string) => {
     const labelId = id + '-label-' + index;
@@ -161,7 +216,7 @@ export function MenuSurface({
           aria-checked={item.checked} disabled={item.disabled} tabIndex={-1}
           aria-labelledby={item.description ? labelId : undefined}
           aria-describedby={item.description ? descriptionId : undefined}
-          onClick={() => { dismiss(true); item.onSelect(); }}
+          onClick={() => { if (dismiss(true)) item.onSelect(); }}
           className={'flex w-full cursor-pointer gap-2 rounded-lg px-2.5 text-left text-[12px] outline-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-45 ' +
             (item.description ? 'items-start py-2 ' : 'items-center py-1.5 ') +
             (item.danger ? 'text-rose-500 dark:text-rose-300' : 'text-[var(--text-primary)]')}>

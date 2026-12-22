@@ -77,7 +77,39 @@ export function hasOpenPopovers(): boolean {
   return topPopoverLayer() !== undefined;
 }
 
-export type DialogLayer = { isTopmost: () => boolean };
+export type DialogLayer = {
+  isTopmost: () => boolean;
+  /** Preserve the initiating action's focus if this dialog is replaced in the same commit. */
+  handoffReturnFocus: () => void;
+};
+
+type DialogOpener = { opener: HTMLElement; awaitOpener: boolean };
+type DialogFocusHandoff = DialogOpener & { source: HTMLElement };
+const pendingDialogOpeners = new WeakMap<Document, DialogFocusHandoff>();
+
+/** Called on layout cleanup, before a replacing dialog runs its layout effect. */
+export function offerDialogFocusHandoff(source: HTMLElement, opener: HTMLElement, awaitOpener: boolean) {
+  const doc = source.ownerDocument;
+  const active = doc.activeElement;
+  if (opener === doc.body || !opener.isConnected || opener.ownerDocument !== doc ||
+      (active && active !== doc.body && !source.contains(active))) return;
+  const handoff = { source, opener, awaitOpener };
+  pendingDialogOpeners.set(doc, handoff);
+  queueMicrotask(() => {
+    if (pendingDialogOpeners.get(doc) === handoff) pendingDialogOpeners.delete(doc);
+  });
+}
+
+/** A new layer consumes the handoff once; a new, live focus always takes priority. */
+export function takeDialogFocusHandoff(doc: Document, destination?: HTMLElement): DialogOpener | undefined {
+  const pending = pendingDialogOpeners.get(doc);
+  if (!pending) return;
+  pendingDialogOpeners.delete(doc);
+  const active = doc.activeElement;
+  if (!pending.opener.isConnected || (active && active !== doc.body &&
+      !pending.source.contains(active) && !destination?.contains(active))) return;
+  return { opener: pending.opener, awaitOpener: pending.awaitOpener };
+}
 
 export function isTopDialog(id: string) {
   return dialogStack.at(-1)?.id === id;

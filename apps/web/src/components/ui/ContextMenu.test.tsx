@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { contextMenuOpening, ContextMenuPanel, dismissContextMenu, isContextMenuKey } from './ContextMenu';
-import { listenForOutsideMenu, menuAnchorPlacement, menuPlacement, MenuSurface, nextMenuItemIndex } from './MenuSurface';
+import { hasVisibleMenuBounds, listenForOutsideMenu, menuAnchorPlacement, menuPlacement, MenuSurface, nextMenuItemIndex } from './MenuSurface';
 
 function menuKey(key: string, extra: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return { key, type: 'keydown', shiftKey: false, getModifierState: () => false, ...extra } as KeyboardEvent;
@@ -81,6 +81,18 @@ describe('shared command-menu surface', () => {
     expect(menuPlacement(850, 520, 230, 100, 900, 540, false)).toEqual({ x: 662, y: 432 });
     expect(menuPlacement(500, 45, 200, 100, 900, 540, true)).toEqual({ x: 300, y: 45 });
     expect(menuPlacement(0, 0, 320, 540, 240, 300, true)).toEqual({ x: 8, y: 8 });
+  });
+
+  it('recognizes real anchor clipping even while the layout box is still inside the viewport', () => {
+    const viewport = { left: 0, top: 0, right: 900, bottom: 515 };
+    const pane = { rect: { left: 80, top: 142, right: 620, bottom: 478 }, x: true, y: true };
+    const button = (top: number) => ({ left: 580, right: 608, top, bottom: top + 24 });
+    expect(hasVisibleMenuBounds(button(435), viewport, [pane])).toBe(true);
+    expect(hasVisibleMenuBounds(button(470), viewport, [pane])).toBe(true);
+    expect(hasVisibleMenuBounds(button(485), viewport, [pane])).toBe(false);
+    expect(hasVisibleMenuBounds(button(0), viewport, [pane])).toBe(false);
+    expect(hasVisibleMenuBounds(button(536), viewport, [pane])).toBe(false);
+    expect(hasVisibleMenuBounds(button(485), viewport, [{ ...pane, y: false }])).toBe(true);
   });
 
   it('anchors a choice menu below its trigger or flips above when the measured surface fits there', () => {
