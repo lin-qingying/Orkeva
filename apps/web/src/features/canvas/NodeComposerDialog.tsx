@@ -12,6 +12,7 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -29,6 +30,7 @@ import {
 
 export function NodeComposerDialog() {
   const autoRunFieldId = useId();
+  const selectionGroupId = useId();
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -41,11 +43,11 @@ export function NodeComposerDialog() {
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
 
-  const [nodeType, setNodeType] = useState<NodeType>('code');
+  const [nodeType, setNodeType] = useState<NodeType>(() => req?.defaultType ?? 'code');
   const [title, setTitle] = useState('');
   const [prompt, setPrompt] = useState('');
   const [edgeKind, setEdgeKind] = useState<EdgeKind>('context');
-  const [payloadMode, setPayloadMode] = useState<EdgePayloadMode>('summary');
+  const [payloadMode, setPayloadMode] = useState<EdgePayloadMode>(() => req?.mode === 'append' ? req.defaultPayloadMode : 'summary');
   const [toolKind, setToolKind] = useState<ToolNodeKind>('terminal');
   const [toolTarget, setToolTarget] = useState('');
   const [artifactKind, setArtifactKind] = useState<ArtifactEntityKind>('document');
@@ -240,10 +242,11 @@ export function NodeComposerDialog() {
     >
       <EditorForm onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
         {/* Coding-First Universal 4-Family Node Type Picker */}
-        <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5">
+        <div role="group" aria-label={isZh ? '节点类型' : 'Node type'}
+          className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5">
           {NODE_FAMILIES.map((fam) => (
-            <div key={fam.id} className="flex flex-wrap items-center gap-1.5">
-              <span className="w-28 shrink-0 text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div key={fam.id} role="group" aria-labelledby={selectionGroupId + '-' + fam.id} className="flex flex-wrap items-center gap-1.5">
+              <span id={selectionGroupId + '-' + fam.id} className="w-28 shrink-0 text-[10.5px] font-medium text-[var(--text-muted)]">
                 {isZh ? fam.labelZh : fam.labelEn}
               </span>
               <div className="flex flex-1 flex-wrap gap-1">
@@ -251,9 +254,7 @@ export function NodeComposerDialog() {
                   const m = NODE_TYPE_META[nt];
                   const active = nodeType === nt;
                   return (
-                    <button
-                      key={nt}
-                      type="button"
+                    <Button key={nt} variant="plain" type="button" aria-pressed={active}
                       onClick={() => handleSelectType(nt)}
                       className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
                         active
@@ -261,11 +262,11 @@ export function NodeComposerDialog() {
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <span style={{ color: m.accentHex }}>
+                      <span aria-hidden="true" style={{ color: m.accentHex }}>
                         <NodeRoleIcon type={nt} className="h-3 w-3" />
                       </span>
                       <span>{isZh ? m.labelZh : m.labelEn}</span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -273,21 +274,13 @@ export function NodeComposerDialog() {
           ))}
         </div>
 
-        {/* Title */}
-        <div>
-          <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-            {isZh ? '节点标题' : 'Title'}
-          </label>
+        <FieldRow layout="stacked" label={isZh ? '节点标题' : 'Title'} control={
           <Input value={title} onChange={(e) => setTitle(e.target.value)} />
-        </div>
+        } />
 
-        {/* Tool-Specific Config */}
         {isTool && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                {isZh ? '软件工具类型' : 'Software tool'}
-              </label>
+            <FieldRow layout="stacked" label={isZh ? '软件工具类型' : 'Software tool'} control={
               <Select
                 value={toolKind}
                 onChange={(v) => setToolKind(v as ToolNodeKind)}
@@ -300,22 +293,15 @@ export function NodeComposerDialog() {
                 ]}
                 className="w-full"
               />
-            </div>
+            } />
             {toolKind !== 'live_preview' && (
-              <div>
-                <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  {toolKind === 'terminal'
-                    ? isZh
-                      ? '启动命令（可选）'
-                      : 'Command (optional)'
-                    : toolKind === 'database'
-                      ? isZh
-                        ? '数据库路径（留空默认库）'
-                        : 'DB path'
-                      : isZh
-                        ? '目标 URL（可选）'
-                        : 'Target URL'}
-                </label>
+              <FieldRow layout="stacked" label={
+                toolKind === 'terminal'
+                  ? isZh ? '启动命令（可选）' : 'Command (optional)'
+                  : toolKind === 'database'
+                    ? isZh ? '数据库路径（留空默认库）' : 'DB path'
+                    : isZh ? '目标 URL（可选）' : 'Target URL'
+              } control={
                 <Input
                   mono
                   value={toolTarget}
@@ -328,17 +314,13 @@ export function NodeComposerDialog() {
                         : ''
                   }
                 />
-              </div>
+              } />
             )}
           </div>
         )}
 
-        {/* Artifact Entity Specific Config */}
         {isArtifact && (
-          <div>
-            <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {isZh ? '实体内容类型' : 'Artifact kind'}
-            </label>
+          <FieldRow layout="stacked" label={isZh ? '实体内容类型' : 'Artifact kind'} control={
             <Select
               value={artifactKind}
               onChange={(v) => setArtifactKind(v as ArtifactEntityKind)}
@@ -348,39 +330,23 @@ export function NodeComposerDialog() {
               ]}
               className="w-full"
             />
-          </div>
+          } />
         )}
 
-        {/* Decision Specific Options */}
         {isDecision && (
-          <div>
-            <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {isZh ? '候选方案（每行一个）' : 'Options (one per line)'}
-            </label>
-            <Textarea
-              rows={3}
-              value={decisionOptionsRaw}
-              onChange={(e) => setDecisionOptionsRaw(e.target.value)}
-            />
-          </div>
+          <FieldRow layout="stacked" label={isZh ? '候选方案（每行一个）' : 'Options (one per line)'} control={
+            <Textarea rows={3} value={decisionOptionsRaw} onChange={(e) => setDecisionOptionsRaw(e.target.value)} />
+          } />
         )}
 
-        {/* Prompt / Body */}
         {!isTool && !isGroup && (
-          <div>
-            <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {isArtifact
-                ? isZh
-                  ? '初始正文内容（支持 Markdown）'
-                  : 'Initial content (Markdown)'
-                : isDecision
-                  ? isZh
-                    ? '需要决策的问题描述'
-                    : 'Decision question'
-                  : isZh
-                    ? '节点执行指令 (Prompt)'
-                    : 'Node prompt'}
-            </label>
+          <FieldRow layout="stacked" label={
+            isArtifact
+              ? isZh ? '初始正文内容（支持 Markdown）' : 'Initial content (Markdown)'
+              : isDecision
+                ? isZh ? '需要决策的问题描述' : 'Decision question'
+                : isZh ? '节点执行指令 (Prompt)' : 'Node prompt'
+          } control={
             <Textarea
               data-dialog-initial-focus
               rows={4}
@@ -396,21 +362,19 @@ export function NodeComposerDialog() {
                     : 'Describe the exact goal, target files, or creative brief…'
               }
             />
-          </div>
+          } />
         )}
 
         {/* Edge Kind & Payload Mode when appending */}
         {req.mode === 'append' && (
           <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+            <div role="group" aria-labelledby={selectionGroupId + '-edge-kind'} className="flex flex-wrap items-center justify-between gap-2">
+              <span id={selectionGroupId + '-edge-kind'} className="text-[11px] text-[var(--text-secondary)]">
                 {isZh ? '连线语义类型' : 'Edge kind'}
               </span>
               <div className="flex flex-wrap gap-1">
                 {EDGE_KINDS.map((k) => (
-                  <button
-                    key={k}
-                    type="button"
+                  <Button key={k} variant="plain" type="button" aria-pressed={edgeKind === k}
                     onClick={() => setEdgeKind(k)}
                     className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
                       edgeKind === k
@@ -419,19 +383,17 @@ export function NodeComposerDialog() {
                     }`}
                   >
                     {isZh ? EDGE_KIND_META[k].labelZh : EDGE_KIND_META[k].labelEn}
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+            <div role="group" aria-labelledby={selectionGroupId + '-edge-payload'} className="flex flex-wrap items-center justify-between gap-2">
+              <span id={selectionGroupId + '-edge-payload'} className="text-[11px] text-[var(--text-secondary)]">
                 {isZh ? '上下文载荷模式' : 'Payload mode'}
               </span>
               <div className="flex flex-wrap gap-1">
                 {EDGE_MODES.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
+                  <Button key={m} variant="plain" type="button" aria-pressed={payloadMode === m}
                     onClick={() => setPayloadMode(m)}
                     className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
                       payloadMode === m
@@ -439,12 +401,12 @@ export function NodeComposerDialog() {
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)]'
                     }`}
                   >
-                    <span
+                    <span aria-hidden="true"
                       className="h-1.5 w-1.5 rounded-full"
                       style={{ backgroundColor: EDGE_MODE_META[m].stroke }}
                     />
                     <span>{m}</span>
-                  </button>
+                  </Button>
                 ))}
               </div>
             </div>

@@ -1,7 +1,9 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import { consumeOwnedEscape, consumeRepeatedNativeActivation } from './native-activation';
-import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, useDialogOwnedPortal } from './Dialog';
+import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, restoreOwningDialogVisibleFocus, useDialogOwnedPortal } from './dialog-layer';
+import { isVisibleOnScreen, observeAnchorVisibility, restoreVisibleFocus } from './focus-visibility';
+
 
 export interface MenuSurfaceItem {
   id: string;
@@ -51,46 +53,6 @@ export function nextMenuItemIndex(length: number, current: number, key: string):
 const enabledItems = (panel: HTMLElement) =>
   [...panel.querySelectorAll<HTMLButtonElement>('button[data-menu-item]:not(:disabled)')];
 
-type MenuBounds = Pick<DOMRectReadOnly, 'left' | 'right' | 'top' | 'bottom'>;
-type MenuClip = { rect: MenuBounds; x: boolean; y: boolean };
-
-/** Viewport and scroll panes both clip real anchors; layout alone is not visibility. */
-export function hasVisibleMenuBounds(rect: MenuBounds, viewport: MenuBounds, clips: readonly MenuClip[]): boolean {
-  let left = Math.max(rect.left, viewport.left);
-  let top = Math.max(rect.top, viewport.top);
-  let right = Math.min(rect.right, viewport.right);
-  let bottom = Math.min(rect.bottom, viewport.bottom);
-  for (const clip of clips) {
-    if (clip.x) { left = Math.max(left, clip.rect.left); right = Math.min(right, clip.rect.right); }
-    if (clip.y) { top = Math.max(top, clip.rect.top); bottom = Math.min(bottom, clip.rect.bottom); }
-  }
-  return right - left >= 1 && bottom - top >= 1;
-}
-
-function menuAnchorVisible(target: HTMLElement): boolean {
-  const { ownerDocument: doc } = target;
-  const win = doc.defaultView;
-  if (!win || !target.isConnected || target.closest('[inert],[hidden]') || !target.getClientRects().length ||
-      win.getComputedStyle(target).visibility !== 'visible') return false;
-  const clips: MenuClip[] = [];
-  const clipped = (overflow: string) => /^(?:auto|scroll|hidden|clip|overlay)$/.test(overflow);
-  for (let parent = target.parentElement; parent && parent !== doc.documentElement; parent = parent.parentElement) {
-    const { overflowX, overflowY } = win.getComputedStyle(parent);
-    const x = clipped(overflowX);
-    const y = clipped(overflowY);
-    if (x || y) clips.push({ rect: parent.getBoundingClientRect(), x, y });
-  }
-  return hasVisibleMenuBounds(target.getBoundingClientRect(), { left: 0, top: 0,
-    right: doc.documentElement.clientWidth, bottom: doc.documentElement.clientHeight }, clips);
-}
-
-export function restoreVisibleMenuTrigger(target?: HTMLElement | null, fallback?: HTMLElement | null) {
-  const usable = (element?: HTMLElement | null): element is HTMLElement => Boolean(element &&
-    element.tabIndex >= -1 && !element.matches(':disabled,[aria-disabled="true"]') && menuAnchorVisible(element));
-  const next = usable(target) ? target : usable(fallback) ? fallback : null;
-  next?.focus({ preventScroll: true });
-}
-
 export function listenForOutsideMenu(
   win: EventTarget, openingEvent: Event | undefined, inside: (target: EventTarget | null) => boolean, onDismiss: () => void,
 ) {
@@ -139,16 +101,19 @@ export function MenuSurface({
     const panel = ref.current;
     if (panel?.contains(panel.ownerDocument.activeElement)) {
       restoring.current = true;
-      try { restoreVisibleMenuTrigger(returnFocus, returnFocusFallback); }
+      try {
+        if (!restoreVisibleFocus(returnFocus, returnFocusFallback)) restoreOwningDialogVisibleFocus(panel);
+      }
       finally { restoring.current = false; }
     }
   };
   const dismiss = (restoreFocus = false) => {
     if (closing.current) return false;
     closing.current = true;
+    const anchorVisible = !anchor || isVisibleOnScreen(anchor);
     if (restoreFocus) restore();
     close.current();
-    return true;
+    return anchorVisible;
   };
 
   useLayoutEffect(() => {
@@ -157,7 +122,7 @@ export function MenuSurface({
     if (!panel || !win) return;
     closing.current = false;
     const position = () => {
-      if (anchor && !menuAnchorVisible(anchor)) { dismiss(true); return false; }
+      if (anchor && !isVisibleOnScreen(anchor)) { dismiss(true); return false; }
       const { width, height } = panel.getBoundingClientRect();
       const placed = anchor ? menuAnchorPlacement(anchor.getBoundingClientRect(), width, height, win.innerWidth, win.innerHeight, alignEnd)
         : menuPlacement(x, y, width, height, win.innerWidth, win.innerHeight, alignEnd);
@@ -189,19 +154,24 @@ export function MenuSurface({
       else if (dismissOnScroll && (target === win || target === panel.ownerDocument ||
         (target instanceof Node && returnFocus && target.contains(returnFocus)))) dismiss(true);
     };
-    const observer = anchor && typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
-      if (entries.some(entry => !entry.isIntersecting)) dismiss(true);
-    }) : undefined;
-    if (anchor) observer?.observe(anchor);
+    const stopObserving = anchor && observeAnchorVisibility(anchor, () => dismiss(true));
     win.addEventListener('keydown', escape, true);
     win.addEventListener('resize', resize);
     if (anchor || dismissOnScroll) win.addEventListener('scroll', scroll, true);
+    if (anchor) {
+      win.visualViewport?.addEventListener('resize', resize);
+      win.visualViewport?.addEventListener('scroll', scroll);
+    }
     return () => {
-      observer?.disconnect();
+      stopObserving?.();
       unlisten();
       win.removeEventListener('keydown', escape, true);
       win.removeEventListener('resize', resize);
       if (anchor || dismissOnScroll) win.removeEventListener('scroll', scroll, true);
+      if (anchor) {
+        win.visualViewport?.removeEventListener('resize', resize);
+        win.visualViewport?.removeEventListener('scroll', scroll);
+      }
       popPopoverLayer(id);
     };
   }, [x, y, alignEnd, anchor, returnFocus, returnFocusFallback, dismissOnScroll, openingEvent, initialFocus, id, keepOpenOnTrigger]);

@@ -128,6 +128,38 @@ async function paneContextMenu(page, { url, task, canvas }) {
     const composer = page.getByRole('dialog', { name: 'Create canvas node', exact: true });
     await composer.waitFor();
     assert.deepEqual(creations, [], 'choosing a node type from the context menu created a node before confirmation');
+    const kinds = composer.getByRole('group', { name: 'Node type', exact: true });
+    const code = button(kinds, 'Code'), tool = button(kinds, 'Live Tool');
+    const field = (role, name) => composer.getByRole(role, { name, exact: true });
+    assert.equal(await code.getAttribute('aria-pressed'), 'true');
+    await tool.click();
+    assert.equal(await tool.getAttribute('aria-pressed'), 'true');
+    assert.equal(await code.getAttribute('aria-pressed'), 'false');
+    assert.equal(await field('textbox', 'Title').count(), 1);
+    assert.equal(await field('textbox', 'Command (optional)').count(), 1);
+    const software = field('combobox', 'Software tool');
+    await software.click();
+    const options = page.getByRole('listbox', { name: 'Software tool', exact: true });
+    assert.equal(await options.getByRole('option', { name: 'Terminal', exact: true }).getAttribute('aria-selected'), 'true');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await software.getAttribute('aria-activedescendant'),
+      await options.getByRole('option', { name: 'Browser', exact: true }).getAttribute('id'));
+    await page.keyboard.press('Enter');
+    await options.waitFor({ state: 'hidden' });
+    assert.match(await software.ariaSnapshot(), /combobox "Software tool"[^\n]*Browser/);
+    assert.equal(await field('textbox', 'Target URL').count(), 1);
+    await button(kinds, 'Asset Card').click();
+    const artifact = field('combobox', 'Artifact kind');
+    await artifact.click();
+    const artifactOptions = page.getByRole('listbox', { name: 'Artifact kind', exact: true });
+    await artifactOptions.waitFor();
+    await page.keyboard.press('Escape');
+    await artifactOptions.waitFor({ state: 'hidden' });
+    await focused(page, artifact);
+    assert.equal(await field('textbox', 'Initial content (Markdown)').count(), 1);
+    await button(kinds, 'Decision').click();
+    assert.equal(await field('textbox', 'Options (one per line)').count(), 1);
+    assert.equal(await field('textbox', 'Decision question').count(), 1);
     await page.keyboard.press('Escape');
     await composer.waitFor({ state: 'hidden' });
     await focused(page, canvas);
@@ -168,6 +200,6 @@ export async function exerciseCanvasEditing(browser, { url }) {
     await paneContextMenu(page, { url, task, canvas });
     await nodeTitle(page, { url, task, node, canvas });
     assert.deepEqual(errors, []);
-    console.log('Canvas editing: true inspector title IME Enter/Escape and one explicitly intercepted write per deliberate close; shared 19-option canvas context menu keyboard/pointer/focus, no leaked shortcuts or node creation');
+    console.log('Canvas editing: true inspector title IME Enter/Escape and one explicitly intercepted write per deliberate close; shared 19-option canvas menu, named node form fields and exposed selection, keyboard/pointer/focus without leaked shortcuts or node creation');
   } finally { await page.close(); }
 }

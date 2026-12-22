@@ -12,6 +12,7 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -229,10 +230,7 @@ export function ModelConfigDialog({
               placeholder="Other"
             />
           </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-              {isZh ? '协议覆盖' : 'Protocol override'}
-            </label>
+          <FieldRow layout="stacked" label={isZh ? '协议覆盖' : 'Protocol override'} control={
             <Select
               value={draft.protocolOverride ?? ''}
               onChange={(val) =>
@@ -247,7 +245,7 @@ export function ModelConfigDialog({
               ]}
               className="w-full"
             />
-          </div>
+          } />
         </div>
 
         {/* 1. Standard Input / Output Modalities */}
@@ -392,10 +390,7 @@ export function ModelConfigDialog({
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {isZh ? '默认思考强度' : 'Default effort'}
-                </label>
+              <FieldRow layout="stacked" label={isZh ? '默认思考强度' : 'Default effort'} control={
                 <Select
                   value={draft.reasoningConfig.defaultEffort}
                   onChange={(val) =>
@@ -410,7 +405,7 @@ export function ModelConfigDialog({
                   ]}
                   className="w-full"
                 />
-              </div>
+              } />
 
               <div>
                 <label className="mb-1 block text-[11px] text-[var(--text-muted)]">

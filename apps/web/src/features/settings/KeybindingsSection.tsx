@@ -4,7 +4,7 @@ import { KeymapSettingsSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, ty
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
-import { restoreVisibleMenuTrigger } from '../../components/ui/MenuSurface';
+import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useGraphStore } from '../../stores/graphStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -277,7 +277,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const restoreLauncher = () => {
     const trigger = launcher.current;
     launcher.current = null;
-    restoreVisibleMenuTrigger(trigger, search.current);
+    restoreVisibleFocus(trigger, search.current);
   };
   const closeEditor = () => { setEditor(null); restoreLauncher(); };
   const closeSheet = () => { setSheet(null); restoreLauncher(); };
@@ -288,7 +288,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     setEditor(alternative ? { ...row.binding, id: 'binding.' + crypto.randomUUID(), combo: '', platformCombos: undefined } : { ...row.binding });
   };
   const dismissMenu = (restoreFocus?: boolean) => {
-    if (restoreFocus) restoreVisibleMenuTrigger(menu?.anchor.focus, search.current);
+    if (restoreFocus) restoreVisibleFocus(menu?.anchor.focus, search.current);
     setMenu(null);
   };
   const openMenu = (type: Menu['type'], anchor: ShortcutMenuAnchor) => {

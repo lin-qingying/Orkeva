@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { contextMenuOpening, ContextMenuPanel, dismissContextMenu, isContextMenuKey } from './ContextMenu';
-import { hasVisibleMenuBounds, listenForOutsideMenu, menuAnchorPlacement, menuPlacement, MenuSurface, nextMenuItemIndex } from './MenuSurface';
+import { listenForOutsideMenu, menuAnchorPlacement, menuPlacement, MenuSurface, nextMenuItemIndex } from './MenuSurface';
+import { hasVisibleBounds } from './focus-visibility';
 
 function menuKey(key: string, extra: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return { key, type: 'keydown', shiftKey: false, getModifierState: () => false, ...extra } as KeyboardEvent;
@@ -87,12 +88,12 @@ describe('shared command-menu surface', () => {
     const viewport = { left: 0, top: 0, right: 900, bottom: 515 };
     const pane = { rect: { left: 80, top: 142, right: 620, bottom: 478 }, x: true, y: true };
     const button = (top: number) => ({ left: 580, right: 608, top, bottom: top + 24 });
-    expect(hasVisibleMenuBounds(button(435), viewport, [pane])).toBe(true);
-    expect(hasVisibleMenuBounds(button(470), viewport, [pane])).toBe(true);
-    expect(hasVisibleMenuBounds(button(485), viewport, [pane])).toBe(false);
-    expect(hasVisibleMenuBounds(button(0), viewport, [pane])).toBe(false);
-    expect(hasVisibleMenuBounds(button(536), viewport, [pane])).toBe(false);
-    expect(hasVisibleMenuBounds(button(485), viewport, [{ ...pane, y: false }])).toBe(true);
+    expect(hasVisibleBounds(button(435), viewport, [pane])).toBe(true);
+    expect(hasVisibleBounds(button(470), viewport, [pane])).toBe(true);
+    expect(hasVisibleBounds(button(485), viewport, [pane])).toBe(false);
+    expect(hasVisibleBounds(button(0), viewport, [pane])).toBe(false);
+    expect(hasVisibleBounds(button(536), viewport, [pane])).toBe(false);
+    expect(hasVisibleBounds(button(485), viewport, [{ ...pane, y: false }])).toBe(true);
   });
 
   it('anchors a choice menu below its trigger or flips above when the measured surface fits there', () => {

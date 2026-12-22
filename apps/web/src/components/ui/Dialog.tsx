@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
+import { restoreVisibleFocus } from './focus-visibility';
 import { consumeOwnedEscape } from './native-activation';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 
@@ -116,8 +117,17 @@ export function Dialog({
       const last = recentFocus.current;
       (last && panel.contains(last) && isVisibleFocusTarget(last) ? last : first()).focus({ preventScroll: true });
     };
+    const restoreVisibleInside = () => {
+      const last = recentFocus.current;
+      return restoreVisibleFocus(
+        last && panel.contains(last) ? last : null,
+        panel.querySelector<HTMLElement>('[data-dialog-initial-focus]'),
+        ...visibleTabStops(panel),
+        panelFocusTarget ? panelFocusTarget.current : panel,
+      );
+    };
     const unregister = registerDialogLayer({ id, name: focusScopeName, ancestors: parentScope, panel,
-      baseZ: presentation === 'drawer' ? 40 : 50, refocus: restoreInside });
+      baseZ: presentation === 'drawer' ? 40 : 50, refocus: restoreInside, refocusVisible: restoreVisibleInside });
     if (isTopDialog(id) && !panel.contains(active)) first().focus({ preventScroll: true });
     let recoveryFrame: number | undefined;
     const focusIn = (event: FocusEvent) => {
@@ -200,7 +210,7 @@ export function Dialog({
       };
       queueMicrotask(restoreAfterRemoval);
     };
-  }, [id, open, focusScopeName, parentScope, presentation]);
+  }, [id, open, focusScopeName, parentScope, presentation, panelFocusTarget]);
   const handlers = useRef({ onClose, onEscape, delegateEscape });
   handlers.current = { onClose, onEscape, delegateEscape };
   useImperativeHandle(layerRef, () => ({

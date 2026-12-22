@@ -17,6 +17,7 @@ import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearch
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
+import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
@@ -300,6 +301,8 @@ try {
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     await exerciseKeybindingMenuAnchors(browser, { url });
+    await exerciseSelectAnchor(browser, { url });
+    await exerciseModelSelectAnchor(browser, { url });
     await exerciseKeybindingNativeActivation(browser, { url });
     await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });

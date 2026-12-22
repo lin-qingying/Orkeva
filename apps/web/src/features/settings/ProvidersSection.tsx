@@ -202,8 +202,7 @@ export function ProvidersSection() {
                     ['fix', t('settings.providers.roleFix')],
                   ] as const
                 ).map(([roleKey, label]) => (
-                  <div key={roleKey} className="space-y-1">
-                    <div className="text-[11.5px] text-[var(--text-secondary)]">{label}</div>
+                  <FieldRow key={roleKey} layout="stacked" label={label} control={
                     <ModelSelect
                       size="sm"
                       align="left"
@@ -217,7 +216,7 @@ export function ProvidersSection() {
                       }
                       className="w-full"
                     />
-                  </div>
+                  } />
                 ))}
               </div>
             )}

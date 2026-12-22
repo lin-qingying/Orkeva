@@ -28,6 +28,7 @@ import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { Switch } from '../../components/ui/Switch';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { describeModelCapabilities, ModelCapabilityBadges } from './ModelCapabilityBadges';
@@ -405,17 +406,14 @@ export function ProviderEditor({
               placeholder={t('provider.editor.displayNamePlaceholder')}
             />
           </div>
-          <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {t('provider.editor.primaryProtocol')}
-            </label>
+          <FieldRow layout="stacked" label={t('provider.editor.primaryProtocol')} control={
             <Select
               value={draft.primaryProtocol}
               options={PROTOCOL_OPTIONS}
               onChange={(val) => setDraft((d) => ({ ...d, primaryProtocol: val as WireProtocol }))}
               className="w-full"
             />
-          </div>
+          } />
         </div>
 
         {preset && preset.regions.length > 0 && (
@@ -504,6 +502,7 @@ export function ProviderEditor({
               <Select
                 size="xs"
                 align="right"
+                ariaLabel={t('provider.editor.keyRouting')}
                 value={draft.keyRoutingStrategy}
                 onChange={(val) =>
                   setDraft((d) => ({ ...d, keyRoutingStrategy: val as KeyRoutingStrategy }))
@@ -795,10 +794,7 @@ export function ProviderEditor({
         {advancedOpen && (
           <div className="space-y-3.5 border-t border-[var(--border-subtle)] p-4">
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {t('provider.editor.proxyMode')}
-                </label>
+              <FieldRow layout="stacked" label={t('provider.editor.proxyMode')} control={
                 <Select
                   value={draft.proxyMode}
                   onChange={(val) => setDraft((d) => ({ ...d, proxyMode: val as ProviderProxyMode }))}
@@ -809,12 +805,9 @@ export function ProviderEditor({
                   ]}
                   className="w-full"
                 />
-              </div>
+              } />
 
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {t('provider.editor.authHeader')}
-                </label>
+              <FieldRow layout="stacked" label={t('provider.editor.authHeader')} control={
                 <Select
                   value={draft.authHeader}
                   onChange={(val) =>
@@ -827,7 +820,7 @@ export function ProviderEditor({
                   ]}
                   className="w-full"
                 />
-              </div>
+              } />
             </div>
 
             {draft.proxyMode === 'custom' && (

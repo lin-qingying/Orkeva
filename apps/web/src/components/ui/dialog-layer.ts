@@ -7,7 +7,7 @@ import { createPortal } from 'react-dom';
  */
 type DialogEntry = {
   id: string; name?: string; ancestors: readonly string[]; panel: HTMLDivElement;
-  baseZ: number; refocus: () => void;
+  baseZ: number; refocus: () => void; refocusVisible: () => boolean;
 };
 const emptyScope: readonly string[] = [];
 export const DialogFocusScope = createContext(emptyScope);
@@ -177,6 +177,14 @@ export function topDialogFor(doc: Document) {
     if (layer.panel.ownerDocument === doc) return layer;
   }
   return undefined;
+}
+
+/** Only the foreground dialog that owns the clipped popover may choose a recovery target. */
+export function restoreOwningDialogVisibleFocus(surface: HTMLElement | null): boolean {
+  if (!surface) return false;
+  const owner = topDialogFor(surface.ownerDocument);
+  return Boolean(owner && (owner.panel.contains(surface) || isOwnedDialogPortal(owner.id, surface)) &&
+    owner.refocusVisible());
 }
 
 export function registerDialogLayer(layer: DialogEntry) {

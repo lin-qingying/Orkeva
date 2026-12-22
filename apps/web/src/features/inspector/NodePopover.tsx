@@ -139,6 +139,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   placement: inspectorPlacement = 'anchored', onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const modelOverrideLabel = isZh ? '节点模型覆盖' : 'Model override';
   const notify = useNotificationStore((s) => s.notify);
   const viewport = useViewport();
   const { getInternalNode } = useReactFlow();
@@ -958,9 +959,10 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               <>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '节点模型覆盖' : 'Model override'}
+                    {modelOverrideLabel}
                   </span>
                   <ModelSelect
+                    ariaLabel={modelOverrideLabel}
                     size="xs"
                     align="right"
                     allowUnset
