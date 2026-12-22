@@ -9,24 +9,24 @@ type ContextMenuContents =
   | { items: readonly ContextMenuItem[]; groups?: never }
   | { groups: readonly ContextMenuGroup[]; items?: never };
 
-export type ContextMenuOpening = {
-  x: number;
-  y: number;
-  openingEvent: Event;
-  returnFocus?: HTMLElement | null;
-};
+type PointPosition = { x: number; y: number; anchor?: never; alignEnd?: never };
+type AnchorPosition = { anchor: HTMLElement; alignEnd?: boolean; x?: never; y?: never };
 
-interface ContextMenuPanelProps {
-  x: number;
-  y: number;
+export type ContextMenuOpening = PointPosition & { openingEvent: Event; returnFocus?: HTMLElement | null };
+export type AnchoredContextMenuOpening = AnchorPosition & { openingEvent: Event; returnFocus: HTMLElement };
+
+interface ContextMenuPresentation {
+  id?: string;
   label: string;
   onClose: () => void;
   openingEvent?: Event;
   returnFocus?: HTMLElement | null;
+  returnFocusFallback?: HTMLElement | null;
+  dismissOnScroll?: boolean;
   keepOpenOnTrigger?: boolean;
 }
 
-export function dismissContextMenu<Opening extends ContextMenuOpening>(current: Opening | null, opening: Opening): Opening | null {
+export function dismissContextMenu<Opening>(current: Opening | null, opening: Opening): Opening | null {
   return current === opening ? null : current;
 }
 
@@ -50,15 +50,21 @@ export function contextMenuOpening(event: MouseEvent | KeyboardEvent, trigger?: 
   return { x: pointer.clientX || 0, y: pointer.clientY || 0, openingEvent: event, returnFocus: trigger };
 }
 
+export function anchoredContextMenuOpening(event: Event, anchor: HTMLElement): AnchoredContextMenuOpening {
+  return { anchor, alignEnd: true, openingEvent: event, returnFocus: anchor };
+}
+
 export function ContextMenu({ label, openingEvent, returnFocus, ...props }:
-  Omit<ContextMenuPanelProps, 'label'> & { label?: string } & ContextMenuOpening & ContextMenuContents) {
+  Omit<ContextMenuPresentation, 'label'> & { label?: string } &
+  (ContextMenuOpening | AnchoredContextMenuOpening) & ContextMenuContents) {
   const { t } = useI18n();
   const trigger = useMemo(() => {
     if (returnFocus !== undefined) return returnFocus;
+    if (props.anchor) return props.anchor;
     if (typeof document === 'undefined') return null;
     const active = document.activeElement;
     return active instanceof HTMLElement && active !== document.body && !active.closest('[role="menu"]') ? active : null;
-  }, [openingEvent, returnFocus]);
+  }, [openingEvent, returnFocus, props.anchor]);
   if (typeof document === 'undefined') return null;
   return createPortal(
     <ContextMenuPanel {...props} label={label ?? t('kb.actions')} openingEvent={openingEvent} returnFocus={trigger} />,
@@ -66,11 +72,15 @@ export function ContextMenu({ label, openingEvent, returnFocus, ...props }:
   );
 }
 
-export function ContextMenuPanel({ x, y, openingEvent, returnFocus, label, items, groups, onClose, keepOpenOnTrigger }:
-  ContextMenuPanelProps & ContextMenuContents) {
+export function ContextMenuPanel({
+  id, x, y, anchor, alignEnd, openingEvent, returnFocus, returnFocusFallback, dismissOnScroll,
+  label, items, groups, onClose, keepOpenOnTrigger,
+}: ContextMenuPresentation & (PointPosition | AnchorPosition) & ContextMenuContents) {
   const menuItem = ({ dividerAbove, ...item }: ContextMenuItem): MenuSurfaceItem => ({ ...item, separatorBefore: dividerAbove });
   const contents = groups ? { groups: groups.map(group => ({ ...group, items: group.items.map(menuItem) })) }
     : { items: items.map(menuItem) };
-  return <MenuSurface {...contents} x={x} y={y} label={label} openingEvent={openingEvent} returnFocus={returnFocus}
+  return <MenuSurface {...contents} id={id} x={x} y={y} anchor={anchor} alignEnd={alignEnd}
+    label={label} openingEvent={openingEvent} returnFocus={returnFocus}
+    returnFocusFallback={returnFocusFallback} dismissOnScroll={dismissOnScroll}
     keepOpenOnTrigger={keepOpenOnTrigger} onDismiss={onClose} />;
 }

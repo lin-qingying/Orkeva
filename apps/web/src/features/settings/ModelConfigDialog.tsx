@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type {
   InputModality,
   OutputModality,
@@ -18,6 +18,7 @@ import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
+import { mergeCatalogModelDraft } from './model-catalog-draft';
 
 interface ModelConfigDialogProps {
   provider: ProviderConfig;
@@ -80,6 +81,8 @@ export function ModelConfigDialog({
   const [customEffortInput, setCustomEffortInput] = useState('');
   const [testing, setTesting] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
+  const pendingLookup = useRef<symbol | null>(null);
+  useEffect(() => () => { pendingLookup.current = null; }, []);
   const [testResult, setTestResult] = useState<ProviderProbeResult | null>(null);
   const [confirmPricing, setConfirmPricing] = useState(false);
   const hasUnappliedChanges = JSON.stringify(draft) !== JSON.stringify(model) || customEffortInput.trim().length > 0;
@@ -98,81 +101,68 @@ export function ModelConfigDialog({
   };
 
   const toggleInputModality = (mod: InputModality) => {
-    const has = draft.modalities.input.includes(mod);
-    const next = has
-      ? draft.modalities.input.filter((x) => x !== mod)
-      : [...draft.modalities.input, mod];
-    setDraft({
-      ...draft,
-      modalities: { ...draft.modalities, input: next.length > 0 ? next : ['text'] },
+    setDraft(current => {
+      const currentInput = current.modalities.input;
+      const next = currentInput.includes(mod) ? currentInput.filter(item => item !== mod) : [...currentInput, mod];
+      return { ...current, modalities: { ...current.modalities, input: next.length ? next : ['text'] } };
     });
   };
 
   const toggleOutputModality = (mod: OutputModality) => {
-    const has = draft.modalities.output.includes(mod);
-    const next = has
-      ? draft.modalities.output.filter((x) => x !== mod)
-      : [...draft.modalities.output, mod];
-    setDraft({
-      ...draft,
-      modalities: { ...draft.modalities, output: next.length > 0 ? next : ['text'] },
+    setDraft(current => {
+      const currentOutput = current.modalities.output;
+      const next = currentOutput.includes(mod) ? currentOutput.filter(item => item !== mod) : [...currentOutput, mod];
+      return { ...current, modalities: { ...current.modalities, output: next.length ? next : ['text'] } };
     });
   };
 
   const toggleEffortOption = (level: string) => {
-    const cur = draft.reasoningConfig.supportedEfforts;
-    const has = cur.includes(level);
-    const next = has ? cur.filter((x) => x !== level) : [...cur, level];
-    const nextDefault = next.includes(draft.reasoningConfig.defaultEffort)
-      ? draft.reasoningConfig.defaultEffort
-      : next[0] ?? '';
-    setDraft({
-      ...draft,
-      reasoningConfig: {
-        ...draft.reasoningConfig,
-        supportedEfforts: next,
-        defaultEffort: nextDefault,
-      },
+    setDraft(current => {
+      const { supportedEfforts, defaultEffort } = current.reasoningConfig;
+      const next = supportedEfforts.includes(level) ? supportedEfforts.filter(item => item !== level) : [...supportedEfforts, level];
+      return {
+        ...current,
+        reasoningConfig: {
+          ...current.reasoningConfig, supportedEfforts: next,
+          defaultEffort: next.includes(defaultEffort) ? defaultEffort : next[0] ?? '',
+        },
+      };
     });
   };
 
   const addCustomEffort = () => {
-    const lvl = customEffortInput.trim();
-    if (!lvl || draft.reasoningConfig.supportedEfforts.includes(lvl)) return;
-    const next = [...draft.reasoningConfig.supportedEfforts, lvl];
-    setDraft({
-      ...draft,
-      reasoningConfig: {
-        ...draft.reasoningConfig,
-        supportedEfforts: next,
-        defaultEffort: draft.reasoningConfig.defaultEffort || lvl,
-      },
+    const level = customEffortInput.trim();
+    if (!level || draft.reasoningConfig.supportedEfforts.includes(level)) return;
+    setDraft(current => {
+      const { supportedEfforts, defaultEffort } = current.reasoningConfig;
+      if (supportedEfforts.includes(level)) return current;
+      return {
+        ...current,
+        reasoningConfig: {
+          ...current.reasoningConfig,
+          supportedEfforts: [...supportedEfforts, level], defaultEffort: defaultEffort || level,
+        },
+      };
     });
     setCustomEffortInput('');
   };
 
   const handleLookupCatalog = async () => {
+    if (pendingLookup.current) return;
+    const request = Symbol('catalog lookup');
+    const opening = draft;
+    pendingLookup.current = request;
     setLookingUp(true);
     try {
-      const { fact } = await apiClient.lookupCatalogModel(draft.id, provider.presetId);
-      if (fact) {
-        setDraft({
-          ...draft,
-          displayName: fact.displayName || draft.displayName,
-          family: fact.family || draft.family,
-          releaseDate: fact.releaseDate || draft.releaseDate,
-          modalities: fact.modalities,
-          capabilities: fact.capabilities,
-          reasoningConfig: fact.reasoningConfig,
-          limit: fact.limit,
-          pricing: fact.pricing ?? draft.pricing,
-          metadataSource: 'catalog',
-        });
-      }
+      const { fact } = await apiClient.lookupCatalogModel(opening.id, provider.presetId);
+      if (fact && pendingLookup.current === request) setDraft(current => mergeCatalogModelDraft(current, opening, fact));
     } catch {
-      // ignore catalog lookup failure silently
+      // Ignore catalog lookup failure silently.
     } finally {
-      setLookingUp(false);
+      if (pendingLookup.current === request) {
+        pendingLookup.current = null;
+        setLookingUp(false);
+      }
     }
   };
 
@@ -229,31 +219,31 @@ export function ModelConfigDialog({
 
         {/* Identity & Protocol */}
         <div className="grid grid-cols-3 gap-3">
-          <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-              {isZh ? '显示别名' : 'Display name'}
-            </label>
-            <Input
+          <FieldRow layout="stacked" label={isZh ? '显示别名' : 'Display name'} control={id =>
+            <Input id={id}
               value={draft.displayName ?? ''}
-              onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
+              onChange={e => {
+                const displayName = e.target.value;
+                setDraft(current => ({ ...current, displayName }));
+              }}
               placeholder={draft.id}
             />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-              {isZh ? '厂商分组' : 'Maker'}
-            </label>
-            <Input
+          } />
+          <FieldRow layout="stacked" label={isZh ? '厂商分组' : 'Maker'} control={id =>
+            <Input id={id}
               value={draft.maker ?? ''}
-              onChange={(e) => setDraft({ ...draft, maker: e.target.value })}
+              onChange={e => {
+                const maker = e.target.value;
+                setDraft(current => ({ ...current, maker }));
+              }}
               placeholder="Other"
             />
-          </div>
+          } />
           <FieldRow layout="stacked" label={isZh ? '协议覆盖' : 'Protocol override'} control={
             <Select
               value={draft.protocolOverride ?? ''}
               onChange={(val) =>
-                setDraft({ ...draft, protocolOverride: val ? (val as WireProtocol) : undefined })
+                setDraft(current => ({ ...current, protocolOverride: val ? (val as WireProtocol) : undefined }))
               }
               options={[
                 { value: '', label: isZh ? '跟随供应商' : 'Inherit' },
@@ -321,7 +311,7 @@ export function ModelConfigDialog({
                 <Switch aria-labelledby={capabilityLabelId + '-' + key}
                   checked={Boolean(draft.capabilities[key])}
                   onChange={(val) =>
-                    setDraft({ ...draft, capabilities: { ...draft.capabilities, [key]: val } })
+                    setDraft(current => ({ ...current, capabilities: { ...current.capabilities, [key]: val } }))
                   }
                 />
               </div>
@@ -370,10 +360,10 @@ export function ModelConfigDialog({
                 <Select
                   value={draft.reasoningConfig.defaultEffort}
                   onChange={(val) =>
-                    setDraft({
-                      ...draft,
-                      reasoningConfig: { ...draft.reasoningConfig, defaultEffort: val },
-                    })
+                    setDraft(current => ({
+                      ...current,
+                      reasoningConfig: { ...current.reasoningConfig, defaultEffort: val },
+                    }))
                   }
                   options={[
                     { value: '', label: isZh ? '不显式指定（交由模型默认）' : 'Model default' },
@@ -388,15 +378,12 @@ export function ModelConfigDialog({
                   mono
                   type="number"
                   value={draft.reasoningConfig.budgetTokens ?? ''}
-                  onChange={(e) =>
-                    setDraft({
-                      ...draft,
-                      reasoningConfig: {
-                        ...draft.reasoningConfig,
-                        budgetTokens: parseOptionalInt(e.target.value),
-                      },
-                    })
-                  }
+                  onChange={e => {
+                    const budgetTokens = parseOptionalInt(e.target.value);
+                    setDraft(current => ({
+                      ...current, reasoningConfig: { ...current.reasoningConfig, budgetTokens },
+                    }));
+                  }}
                   placeholder="16000"
                 />
               } />
@@ -410,48 +397,27 @@ export function ModelConfigDialog({
             {isZh ? '上下文容量与 Token 上限' : 'Context & Token Limits'}
           </div>
           <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {isZh ? '总上下文窗口' : 'Context window'}
-              </label>
-              <Input
-                mono
-                type="number"
-                value={draft.limit.context ?? ''}
-                onChange={(e) =>
-                  setDraft({ ...draft, limit: { ...draft.limit, context: parseOptionalInt(e.target.value) } })
-                }
-                placeholder="200000"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {isZh ? '最大输入 Token' : 'Max input'}
-              </label>
-              <Input
-                mono
-                type="number"
-                value={draft.limit.input ?? ''}
-                onChange={(e) =>
-                  setDraft({ ...draft, limit: { ...draft.limit, input: parseOptionalInt(e.target.value) } })
-                }
-                placeholder="180000"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {isZh ? '最大输出 Token' : 'Max output'}
-              </label>
-              <Input
-                mono
-                type="number"
-                value={draft.limit.output ?? ''}
-                onChange={(e) =>
-                  setDraft({ ...draft, limit: { ...draft.limit, output: parseOptionalInt(e.target.value) } })
-                }
-                placeholder="16384"
-              />
-            </div>
+            <FieldRow layout="stacked" label={isZh ? '总上下文窗口' : 'Context window'} control={id =>
+              <Input id={id} mono type="number" value={draft.limit.context ?? ''} placeholder="200000"
+                onChange={e => {
+                  const context = parseOptionalInt(e.target.value);
+                  setDraft(current => ({ ...current, limit: { ...current.limit, context } }));
+                }} />
+            } />
+            <FieldRow layout="stacked" label={isZh ? '最大输入 Token' : 'Max input'} control={id =>
+              <Input id={id} mono type="number" value={draft.limit.input ?? ''} placeholder="180000"
+                onChange={e => {
+                  const input = parseOptionalInt(e.target.value);
+                  setDraft(current => ({ ...current, limit: { ...current.limit, input } }));
+                }} />
+            } />
+            <FieldRow layout="stacked" label={isZh ? '最大输出 Token' : 'Max output'} control={id =>
+              <Input id={id} mono type="number" value={draft.limit.output ?? ''} placeholder="16384"
+                onChange={e => {
+                  const output = parseOptionalInt(e.target.value);
+                  setDraft(current => ({ ...current, limit: { ...current.limit, output } }));
+                }} />
+            } />
           </div>
         </div>
 

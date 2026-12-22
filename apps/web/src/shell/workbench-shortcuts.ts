@@ -203,14 +203,14 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       },
     });
     add('undoCanvas', {
-      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().undoStack.length > 0,
+      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().canMoveCanvasHistory('undo'),
       execute: async () => {
         const label = await graphState().undoCanvas();
         if (label) notify(t('canvas.undone', { label }), 'info');
       },
     });
     add('redoCanvas', {
-      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().redoStack.length > 0,
+      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().canMoveCanvasHistory('redo'),
       execute: async () => {
         const label = await graphState().redoCanvas();
         if (label) notify(t('canvas.redone', { label }), 'info');

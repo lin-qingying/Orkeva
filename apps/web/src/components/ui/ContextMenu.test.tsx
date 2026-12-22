@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { contextMenuOpening, ContextMenuPanel, dismissContextMenu, isContextMenuKey } from './ContextMenu';
+import { anchoredContextMenuOpening, contextMenuOpening, ContextMenuPanel, dismissContextMenu, isContextMenuKey } from './ContextMenu';
 import { listenForOutsideMenu, menuAnchorPlacement, menuPlacement, MenuSurface, nextMenuItemIndex } from './MenuSurface';
 import { hasVisibleBounds } from './focus-visibility';
 
@@ -53,6 +53,19 @@ describe('context opener and dismissal', () => {
       menuKey('ContextMenu', { isComposing: true }), menuKey('ContextMenu', { keyCode: 229 }),
       menuKey('ContextMenu', { getModifierState: k => k === 'AltGraph' }),
     ]) expect(isContextMenuKey(input)).toBe(false);
+  });
+
+  it('retains the real button for a toggleable menu rather than snapshotting coordinates', () => {
+    const trigger = { getBoundingClientRect: vi.fn() } as unknown as HTMLElement;
+    const openingEvent = new Event('click');
+    const opening = anchoredContextMenuOpening(openingEvent, trigger);
+    expect(opening).toEqual({ anchor: trigger, alignEnd: true, openingEvent, returnFocus: trigger });
+    expect(trigger.getBoundingClientRect).not.toHaveBeenCalled();
+    expect(opening.x).toBeUndefined();
+    expect(opening.y).toBeUndefined();
+    const markup = renderToStaticMarkup(<ContextMenuPanel {...opening} id="row-actions" label="Task actions"
+      onClose={vi.fn()} items={[{ id: 'rename', label: 'Rename', onSelect: vi.fn() }]} />);
+    expect(markup).toContain('id="row-actions" role="menu" aria-label="Task actions"');
   });
 
   it('anchors keyboard open to the actual trigger and preserves pointer coordinates and event identity', () => {

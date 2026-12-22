@@ -1,4 +1,5 @@
 import type { GraphEdge } from '@orkeva/shared';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit } from './canvas-task-visit';
 import { apiClient, LockedReviewEdgeConflict, type OrdinaryEdgeHistoryScope } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
@@ -6,16 +7,10 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 type ReadEdgeHistoryScope = () => OrdinaryEdgeHistoryScope | null;
 
 export function captureEdgeHistoryVisit(taskId: string): ReadEdgeHistoryScope {
-  const original = useGraphStore.getState();
-  const scope = original.graph?.taskId === taskId
-    ? { graphId: original.graph.id, graphCreatedAt: original.graph.createdAt } : null;
-  const visit = original.getTaskVisit();
-  return () => {
-    const current = useGraphStore.getState();
-    return !current.loadingTask && current.activeTaskId === taskId && current.getTaskVisit() === visit && scope &&
-      current.graph?.taskId === taskId && current.graph.id === scope.graphId &&
-      current.graph.createdAt === scope.graphCreatedAt ? scope : null;
-  };
+  const origin = captureCanvasTaskVisit(useGraphStore.getState());
+  if (!origin || origin.taskId !== taskId) return () => null;
+  const scope = { graphId: origin.graphId, graphCreatedAt: origin.graphCreatedAt };
+  return () => isCurrentCanvasTaskVisit(origin, useGraphStore.getState()) ? scope : null;
 }
 
 function requireOrdinaryHistoryVisit(readScope: ReadEdgeHistoryScope, isZh: boolean): OrdinaryEdgeHistoryScope {

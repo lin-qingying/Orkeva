@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { NodeComposerRequest } from '../../stores/graphStore';
-import { NodeComposerDialog } from './NodeComposerDialog';
+import { NodeComposerDialog, resolveCreatedNodeHistoryOrigin } from './NodeComposerDialog';
 
 const fixture = vi.hoisted(() => ({
   request: null as NodeComposerRequest | null,
@@ -99,5 +99,34 @@ describe('accessible node creation fields', () => {
     expectLabel(html, 'combobox', '软件工具类型');
     expectLabel(html, 'input', '启动命令（可选）');
     expect(html).toContain('role="group" aria-label="节点类型"');
+  });
+});
+
+
+describe('asynchronous node creation history ownership', () => {
+  const graph = { taskId: 'task-a', id: 'graph-a', createdAt: 120, nodes: [{ id: 'new-a' }] };
+  const live = (taskId: string, visit: number, currentGraph: typeof graph | null, loadingTask = false) => ({
+    activeTaskId: taskId, loadingTask, graph: currentGraph, getTaskVisit: () => visit,
+  });
+
+  it('does not publish history in B, on a new A visit, or on a replacement of the same graph ID', () => {
+    const origin = { taskId: 'task-a', visit: 1, graphId: 'graph-a', graphCreatedAt: 120 };
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-a', 1, graph), 'new-a')).toBe(origin);
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-b', 2, { ...graph, taskId: 'task-b' }), 'new-a')).toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-a', 3, graph), 'new-a')).toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-a', 1, { ...graph, createdAt: 121 }), 'new-a')).toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-a', 1, graph, true), 'new-a')).toBeNull();
+  });
+
+  it('only adopts a first graph from the authoritative reload containing the exact created node', () => {
+    const origin = { taskId: 'task-a', visit: 1 };
+    const current = live('task-a', 1, graph);
+    expect(resolveCreatedNodeHistoryOrigin(origin, current, 'new-a')).toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, current, 'other', graph)).toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-a', 1, { ...graph, createdAt: 121 }), 'new-a', graph))
+      .toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, live('task-a', 2, graph), 'new-a', graph)).toBeNull();
+    expect(resolveCreatedNodeHistoryOrigin(origin, current, 'new-a', graph))
+      .toEqual({ taskId: 'task-a', visit: 1, graphId: 'graph-a', graphCreatedAt: 120 });
   });
 });

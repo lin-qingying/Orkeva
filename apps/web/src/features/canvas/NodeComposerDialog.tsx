@@ -20,6 +20,14 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import {
+  captureCanvasTaskSession,
+  captureCanvasTaskVisit,
+  isCurrentCanvasTaskSession,
+  isCurrentCanvasTaskVisit,
+  type CanvasTaskSession,
+  type CanvasTaskVisit,
+} from './canvas-task-visit';
+import {
   EDGE_KIND_META,
   EDGE_KINDS,
   EDGE_MODE_META,
@@ -27,6 +35,25 @@ import {
   NODE_FAMILIES,
   NODE_TYPE_META,
 } from './theme';
+
+type CanvasSessionState = Parameters<typeof captureCanvasTaskVisit>[0];
+type CreatedNodeGraph = NonNullable<CanvasSessionState['graph']> & { nodes: readonly { id: string }[] };
+
+function hasGraphOrigin(origin: CanvasTaskSession | CanvasTaskVisit): origin is CanvasTaskVisit {
+  return 'graphId' in origin && 'graphCreatedAt' in origin;
+}
+
+export function resolveCreatedNodeHistoryOrigin(
+  origin: CanvasTaskVisit | CanvasTaskSession,
+  live: CanvasSessionState,
+  createdId: string,
+  reloadedGraph?: CreatedNodeGraph | null,
+): CanvasTaskVisit | null {
+  if (hasGraphOrigin(origin)) return isCurrentCanvasTaskVisit(origin, live) ? origin : null;
+  if (!isCurrentCanvasTaskSession(origin, live) || !reloadedGraph?.nodes.some(node => node.id === createdId)) return null;
+  const adopted = captureCanvasTaskVisit({ ...live, graph: reloadedGraph });
+  return adopted && isCurrentCanvasTaskVisit(adopted, live) ? adopted : null;
+}
 
 const requestKeys = new WeakMap<NodeComposerRequest, number>();
 let nextRequestKey = 0;
@@ -57,9 +84,6 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
 
   const graph = useGraphStore(s => s.graph);
   const closeNodeComposer = useGraphStore(s => s.closeNodeComposer);
-  const selectNode = useGraphStore(s => s.selectNode);
-  const openToolWorkbench = useGraphStore(s => s.openToolWorkbench);
-  const pushUndoEntry = useGraphStore(s => s.pushUndoEntry);
 
   const [nodeType, setNodeType] = useState<NodeType>(req.defaultType);
   const [title, setTitle] = useState(() => {
@@ -102,6 +126,13 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
     const cleanTitle = title.trim();
     const cleanPrompt = prompt.trim();
     if (!cleanTitle || (isProcess && !cleanPrompt) || submitting) return;
+
+    const opening = useGraphStore.getState();
+    // The first standalone node can create the graph itself. A nonempty or
+    // append canvas must already have an exact graph identity.
+    const origin = opening.graph || req.mode === 'append'
+      ? captureCanvasTaskVisit(opening) : captureCanvasTaskSession(opening);
+    if (!origin || origin.taskId !== activeTaskId || opening.nodeComposerRequest !== req) return;
 
     const now = Date.now();
     const extraFields = {
@@ -155,78 +186,66 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
         : undefined,
     };
 
+    const create = (initial: boolean) => {
+      const fields = { title: cleanTitle, prompt: cleanPrompt, type: nodeType, ...extraFields, autoRun: initial && isProcess && autoRun };
+      return req.mode === 'append'
+        ? apiClient.appendNode(origin.taskId, req.parentNodeId, {
+            ...fields, edgeKind, payloadMode,
+            ...(initial ? { placementHint: isArtifact || isTool ? 'satellite' : 'flow' } : {}),
+          })
+        : apiClient.createNode(origin.taskId, { ...fields, position: req.position });
+    };
+
     setSubmitting(true);
     try {
-      let createdId = '';
-      if (req.mode === 'append') {
-        const { node } = await apiClient.appendNode(activeTaskId, req.parentNodeId, {
-          title: cleanTitle,
-          prompt: cleanPrompt,
-          type: nodeType,
-          edgeKind,
-          payloadMode,
-          placementHint: isArtifact || isTool ? 'satellite' : 'flow',
-          ...extraFields,
-          autoRun: isProcess ? autoRun : false,
-        });
-        createdId = node.id;
-        selectNode(node.id);
-        pushUndoEntry({
-          label: `${t('canvas.append')} · ${cleanTitle}`,
-          undo: async () => {
-            await apiClient.deleteNode(activeTaskId, createdId);
-          },
-          redo: async () => {
-            const recreated = await apiClient.appendNode(activeTaskId, req.parentNodeId, {
-              title: cleanTitle,
-              prompt: cleanPrompt,
-              type: nodeType,
-              edgeKind,
-              payloadMode,
-              ...extraFields,
-              autoRun: false,
-            });
-            createdId = recreated.node.id;
-          },
-        });
-      } else {
-        const { node } = await apiClient.createNode(activeTaskId, {
-          title: cleanTitle,
-          prompt: cleanPrompt,
-          type: nodeType,
-          position: req.position,
-          ...extraFields,
-          autoRun: isProcess ? autoRun : false,
-        });
-        createdId = node.id;
-        selectNode(node.id);
-        pushUndoEntry({
-          label: `${isZh ? '新建节点' : 'Create node'} · ${cleanTitle}`,
-          undo: async () => {
-            await apiClient.deleteNode(activeTaskId, createdId);
-          },
-          redo: async () => {
-            const recreated = await apiClient.createNode(activeTaskId, {
-              title: cleanTitle,
-              prompt: cleanPrompt,
-              type: nodeType,
-              position: req.position,
-              ...extraFields,
-              autoRun: false,
-            });
-            createdId = recreated.node.id;
-          },
-        });
+      const { node } = await create(true);
+      let latest = useGraphStore.getState();
+      if (!isCurrentCanvasTaskSession(origin, latest)) return;
+
+      // A WebSocket patch can synthesize temporary graph metadata on a blank
+      // canvas; only the authoritative reload can prove the new history owner.
+      const reloadedGraph = hasGraphOrigin(origin) ? undefined : await latest.syncActiveTaskSilently();
+      latest = useGraphStore.getState();
+      const historyOrigin = resolveCreatedNodeHistoryOrigin(origin, latest, node.id, reloadedGraph);
+      if (!historyOrigin) {
+        // The write succeeded on its original task. If we could not verify a
+        // first graph, do not attach history or offer to submit it a second time.
+        if (!hasGraphOrigin(origin) && isCurrentCanvasTaskSession(origin, latest) && latest.nodeComposerRequest === req) {
+          latest.closeNodeComposer();
+        }
+        return;
       }
-      // If the user closed this request during submission, do not close or
-      // replace a different editor they subsequently chose to open.
-      const latest = useGraphStore.getState();
-      if (latest.nodeComposerRequest === req && latest.activeTaskId === activeTaskId) {
-        closeNodeComposer();
-        if (isTool && createdId) openToolWorkbench(createdId);
+
+      let createdId = node.id;
+      latest.pushUndoEntry({
+        label: `${req.mode === 'append' ? t('canvas.append') : isZh ? '新建节点' : 'Create node'} · ${cleanTitle}`,
+        undo: async () => { await apiClient.deleteNode(origin.taskId, createdId); },
+        redo: async () => { createdId = (await create(false)).node.id; },
+      }, historyOrigin);
+
+      // History belongs to the original intact visit even if the draft was
+      // dismissed. Selection and the editor handoff require the same opener.
+      latest = useGraphStore.getState();
+      if (latest.nodeComposerRequest !== req || !isCurrentCanvasTaskVisit(historyOrigin, latest)) return;
+      latest.closeNodeComposer();
+      latest = useGraphStore.getState();
+      if (!latest.nodeComposerRequest && isCurrentCanvasTaskVisit(historyOrigin, latest) &&
+          latest.selectedNodeId === opening.selectedNodeId && latest.selectedEdgeId === opening.selectedEdgeId &&
+          latest.boxMoveSelection === opening.boxMoveSelection && latest.reviewInputInspection === opening.reviewInputInspection &&
+          latest.inspectorTab === opening.inspectorTab && latest.activeToolWorkbenchNodeId === opening.activeToolWorkbenchNodeId) {
+        latest.selectNode(createdId);
+        const afterSelection = useGraphStore.getState();
+        if (isTool && !afterSelection.nodeComposerRequest && isCurrentCanvasTaskVisit(historyOrigin, afterSelection) &&
+            afterSelection.selectedNodeId === createdId && afterSelection.activeToolWorkbenchNodeId === opening.activeToolWorkbenchNodeId) {
+          afterSelection.openToolWorkbench(createdId);
+        }
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to create node', { kind: 'error' });
+      const latest = useGraphStore.getState();
+      if (latest.nodeComposerRequest === req && isCurrentCanvasTaskSession(origin, latest) &&
+          (!hasGraphOrigin(origin) || isCurrentCanvasTaskVisit(origin, latest))) {
+        notify(err instanceof Error ? err.message : 'Failed to create node', { kind: 'error' });
+      }
     } finally {
       setSubmitting(false);
     }

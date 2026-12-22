@@ -12,6 +12,7 @@ import type {
   WsServerEvent,
 } from '@orkeva/shared';
 import { retainedBoxMoveSelection, type BoxMoveSelection } from '../features/canvas/box-move-selection';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from '../features/canvas/canvas-task-visit';
 import { createDragPositionNotice } from '../features/canvas/drag-position-notice';
 import { computeElkLayout } from '../features/canvas/layout';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
@@ -108,7 +109,7 @@ interface GraphWorkspaceState {
   // Actions
   setWsConnected: (connected: boolean) => void;
   openTask: (taskId: string) => Promise<void>;
-  syncActiveTaskSilently: () => Promise<void>;
+  syncActiveTaskSilently: () => Promise<Graph | null | undefined>;
   clearActiveTask: () => void;
   applyEvent: (event: WsServerEvent) => void;
   selectNode: (nodeId: string | null) => void;
@@ -129,7 +130,9 @@ interface GraphWorkspaceState {
   replaceMessages: (messages: ChatMessage[], revision?: number) => void;
   syncChatHistory: () => Promise<void>;
   setForceCanvasTask: (taskId: string | null) => void;
-  pushUndoEntry: (entry: CanvasUndoEntry) => void;
+  /** Async producers supply the visit captured before their request. */
+  pushUndoEntry: (entry: CanvasUndoEntry, origin?: CanvasTaskVisit) => void;
+  canMoveCanvasHistory: (action: 'undo' | 'redo') => boolean;
   undoCanvas: () => Promise<string | null>;
   redoCanvas: () => Promise<string | null>;
   openNodeComposer: (req: NodeComposerRequest) => void;
@@ -155,34 +158,60 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   let taskVisit = 0;
   let loadedVisit = -1;
   let detailOrder = 0;
-  const pendingGuardedEdgeHistory = new Set<CanvasUndoEntry>();
-  const moveGuardedEdgeEntry = async (entry: CanvasUndoEntry, action: 'undo' | 'redo') => {
-    if (pendingGuardedEdgeHistory.has(entry)) return null;
-    const visit = taskVisit;
+  const historyOrigins = new WeakMap<CanvasUndoEntry, CanvasTaskVisit>();
+  let pendingHistory: { origin: CanvasTaskVisit } | null = null;
+  const historyEntryIsCurrent = (entry: CanvasUndoEntry, state: GraphWorkspaceState) => {
+    const origin = historyOrigins.get(entry);
+    return origin !== undefined && isCurrentCanvasTaskVisit(origin, state);
+  };
+  const historyIsPending = (state: GraphWorkspaceState) =>
+    pendingHistory !== null && isCurrentCanvasTaskVisit(pendingHistory.origin, state);
+  const moveCanvasHistory = async (action: 'undo' | 'redo') => {
+    const current = get();
+    const origin = captureCanvasTaskVisit(current);
+    if (!origin || historyIsPending(current)) return null;
     const from = action === 'undo' ? 'undoStack' : 'redoStack';
-    const discard = () => {
-      if (taskVisit !== visit) return;
-      set((state) => ({ [from]: state[from].filter((item) => item !== entry) }));
-    };
-    pendingGuardedEdgeHistory.add(entry);
+    const to = action === 'undo' ? 'redoStack' : 'undoStack';
+    const currentEntries = (entries: CanvasUndoEntry[]) => entries.filter(entry => historyEntryIsCurrent(entry, current));
+    const undoStack = currentEntries(current.undoStack);
+    const redoStack = currentEntries(current.redoStack);
+    if (undoStack.length !== current.undoStack.length || redoStack.length !== current.redoStack.length) {
+      set({ undoStack, redoStack });
+    }
+    const entry = (action === 'undo' ? undoStack : redoStack).at(-1);
+    const before = get();
+    if (!entry || !isCurrentCanvasTaskVisit(origin, before) || before[from].at(-1) !== entry ||
+        historyIsPending(before)) return null;
+
+    // While a mutation runs, don't start another Undo/Redo from the same stack.
+    // A different live visit is not blocked by an old unresolved promise.
+    const running = { origin };
+    pendingHistory = running;
+    const discard = () => set(state =>
+      isCurrentCanvasTaskVisit(origin, state) && state[from].includes(entry)
+        ? { [from]: state[from].filter(item => item !== entry) }
+        : state
+    );
     try {
       await entry[action]();
-      if (taskVisit !== visit || get()[from].at(-1) !== entry) {
-        discard();
-        return null;
-      }
-      set((state) => action === 'undo' ? {
-        undoStack: state.undoStack.slice(0, -1), redoStack: [...state.redoStack.slice(-29), entry],
-      } : {
-        redoStack: state.redoStack.slice(0, -1), undoStack: [...state.undoStack.slice(-29), entry],
+      let committed = false;
+      set(state => {
+        if (!isCurrentCanvasTaskVisit(origin, state)) return state;
+        if (state[from].at(-1) !== entry) {
+          // A newer mutation started a new branch. Retire only the old result
+          // from its original side, without disturbing the newer history.
+          return state[from].includes(entry) ? { [from]: state[from].filter(item => item !== entry) } : state;
+        }
+        committed = true;
+        return { [from]: state[from].slice(0, -1), [to]: [...state[to].slice(-29), entry] };
       });
-      return entry.label;
+      return committed && isCurrentCanvasTaskVisit(origin, get()) ? entry.label : null;
     } catch (error) {
-      if (error instanceof LockedReviewEdgeConflict) discard();
-      if (taskVisit !== visit) return null;
+      if (entry.edgeHistoryMode && error instanceof LockedReviewEdgeConflict) discard();
+      if (!isCurrentCanvasTaskVisit(origin, get())) return null;
       throw error;
     } finally {
-      pendingGuardedEdgeHistory.delete(entry);
+      if (pendingHistory === running) pendingHistory = null;
     }
   };
   // Local ordering for an already loaded workspace, not service timestamps.
@@ -311,37 +340,25 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     openToolWorkbench: (activeToolWorkbenchNodeId) => set({ activeToolWorkbenchNodeId }),
     closeToolWorkbench: () => set({ activeToolWorkbenchNodeId: null }),
 
-    pushUndoEntry: (entry) =>
-      set((s) => ({
-        undoStack: [...s.undoStack.slice(-29), entry],
-        redoStack: [],
-      })),
-
-    undoCanvas: async () => {
-      const { undoStack } = get();
-      if (undoStack.length === 0) return null;
-      const entry = undoStack[undoStack.length - 1]!;
-      if (entry.edgeHistoryMode) return moveGuardedEdgeEntry(entry, 'undo');
-      await entry.undo();
-      set((s) => ({
-        undoStack: s.undoStack.slice(0, -1),
-        redoStack: [...s.redoStack.slice(-29), entry],
-      }));
-      return entry.label;
+    pushUndoEntry: (entry, expectedOrigin) => {
+      const origin = expectedOrigin ?? captureCanvasTaskVisit(get());
+      if (!origin) return;
+      // Each placement is a distinct stack slot, even if a caller reuses a definition.
+      const stamped = { ...entry };
+      set(state => {
+        if (!isCurrentCanvasTaskVisit(origin, state)) return state;
+        historyOrigins.set(stamped, { ...origin });
+        return { undoStack: [...state.undoStack.slice(-29), stamped], redoStack: [] };
+      });
     },
 
-    redoCanvas: async () => {
-      const { redoStack } = get();
-      if (redoStack.length === 0) return null;
-      const entry = redoStack[redoStack.length - 1]!;
-      if (entry.edgeHistoryMode) return moveGuardedEdgeEntry(entry, 'redo');
-      await entry.redo();
-      set((s) => ({
-        redoStack: s.redoStack.slice(0, -1),
-        undoStack: [...s.undoStack.slice(-29), entry],
-      }));
-      return entry.label;
+    canMoveCanvasHistory: (action) => {
+      const state = get();
+      return !historyIsPending(state) &&
+        state[action === 'undo' ? 'undoStack' : 'redoStack'].some(entry => historyEntryIsCurrent(entry, state));
     },
+    undoCanvas: () => moveCanvasHistory('undo'),
+    redoCanvas: () => moveCanvasHistory('redo'),
 
     clearActiveTask: () => {
       taskVisit++;
@@ -517,10 +534,12 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           ...(take('drafts') ? { streamingMessages: {} } : {}),
         });
 
-        if (taskVisit === visit && !state.loadingTask) loadedVisit = visit;
+        if (taskVisit !== visit || get().activeTaskId !== taskId) return;
+        if (!get().loadingTask) loadedVisit = visit;
         if (topologyChanged && detail.graph && detail.graph.nodes.length > 0) {
           void get().runAutoLayout(false);
         }
+        return detail.graph;
       } catch {
         // silent reconnect sync
       }

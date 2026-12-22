@@ -1,5 +1,5 @@
 import { useEditorComposition } from '../components/ui/editor-composition';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
   Archive,
@@ -27,13 +27,16 @@ import {
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import {
   ContextMenu,
+  anchoredContextMenuOpening,
   contextMenuOpening,
   dismissContextMenu,
   isContextMenuKey,
+  type AnchoredContextMenuOpening,
   type ContextMenuItem,
   type ContextMenuOpening,
 } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
+import { restoreVisibleFocus } from '../components/ui/focus-visibility';
 import { ActionButton, ContextActionGroup, IconButton } from '../components/ui/ActionButton';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { apiClient } from '../services/api-client';
@@ -74,9 +77,8 @@ function formatTaskTime(timestamp: number): string {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-type MenuState =
-  | (ContextMenuOpening & { kind: 'task'; task: TaskSummary })
-  | (ContextMenuOpening & { kind: 'project'; project: Project });
+type MenuOwner = { kind: 'task'; task: TaskSummary } | { kind: 'project'; project: Project };
+type MenuState = MenuOwner & { opening: ContextMenuOpening | AnchoredContextMenuOpening };
 
 export function Sidebar() {
   const renameComposition = useEditorComposition();
@@ -106,6 +108,8 @@ export function Sidebar() {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [menuState, setMenuState] = useState<MenuState | null>(null);
+  const rowMenuId = useId();
+  const rowMenuFallback = useRef<HTMLButtonElement>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
@@ -253,8 +257,16 @@ export function Sidebar() {
           ];
         })();
 
+  const toggleRowMenu = (owner: MenuOwner, anchor: HTMLButtonElement, event: Event) => {
+    // A second tap may leave focus in the portal on browsers that do not focus clicked buttons.
+    if (menuState?.opening.anchor === anchor) restoreVisibleFocus(anchor);
+    const opening = anchoredContextMenuOpening(event, anchor);
+    setMenuState(current => current?.opening.anchor === anchor ? null : { ...owner, opening });
+  };
+
   const renderTaskRow = (task: TaskSummary): ReactNode => {
     const active = route.kind === 'task' && route.taskId === task.id;
+    const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'task' && menuState.task.id === task.id);
     const isRenaming = renamingId === task.id;
     const status = STATUS_META[task.status];
     const StatusIcon = status?.icon;
@@ -269,7 +281,7 @@ export function Sidebar() {
         onContextMenu={(e) => {
           if (isRenaming) return;
           e.preventDefault();
-          setMenuState({ ...contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'task', task });
+          setMenuState({ opening: contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'task', task });
         }}
         className={`orkeva-sidebar-task-row group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -310,7 +322,7 @@ export function Sidebar() {
               if (!isContextMenuKey(event.nativeEvent)) return;
               event.preventDefault();
               event.stopPropagation();
-              setMenuState({ ...contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'task', task });
+              setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'task', task });
             }}
             className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
           >
@@ -349,18 +361,10 @@ export function Sidebar() {
               }}
             />
             <IconButton size="xs" visibility="contextual" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-              aria-haspopup="menu" aria-expanded={menuState?.kind === 'task' && menuState.task.id === task.id}
+              aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
               onClick={(e) => {
                 e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                setMenuState({
-                  kind: 'task',
-                  x: rect.right - 184,
-                  y: rect.bottom + 4,
-                  openingEvent: e.nativeEvent,
-                  returnFocus: e.currentTarget,
-                  task,
-                });
+                toggleRowMenu({ kind: 'task', task }, e.currentTarget, e.nativeEvent);
               }}
             />
           </span>
@@ -394,7 +398,7 @@ export function Sidebar() {
 
       {/* Primary Actions */}
       <div className="space-y-1 px-2.5 pb-3.5">
-        <ActionButton commandId="newTask" label={t('sidebar.newTask')} variant="plain"
+        <ActionButton ref={rowMenuFallback} commandId="newTask" label={t('sidebar.newTask')} variant="plain"
           onClick={() => handleNewTask()} hintClassName="ml-auto"
           className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
             isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
@@ -443,6 +447,7 @@ export function Sidebar() {
             <div className="space-y-0.5">
               {projects.map((proj) => {
                 const isExpanded = expandedProjectIds[proj.id] ?? false;
+                const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'project' && menuState.project.id === proj.id);
                 const isRenamingProject = renamingProjectId === proj.id;
                 const projTasks = tasks.filter((x) => x.projectId === proj.id).slice(0, 6);
                 const gitBranch = proj.gitStatus?.branch ?? '';
@@ -462,7 +467,7 @@ export function Sidebar() {
                       onContextMenu={(e) => {
                         if (isRenamingProject) return;
                         e.preventDefault();
-                        setMenuState({ ...contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'project', project: proj });
+                        setMenuState({ opening: contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'project', project: proj });
                       }}
                       className="orkeva-sidebar-project-row group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
@@ -512,7 +517,7 @@ export function Sidebar() {
                             if (!isContextMenuKey(event.nativeEvent)) return;
                             event.preventDefault();
                             event.stopPropagation();
-                            setMenuState({ ...contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
+                            setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
                           }}
                           className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
                         >
@@ -545,18 +550,10 @@ export function Sidebar() {
                             aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
                           />
                           <IconButton size="xs" visibility="contextual" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-                            aria-haspopup="menu" aria-expanded={menuState?.kind === 'project' && menuState.project.id === proj.id}
+                            aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
                             onClick={(e) => {
                               e.stopPropagation();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setMenuState({
-                                kind: 'project',
-                                project: proj,
-                                x: rect.right - 184,
-                                y: rect.bottom + 4,
-                                openingEvent: e.nativeEvent,
-                                returnFocus: e.currentTarget,
-                              });
+                              toggleRowMenu({ kind: 'project', project: proj }, e.currentTarget, e.nativeEvent);
                             }}
                           />
                         </>}
@@ -604,9 +601,10 @@ export function Sidebar() {
 
       {menuState && (
         <ContextMenu
-          x={menuState.x}
-          y={menuState.y}
-          openingEvent={menuState.openingEvent} returnFocus={menuState.returnFocus}
+          {...menuState.opening}
+          id={rowMenuId}
+          returnFocusFallback={rowMenuFallback.current}
+          dismissOnScroll
           label={menuState.kind === 'task' ? `${t('sidebar.taskActions')}: ${menuState.task.title}` : `${t('sidebar.projectActions')}: ${menuState.project.name}`}
           items={menuItems}
           onClose={() => setMenuState((current) => dismissContextMenu(current, menuState))}

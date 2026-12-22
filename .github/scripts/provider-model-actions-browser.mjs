@@ -145,6 +145,115 @@ async function exerciseModalityGroups(page, model, interact) {
   } finally { await cdp.detach(); }
 }
 
+async function exercisePendingCatalog(page, { model, url, openModel, interact }) {
+  const lookupPath = '/api/catalog/lookup';
+  const requests = [];
+  let pending;
+  const ownsLookup = candidate => {
+    const uri = new URL(candidate);
+    return uri.origin === url && uri.pathname === lookupPath;
+  };
+  const routeLookup = async route => {
+    const request = route.request();
+    const modelId = new URL(request.url()).searchParams.get('modelId');
+    requests.push({ method: request.method(), modelId });
+    if (!pending || request.method() !== 'GET' || modelId !== ids[2] || pending.started) {
+      return route.fulfill({ status: 409, json: { error: 'Unexpected catalog request blocked in the fixture' } });
+    }
+    const ticket = pending;
+    ticket.started = true;
+    await ticket.release.promise;
+    return route.fulfill({ json: { fact: ticket.fact } });
+  };
+  await page.route(ownsLookup, routeLookup);
+  const fields = new Map([
+    ['Display name', model.getByRole('textbox', { name: 'Display name', exact: true })],
+    ['Maker', model.getByRole('textbox', { name: 'Maker', exact: true })],
+    ['Context window', model.getByRole('spinbutton', { name: 'Context window', exact: true })],
+    ['Max input', model.getByRole('spinbutton', { name: 'Max input', exact: true })],
+    ['Max output', model.getByRole('spinbutton', { name: 'Max output', exact: true })],
+  ]);
+  const field = name => fields.get(name);
+  const start = async (name, limit) => {
+    pending = { started: false, release: Promise.withResolvers(), fact: {
+      id: ids[2], displayName: name, family: 'Local catalog family',
+      modalities: { input: ['text'], output: ['text'] }, capabilities: { reasoning: true },
+      reasoningConfig: { supportedEfforts: ['low'], defaultEffort: 'low' }, limit,
+    } };
+    await Promise.all([
+      page.waitForRequest(req => new URL(req.url()).pathname === lookupPath && req.method() === 'GET'),
+      interact(button(model, 'Match from catalog')),
+    ]);
+    const busy = model.getByRole('button', { name: 'Match from catalog', exact: true });
+    assert(await busy.isDisabled(), 'an outstanding catalog lookup did not block reentry');
+  };
+  const release = async () => {
+    const finished = page.waitForResponse(response => new URL(response.url()).pathname === lookupPath && response.request().method() === 'GET');
+    pending.release.resolve();
+    const response = await finished;
+    assert(response.ok(), await response.text());
+    assert.equal(await response.finished(), null);
+    pending = undefined;
+    await paint(page);
+  };
+
+  try {
+    await openModel(longCaption, ids[2]);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Accessibility.enable');
+      for (const [name, input] of fields) {
+        // Tap visible caption, not the input or a fabricated focus function.
+        const caption = model.locator('label').filter({ hasText: new RegExp('^' + name + '$') });
+        await interact(caption);
+        await focused(page, input);
+        const id = await input.getAttribute('id');
+        assert(id && await caption.getAttribute('for') === id);
+        const { root } = await cdp.send('DOM.getDocument');
+        const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '[id=' + JSON.stringify(id) + ']' });
+        const { node } = await cdp.send('DOM.describeNode', { nodeId });
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+        const result = nodes.find(item => item.backendDOMNodeId === node.backendNodeId);
+        assert.deepEqual([result?.ignored, result?.role?.value, result?.name?.value],
+          [false, name === 'Display name' || name === 'Maker' ? 'textbox' : 'spinbutton', name]);
+      }
+    } finally { await cdp.detach(); }
+
+    await start('Catalog alias must not replace newer input', { context: 41024, input: 30080, output: 11024 });
+    await field('Display name').fill('Newer local model alias');
+    await field('Maker').fill('Newer local maker omitted by the catalog');
+    await release();
+    await page.waitForFunction(input => input.value === '41024', await field('Context window').elementHandle());
+    assert.equal(await field('Display name').inputValue(), 'Newer local model alias');
+    assert.equal(await field('Maker').inputValue(), 'Newer local maker omitted by the catalog');
+    assert.equal(await field('Max input').inputValue(), '30080');
+    assert.equal(await field('Max output').inputValue(), '11024');
+
+    await start('Late result for a closed different model', { context: 99999 });
+    await page.keyboard.press('Escape');
+    await model.waitFor({ state: 'hidden' });
+    await openModel(ids[1], ids[1]);
+    const replacement = field('Display name');
+    await replacement.fill('Different model draft must keep focus');
+    const input = await replacement.elementHandle();
+    await release();
+    assert.equal(await replacement.inputValue(), 'Different model draft must keep focus');
+    assert.equal(await field('Maker').inputValue(), 'Local QA');
+    assert.notEqual(await field('Context window').inputValue(), '99999');
+    assert.equal(await model.getByText(ids[1], { exact: true }).count(), 1);
+    await page.waitForFunction(element => element === document.activeElement, input);
+    await page.keyboard.press('Escape');
+    await model.waitFor({ state: 'hidden' });
+    assert.deepEqual(requests, [
+      { method: 'GET', modelId: ids[2] }, { method: 'GET', modelId: ids[2] },
+    ]);
+    console.log('Model field captions and delayed catalog: real touch focuses each native input and Chromium AX names it; newer same/omitted fields and a different reopened model stay intact; untouched siblings merge');
+  } finally {
+    pending?.release.resolve();
+    await page.unroute(ownsLookup, routeLookup);
+  }
+}
+
 export async function exerciseProviderModelActions(browser, { url }) {
   const cases = [
     { mode: 'touch', hasTouch: true, isMobile: true, width: 430, height: 620 },
@@ -398,6 +507,16 @@ export async function exerciseProviderModelActions(browser, { url }) {
         await paint(page);
         assert.deepEqual(writes, []);
         console.log('Settings rail and Provider: native forward/reverse keyboard reveals actual nav and secret-free key controls; Manage pricing protects in-memory draft until explicit discard');
+      }
+
+      if (mode === 'touch') {
+        await exercisePendingCatalog(page, { model, url, interact, openModel: async (label, id) => {
+          await list.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'nearest' }));
+          await paint(page);
+          await nearRightEdge(configure(label));
+          await verifyModel(id);
+        } });
+        assert.deepEqual(writes, []);
       }
 
       await toggle(ids[1]).focus(); // Arrange the genuine native Tab origin.

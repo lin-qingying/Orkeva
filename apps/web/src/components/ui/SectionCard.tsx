@@ -34,7 +34,8 @@ export function FieldRow({
 }: {
   label: string;
   description?: string;
-  control: ReactNode;
+  /** A render function receives the ID for one labelable native control. */
+  control: ReactNode | ((controlId: string) => ReactNode);
   /** Stack a visible, linked label above a compact toolbar or editor control. */
   layout?: 'row' | 'stacked';
   className?: string;
@@ -42,12 +43,16 @@ export function FieldRow({
   const fieldId = useId();
   const labelledBy = fieldId + '-label';
   const describedBy = description ? fieldId + '-description' : undefined;
+  const nativeControl = typeof control === 'function';
+  const labelElement = (style: string) => nativeControl
+    ? <label id={labelledBy} htmlFor={fieldId} className={`block ${style}`}>{label}</label>
+    : <div id={labelledBy} className={style}>{label}</div>;
   const labeledControl = <FieldControlLabelContext.Provider value={{ labelledBy, describedBy }}>
-    {control}
+    {nativeControl ? control(fieldId) : control}
   </FieldControlLabelContext.Provider>;
   if (layout === 'stacked') return (
     <div className={'min-w-0 ' + className}>
-      <div id={labelledBy} className="mb-1 text-[11px] font-medium text-[var(--text-secondary)]">{label}</div>
+      {labelElement("mb-1 text-[11px] font-medium text-[var(--text-secondary)]")}
       {labeledControl}
       {description && <div id={describedBy} className="mt-0.5 text-[11px] text-[var(--text-muted)]">{description}</div>}
     </div>
@@ -58,7 +63,7 @@ export function FieldRow({
       className={'flex items-center justify-between gap-4 px-4 ' + className}
     >
       <div className="min-w-0">
-        <div id={labelledBy} className="text-[12.5px] font-medium text-[var(--text-primary)]">{label}</div>
+        {labelElement("text-[12.5px] font-medium text-[var(--text-primary)]")}
         {description && (
           <div id={describedBy} className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">{description}</div>
         )}

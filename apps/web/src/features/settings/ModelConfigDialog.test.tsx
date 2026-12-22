@@ -98,3 +98,23 @@ describe('accessible model capability settings', () => {
     expectLinkedInput(html, '自定义思考强度');
   });
 });
+
+
+describe('native model fields', () => {
+  for (const [locale, labels] of [
+    ['en-US', ['Display name', 'Maker', 'Context window', 'Max input', 'Max output']],
+    ['zh-CN', ['显示别名', '厂商分组', '总上下文窗口', '最大输入 Token', '最大输出 Token']],
+  ] as const) {
+    it(`connects visible captions to their real editable controls in ${locale}`, () => {
+      const html = renderFirstModel(locale);
+      for (const label of labels) {
+        const caption = [...html.matchAll(/<label\b[^>]* for="([^"]+)"[^>]*>([^<]+)<\/label>/g)]
+          .find(([, , text]) => text === label);
+        expect(caption, 'native label for ' + label).toBeDefined();
+        const input = html.match(/<input\b[^>]*>/g)
+          ?.find(tag => tag.includes(`id="${caption?.[1]}"`));
+        expect(input, 'focusable input for ' + label).toBeDefined();
+      }
+    });
+  }
+});
