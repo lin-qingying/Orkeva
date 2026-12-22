@@ -27,6 +27,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { disambiguateActionTargets } from '../../components/ui/action-target-names';
 import { plainPopoverKey } from '../../components/ui/anchored-popover';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -50,6 +51,7 @@ import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
 import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
+import { namedCanvasAction } from '../canvas/node-action-target';
 import {
   EDGE_MODE_META,
   EDGE_MODES,
@@ -245,6 +247,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const activeTab = tabByNode[node.id] ?? defaultTabForNode(node.type);
   const setActiveTab = (tab: PopoverTab) =>
     setTabByNode((prev) => ({ ...prev, [node.id]: tab }));
+  const incomingContextRows = activeTab === 'context' && compiledContext
+    ? graph.edges.filter(edge => edge.target === node.id).map(edge => ({
+        edge, src: graph.nodes.find(candidate => candidate.id === edge.source),
+      }))
+    : [];
+  const incomingActionTargets = disambiguateActionTargets(incomingContextRows.map(({ src }) => src?.title ?? ''), {
+    unnamed: row => isZh ? `入边 ${row}` : `Incoming connection ${row}`,
+    duplicate: (source, row) => isZh ? `${source}（入边 ${row}）` : `${source} (connection ${row})`,
+  });
 
   const nodePos = layoutPositions[node.id] ?? node.position;
   const internal = getInternalNode(node.id);
@@ -741,11 +752,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               </pre>
             ) : (
               <div className="space-y-2">
-                {graph.edges
-                  .filter((e) => e.target === node.id)
-                  .map((edge) => {
+                {incomingContextRows.map(({ edge, src }, index) => {
                     const slice = compiledContext.slices.find((s) => s.edgeId === edge.id);
-                    const src = graph.nodes.find((n) => n.id === edge.source);
                     const expanded = expandedSlices[edge.id] ?? false;
                     return (
                       <div
@@ -775,7 +783,9 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                                 void apiClient.updateEdge(activeTaskId, edge.id, { enabled })
                               }
                             />
-                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')} icon={<Trash2 className="h-3 w-3" />}
+                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')}
+                              aria-label={namedCanvasAction(t('canvas.cutEdge'), incomingActionTargets[index]!, isZh)}
+                              icon={<Trash2 className="h-3 w-3" />}
                               onClick={() => void cutEdgeWithUndo(activeTaskId, edge.id, { ...edge }, t('canvas.cutEdge'), isZh, false)
                                 .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }))}
                               className="rounded p-1" />

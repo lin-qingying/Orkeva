@@ -45,6 +45,7 @@ import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
 import { captureReviewStartAttempt, isCurrentStartVisit, rerunWithReviewInputFeedback } from '../../inspector/review-document-start-notice';
+import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import { formatDuration } from '../theme';
 
 export type NodeHighlightState =
@@ -214,16 +215,19 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
   const notify = useNotificationStore((s) => s.notify);
+  const target = useCanvasNodeActionTarget(node, isZh);
+  const name = (action: string) => namedCanvasAction(action, target, isZh);
 
   if (!activeTaskId) return null;
 
   // XYFlow's nokey boundary keeps native button keys out of canvas selection and movement.
   return (
-    <div className="nodrag nopan nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5">
+    <div role="group" aria-label={name(isZh ? '节点操作' : 'Node actions')}
+      className="nodrag nopan nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5">
       {node.type !== 'goal' && (
         <IconButton
           size="xs" touchTarget="comfortable"
-          label={t('canvas.rerun')}
+          label={t('canvas.rerun')} aria-label={name(t('canvas.rerun'))}
           icon={<Play className="h-3 w-3" />}
           onClick={(e) => {
             e.stopPropagation();
@@ -236,7 +240,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
       )}
       <IconButton
         size="xs" touchTarget="comfortable"
-        label={t('canvas.fork')}
+        label={t('canvas.fork')} aria-label={name(t('canvas.fork'))}
         icon={<GitBranch className="h-3 w-3" />}
         onClick={(e) => {
           e.stopPropagation();
@@ -246,7 +250,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
       />
       <IconButton
         size="xs" touchTarget="comfortable"
-        label={t('canvas.append')}
+        label={t('canvas.append')} aria-label={name(t('canvas.append'))}
         icon={<Plus className="h-3 w-3" />}
         onClick={(e) => {
           e.stopPropagation();

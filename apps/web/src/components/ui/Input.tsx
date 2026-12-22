@@ -1,4 +1,4 @@
-import { useState, type InputHTMLAttributes, type KeyboardEventHandler, type TextareaHTMLAttributes } from 'react';
+import { useId, useState, type InputHTMLAttributes, type KeyboardEventHandler, type TextareaHTMLAttributes } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
@@ -25,11 +25,15 @@ export function Input({
   mono = false, type = 'text', className = '', onCommit, onKeyDown,
   onCompositionStart, onCompositionEnd, onBlur, ...props
 }: InputProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const field = useFieldControlLabels();
   const composition = useEditorComposition();
   const [revealed, setRevealed] = useState(false);
   const isPassword = type === 'password';
+  const toggleId = useId();
+  const fieldLabel = props['aria-label'];
+  const fieldLabelledBy = props['aria-labelledby'] ?? (fieldLabel ? undefined : field.labelledBy);
+  const toggleLabel = isPassword ? t(revealed ? 'common.hidePassword' : 'common.showPassword') : '';
 
   return (
     <div className="relative flex w-full items-center">
@@ -59,11 +63,13 @@ export function Input({
           event.preventDefault();
           if (decision === 'activate') onCommit(event);
         } : onKeyDown}
-        aria-labelledby={props['aria-labelledby'] ?? (props['aria-label'] ? undefined : field.labelledBy)}
+        aria-labelledby={fieldLabelledBy}
         aria-describedby={props['aria-describedby'] ?? field.describedBy}
       />
       {isPassword && (
-        <IconButton label={t(revealed ? 'common.hidePassword' : 'common.showPassword')} size="xs"
+        <IconButton label={toggleLabel} size="xs" id={toggleId}
+          aria-label={!fieldLabelledBy && fieldLabel ? toggleLabel + (locale === 'zh-CN' ? '：' : ': ') + fieldLabel : toggleLabel}
+          aria-labelledby={fieldLabelledBy ? toggleId + ' ' + fieldLabelledBy : undefined}
           icon={revealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
           disabled={props.disabled} onClick={() => setRevealed(v => !v)}
           className="!absolute right-1" />

@@ -349,6 +349,9 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   );
 
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
+  // Count only rendered message/action rows, never include message text or internal IDs in action names.
+  let userMessageNumber = 0;
+  let replyNumber = 0;
 
   return (
     <div
@@ -374,6 +377,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 const isEditing = editing !== null && editing.taskId === activeTaskId && editing.messageId === msg.id;
 
                 if (isUser) {
+                  const number = ++userMessageNumber;
                   return (
                     <ContextActionGroup key={msg.id} className="flex flex-col items-end">
                       {isEditing ? renderEditor(msg) : (
@@ -426,9 +430,11 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
                           <div className="mt-1 flex items-center gap-1">
                             <IconButton size="xs" visibility="contextual" label={isZh ? '复制' : 'Copy'}
+                              aria-label={isZh ? `复制第 ${number} 条消息` : `Copy message ${number}`}
                               icon={copiedId === msg.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                               onClick={() => handleCopy(msg.id, msg.content)} />
                             <IconButton size="xs" visibility="contextual" label={isZh ? '编辑并重发' : 'Edit & resend'}
+                              aria-label={isZh ? `编辑并重发第 ${number} 条消息` : `Edit & resend message ${number}`}
                               icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || chatRevision < 0}
                               onClick={() => {
                                 if (!activeTaskId || chatRevision < 0) return;
@@ -481,6 +487,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 }
 
                 // Flagship Borderless Assistant Message (Claude / Codex Style)
+                const number = ++replyNumber;
                 const isLast = msg.id === lastAssistantId;
                 const shortModel = msg.model ? msg.model.split('/').pop() : undefined;
                 const costStr = formatCostUsd(msg.usage?.costUsd);
@@ -510,6 +517,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     <ToolStepsTrace steps={msg.toolSteps ?? []} />
 
                     <MarkdownView
+                      replyNumber={number}
                       content={msg.content}
                       className={
                         standalone
@@ -555,10 +563,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                       <div className="flex items-center gap-0.5">
                         <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
                           label={isZh ? '复制回复' : 'Copy reply'}
+                          aria-label={isZh ? `复制第 ${number} 条回复` : `Copy reply ${number}`}
                           icon={copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
                           onClick={() => handleCopy(msg.id, msg.content)} />
                         <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
                           label={isZh ? '重新生成' : 'Regenerate'}
+                          aria-label={isZh ? `重新生成第 ${number} 条回复` : `Regenerate reply ${number}`}
                           icon={<RotateCw className="h-3.5 w-3.5" />} disabled={sendingMessage || chatRevision < 0}
                           onClick={() => void handleRegenerate(msg)} />
                       </div>
@@ -578,7 +588,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
               })}
 
               {/* Live Streaming Assistant Turn (Thinking + Live Tool Steps + Live Text) */}
-              {streamingEntries.map(([msgId, draft]) => (
+              {streamingEntries.map(([msgId, draft], index) => (
                 <div key={msgId} className="space-y-2">
                   <div className="flex items-center gap-2">
                     <OrkevaMark size={18} className="shrink-0" />
@@ -597,6 +607,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                   {draft.text && (
                     <div>
                       <MarkdownView
+                        replyNumber={replyNumber + index + 1}
                         content={draft.text}
                         className={
                           standalone

@@ -11,6 +11,9 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { exerciseComponentAccessibility } from './component-accessibility-browser.mjs';
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
+import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
+import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
+import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
@@ -21,8 +24,8 @@ import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sideba
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
 import { exerciseDetachedProviderRate, exerciseProviderGeneralPricingIsolation, exerciseProviderRate } from './provider-rate-browser.mjs';
-import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProviderEditorNestedDraft, exerciseProviderEditorRawValidation, exerciseProviderEditorLifetime } from './provider-editor-save-browser.mjs';
-import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
+import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProviderEditorNestedDraft, exerciseProviderEditorRawValidation, exerciseProviderEditorLifetime, exerciseProviderPasswordTargets } from './provider-editor-save-browser.mjs';
+import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
@@ -303,6 +306,9 @@ try {
     await exerciseSearchEverywhere(browser, { url });
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
+    await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
+    await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
+    await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
     await exerciseShortcutAlternatePaint(browser, { url });
@@ -316,7 +322,9 @@ try {
     await exercisePlanningRecovery(browser, { url, projectRoot: latest });
     await exerciseDialogTabVisibility(browser, { url });
     await exerciseProviderModelActions(browser, { url });
+    await exerciseMcpRemovalTargets(browser, { url });
     await exerciseModelPricing(browser, { url });
+    await exerciseModelPricingResetTargets(browser, { url });
     await exerciseModelPricingRecovery(browser, { url });
     await exerciseModelPricingTouch(browser, { url });
     await exerciseProviderRate(browser, { url });
@@ -327,6 +335,7 @@ try {
     await exerciseProviderEditorRawValidation(browser, { url });
     await exerciseProviderEditorLifetime(browser, { url });
     await exerciseProviderEditorLabels(browser, { url });
+    await exerciseProviderPasswordTargets(browser, { url });
     await exerciseKeybindingMenuAnchors(browser, { url });
     await exerciseSidebarMenuAnchors(browser, { url, projectRoot: latest });
     await exerciseSidebarActionNames(browser, { url });

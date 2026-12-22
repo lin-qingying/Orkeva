@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ModelPricing, ProviderConfig, ProviderModelEntry } from '@orkeva/shared';
 import { DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
+import { disambiguateActionTargets } from '../../components/ui/action-target-names';
+import { focusWithinSurface, restoreVisibleFocus, revealWithinSurface } from '../../components/ui/focus-visibility';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { SectionCard } from '../../components/ui/SectionCard';
@@ -24,6 +26,7 @@ type InlinePriceDraft = {
   restoredIssue?: ModelPricingIssue;
 };
 type NumericDraft = { text: string; badInput: boolean };
+type RowMutation = 'save' | 'reset';
 
 function currentModel(providerId: string, modelId: string) {
   return useProviderStore.getState().providers.find(provider => provider.id === providerId)
@@ -51,9 +54,24 @@ export function PricingSection() {
 
   const [editingCell, setEditingCell] = useState<InlinePriceDraft | null>(null);
   const liveEditor = useRef<InlinePriceDraft | null>(null);
-  const rowPending = useRef(new Set<string>());
-  const [pendingRows, setPendingRows] = useState<ReadonlySet<string>>(() => new Set());
+  const rowPending = useRef(new Map<string, RowMutation>());
+  const [pendingRows, setPendingRows] = useState<ReadonlyMap<string, RowMutation>>(() => new Map());
   const editButtons = useRef(new Map<string, HTMLButtonElement>());
+
+  const actionTargets = useMemo(() => {
+    const providerNames = disambiguateActionTargets(providers.map(provider => provider.name), {
+      unnamed: row => isZh ? `供应商 ${row}` : `Provider ${row}`,
+      duplicate: (name, row) => isZh ? `${name}（供应商 ${row}）` : `${name} (provider ${row})`,
+    });
+    return providers.map((provider, index) => ({
+      provider: providerNames[index]!,
+      models: disambiguateActionTargets(provider.models.map(model => model.displayName || model.id), {
+        unnamed: row => isZh ? `模型 ${row}` : `Model ${row}`,
+        duplicate: (name, row) => isZh ? `${name}（模型 ${row}）` : `${name} (model ${row})`,
+      }),
+    }));
+  }, [providers, isZh]);
+  const resetLabel = isZh ? '恢复自动同步价' : 'Reset to synced price';
 
   const fieldTitles: Record<EditablePriceField, string> = isZh
     ? { input: '输入 / 1M', output: '输出 / 1M', cacheRead: '缓存读 / 1M', cacheWrite: '缓存写 / 1M' }
@@ -83,15 +101,15 @@ export function PricingSection() {
       cells: issue ? restoreSubmittedPriceCells(opening, issue.operation) : createPriceCells(opening),
     });
   }, [pricingIssues, pendingRows, setEditor]);
-  const startRowMutation = (key: string) => {
+  const startRowMutation = (key: string, kind: RowMutation) => {
     if (rowPending.current.has(key)) return false;
-    rowPending.current.add(key);
-    setPendingRows(new Set(rowPending.current));
+    rowPending.current.set(key, kind);
+    setPendingRows(new Map(rowPending.current));
     return true;
   };
   const finishRowMutation = (key: string) => {
     rowPending.current.delete(key);
-    if (mounted.current) setPendingRows(new Set(rowPending.current));
+    if (mounted.current) setPendingRows(new Map(rowPending.current));
   };
   const restoreEditFocus = (key: string, from: HTMLElement) => {
     const doc = from.ownerDocument;
@@ -184,7 +202,7 @@ export function PricingSection() {
       closeEditor(draft, owner);
       return;
     }
-    if (!startRowMutation(draft.key)) return;
+    if (!startRowMutation(draft.key, 'save')) return;
     if (draft.error || draft.restoredIssue) setEditor({ ...draft, error: undefined, restoredIssue: undefined });
     try {
       const result = await patchModelPricing(providerId, { modelId, operation });
@@ -222,21 +240,34 @@ export function PricingSection() {
     }
   };
 
-  const resetModelPrice = async (provider: ProviderConfig, model: ProviderModelEntry, trigger: HTMLElement) => {
+  const resetModelPrice = async (provider: ProviderConfig, model: ProviderModelEntry, trigger: HTMLButtonElement) => {
     const key = modelPricingRowKey(provider.id, model.id);
-    if (!startRowMutation(key)) return;
-    const doc = trigger.ownerDocument;
-    const hadFocus = doc.activeElement === trigger;
+    if (!startRowMutation(key, 'reset')) return;
     try {
       await patchModelPricing(provider.id, { modelId: model.id, operation: { kind: 'reset', expectedPricing: model.pricing ?? null } });
       if (!mounted.current) return;
       notify(isZh ? '已恢复目录同步定价' : 'Reset to synced catalog pricing', { kind: 'info' });
-      if (hadFocus && (doc.activeElement === trigger || (!trigger.isConnected && doc.activeElement === doc.body))) {
-        restoreEditFocus(key, trigger);
-      }
     } catch (err) {
       if (mounted.current) notify(mutationError(err, true), { kind: 'error' });
     } finally {
+      // A successful reset, or conflict saying another client already reset
+      // it, can remove the exact focused launcher. Hand off before that
+      // pending control unmounts; an available Reset retains its own focus.
+      if (mounted.current && !currentModel(provider.id, model.id)?.pricing?.overridden &&
+          trigger.isConnected && trigger.ownerDocument.activeElement === trigger) {
+        const edit = editButtons.current.get(key);
+        const surface = trigger.closest<HTMLElement>('[role="dialog"]') ?? edit?.closest('table')?.parentElement;
+        if (edit && surface) {
+          focusWithinSurface(edit, surface);
+          // The table may reflow when Reset disappears. Reveal the exact
+          // already-focused Edit after that paint, but never refocus it.
+          edit.ownerDocument.defaultView?.requestAnimationFrame(() => {
+            if (mounted.current && edit.ownerDocument.activeElement === edit) revealWithinSurface(edit, surface);
+          });
+        } else {
+          restoreVisibleFocus(edit);
+        }
+      }
       finishRowMutation(key);
     }
   };
@@ -278,6 +309,7 @@ export function PricingSection() {
       ) : providers.map((provider, providerIndex) => {
         const tableId = `${headingIds}-${providerIndex}`;
         const rateId = `${tableId}-rate`;
+        const target = actionTargets[providerIndex]!;
         return (
           <SectionCard key={provider.id} title={provider.name} action={
             <ProviderPriceRate id={rateId} providerId={provider.id} confirmedRate={provider.priceRate} />
@@ -288,7 +320,8 @@ export function PricingSection() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-[12px]">
+                <table aria-label={isZh ? `模型定价：${target.provider}` : `Model pricing: ${target.provider}`}
+                  className="w-full text-left text-[12px]">
                   <thead>
                     <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10.5px] text-[var(--text-muted)]">
                       <th scope="col" className="px-4 py-2 font-medium">{isZh ? '模型' : 'Model'}</th>
@@ -388,8 +421,9 @@ export function PricingSection() {
                                   {t('common.save')}
                                 </Button>
                               </> : <>
-                                {p?.overridden && <IconButton size="xs" touchTarget="comfortable"
-                                  label={isZh ? '恢复自动同步价' : 'Reset to synced price'}
+                                {(p?.overridden || pendingRows.get(key) === 'reset') && <IconButton size="xs" touchTarget="comfortable"
+                                  label={resetLabel}
+                                  aria-label={`${resetLabel}${isZh ? '：' : ': '}${target.provider} · ${target.models[modelIndex]}`}
                                   aria-disabled={busy || undefined} aria-busy={busy || undefined}
                                   icon={<RotateCcw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />}
                                   onClick={event => void resetModelPrice(provider, model, event.currentTarget)} />}

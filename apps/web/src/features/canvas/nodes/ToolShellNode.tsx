@@ -17,6 +17,7 @@ import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
+import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import {
   getNodeFrameClasses,
   NodeHoverActions,
@@ -50,6 +51,10 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const workbenchLabel = isZh ? '打开交互工作台' : 'Open workbench';
+  const runLabel = isZh ? '运行工具' : 'Run tool';
+  const stopLabel = isZh ? '停止工具' : 'Stop tool';
+  const target = useCanvasNodeActionTarget(node, isZh);
+  const name = (action: string) => namedCanvasAction(action, target, isZh);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const notify = useNotificationStore((s) => s.notify);
@@ -140,13 +145,14 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+        <div role="group" aria-label={name(isZh ? '工具操作' : 'Tool actions')}
+          className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
           {isRunning ? (
             <IconButton
               size="xs"
               tone="danger"
               disabled={!activeTaskId}
-              label={isZh ? '停止工具' : 'Stop tool'}
+              label={stopLabel} aria-label={name(stopLabel)}
               icon={<Square className="h-2.5 w-2.5 fill-current" />}
               onClick={handleStop}
             />
@@ -155,7 +161,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
               size="xs"
               tone="accent"
               disabled={!activeTaskId}
-              label={isZh ? '运行工具' : 'Run tool'}
+              label={runLabel} aria-label={name(runLabel)}
               icon={<Play className="h-2.5 w-2.5 fill-current" />}
               onClick={handleRun}
             />

@@ -24,12 +24,17 @@ const provider = {
 };
 const summary = ({ method, body }) => [method, body.name, body.timeoutMs];
 
-async function makeFixture(browser, url, { trackFirstAck = false, ...options } = {}) {
+async function makeFixture(browser, url, { trackFirstAck = false, withKeys = false, ...options } = {}) {
   const page = await makeIsolatedPage(browser, url, { viewport: { width: 1200, height: 800 }, ...options });
   const seed = await page.request.get(url + '/api/settings');
   assert(seed.ok(), await seed.text());
   const { settings } = await seed.json();
-  const stored = new Map([[providerId, structuredClone(provider)],
+  const initialProvider = structuredClone(provider);
+  if (withKeys) initialProvider.keys = [1, 2].map(index => ({
+    id: 'private-test-account-id-' + index, label: 'Synthetic ordinal fixture ' + index,
+    apiKey: '', hasApiKey: true, enabled: true, weight: 10,
+  }));
+  const stored = new Map([[providerId, initialProvider],
     [otherId, { ...structuredClone(provider), id: otherId, name: otherName }]]);
   if (trackFirstAck) {
     await page.addInitScript(path => {
@@ -440,6 +445,49 @@ export async function exerciseProviderEditorLabels(browser, { url }) {
     assert.deepEqual(test.unknown, []);
     assert.deepEqual(test.errors, []);
     console.log('Provider Editor: visible Display name, endpoint and Timeout captions focus precisely named native Chromium inputs via real coarse-mode touch');
+  } finally {
+    await test.close();
+  }
+}
+
+export async function exerciseProviderPasswordTargets(browser, { url }, { legacy = false } = {}) {
+  const test = await makeFixture(browser, url, { withKeys: true });
+  const { page, settingsDialog, writes, unknown } = test;
+  try {
+    await test.edit(originalName);
+    const fields = [1, 2].map(index => settingsDialog.getByLabel('API key ' + index + ' value', { exact: true }));
+    for (const input of fields) {
+      await input.waitFor();
+      assert.equal(await input.getAttribute('type'), 'password');
+    }
+    if (legacy) {
+      const buttons = button(settingsDialog, 'Show password');
+      assert.equal(await buttons.count(), 2);
+      for (const item of await buttons.all()) assert((await item.ariaSnapshot()).includes('button "Show password"'));
+      await buttons.nth(1).click();
+    } else {
+      const one = button(settingsDialog, 'Show password: API key 1 value');
+      const two = button(settingsDialog, 'Show password: API key 2 value');
+      for (const [index, trigger] of [one, two].entries()) {
+        assert.equal(await trigger.count(), 1);
+        assert((await trigger.ariaSnapshot()).includes('button "Show password: API key ' + (index + 1) + ' value"'));
+        assert.equal(await trigger.getAttribute('data-tooltip-content'), 'Show password');
+      }
+      await two.hover();
+      await page.locator('[role=tooltip]').filter({ hasText: /^Show password$/ }).waitFor();
+      await two.click();
+    }
+    assert.equal(await fields[0].getAttribute('type'), 'password');
+    assert.equal(await fields[1].getAttribute('type'), 'text');
+    const hide = button(settingsDialog, legacy ? 'Hide password' : 'Hide password: API key 2 value');
+    await focused(page, hide);
+    await page.keyboard.press('Space');
+    assert.equal(await fields[1].getAttribute('type'), 'password');
+    assert.deepEqual(writes, []);
+    assert.deepEqual(unknown, []);
+    assert.deepEqual(test.errors, []);
+    console.log(legacy ? 'Old exact Chromium: both password reveal controls share one AX name, and clicking the second toggles only the second isolated field.'
+      : 'Provider keys: ordinal field names distinguish password reveal/hide in Chromium AX while retaining short tooltip, only the chosen masked empty fixture value toggles, no writes/probes.');
   } finally {
     await test.close();
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { focused, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+import { focused, hitSamples, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
 
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 const paint = page => page.evaluate(() => new Promise(resolve =>
@@ -160,6 +160,7 @@ async function openPricing(page, url, lang, touch = false) {
 const priceResponse = (page, path, method) => page.waitForResponse(response =>
   new URL(response.url()).pathname === path && response.request().method() === method);
 const editorName = (lang, index, key) => lang.fields[index] + ' ' + names[key] + ' ' + modelId(key);
+const scopedReset = key => priceLabels.english.reset + ': Pricing-only mock provider · ' + names[key];
 
 async function inspectPricingAX(page, targets) {
   const cdp = await page.context().newCDPSession(page);
@@ -236,7 +237,7 @@ export async function exerciseModelPricing(browser, { url }) {
     const { row, interact } = await openPricing(page, url, lang);
     const field = key => row(key).getByRole('spinbutton', { name: editorName(lang, 0, key), exact: true });
     await Promise.all([page.waitForRequest(req => new URL(req.url()).pathname === pricePath && req.method() === 'PATCH'),
-      interact(button(row('a'), lang.reset))]);
+      interact(button(row('a'), scopedReset('a')))]);
     await fixture.gate.arrived.promise;
     await interact(button(row('b'), lang.edit));
     await inspectPricingAX(page, lang.fields.map((_, index) => {
@@ -266,7 +267,7 @@ export async function exerciseModelPricing(browser, { url }) {
       bEdit,
     ]);
 
-    const [unavailable] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('absent'), lang.reset))]);
+    const [unavailable] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('absent'), scopedReset('absent')))]);
     assert.equal(unavailable.status(), 422);
     assert.equal((await unavailable.json()).code, 'catalog_pricing_unavailable');
     await page.getByText('No synced catalog price is available for this model.', { exact: true }).waitFor();
@@ -473,6 +474,201 @@ export async function exerciseModelPricingRecovery(browser, { url }, { legacy = 
     console.log('Model pricing: row-scope feedback and submitted values survive switched rows and closed Settings; exact deliberate retries use reviewed authority and never keep merely typed prices');
   } finally {
     fixture.releaseManual();
+    await page.close();
+  }
+}
+
+export async function exerciseModelPricingResetTargets(browser, { url }, { legacy = false } = {}) {
+  const page = await makeIsolatedPage(browser, url, { viewport: { width: 1220, height: 830 } });
+  const errors = [], calls = [], unexpected = [], pending = new Set();
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    const setup = await page.request.get(url + '/api/settings');
+    assert(setup.ok(), await setup.text());
+    const { settings } = await setup.json();
+    const modelNames = ['Alpine fake model', 'Beach fake model'];
+    const providers = ['First fixture provider', 'Second fixture provider'].map((name, index) => ({
+      id: 'qa-reset-private-provider-' + index, name, enabled: true, primaryProtocol: 'chat',
+      endpoints: { chat: 'http://127.0.0.1:1/never-dispatch' }, keys: [], keyRoutingStrategy: 'priority',
+      authHeader: 'auto', customHeaders: {}, extraBody: '', proxyMode: 'inherit_global', proxyUrl: '',
+      timeoutMs: 60_000, maxConcurrency: 4, maxRetries: 2, streamEnabled: true, priceRate: 1,
+      models: modelNames.map((displayName, i) => ({ id: 'qa-reset-fixture-model-' + i,
+        displayName, source: 'manual', picked: true, userEdited: true, metadataSource: 'manual',
+        modalities: { input: ['text'], output: ['text'] }, capabilities: {},
+        reasoningConfig: { supportedEfforts: [], defaultEffort: '' }, limit: {},
+        pricing: { ...customPrice(3 + index * 10 + i, 18 + i), currency: index ? 'CNY' : 'USD' },
+      })),
+    }));
+    const original = structuredClone(providers);
+    let staged;
+    await page.route(candidate => new URL(candidate).origin === url && new URL(candidate).pathname.startsWith('/api/'), async route => {
+      const req = route.request(), path = new URL(req.url()).pathname;
+      if (req.method() === 'GET') {
+        if (path === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale: 'en-US',
+          appearance: { ...settings.appearance, reduceMotion: true } } } });
+        if (path === '/api/providers') return route.fulfill({ json: { providers } });
+        if (path === '/api/catalog/lookup') {
+          unexpected.push('browser catalog request');
+          return route.fulfill({ status: 409, json: { error: 'No catalog requests from reset fixtures' } });
+        }
+        return route.continue();
+      }
+      const body = req.postDataJSON();
+      const provider = providers.find(item => path === '/api/providers/' + item.id + '/model-pricing');
+      const model = provider?.models.find(item => item.id === body?.modelId);
+      if (req.method() !== 'PATCH' || !staged || !provider || !model || body?.operation?.kind !== 'reset') {
+        unexpected.push([req.method(), path]);
+        return route.fulfill({ status: 409, json: { error: 'Pricing test never forwards provider writes or catalog operations' } });
+      }
+      const entry = { path, body };
+      calls.push(entry);
+      const held = staged;
+      staged = undefined;
+      held.arrived.resolve(entry);
+      const status = await held.release.promise;
+      pending.delete(held);
+      if (status === 409) {
+        model.pricing = { input: model.pricing.input + 50, reasoning: model.pricing.reasoning,
+          source: 'catalog', overridden: false, currency: model.pricing.currency };
+        return route.fulfill({ status, json: { code: 'pricing_conflict', error: 'An independent fixture already reset this price',
+          current: { modelId: model.id, pricing: model.pricing } } });
+      }
+      if (status !== 200) return route.fulfill({ status, json: { error: 'Synthetic reset temporarily unavailable' } });
+      model.pricing = { input: model.pricing.input + 100, reasoning: model.pricing.reasoning,
+        source: 'catalog', overridden: false, currency: model.pricing.currency };
+      return route.fulfill({ json: { modelId: model.id, pricing: model.pricing } });
+    });
+    await page.addInitScript(() => {
+      window.qaSuccessfulResetToasts = 0;
+      const appended = new WeakSet();
+      new MutationObserver(records => {
+        for (const { addedNodes } of records) for (const node of addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          for (const item of [node, ...node.querySelectorAll('span')]) {
+            if (item instanceof HTMLSpanElement && item.textContent === 'Reset to synced catalog pricing' && !appended.has(item)) {
+              appended.add(item);
+              window.qaSuccessfulResetToasts++;
+            }
+          }
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await button(page, 'Settings').click();
+    const modal = page.getByRole('dialog', { name: 'Settings', exact: true });
+    await button(modal, 'Model Pricing').click();
+    const table = index => modal.getByRole('table', { name: 'Model pricing: ' + providers[index].name, exact: true });
+    const row = (p, m) => table(p).getByRole('row').filter({ has: page.getByText(modelNames[m], { exact: true }) });
+    const short = 'Reset to synced price';
+    const reset = (p, m) => button(row(p, m), short + ': ' + providers[p].name + ' · ' + modelNames[m]);
+    const start = async (trigger, p, m) => {
+      assert(!staged);
+      const held = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+      staged = held;
+      pending.add(held);
+      const path = '/api/providers/' + providers[p].id + '/model-pricing';
+      const response = priceResponse(page, path, 'PATCH');
+      await trigger.focus();
+      await page.keyboard.press('Space');
+      assert.deepEqual(await held.arrived.promise, { path, body: { modelId: providers[p].models[m].id,
+        operation: { kind: 'reset', expectedPricing: original[p].models[m].pricing } } });
+      return async status => {
+        held.release.resolve(status);
+        assert.equal((await response).status(), status);
+        await paint(page);
+      };
+    };
+    if (legacy) {
+      const tableList = modal.getByRole('table', { name: '', exact: true });
+      await tableList.last().waitFor();
+      assert.equal(await tableList.count(), 2);
+      const unlabeled = button(modal, short);
+      assert.equal(await unlabeled.count(), 4);
+      for (const old of await unlabeled.all()) assert((await old.ariaSnapshot()).includes('button "' + short + '"'));
+      const old = button(tableList.first().getByRole('row').filter({ has: page.getByText(modelNames[1], { exact: true }) }), short);
+      const late = await start(old, 0, 1);
+      await late(200);
+      await old.waitFor({ state: 'hidden' });
+      assert.equal(await page.evaluate(() => document.activeElement?.tagName === 'BUTTON'), false);
+      await page.keyboard.press('Tab');
+      await focused(page, button(modal, 'General & Appearance'));
+      assert.deepEqual(unexpected, []);
+      console.log('Old exact Chromium: both pricing tables are unnamed, four reset icons share one AX name, successful real Space hits correct blocked route but focus restarts Settings.');
+      return;
+    }
+
+    const ax = await page.context().newCDPSession(page);
+    await ax.send('Accessibility.enable');
+    try {
+      for (const [p, provider] of providers.entries()) {
+        const name = 'Model pricing: ' + provider.name;
+        assert.equal(await table(p).count(), 1);
+        const { root } = await ax.send('DOM.getDocument');
+        const { nodeId } = await ax.send('DOM.querySelector', { nodeId: root.nodeId, selector: 'table[aria-label=' + JSON.stringify(name) + ']' });
+        const { node } = await ax.send('DOM.describeNode', { nodeId });
+        const { nodes } = await ax.send('Accessibility.getFullAXTree');
+        const actual = nodes.find(item => item.backendDOMNodeId === node.backendNodeId);
+        assert.deepEqual([actual?.ignored, actual?.role?.value, actual?.name?.value], [false, 'table', name]);
+      }
+    } finally { await ax.detach(); }
+    for (const [p, provider] of providers.entries()) {
+      for (const [m, displayName] of modelNames.entries()) {
+        const exact = short + ': ' + provider.name + ' · ' + displayName;
+        const trigger = reset(p, m);
+        assert.equal(await trigger.count(), 1);
+        assert((await trigger.ariaSnapshot()).includes('button "' + exact + '"'));
+        assert.equal(await trigger.getAttribute('data-tooltip-content'), short);
+      }
+    }
+    const target = reset(0, 1);
+    await target.hover();
+    await page.locator('[role=tooltip]').filter({ hasText: /^Reset to synced price$/ }).waitFor();
+    const originalTrigger = await target.elementHandle();
+    const rejected = await start(target, 0, 1);
+    assert(await page.evaluate(node => node.isConnected && node === document.activeElement, originalTrigger));
+    assert.equal(await target.getAttribute('aria-disabled'), 'true');
+    await rejected(503);
+    await page.getByText('Could not reset this price.', { exact: true }).waitFor();
+    assert(await page.evaluate(node => node.isConnected && node === document.activeElement, originalTrigger));
+    assert.deepEqual(providers, original);
+    const accepted = await start(target, 0, 1);
+    await accepted(200);
+    await target.waitFor({ state: 'hidden' });
+    const next = button(row(0, 1), 'Edit');
+    await focused(page, next);
+    assert((await hitSamples(next)).center);
+    await originalTrigger.dispose();
+
+    const other = reset(1, 0);
+    const authorize = await start(other, 1, 0);
+    const deliberate = button(row(1, 1), 'Edit');
+    await deliberate.focus();
+    await authorize(200);
+    await other.waitFor({ state: 'hidden' });
+    await focused(page, deliberate);
+    assert.equal(providers[0].models[1].pricing.currency, 'USD');
+    assert.equal(providers[1].models[0].pricing.currency, 'CNY');
+    assert.equal(providers[0].models[1].pricing.input, 104);
+    assert.equal(providers[1].models[0].pricing.input, 113);
+    assert.deepEqual(providers[0].models[0], original[0].models[0]);
+    assert.deepEqual(providers[1].models[1], original[1].models[1]);
+
+    await page.waitForFunction(() => window.qaSuccessfulResetToasts === 2);
+    const conflictTarget = reset(0, 0);
+    const competed = await start(conflictTarget, 0, 0);
+    await competed(409);
+    await conflictTarget.waitFor({ state: 'hidden' });
+    await page.getByText('This price changed elsewhere.', { exact: true }).waitFor();
+    await focused(page, button(row(0, 0), 'Edit'));
+    await row(0, 0).getByRole('cell', { name: '$53.00', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.qaSuccessfulResetToasts), 2, 'an authoritative 409 was announced as a successful reset');
+    assert.equal(providers[0].models[0].pricing.currency, 'USD');
+    assert.equal(calls.length, 4);
+    assert.deepEqual(unexpected, []);
+    assert.deepEqual(errors, []);
+    console.log('Model Pricing Reset: four target-rich AX names under two named tables, short hover; actual keyboard failure keeps its exact opener, success focuses same row or preserves deliberate newer focus, leaving currencies and other targets intact.');
+  } finally {
+    for (const hold of pending) hold.release.resolve(503);
     await page.close();
   }
 }

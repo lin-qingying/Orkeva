@@ -56,6 +56,44 @@ describe('pricing table labels', () => {
       }
       expect(markup).toMatch(/<th scope="row" id="[^"]+"[^>]*><div>Safe fixture model<\/div>/);
       expect(markup).toContain('¥0.000');
+      const tableName = locale === 'zh-CN' ? '模型定价：Synthetic Provider QA' : 'Model pricing: Synthetic Provider QA';
+      const reset = locale === 'zh-CN' ? '恢复自动同步价' : 'Reset to synced price';
+      const modelAction = locale === 'zh-CN' ? `${reset}：Synthetic Provider QA · Safe fixture model`
+        : `${reset}: Synthetic Provider QA · Safe fixture model`;
+      expect(markup).toContain(`<table aria-label="${tableName}"`);
+      expect(markup.match(/<button\b[^>]*>/g)?.some(tag =>
+        tag.includes(`aria-label="${modelAction}"`) && tag.includes(`data-tooltip-content="${reset}"`))).toBe(true);
     });
   }
+});
+
+
+describe('disambiguating model pricing actions', () => {
+  it('separates same-name providers and models by their visible ordinals, not their internal IDs', () => {
+    const savedProviders = fixture.providers;
+    const oldLocale = fixture.locale;
+    try {
+      fixture.locale = 'en-US';
+      fixture.providers = ['inert-a', 'inert-b'].map(id => ProviderConfigSchema.parse({
+        id, name: 'Same provider',
+        models: ['routing-code-only-a', 'routing-code-only-b'].map(modelId => ({
+          id: modelId, displayName: 'Same model', pricing: { input: 1, currency: 'USD', source: 'manual', overridden: true },
+        })),
+      }));
+      const html = renderToStaticMarkup(<PricingSection />);
+      const actions = (html.match(/<button\b[^>]*>/g) ?? []).filter(tag => tag.includes('data-tooltip-content="Reset to synced price"'));
+      expect(actions).toHaveLength(4);
+      for (const provider of [1, 2]) {
+        expect(html).toContain(`aria-label="Model pricing: Same provider (provider ${provider})"`);
+        for (const model of [1, 2]) {
+          const name = `Reset to synced price: Same provider (provider ${provider}) · Same model (model ${model})`;
+          expect(actions.some(tag => tag.includes(`aria-label="${name}"`))).toBe(true);
+        }
+      }
+      expect(actions.join('')).not.toMatch(/routing-code-only|inert-/);
+    } finally {
+      fixture.providers = savedProviders;
+      fixture.locale = oldLocale;
+    }
+  });
 });

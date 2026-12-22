@@ -289,3 +289,160 @@ export async function exerciseShortInspectorAppend(browser, { url, task, project
     console.log('Short coarse Append 740x360: real touch scrolling exposes the final Group of 19 options, actual tap opens only the correct node draft and Cancel restores Append');
   } finally { await page.close(); }
 }
+
+export async function exerciseNodeFooterTargets(browser, { url, projectRoot }, { legacy = false } = {}) {
+  const page = await makeIsolatedPage(browser, url, { viewport: { width: 1200, height: 820 } });
+  const errors = [], writes = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    const settingsResponse = await page.request.get(url + '/api/settings');
+    assert(settingsResponse.ok(), await settingsResponse.text());
+    const { settings } = await settingsResponse.json();
+    const now = Date.now();
+    const project = { id: 'qa-footer-project', name: 'QA node footer project', repoPath: projectRoot,
+      description: '', instructions: '', defaultModel: '', pinnedFiles: [], detectedDocs: [],
+      createdAt: now, updatedAt: now };
+    const task = { id: 'qa-footer-task', projectId: project.id, title: 'QA node footer task', status: 'idle',
+      pinned: false, archived: false, model: '', nodeCount: 2, hasGraph: true, createdAt: now, updatedAt: now };
+    const nodes = ['Alpine', 'Beach'].map((title, index) => ({
+      id: 'qa-footer-node-' + (index + 1), title, prompt: 'Never dispatched by test', type: 'code', nodeKind: 'code',
+      status: 'completed', position: { x: 150 + index * 400, y: 145 + index * 145 },
+      userPositioned: true, activeTools: [], completedTools: [], tokensUsed: 0,
+      config: { model: '', reasoningEffort: '', inheritGoal: true, toolPermissions: 'read-only', budgetTokens: 16000 },
+    }));
+    const tools = ['Orders database', 'Inventory database'].map((title, index) => ({
+      ...nodes[index], id: 'qa-target-database-' + index, title, type: 'tool', nodeKind: 'tool', status: 'pending',
+      position: { x: 140 + index * 400, y: 395 }, toolConfig: { toolKind: 'database' },
+    }));
+    const coast = { ...nodes[0], id: 'qa-context-coast', title: 'Coast', position: { x: 905, y: 200 } };
+    const edges = nodes.map(node => ({ id: 'qa-context-edge-' + node.id, source: node.id, target: coast.id,
+      edgeKind: 'context', payloadMode: 'summary', tokenEstimate: 0, enabled: true }));
+    task.nodeCount = 5;
+    const graph = { id: 'qa-footer-graph', taskId: task.id, title: task.title, rootGoal: 'Local inert fixture',
+      repoPath: projectRoot, status: 'idle', createdAt: now, updatedAt: now, nodes: [...nodes, ...tools, coast], edges };
+    const taskPath = '/api/tasks/' + task.id;
+    await page.route(candidate => new URL(candidate).origin === url && new URL(candidate).pathname.startsWith('/api/'), route => {
+      const req = route.request(), pathname = new URL(req.url()).pathname;
+      if (req.method() !== 'GET') {
+        writes.push({ method: req.method(), pathname, body: req.postDataJSON() });
+        return route.fulfill({ status: 409, json: { error: 'Node footer QA blocks every execution, fork and mutation' } });
+      }
+      if (pathname === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale: 'en-US',
+        appearance: { ...settings.appearance, reduceMotion: true, startupBehavior: 'new_task' } } } });
+      if (pathname === '/api/projects') return route.fulfill({ json: { projects: [project] } });
+      if (pathname === '/api/projects/' + project.id) return route.fulfill({ json: { project } });
+      if (pathname === '/api/tasks') return route.fulfill({ json: { tasks: [task] } });
+      if (pathname === taskPath) return route.fulfill({ json: { task, project, graph, messages: [], chatRevision: 0, runs: {} } });
+      if (pathname.startsWith(taskPath + '/')) return route.fulfill({ json: { messages: [], revision: 0 } });
+      return route.continue();
+    });
+    await page.routeWebSocket(url.replace(/^http:/, 'ws:') + '/ws', socket => socket.onMessage(() => {}));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const sidebar = page.locator('#workbench-sidebar');
+    const taskRow = button(sidebar, task.title);
+    if (!(await taskRow.isVisible())) await button(sidebar, project.name).click();
+    await taskRow.click();
+    const canvas = page.getByRole('region', { name: 'Canvas', exact: true });
+    const details = page.getByRole('region', { name: 'Node details', exact: true });
+    const names = ['Rerun', 'Fork', 'Append'];
+    const oldNames = [];
+
+    for (const [index, node] of nodes.entries()) {
+      const card = canvas.getByTestId('rf__node-' + node.id);
+      await card.hover();
+      let bar = card;
+      if (!legacy) {
+        bar = card.getByRole('group', { name: 'Node actions: ' + node.title, exact: true });
+        await bar.waitFor();
+      }
+      for (const verb of names) {
+        const accessible = legacy ? verb : verb + ': ' + node.title;
+        const trigger = button(bar, accessible);
+        assert.equal(await trigger.count(), 1);
+        const snapshot = await trigger.ariaSnapshot();
+        assert(snapshot.includes('button "' + accessible + '"'));
+        assert(!snapshot.includes(node.id));
+        if (legacy) oldNames.push(accessible);
+        else {
+          assert.equal(await trigger.getAttribute('data-tooltip-content'), verb);
+          const tip = page.locator('[role=tooltip]').filter({ hasText: new RegExp('^' + verb + '$') });
+          await trigger.hover();
+          await tip.waitFor();
+          await page.mouse.move(4, 4);
+          await tip.waitFor({ state: 'hidden' });
+        }
+      }
+      const rerun = button(bar, legacy ? 'Rerun' : 'Rerun: ' + node.title);
+      const rerunPath = taskPath + '/nodes/' + node.id + '/rerun';
+      const response = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === rerunPath);
+      if (index === 0) {
+        await rerun.focus();
+        await page.keyboard.press('Enter');
+      } else await rerun.click();
+      assert.equal((await response).status(), 409);
+      assert.equal(writes.at(-1).pathname, rerunPath);
+
+      if (!legacy) {
+        const append = button(bar, 'Append: ' + node.title);
+        const count = writes.length;
+        await append.focus();
+        await page.keyboard.press('Space');
+        const child = page.getByRole('dialog', { name: 'Append downstream node (from ' + node.title + ')', exact: true });
+        await child.waitFor();
+        assert.equal(await button(child.getByRole('group', { name: 'Node type', exact: true }), 'Verify').getAttribute('aria-pressed'), 'true');
+        await page.keyboard.press('Escape');
+        await child.waitFor({ state: 'hidden' });
+        await focused(page, append);
+        await page.keyboard.press('Escape'); // Dismiss the keyboard-owned short tooltip before joining the next card.
+        await page.locator('[role=tooltip]').filter({ hasText: /^Append$/ }).waitFor({ state: 'hidden' });
+        assert.equal(writes.length, count, 'opening or canceling Append executed or created a node');
+      }
+    }
+    if (legacy) assert.deepEqual(oldNames, [...names, ...names]);
+    const toolButton = tool => {
+      const node = canvas.getByTestId('rf__node-' + tool.id);
+      return legacy ? button(node, 'Run tool') : button(node.getByRole('group', {
+        name: 'Tool actions: ' + tool.title, exact: true,
+      }), 'Run tool: ' + tool.title);
+    };
+    for (const tool of tools) {
+      const launch = toolButton(tool);
+      assert((await launch.ariaSnapshot()).includes('button "Run tool' + (legacy ? '' : ': ' + tool.title) + '"'));
+      assert.equal(await launch.getAttribute('data-tooltip-content'), 'Run tool');
+    }
+    const intendedTool = tools[0];
+    const toolPath = taskPath + '/nodes/' + intendedTool.id + '/tool/run';
+    const toolResponse = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === toolPath);
+    await toolButton(intendedTool).click();
+    assert.equal((await toolResponse).status(), 409);
+
+    await canvas.getByTestId('rf__node-' + coast.id).click();
+    await details.getByRole('heading', { name: coast.title, exact: true }).waitFor();
+    await details.getByRole('button', { name: /^Context(?:\s|$)/ }).click();
+    const disconnect = title => button(details, legacy ? 'Disconnect' : 'Disconnect: ' + title);
+    if (legacy) {
+      assert.equal(await disconnect('Beach').count(), 2);
+      for (const control of await disconnect('Beach').all()) {
+        assert((await control.ariaSnapshot()).includes('button "Disconnect"'));
+      }
+    } else for (const node of nodes) {
+      const control = disconnect(node.title);
+      assert.equal(await control.count(), 1);
+      assert((await control.ariaSnapshot()).includes('button "Disconnect: ' + node.title + '"'));
+      assert.equal(await control.getAttribute('data-tooltip-content'), 'Disconnect');
+    }
+    const detachedPath = taskPath + '/edges/' + edges[1].id;
+    const detached = page.waitForResponse(r => r.request().method() === 'DELETE' && new URL(r.url()).pathname === detachedPath);
+    await (legacy ? disconnect('Beach').nth(1) : disconnect('Beach')).focus();
+    await page.keyboard.press('Enter');
+    assert.equal((await detached).status(), 409);
+    assert.deepEqual(writes.map(({ method, pathname }) => [method, pathname]), [
+      ...nodes.map(node => ['POST', taskPath + '/nodes/' + node.id + '/rerun']), ['POST', toolPath], ['DELETE', detachedPath],
+    ]);
+    assert.deepEqual(errors, []);
+    console.log(legacy ? 'Old exact Chromium: Alpine and Beach expose identical Rerun/Fork/Append AX names, although actual Enter or click dispatches the selected node route (blocked).'
+      : 'Canvas node card footers: Alpine and Beach have exact action target names, groups and compact hover labels; native Enter and pointer rerun select only the intended blocked test routes, Append Space/Escape restores its exact opener; two DB Run names and the chosen blocked tool route are exact.');
+  } finally {
+    await page.close();
+  }
+}
