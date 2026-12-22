@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ModelPricing, ProviderConfig, ProviderModelEntry } from '@orkeva/shared';
 import { DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
@@ -6,23 +6,29 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { SectionCard } from '../../components/ui/SectionCard';
 import { ModelPricingMutationError } from '../../services/api-client';
-import { useProviderStore } from '../../stores/providerStore';
+import { modelPricingRowKey, useProviderStore, type ModelPricingIssue } from '../../stores/providerStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { ProviderPriceRate } from './ProviderPriceRate';
-import { createPriceCells, editablePriceFields, preparePricingDraft, rebasePriceCells, type EditablePriceField, type PriceCells } from './pricing-draft';
+import { createPriceCells, editablePriceFields, preparePricingDraft, rebasePriceCells, restoreSubmittedPriceCells, type EditablePriceField, type PriceCells } from './pricing-draft';
 
 type InlinePriceDraft = {
   key: string;
+  providerId: string;
+  modelId: string;
   occurrence: symbol;
   revision: number;
   opening: ModelPricing | null;
   cells: PriceCells;
   error?: { message: string; field?: EditablePriceField };
+  restoredIssue?: ModelPricingIssue;
 };
 type NumericDraft = { text: string; badInput: boolean };
 
-const rowKey = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
+function currentModel(providerId: string, modelId: string) {
+  return useProviderStore.getState().providers.find(provider => provider.id === providerId)
+    ?.models.find(model => model.id === modelId);
+}
 
 export function PricingSection() {
   const { locale, formatDateTime, t } = useI18n();
@@ -33,6 +39,8 @@ export function PricingSection() {
   const syncing = useProviderStore(s => s.syncingCatalog);
   const syncCatalog = useProviderStore(s => s.syncCatalog);
   const patchModelPricing = useProviderStore(s => s.patchModelPricing);
+  const pricingIssues = useProviderStore(s => s.modelPricingIssues);
+  const discardModelPricingIssue = useProviderStore(s => s.discardModelPricingIssue);
 
   const headingIds = useId();
   const mounted = useRef(false);
@@ -52,10 +60,29 @@ export function PricingSection() {
     : { input: 'Input / 1M', output: 'Output / 1M', cacheRead: 'Cache Read / 1M', cacheWrite: 'Cache Write / 1M' };
   const invalidPrice = isZh ? '请输入非负价格，或留空清除。' : 'Enter a non-negative price or leave it blank to clear.';
 
-  const setEditor = (next: InlinePriceDraft | null) => {
+  const issueCaption = (issue: ModelPricingIssue) => issue.reason === 'pricing_conflict' ? (isZh ? '价格冲突' : 'Price conflict')
+    : (isZh ? '价格未保存' : 'Price not saved');
+  const differingCurrency = isZh ? '上次提交的币种与当前币种不同。请核对后按当前币种重新输入。'
+    : 'The submitted price used a different currency. Review it and enter any new values in the current currency.';
+
+  const setEditor = useCallback((next: InlinePriceDraft | null) => {
     liveEditor.current = next;
     setEditingCell(next);
-  };
+  }, []);
+
+  useEffect(() => {
+    const open = liveEditor.current;
+    if (!open || open.revision !== 0 || open.error || pendingRows.has(open.key)) return;
+    const issue = pricingIssues.get(open.key);
+    if (issue === open.restoredIssue) return;
+    const model = currentModel(open.providerId, open.modelId);
+    if (!model) return;
+    const opening = model.pricing ?? null;
+    setEditor({
+      ...open, opening, restoredIssue: issue,
+      cells: issue ? restoreSubmittedPriceCells(opening, issue.operation) : createPriceCells(opening),
+    });
+  }, [pricingIssues, pendingRows, setEditor]);
   const startRowMutation = (key: string) => {
     if (rowPending.current.has(key)) return false;
     rowPending.current.add(key);
@@ -87,8 +114,7 @@ export function PricingSection() {
     if (reason instanceof ModelPricingMutationError) {
       switch (reason.reason) {
         case 'pricing_conflict':
-          return isZh ? '此价格已在别处更新。请取消并重新打开编辑器，查看最新价格。'
-            : 'This price changed elsewhere. Cancel and reopen the editor to review the latest rates.';
+          return isZh ? '此价格已在别处更新。' : 'This price changed elsewhere.';
         case 'catalog_pricing_unavailable':
           return isZh ? '此模型暂无已同步的目录价格。' : 'No synced catalog price is available for this model.';
         case 'model_pricing_not_found':
@@ -115,11 +141,15 @@ export function PricingSection() {
   };
 
   const openInlineEditor = (provider: ProviderConfig, model: ProviderModelEntry, trigger: HTMLButtonElement) => {
-    const current = useProviderStore.getState().providers
-      .find(item => item.id === provider.id)?.models.find(item => item.id === model.id);
+    const current = currentModel(provider.id, model.id);
     if (!current) return;
     const opening = current.pricing ?? null;
-    const next = { key: rowKey(provider.id, model.id), occurrence: Symbol(), revision: 0, opening, cells: createPriceCells(opening) };
+    const key = modelPricingRowKey(provider.id, model.id);
+    const restoredIssue = useProviderStore.getState().modelPricingIssues.get(key);
+    const next: InlinePriceDraft = {
+      key, providerId: provider.id, modelId: model.id, occurrence: Symbol(), revision: 0, opening, restoredIssue,
+      cells: restoredIssue ? restoreSubmittedPriceCells(opening, restoredIssue.operation) : createPriceCells(opening),
+    };
     const row = trigger.closest('tr');
     const doc = trigger.ownerDocument;
     const fromKeyboardOrPointerFocus = doc.activeElement === trigger;
@@ -139,22 +169,26 @@ export function PricingSection() {
 
   const saveInlinePrice = async (editor: InlinePriceDraft, providerId: string, modelId: string, owner: HTMLElement) => {
     const draft = liveEditor.current;
-    if (draft?.occurrence !== editor.occurrence || draft.key !== rowKey(providerId, modelId) || rowPending.current.has(draft.key)) return;
+    if (draft?.occurrence !== editor.occurrence || draft.key !== modelPricingRowKey(providerId, modelId) || rowPending.current.has(draft.key)) return;
     const operation = preparePricingDraft(draft.opening, draft.cells);
     if (operation.kind === 'invalid') {
       setEditor({ ...draft, error: { field: operation.field, message: invalidPrice } });
       return;
     }
     if (operation.kind === 'unchanged') {
+      if (draft.restoredIssue && draft.restoredIssue.operation.expectedCurrency !== (draft.opening?.currency ?? 'USD')) {
+        setEditor({ ...draft, error: { message: differingCurrency } });
+        return;
+      }
+      discardModelPricingIssue(providerId, modelId);
       closeEditor(draft, owner);
       return;
     }
     if (!startRowMutation(draft.key)) return;
-    if (draft.error) setEditor({ ...draft, error: undefined });
+    if (draft.error || draft.restoredIssue) setEditor({ ...draft, error: undefined, restoredIssue: undefined });
     try {
       const result = await patchModelPricing(providerId, { modelId, operation });
-      const local = useProviderStore.getState().providers.find(item => item.id === providerId)
-        ?.models.find(item => item.id === modelId);
+      const local = currentModel(providerId, modelId);
       const pricing = local ? local.pricing ?? null : result.pricing;
       const current = liveEditor.current;
       if (!mounted.current || current?.occurrence !== draft.occurrence) return;
@@ -163,7 +197,25 @@ export function PricingSection() {
     } catch (err) {
       const current = liveEditor.current;
       if (mounted.current && current?.occurrence === draft.occurrence) {
-        setEditor({ ...current, error: { message: mutationError(err) } });
+        const unchanged = current.revision === draft.revision;
+        const message = unchanged ? mutationError(err)
+          : isZh ? '上一次保存失败。你的新编辑仍保留在此处。' : 'The earlier save failed. Your newer edits are still here.';
+        const issue = useProviderStore.getState().modelPricingIssues.get(draft.key);
+        const model = currentModel(providerId, modelId);
+        if (unchanged && issue && model) {
+          const opening = model.pricing ?? null;
+          const cells = restoreSubmittedPriceCells(opening, issue.operation);
+          if ((opening?.currency ?? 'USD') === issue.operation.expectedCurrency) {
+            // The mounted editor can retain exact formatting for committed
+            // fields. Only the normalized numbers are retained on navigation.
+            for (const field of editablePriceFields) {
+              if (issue.operation.changes[field]) cells[field] = current.cells[field];
+            }
+          }
+          setEditor({ ...current, opening, cells, restoredIssue: issue, error: { message } });
+        } else {
+          setEditor({ ...current, error: { message } });
+        }
       }
     } finally {
       finishRowMutation(draft.key);
@@ -171,7 +223,7 @@ export function PricingSection() {
   };
 
   const resetModelPrice = async (provider: ProviderConfig, model: ProviderModelEntry, trigger: HTMLElement) => {
-    const key = rowKey(provider.id, model.id);
+    const key = modelPricingRowKey(provider.id, model.id);
     if (!startRowMutation(key)) return;
     const doc = trigger.ownerDocument;
     const hadFocus = doc.activeElement === trigger;
@@ -248,9 +300,13 @@ export function PricingSection() {
                   </thead>
                   <tbody className="divide-y divide-[var(--border-subtle)]">
                     {provider.models.map((model, modelIndex) => {
-                      const key = rowKey(provider.id, model.id);
+                      const key = modelPricingRowKey(provider.id, model.id);
                       const headingId = `${tableId}-model-${modelIndex}`;
                       const draft = editingCell?.key === key ? editingCell : null;
+                      const issue = pricingIssues.get(key);
+                      const restored = draft?.restoredIssue;
+                      const authorityCurrency = model.pricing?.currency ?? 'USD';
+                      const currencyChanged = restored && restored.operation.expectedCurrency !== authorityCurrency;
                       const busy = pendingRows.has(key);
                       const p = model.pricing;
                       const sym = p?.currency === 'CNY' ? '¥' : '$';
@@ -280,19 +336,50 @@ export function PricingSection() {
                             </td>
                           ))}
                           <td className="px-3 py-2 text-[10.5px] text-[var(--text-muted)]">
-                            {draft ? draft.error
+                            {draft?.error
                               ? <span role="alert" className="block min-w-[7.5rem] text-rose-500 dark:text-rose-300">{draft.error.message}</span>
-                              : isZh ? '编辑中' : 'Editing'
-                              : p?.overridden
-                                ? <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-500">{isZh ? '自定义' : 'Custom'}</span>
-                                : p ? <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5">
-                                    {p.source === 'upstream' ? (isZh ? '上游' : 'Upstream') : isZh ? '目录' : 'Catalog'}
-                                  </span> : '—'}
+                              : draft && !restored ? (isZh ? '编辑中' : 'Editing')
+                                : !draft && (p?.overridden
+                                  ? <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-500">{isZh ? '自定义' : 'Custom'}</span>
+                                  : p ? <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5">
+                                      {p.source === 'upstream' ? (isZh ? '上游' : 'Upstream') : isZh ? '目录' : 'Catalog'}
+                                    </span> : '—')}
+                            {issue && !restored && !draft?.error && (
+                              <span role="status" className="mt-0.5 block whitespace-nowrap text-rose-500 dark:text-rose-300">
+                                <span className="sr-only">{provider.name} · {model.displayName || model.id}: </span>
+                                <span>{issueCaption(issue)}</span>
+                              </span>
+                            )}
+                            {restored && (
+                              <div className="mt-1 min-w-[9rem] space-y-1">
+                                {!draft?.error && <span className="block font-medium text-rose-500 dark:text-rose-300">{issueCaption(restored)}</span>}
+                                <span role="status" className="block text-[var(--text-secondary)]">
+                                  {currencyChanged ? differingCurrency : isZh
+                                    ? '已保留上次提交的更改。核对当前价格后，点击保存重试。'
+                                    : 'Your submitted edits were kept. Review the current prices and choose Save to retry.'}
+                                </span>
+                                {editablePriceFields.map(field => {
+                                  const change = restored.operation.changes[field];
+                                  if (!change) return null;
+                                  const authoritative = model.pricing?.[field];
+                                  return (
+                                    <div key={field}>
+                                      {isZh ? '当前' : 'Current'} · {fieldTitles[field]}: {authoritative === undefined ? '—' : `${authorityCurrency} ${authoritative}`}
+                                      {currencyChanged && <div>{isZh ? '上次提交' : 'Submitted'}: {change.value === null ? '—' : `${restored.operation.expectedCurrency} ${change.value}`}</div>}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-2 text-right">
                             <div className="flex justify-end gap-1">
                               {draft ? <>
-                                <Button variant="ghost" size="xs" onClick={event => closeEditor(draft, event.currentTarget)}>
+                                <Button variant="ghost" size="xs" onClick={event => {
+                                  if (liveEditor.current?.occurrence !== draft.occurrence) return;
+                                  discardModelPricingIssue(provider.id, model.id);
+                                  closeEditor(draft, event.currentTarget);
+                                }}>
                                   {t('common.cancel')}
                                 </Button>
                                 <Button variant="primary" size="xs" aria-disabled={busy || undefined} aria-busy={busy || undefined}

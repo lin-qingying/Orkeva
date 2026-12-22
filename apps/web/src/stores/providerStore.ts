@@ -1,5 +1,7 @@
 import { create } from 'zustand';
-import { editableModelPricingFields, ProviderPriceRateSchema, sameModelPricing } from '@orkeva/shared';
+import {
+  editableModelPricingFields, ModelPricingMutationRequestSchema, ProviderPriceRateSchema, sameModelPricing,
+} from '@orkeva/shared';
 import type {
   CatalogStatus,
   ModelPricing,
@@ -18,6 +20,19 @@ export type ProviderRateCommitResult =
 export type ProviderRateIssue =
   | { value: number; status: 'conflict'; priceRate: number }
   | { value: number; status: 'failed' };
+
+type ManualModelPricingOperation = Extract<ModelPricingMutationRequest['operation'], { kind: 'manual' }>;
+
+export type ModelPricingIssue = Readonly<{
+  operation: ManualModelPricingOperation;
+  reason: 'failed' | 'pricing_conflict' | 'invalid_model_pricing';
+}>;
+
+export const modelPricingRowKey = (providerId: string, modelId: string) => JSON.stringify([providerId, modelId]);
+
+interface ModelPricingOwner {
+  retainIssue: boolean;
+}
 
 interface RateIntent {
   value: number;
@@ -40,7 +55,7 @@ function mergeManualPricingResponse(
   opening: ModelPricing | undefined,
   local: ModelPricing | undefined,
   pricing: ModelPricing | null,
-  operation: Extract<ModelPricingMutationRequest['operation'], { kind: 'manual' }>,
+  operation: ManualModelPricingOperation,
 ): ModelPricing | undefined {
   const fields = editableModelPricingFields.filter(field => operation.changes[field] !== undefined);
   if (!pricing || (local?.currency ?? 'USD') !== operation.expectedCurrency ||
@@ -57,6 +72,7 @@ function mergeManualPricingResponse(
 interface ProviderState {
   providers: ProviderConfig[];
   providerRateIssues: ReadonlyMap<string, ProviderRateIssue>;
+  modelPricingIssues: ReadonlyMap<string, ModelPricingIssue>;
   presets: ProviderPreset[];
   catalogStatus: CatalogStatus | null;
   loading: boolean;
@@ -67,6 +83,7 @@ interface ProviderState {
   updateProvider: (id: string, patch: Partial<ProviderConfig>, preserveModelPricing?: true) => Promise<ProviderConfig>;
   commitProviderRate: (id: string, value: number) => Promise<ProviderRateCommitResult>;
   patchModelPricing: (id: string, input: ModelPricingMutationRequest) => Promise<ModelPricingMutationResponse>;
+  discardModelPricingIssue: (providerId: string, modelId: string) => void;
   deleteProvider: (id: string) => Promise<void>;
   fetchModels: (
     id: string,
@@ -75,7 +92,7 @@ interface ProviderState {
 }
 
 export const useProviderStore = create<ProviderState>((set, get) => {
-  const pricingRequests = new Map<string, { providerId: string }>();
+  const pricingRequests = new Map<string, ModelPricingOwner>();
   const rateQueues = new Map<string, RateQueue>();
   const settledRateVersions = new Map<string, number>();
   let rateVersion = 0;
@@ -152,9 +169,32 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     }
   }
 
+  const updateModelPricingIssue = (key: string, issue?: ModelPricingIssue) => {
+    set(state => {
+      if (!issue && !state.modelPricingIssues.has(key)) return state;
+      const modelPricingIssues = new Map(state.modelPricingIssues);
+      if (issue) modelPricingIssues.set(key, issue);
+      else modelPricingIssues.delete(key);
+      return { modelPricingIssues };
+    });
+  };
+
+  /** Removal during a write drops its transport owner. Recreating the same
+   * provider/model ID later cannot inherit any old response or retry draft. */
+  const replaceProviderMembership = (state: ProviderState, providers: ProviderConfig[]) => {
+    if (!pricingRequests.size && !state.modelPricingIssues.size) return { providers };
+    const live = new Set(providers.flatMap(provider => provider.models.map(model => modelPricingRowKey(provider.id, model.id))));
+    for (const key of pricingRequests.keys()) {
+      if (!live.has(key)) pricingRequests.delete(key);
+    }
+    const modelPricingIssues = new Map([...state.modelPricingIssues].filter(([key]) => live.has(key)));
+    return modelPricingIssues.size === state.modelPricingIssues.size ? { providers } : { providers, modelPricingIssues };
+  };
+
   return {
     providers: [],
     providerRateIssues: new Map(),
+    modelPricingIssues: new Map(),
     presets: [],
     catalogStatus: null,
     loading: false,
@@ -169,7 +209,8 @@ export const useProviderStore = create<ProviderState>((set, get) => {
           apiClient.listProviderPresets(),
           apiClient.getCatalogStatus(),
         ]);
-        set({ providers: providers.map(provider => preserveSettledRate(provider, startedAt)), presets, catalogStatus: status, loading: false });
+        const latest = providers.map(provider => preserveSettledRate(provider, startedAt));
+        set(state => ({ ...replaceProviderMembership(state, latest), presets, catalogStatus: status, loading: false }));
       } catch {
         set({ loading: false });
       }
@@ -180,7 +221,8 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       set({ syncingCatalog: true });
       try {
         const { status, providers } = await apiClient.syncCatalog();
-        set({ catalogStatus: status, providers: providers.map(provider => preserveSettledRate(provider, startedAt)), syncingCatalog: false });
+        const latest = providers.map(provider => preserveSettledRate(provider, startedAt));
+        set(state => ({ ...replaceProviderMembership(state, latest), catalogStatus: status, syncingCatalog: false }));
         return status;
       } catch (err) {
         set({ syncingCatalog: false });
@@ -199,9 +241,9 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       const startedAt = rateVersion;
       const { provider } = await apiClient.updateProvider(id, patch, preserveModelPricing);
       const refresh = patch.priceRate === undefined ? preserveSettledRate(provider, startedAt) : provider;
-      set((s) => ({
-        providers: s.providers.map((p) => p.id !== id ? p : rateOnly ? { ...p, priceRate: provider.priceRate } : refresh),
-      }));
+      set(state => replaceProviderMembership(state,
+        state.providers.map(p => p.id !== id ? p : rateOnly ? { ...p, priceRate: provider.priceRate } : refresh),
+      ));
       return provider;
     },
 
@@ -226,24 +268,30 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     },
 
     patchModelPricing: async (id, input) => {
-      const key = JSON.stringify([id, input.modelId]);
+      const parsed = ModelPricingMutationRequestSchema.safeParse(input);
+      if (!parsed.success) throw new ModelPricingMutationError('invalid_model_pricing', 'Invalid model pricing request.');
+      // Detached, validated values; never keep a live editor or its raw input.
+      const request = parsed.data;
+      const { modelId, operation } = request;
+      const key = modelPricingRowKey(id, modelId);
       if (pricingRequests.has(key)) {
         throw new ModelPricingMutationError('pricing_in_progress', 'A pricing change for this model is already pending.');
       }
-      const opening = get().providers.find(provider => provider.id === id)?.models.find(model => model.id === input.modelId);
+      const opening = get().providers.find(provider => provider.id === id)?.models.find(model => model.id === modelId);
       if (!opening) throw new ModelPricingMutationError('model_pricing_not_found', 'Provider or model not found.');
-      const owner = { providerId: id };
+      const owner: ModelPricingOwner = { retainIssue: true };
       pricingRequests.set(key, owner);
+      if (operation.kind === 'manual') updateModelPricingIssue(key);
       const merge = (result: ModelPricingMutationResponse, applied: boolean) => {
-        if (result.modelId !== input.modelId || pricingRequests.get(key) !== owner) return;
+        if (result.modelId !== modelId || pricingRequests.get(key) !== owner) return;
         set(state => {
           const provider = state.providers.find(p => p.id === id);
-          const model = provider?.models.find(m => m.id === input.modelId);
+          const model = provider?.models.find(m => m.id === modelId);
           if (!provider || !model) return state;
           let pricing = result.pricing ?? undefined;
           if (!sameModelPricing(model.pricing, opening.pricing)) {
-            if (!applied || input.operation.kind !== 'manual') return state;
-            const merged = mergeManualPricingResponse(opening.pricing, model.pricing, result.pricing, input.operation);
+            if (!applied || operation.kind !== 'manual') return state;
+            const merged = mergeManualPricingResponse(opening.pricing, model.pricing, result.pricing, operation);
             if (!merged) return state;
             pricing = merged;
           }
@@ -253,17 +301,44 @@ export const useProviderStore = create<ProviderState>((set, get) => {
         });
       };
       try {
-        const result = await apiClient.patchModelPricing(id, input);
-        if (result.modelId !== input.modelId) throw new Error('Unexpected model pricing response.');
+        const result = await apiClient.patchModelPricing(id, request);
+        if (result.modelId !== modelId) throw new Error('Unexpected model pricing response.');
         merge(result, true);
+        if (pricingRequests.get(key) === owner) updateModelPricingIssue(key);
         return result;
       } catch (error) {
-        // Refresh only the named row while the UI keeps the conflicted draft for review.
-        if (error instanceof ModelPricingMutationError && error.reason === 'pricing_conflict' && error.current) merge(error.current, false);
+        const reason = error instanceof ModelPricingMutationError ? error.reason : 'failed';
+        // The conflict's exact row updates the live authority, independent of
+        // whether the editor moved or explicitly discarded its failed intent.
+        if (reason === 'pricing_conflict' && error instanceof ModelPricingMutationError && error.current) {
+          merge(error.current, false);
+        }
+        if (pricingRequests.get(key) === owner) {
+          if (reason === 'model_pricing_not_found') updateModelPricingIssue(key);
+          else if (owner.retainIssue && operation.kind === 'manual' &&
+              get().providers.find(provider => provider.id === id)?.models.some(model => model.id === modelId)) {
+            const changes: ManualModelPricingOperation['changes'] = {};
+            for (const field of editableModelPricingFields) {
+              const change = operation.changes[field];
+              if (change && change.expected !== change.value) changes[field] = change;
+            }
+            if (Object.keys(changes).length) updateModelPricingIssue(key, {
+              operation: { ...operation, changes },
+              reason: reason === 'pricing_conflict' || reason === 'invalid_model_pricing' ? reason : 'failed',
+            });
+          }
+        }
         throw error;
       } finally {
         if (pricingRequests.get(key) === owner) pricingRequests.delete(key);
       }
+    },
+
+    discardModelPricingIssue: (providerId, modelId) => {
+      const key = modelPricingRowKey(providerId, modelId);
+      const owner = pricingRequests.get(key);
+      if (owner) owner.retainIssue = false;
+      updateModelPricingIssue(key);
     },
 
     deleteProvider: async (id) => {
@@ -276,8 +351,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       }
       settledRateVersions.delete(id);
       setRateIssue(id);
-      for (const [key, request] of pricingRequests) if (request.providerId === id) pricingRequests.delete(key);
-      set((s) => ({ providers: s.providers.filter((p) => p.id !== id) }));
+      set(state => replaceProviderMembership(state, state.providers.filter(p => p.id !== id)));
     },
 
     fetchModels: async (id, override) => {
@@ -285,9 +359,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       const res = await apiClient.fetchProviderModels(id, override);
       if (res.provider) {
         const refresh = preserveSettledRate(res.provider, startedAt);
-        set((s) => ({
-          providers: s.providers.map((p) => (p.id === id ? refresh : p)),
-        }));
+        set(state => replaceProviderMembership(state, state.providers.map(p => p.id === id ? refresh : p)));
       }
       return res;
     },

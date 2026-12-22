@@ -1,6 +1,6 @@
 import type { ModelPricing } from '@orkeva/shared';
 import { describe, expect, it } from 'vitest';
-import { createPriceCells, preparePricingDraft, rebasePriceCells } from './pricing-draft';
+import { createPriceCells, preparePricingDraft, rebasePriceCells, restoreSubmittedPriceCells } from './pricing-draft';
 
 const prices: ModelPricing = {
   input: 0.1, output: 7, cacheRead: 0, reasoning: 11, currency: 'CNY', source: 'manual', overridden: true,
@@ -50,5 +50,33 @@ describe('inline pricing edits', () => {
     expect(preparePricingDraft(saved, rebased)).toEqual({
       kind: 'manual', expectedCurrency: 'CNY', changes: { input: { expected: 0.25, value: 0.35 } },
     });
+  });
+});
+
+
+describe('recovering validated model price submissions', () => {
+  const operation = {
+    kind: 'manual', expectedCurrency: 'CNY',
+    changes: { input: { expected: 0.1, value: 32.125 }, cacheRead: { expected: 0, value: null } },
+  } as const;
+
+  it('fills only sent fields over current authority and produces a new explicit CAS on Save', () => {
+    const authority = { ...prices, input: 2, output: 41, cacheRead: 3 };
+    const cells = restoreSubmittedPriceCells(authority, operation);
+    expect(cells.input).toEqual({ text: '32.125', badInput: false });
+    expect(cells.cacheRead).toEqual({ text: '', badInput: false });
+    expect(cells.output.text).toBe('41');
+    expect(preparePricingDraft(authority, cells)).toEqual({
+      kind: 'manual', expectedCurrency: 'CNY',
+      changes: { input: { expected: 2, value: 32.125 }, cacheRead: { expected: 3, value: null } },
+    });
+    expect(authority.reasoning).toBe(11);
+  });
+
+  it('never fills incompatible currency fields or marks current authoritative rates edited', () => {
+    const authority = { ...prices, currency: 'USD' as const };
+    expect(restoreSubmittedPriceCells(authority, operation)).toEqual(createPriceCells(authority));
+    expect(preparePricingDraft(authority, restoreSubmittedPriceCells(authority, operation)))
+      .toEqual({ kind: 'unchanged' });
   });
 });

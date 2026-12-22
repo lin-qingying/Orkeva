@@ -48,6 +48,7 @@ import { useTaskStore } from '../stores/taskStore';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
+import { sidebarTargetNames } from './sidebar-target-names';
 
 const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
 
@@ -302,7 +303,7 @@ export function Sidebar() {
     setMenuState(current => current?.opening.anchor === anchor ? null : { ...owner, opening });
   };
 
-  const renderTaskRow = (task: TaskSummary): ReactNode => {
+  const renderTaskRow = (task: TaskSummary, taskTarget: string, projectTarget: string): ReactNode => {
     const active = route.kind === 'task' && route.taskId === task.id;
     const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'task' && menuState.task.id === task.id);
     const isRenaming = renamingId === task.id;
@@ -384,12 +385,14 @@ export function Sidebar() {
             </span>
           )}
           <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
+            aria-label={t('sidebar.archiveTaskTarget', { task: taskTarget, project: projectTarget })}
             onClick={(e) => {
               e.stopPropagation();
               void handleArchive(task);
             }}
           />
           <IconButton size="xs" visibility="contextual" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+            aria-label={t('sidebar.taskActionsTarget', { task: taskTarget, project: projectTarget })}
             aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
             onClick={(e) => {
               e.stopPropagation();
@@ -402,6 +405,7 @@ export function Sidebar() {
   };
 
   const isNewTaskRoute = route.kind === 'new_task';
+  const projectTargets = useMemo(() => sidebarTargetNames(projects.map(project => project.name), 'project', t), [projects, t]);
 
   return (
     <aside
@@ -473,11 +477,13 @@ export function Sidebar() {
 
           {projectsExpanded && (
             <div className="space-y-0.5">
-              {projects.map((proj) => {
+              {projects.map((proj, projectIndex) => {
+                const projectTarget = projectTargets[projectIndex]!;
                 const isExpanded = expandedProjectIds[proj.id] ?? false;
                 const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'project' && menuState.project.id === proj.id);
                 const isRenamingProject = renamingProjectId === proj.id;
                 const projTasks = tasks.filter((x) => x.projectId === proj.id).slice(0, 6);
+                const taskTargets = isExpanded ? sidebarTargetNames(projTasks.map(task => task.title), 'task', t) : [];
                 const gitBranch = proj.gitStatus?.branch ?? '';
                 const gitDirty = proj.gitStatus?.dirtyCount ?? 0;
                 const hasGit = Boolean(proj.gitStatus?.isGitRepo && gitBranch);
@@ -565,9 +571,10 @@ export function Sidebar() {
                             e.stopPropagation();
                             handleNewTask(proj.id);
                           }}
-                          aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
+                          aria-label={`${t('sidebar.newTask')} · ${projectTarget}`}
                         />
                         <IconButton size="xs" visibility="contextual" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                          aria-label={t('sidebar.projectActionsTarget', { project: projectTarget })}
                           hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
                           aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
                           onClick={(e) => {
@@ -585,7 +592,7 @@ export function Sidebar() {
                             {t('sidebar.noProjectTasks')}
                           </div>
                         ) : (
-                          projTasks.map((item) => renderTaskRow(item))
+                          projTasks.map((item, index) => renderTaskRow(item, taskTargets[index]!, projectTarget))
                         )}
                       </div>
                     )}

@@ -48,7 +48,7 @@ async function exerciseTouch(page, { url, project, task, title }) {
   const projectRow = button(page, project.name);
   await projectRow.tap();
   const row = button(page, title).locator('..');
-  const archive = button(row, 'Archive');
+  const archive = button(row, 'Archive task: ' + title + ' · ' + project.name);
   await archive.scrollIntoViewIfNeeded();
   const archiveHit = await inspectTarget(archive);
   assert(archiveHit.opacity >= 0.9 && archiveHit.centerHit, 'touch Archive was invisible or not hit-testable: ' + JSON.stringify(archiveHit));
@@ -99,7 +99,7 @@ async function exerciseKeyboard(page, { url, project, alternateProject, task, ti
   const projectRow = button(page, project.name);
   await projectRow.click();
   const taskButton = button(page, title);
-  const archive = button(taskButton.locator('..'), 'Archive');
+  const archive = button(taskButton.locator('..'), 'Archive task: ' + title + ' · ' + project.name);
   await archive.scrollIntoViewIfNeeded();
   await page.mouse.move(850, 600);
   const desktopHidden = await inspectTarget(archive);

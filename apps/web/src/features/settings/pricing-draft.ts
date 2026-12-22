@@ -1,4 +1,4 @@
-import { editableModelPricingFields as editablePriceFields, type ModelPricing } from '@orkeva/shared';
+import { editableModelPricingFields as editablePriceFields, type ModelPricing, type ModelPricingMutationRequest } from '@orkeva/shared';
 
 export { editablePriceFields };
 export type EditablePriceField = typeof editablePriceFields[number];
@@ -43,4 +43,18 @@ export function rebasePriceCells(submitted: PriceCells, latest: PriceCells, save
     }
   }
   return next;
+}
+
+
+/** Restore only validated fields actually sent, never a later raw editor buffer. */
+export function restoreSubmittedPriceCells(
+  authority: ModelPricing | null, operation: Extract<ModelPricingMutationRequest['operation'], { kind: 'manual' }>,
+): PriceCells {
+  const cells = createPriceCells(authority);
+  if ((authority?.currency ?? 'USD') !== operation.expectedCurrency) return cells;
+  for (const field of editablePriceFields) {
+    const submitted = operation.changes[field];
+    if (submitted) cells[field] = { text: submitted.value === null ? '' : String(submitted.value), badInput: false };
+  }
+  return cells;
 }

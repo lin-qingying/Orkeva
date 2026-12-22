@@ -7,12 +7,14 @@ const fixture = vi.hoisted(() => ({
   locale: 'en-US' as 'en-US' | 'zh-CN',
   providers: [] as ReturnType<typeof ProviderConfigSchema.parse>[],
 }));
-vi.mock('../../stores/providerStore', () => ({
+vi.mock('../../stores/providerStore', async importActual => ({
+  ...await importActual<typeof import('../../stores/providerStore')>(),
   useProviderStore: (select: (state: unknown) => unknown) => select({
     providers: fixture.providers,
     catalogStatus: null,
     syncingCatalog: false,
     providerRateIssues: new Map(),
+    modelPricingIssues: new Map(),
   }),
 }));
 vi.mock('../../subsystems/i18n', async importActual => {

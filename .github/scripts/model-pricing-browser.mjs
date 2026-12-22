@@ -16,7 +16,7 @@ const oldCatalogPath = '/api/catalog/lookup';
 const providerPath = '/api/providers/' + id;
 const pricePath = providerPath + '/model-pricing';
 
-async function setupPricing(page, { url, locale = 'en-US', legacy = false }) {
+async function setupPricing(page, { url, locale = 'en-US', legacy = false, recovery = false }) {
   const record = {
     id, name: 'Pricing-only mock provider', enabled: true, primaryProtocol: 'chat',
     endpoints: { chat: 'http://127.0.0.1:1/never-dispatch' }, keys: [],
@@ -27,12 +27,14 @@ async function setupPricing(page, { url, locale = 'en-US', legacy = false }) {
       id: modelId(name), displayName, source: 'manual', picked: true, userEdited: true,
       metadataSource: 'manual', modalities: { input: ['text'], output: ['text'] }, capabilities: {},
       reasoningConfig: { supportedEfforts: [], defaultEffort: '' }, limit: {},
-      pricing: customPrice(index + 1, index + 8),
+      pricing: customPrice(recovery && name === 'a' ? 1.5 : index + 1, index + 8),
     })),
   };
   const find = key => record.models.find(model => model.id === modelId(key));
   const requests = [], accepted = [], lookups = [], unexpected = [];
   const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+  let manualGate;
+  const pendingManual = new Set();
   const endpoint = url + '/api/settings';
   const previous = await page.request.get(endpoint);
   assert(previous.ok(), await previous.text());
@@ -70,8 +72,21 @@ async function setupPricing(page, { url, locale = 'en-US', legacy = false }) {
     if (!legacy && method === 'PATCH' && path === pricePath && typeof body?.modelId === 'string') {
       const model = record.models.find(item => item.id === body.modelId);
       const operation = body.operation;
-      const current = model?.pricing ?? null;
       if (!model || !operation) return reply(route, 422, 'Invalid fixture request', 'invalid_request');
+      if (operation.kind === 'manual' && manualGate?.key === body.modelId) {
+        const held = manualGate;
+        manualGate = undefined;
+        held.arrived.resolve(structuredClone(body));
+        const result = await held.release.promise;
+        pendingManual.delete(held);
+        if (result?.status === 503) return reply(route, 503, 'Synthetic failed model price', 'service_unavailable');
+        if (result?.status === 409) {
+          model.pricing = { ...model.pricing, input: result.authoritativeInput };
+          return reply(route, 409, 'The saved model pricing changed.', 'pricing_conflict',
+            { modelId: model.id, pricing: model.pricing });
+        }
+      }
+      const current = model.pricing ?? null;
       if (operation.kind === 'reset') {
         if (body.modelId === modelId('a')) {
           gate.arrived.resolve();
@@ -112,7 +127,16 @@ async function setupPricing(page, { url, locale = 'en-US', legacy = false }) {
     unexpected.push({ method, path });
     return reply(route, 409, 'No real writes or provider operations from pricing QA', 'forbidden_fixture_write');
   });
-  return { find, requests, accepted, lookups, unexpected, gate };
+  return { find, requests, accepted, lookups, unexpected, gate,
+    holdManual(key) {
+      assert.equal(manualGate, undefined);
+      const hold = { key: modelId(key), arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+      manualGate = hold;
+      pendingManual.add(hold);
+      return hold;
+    },
+    releaseManual() { for (const hold of pendingManual) hold.release.resolve(); },
+  };
 }
 
 const priceLabels = {
@@ -266,7 +290,9 @@ export async function exerciseModelPricing(browser, { url }) {
     const [conflict] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), lang.save))]);
     assert.equal(conflict.status(), 409);
     assert.equal((await conflict.json()).code, 'pricing_conflict');
-    await page.getByText('This price changed elsewhere. Cancel and reopen the editor to review the latest rates.', { exact: true }).waitFor();
+    await row('b').getByRole('alert').filter({ hasText: /^This price changed elsewhere\.$/ }).waitFor();
+    await row('b').getByText('Current · Input / 1M: USD 91', { exact: true }).waitFor();
+    assert.equal(fixture.requests.length, beforeInvalid + 1, 'same-field conflict retried without separate intent');
     assert.equal(await field('b').inputValue(), '85', 'same-field conflict discarded the newer draft');
     assert.equal(fixture.find('b').pricing.input, 91, 'same-field conflict overwrote the latest server value');
     assert.equal(fixture.find('b').pricing.reasoning, 9);
@@ -275,6 +301,10 @@ export async function exerciseModelPricing(browser, { url }) {
     } });
     await interact(button(row('b'), lang.cancel));
     await row('b').getByRole('cell', { name: '$91.00', exact: true }).waitFor();
+    await interact(button(row('b'), lang.edit));
+    assert.equal(await field('b').inputValue(), '91', 'explicit Cancel did not discard the recovered attempt');
+    await interact(button(row('b'), lang.cancel));
+    assert.equal(fixture.requests.length, beforeInvalid + 1);
     assert.deepEqual(fixture.lookups, [], 'browser Reset still issued a catalog-fetch request');
     assert.deepEqual(fixture.unexpected, [], 'pricing table attempted a whole-provider or unrelated actual write');
     assert.deepEqual(errors, []);
@@ -316,6 +346,133 @@ export async function exerciseModelPricingTouch(browser, { url }) {
     console.log('Model pricing 430px Chinese touch: actual native provider caption focuses the rate, four localized column and model names appear in real Chromium AX, no writes');
   } finally {
     fixture.gate.release.resolve();
+    await page.close();
+  }
+}
+
+export async function exerciseModelPricingRecovery(browser, { url }, { legacy = false } = {}) {
+  const page = await makeIsolatedPage(browser, url, { viewport: { width: 1280, height: 820 } });
+  const issues = [];
+  page.on('pageerror', error => issues.push(error.message));
+  const fixture = await setupPricing(page, { url, recovery: true });
+  await page.addInitScript(pricePath => {
+    window.qaPricingSettled = 0;
+    const parse = Response.prototype.json;
+    Response.prototype.json = function (...args) {
+      const parsed = parse.apply(this, args);
+      if (new URL(this.url, location.href).pathname === pricePath) {
+        void parsed.then(() => setTimeout(() => { window.qaPricingSettled++; }, 0), () => {});
+      }
+      return parsed;
+    };
+  }, pricePath);
+  const lang = priceLabels.english;
+  const intent = (expected, value) => ({ modelId: modelId('a'), operation: { kind: 'manual',
+    expectedCurrency: 'USD', changes: { input: { expected, value } } } });
+  try {
+    const { modal, row, interact } = await openPricing(page, url, lang);
+    const field = key => row(key).getByRole('spinbutton', { name: editorName(lang, 0, key), exact: true });
+    const click = (key, label) => interact(button(row(key), label));
+    const saveHeld = async (expected, value) => {
+      const before = await page.evaluate(() => window.qaPricingSettled);
+      const held = fixture.holdManual('a');
+      const ack = priceResponse(page, pricePath, 'PATCH');
+      await click('a', lang.save);
+      assert.deepEqual(await held.arrived.promise, intent(expected, value));
+      return async result => {
+        held.release.resolve(result);
+        assert.equal((await ack).status(), result.status);
+        await page.waitForFunction(previous => window.qaPricingSettled > previous, before);
+        await paint(page);
+      };
+    };
+    const retry = async (expected, value) => {
+      const response = priceResponse(page, pricePath, 'PATCH');
+      await click('a', lang.save);
+      assert((await response).ok());
+      assert.deepEqual(fixture.requests.at(-1).body, intent(expected, value));
+      await field('a').waitFor({ state: 'hidden' });
+      assert.equal(fixture.find('a').pricing.input, value);
+      assert.equal(fixture.find('a').pricing.reasoning, 8, 'retry changed an unrelated retained price');
+    };
+    const recovery = async (expected, text) => {
+      await row('a').getByText('Your submitted edits were kept. Review the current prices and choose Save to retry.',
+        { exact: true }).waitFor();
+      await row('a').getByText('Current · Input / 1M: USD ' + expected, { exact: true }).waitFor();
+      assert.equal(await field('a').inputValue(), text);
+      await focused(page, field('a'));
+    };
+
+    await click('a', lang.edit);
+    await field('a').fill('32.125');
+    const pending = await saveHeld(1.5, 32.125);
+    await click('b', lang.edit);
+    await field('b').fill('14.875');
+    const active = await field('b').elementHandle();
+    await pending({ status: 503 });
+    assert(await page.evaluate(input => input.isConnected && input === document.activeElement, active));
+    assert.equal(await field('b').inputValue(), '14.875');
+    assert.deepEqual(fixture.requests.map(request => request.body), [intent(1.5, 32.125)]);
+    assert.equal(fixture.find('a').pricing.input, 1.5);
+    if (legacy) {
+      assert.equal(await row('a').getByRole('alert').count(), 0);
+      assert.equal(await row('a').getByText('Price not saved', { exact: true }).count(), 0);
+      await click('a', lang.edit);
+      assert.equal(await field('a').inputValue(), '1.5');
+      assert.deepEqual(fixture.accepted, []);
+      console.log('Old exact Chromium: held Alpha 32.125 failed after switching to Beta; no row feedback, reopened Alpha discarded 32.125, no real writes');
+      return;
+    }
+
+    await row('a').getByText('Price not saved', { exact: true }).waitFor();
+    assert.equal(await row('b').getByText('Price not saved', { exact: true }).count(), 0);
+    await click('a', lang.edit);
+    await recovery('1.5', '32.125');
+    assert.equal(fixture.requests.length, 1, 'opening the recovered editor retried a failed mutation without consent');
+    await retry(1.5, 32.125);
+    assert.equal(await row('a').getByText('Price not saved', { exact: true }).count(), 0);
+    await click('b', lang.edit);
+    assert.equal(await field('b').inputValue(), '2', 'merely typed Beta was retained as a failed submission');
+    await click('b', lang.cancel);
+
+    await click('a', lang.edit);
+    await field('a').fill('53.875');
+    const conflict = await saveHeld(32.125, 53.875);
+    await field('a').fill('99.75');
+    await focused(page, field('a'));
+    await page.keyboard.press('Escape');
+    await modal.waitFor({ state: 'hidden' });
+    await conflict({ status: 409, authoritativeInput: 50.875 });
+    assert.equal(fixture.requests.length, 3);
+    await interact(button(page, lang.settings));
+    await interact(button(modal, lang.section));
+    await row('a').getByText('Price conflict', { exact: true }).waitFor();
+    await row('a').getByRole('cell', { name: '$50.88', exact: true }).waitFor();
+    await click('a', lang.edit);
+    await recovery('50.875', '53.875');
+    assert.equal(fixture.requests.length, 3, 'reading conflict state caused an unauthorized retry');
+    await retry(50.875, 53.875);
+    assert.equal(await row('a').getByText('Price conflict', { exact: true }).count(), 0);
+
+    await click('a', lang.edit);
+    await field('a').fill('60');
+    const inPlaceConflict = await saveHeld(53.875, 60);
+    await inPlaceConflict({ status: 409, authoritativeInput: 59 });
+    await row('a').getByRole('alert').filter({ hasText: /^This price changed elsewhere\.$/ }).waitFor();
+    await row('a').getByText('Current · Input / 1M: USD 59', { exact: true }).waitFor();
+    assert.equal(await field('a').inputValue(), '60');
+    assert.equal(fixture.requests.length, 5);
+    await retry(59, 60);
+    assert.deepEqual(fixture.requests.map(request => request.body), [
+      intent(1.5, 32.125), intent(1.5, 32.125), intent(32.125, 53.875), intent(50.875, 53.875),
+      intent(53.875, 60), intent(59, 60),
+    ]);
+    assert.deepEqual(fixture.unexpected, []);
+    assert.deepEqual(fixture.lookups, []);
+    assert.deepEqual(issues, []);
+    console.log('Model pricing: row-scope feedback and submitted values survive switched rows and closed Settings; exact deliberate retries use reviewed authority and never keep merely typed prices');
+  } finally {
+    fixture.releaseManual();
     await page.close();
   }
 }
