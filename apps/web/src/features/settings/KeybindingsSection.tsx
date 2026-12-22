@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronsDown, ChevronsUp, Download, Ellipsis, Info, Layers, Pencil, Plus, RotateCcw, Search, Settings2, Upload, X } from 'lucide-react';
 import { KeymapSettingsSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, type AppSettingsPatch, type KeymapBinding, type KeymapPatch, type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -22,7 +23,7 @@ import { BindingEditor } from './BindingEditor';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import { CommandMacroPanel } from './CommandMacroPanel';
 import { ShortcutDiagnostics } from './ShortcutDiagnostics';
-import { menuAnchor, ShortcutIconButton, ShortcutSettingsMenu, type ShortcutMenuAnchor, type ShortcutMenuItem } from './KeybindingSettingsMenu';
+import { menuAnchor, ShortcutSettingsMenu, type ShortcutMenuAnchor, type ShortcutMenuItem } from './KeybindingSettingsMenu';
 import { KeybindingPreferencesDialog } from './KeybindingPreferencesDialog';
 import { KeybindingTree, commandDetailTarget, primaryCommandRow, type KeybindingTreeCommand, type KeybindingTreeHandle, type TreeMenuTarget } from './KeybindingTree';
 import { buildKeybindingTree, keybindingProductCategory, type KeybindingTreeRow } from './keybinding-tree';
@@ -362,12 +363,12 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       {activeProfile && <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]" title={t('kb.basedOn', { preset: inheritedScheme })}>
         {t('kb.basedOn', { preset: inheritedScheme })}
       </span>}
-      <ShortcutIconButton label={t('kb.more')} className="ml-auto" aria-haspopup="menu" aria-expanded={menu?.type === 'tools'}
-        onClick={e => menu?.type === 'tools' ? dismissMenu(true) : openMenu('tools', menuAnchor(e.currentTarget))}><Ellipsis size={18} /></ShortcutIconButton>
+      <IconButton label={t('kb.more')} icon={<Ellipsis size={18} />} className="ml-auto" aria-haspopup="menu" aria-expanded={menu?.type === 'tools'}
+        onClick={e => menu?.type === 'tools' ? dismissMenu(true) : openMenu('tools', menuAnchor(e.currentTarget))} />
     </div>
     <div className="flex shrink-0 items-center gap-1.5" role="toolbar" aria-label={t('kb.toolbar')}>
-      <ShortcutIconButton label={t('kb.expandCategories')} disabled={!visible.length} onClick={() => tree.current?.expandAll(true)}><ChevronsDown size={15} /></ShortcutIconButton>
-      <ShortcutIconButton label={t('kb.collapseCategories')} disabled={!visible.length} onClick={() => tree.current?.expandAll(false)}><ChevronsUp size={15} /></ShortcutIconButton>
+      <IconButton label={t('kb.expandCategories')} icon={<ChevronsDown size={15} />} disabled={!visible.length} onClick={() => tree.current?.expandAll(true)} />
+      <IconButton label={t('kb.collapseCategories')} icon={<ChevronsUp size={15} />} disabled={!visible.length} onClick={() => tree.current?.expandAll(false)} />
       <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] pl-2.5 pr-0.5 focus-within:border-[var(--accent)]">
         <Search size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
         <input ref={search} className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]"
@@ -377,7 +378,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
             if (e.nativeEvent.isComposing) return;
             if (e.key === 'ArrowDown') { e.preventDefault(); tree.current?.focusSelection(); }
           }} />
-        {query && <ShortcutIconButton label={t('kb.clearSearch')} onClick={() => { setSearch(''); search.current?.focus(); }}><X size={13} /></ShortcutIconButton>}
+        {query && <IconButton label={t('kb.clearSearch')} icon={<X size={13} />} onClick={() => { setSearch(''); search.current?.focus(); }} />}
         <BindingCaptureButton compact interval={interval} onCapture={findGesture} label={t('kb.recordSearch')} />
       </div>
     </div>
@@ -391,7 +392,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     <KeybindingTree ref={tree} groups={visible} filterKey={filterKey} emphasizeMatches={Boolean(gestureQuery)}
       openMenu={menu?.type && typeof menu.type === 'object' ? menu.type : undefined} onMenu={openMenu} onEdit={openEditor} />
     {message && <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
-      <span>{message}</span><ShortcutIconButton label={t('common.close')} onClick={() => setMessage('')}><X size={12} /></ShortcutIconButton>
+      <span>{message}</span><IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setMessage('')} />
     </div>}
     {menu && <ShortcutSettingsMenu key={typeof menu.type === 'object' ? ('rowId' in menu.type ? menu.type.rowId : menu.type.commandId) : menu.type} anchor={menu.anchor}
       label={t(menu.type === 'profile' ? 'kb.profile' : menu.type === 'tools' ? 'kb.more' : 'kb.actions')} items={menuItems()} onDismiss={dismissMenu} />}

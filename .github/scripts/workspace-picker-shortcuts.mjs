@@ -175,9 +175,9 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   await page.reload({ waitUntil: 'domcontentloaded' });
 
   await open();
-  assert.match(await dialog.getByRole('button', { name: 'Up', exact: true }).getAttribute('title'), /Ctrl.*B/i);
-  assert.match(await dialog.getByRole('button', { name: 'Cancel', exact: true }).getAttribute('title'), /F9/);
-  assert.equal(await dialog.getByRole('button', { name: 'Refresh location', exact: true }).getAttribute('title'), 'Refresh location');
+  assert.match(await dialog.getByRole('button', { name: 'Up', exact: true }).getAttribute('data-tooltip-content'), /Ctrl.*B/i);
+  assert.match(await dialog.getByRole('button', { name: 'Cancel', exact: true }).getAttribute('data-tooltip-content'), /F9/);
+  assert.equal(await dialog.getByRole('button', { name: 'Refresh location', exact: true }).getAttribute('data-tooltip-content'), 'Refresh location');
   await go(1);
   await focus(list);
   const beforeOld = browseCount();

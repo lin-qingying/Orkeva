@@ -319,22 +319,14 @@ export function Sidebar() {
                 {formatTaskTime(task.updatedAt)}
               </span>
             )}
-            <button
-              type="button"
-              aria-label={t('sidebar.archive')}
-              title={t('sidebar.archive')}
+            <IconButton size="auto" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
               onClick={(e) => {
                 e.stopPropagation();
                 void handleArchive(task);
               }}
-              className="absolute right-6 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            >
-              <Archive className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label={t('sidebar.taskActions')}
-              title={t('sidebar.taskActions')}
+              className="absolute! right-6 h-6 w-6 opacity-0 transition! hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            />
+            <IconButton size="auto" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
               onClick={(e) => {
                 e.stopPropagation();
                 const rect = e.currentTarget.getBoundingClientRect();
@@ -346,10 +338,8 @@ export function Sidebar() {
                   task,
                 });
               }}
-              className="absolute right-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
+              className="absolute! right-0 h-6 w-6 opacity-0 transition! hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+            />
           </span>
         )}
       </div>
@@ -513,20 +503,15 @@ export function Sidebar() {
                           </span>
                         )}
                         <span className="absolute top-0 right-0 h-6 w-6">
-                          <button
-                            type="button"
+                          <IconButton size="auto" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleNewTask(proj.id);
                             }}
                             aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
-                            title={t('sidebar.newTask')}
-                            className="absolute top-0 right-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition-all duration-150 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                          >
-                            <Plus className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                            className="absolute! top-0 right-0 h-6 w-6 opacity-0 transition-all! duration-150 hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                          />
+                          <IconButton size="auto" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
                             onClick={(e) => {
                               e.stopPropagation();
                               const rect = e.currentTarget.getBoundingClientRect();
@@ -538,12 +523,8 @@ export function Sidebar() {
                                 openingEvent: e.nativeEvent,
                               });
                             }}
-                            aria-label={t('sidebar.projectActions')}
-                            title={t('sidebar.projectActions')}
-                            className="absolute top-0 right-0 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition-all duration-150 hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:-translate-x-[22px] group-hover:opacity-100 group-focus-within:-translate-x-[22px] group-focus-within:opacity-100"
-                          >
-                            <MoreHorizontal className="h-3.5 w-3.5" />
-                          </button>
+                            className="absolute! top-0 right-0 h-6 w-6 opacity-0 transition-all! duration-150 hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:-translate-x-[22px] group-hover:opacity-100 group-focus-within:-translate-x-[22px] group-focus-within:opacity-100"
+                          />
                         </span>
                       </span>
                     </div>

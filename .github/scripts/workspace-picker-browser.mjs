@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
+import { exerciseActionButtons } from './action-buttons-browser.mjs';
 import { exerciseWorkspacePickerAffordances } from './workspace-picker-affordances.mjs';
 import { exerciseWorkspacePickerShortcuts } from './workspace-picker-shortcuts.mjs';
 
@@ -268,6 +269,7 @@ try {
     assert.equal(await dialog.count(), 0, 'System file attachment opened the Orkeva picker');
     await nativeChooser.setFiles(path.join(home, 'ordinary file.txt'));
     await page.getByText('ordinary file.txt', { exact: true }).waitFor();
+    await exerciseActionButtons(page, { url, projectRoot: latest, requests });
     assert.deepEqual(pageErrors, []);
 
     // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.

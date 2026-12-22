@@ -1,3 +1,4 @@
+import { IconButton } from '../../../components/ui/ActionButton';
 import { useAssetSource } from '../../../components/ui/AssetImage';
 import { useState } from 'react';
 import type { GraphNode } from '@orkeva/shared';
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { MarkdownView } from '../../../components/ui/MarkdownView';
+import { Tooltip } from '../../../components/ui/Tooltip';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
@@ -40,6 +42,9 @@ interface Props {
 export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const previousRevisionLabel = isZh ? '上一个版本' : 'Previous revision';
+  const nextRevisionLabel = isZh ? '下一个版本' : 'Next revision';
+  const downloadLabel = isZh ? '下载图片' : 'Download image';
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const notify = useNotificationStore((s) => s.notify);
 
@@ -110,21 +115,21 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
                 onClick={(e) => e.stopPropagation()}
                 className="pointer-events-auto flex items-center gap-0.5 rounded-full bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-md"
               >
-                <button
-                  type="button"
+                <IconButton
+                  size="xs"
+                  label={previousRevisionLabel}
+                  icon={<ChevronLeft className="h-2.5 w-2.5" />}
                   onClick={() => handleStepVersion(-1)}
-                  className="cursor-pointer rounded p-0.5 hover:bg-white/15"
-                >
-                  <ChevronLeft className="h-2.5 w-2.5" />
-                </button>
+                  className="text-white/80 hover:bg-white/15 hover:text-white"
+                />
                 <span>v{activeVersion}</span>
-                <button
-                  type="button"
+                <IconButton
+                  size="xs"
+                  label={nextRevisionLabel}
+                  icon={<ChevronRight className="h-2.5 w-2.5" />}
                   onClick={() => handleStepVersion(1)}
-                  className="cursor-pointer rounded p-0.5 hover:bg-white/15"
-                >
-                  <ChevronRight className="h-2.5 w-2.5" />
-                </button>
+                  className="text-white/80 hover:bg-white/15 hover:text-white"
+                />
               </div>
             )}
           </div>
@@ -132,7 +137,7 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
           {/* Hover Bottom Glass Bar */}
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-2 bottom-2 left-2 flex items-center justify-between rounded-xl bg-black/65 px-2.5 py-1.5 text-white opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100"
+            className="absolute right-2 bottom-2 left-2 flex items-center justify-between rounded-xl bg-black/65 px-2.5 py-1.5 text-white opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
           >
             <span className="flex min-w-0 items-center gap-1 truncate font-mono text-[10px] text-white/80">
               <Sparkles className="h-3 w-3 shrink-0 text-pink-300" />
@@ -141,13 +146,19 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
               </span>
             </span>
             <div className="flex items-center gap-1">
-              <a
-                href={assetUrl}
-                download={entity?.fileName || `${node.title}.png`}
-                className="rounded p-1 text-white/80 hover:bg-white/15 hover:text-white"
-              >
-                <Download className="h-3 w-3" />
-              </a>
+              <Tooltip content={downloadLabel} decorative>
+                {(triggerProps) => (
+                  <a
+                    {...triggerProps}
+                    href={assetUrl}
+                    download={entity?.fileName || `${node.title}.png`}
+                    aria-label={downloadLabel}
+                    className="rounded p-1 text-white/80 hover:bg-white/15 hover:text-white"
+                  >
+                    <Download aria-hidden="true" className="h-3 w-3" />
+                  </a>
+                )}
+              </Tooltip>
               <NodeHoverActions node={node} />
             </div>
           </div>
@@ -248,34 +259,32 @@ export function ArtifactEntityNode({ node, highlightState, isShaking }: Props) {
         <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
           {revisions.length > 1 && (
             <div className="flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-              <button
-                type="button"
+              <IconButton
+                size="xs"
+                label={previousRevisionLabel}
+                icon={<ChevronLeft className="h-2.5 w-2.5" />}
                 onClick={() => handleStepVersion(-1)}
-                className="cursor-pointer hover:text-[var(--text-primary)]"
-              >
-                <ChevronLeft className="h-2.5 w-2.5" />
-              </button>
+              />
               <span>v{activeVersion}</span>
-              <button
-                type="button"
+              <IconButton
+                size="xs"
+                label={nextRevisionLabel}
+                icon={<ChevronRight className="h-2.5 w-2.5" />}
                 onClick={() => handleStepVersion(1)}
-                className="cursor-pointer hover:text-[var(--text-primary)]"
-              >
-                <ChevronRight className="h-2.5 w-2.5" />
-              </button>
+              />
             </div>
           )}
           {!editing && (
-            <button
-              type="button"
+            <IconButton
+              size="xs"
+              label={isZh ? '编辑内容' : 'Edit content'}
+              icon={<Pencil className="h-3 w-3" />}
               onClick={() => {
                 setDraftText(bodyText);
                 setEditing(true);
               }}
-              className="cursor-pointer rounded p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <Pencil className="h-3 w-3" />
-            </button>
+              className="opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
+            />
           )}
         </div>
       </div>

@@ -10,6 +10,7 @@ import {
 } from '@xyflow/react';
 import { Trash2 } from 'lucide-react';
 import type { EdgeKind, EdgePayloadMode, GraphEdge } from '@orkeva/shared';
+import { IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -78,6 +79,7 @@ export const ContextEdge = memo(function ContextEdge({
   const dstInternal = useInternalNode(target);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const commandTargetsThisEdge = useGraphStore((s) => s.selectedEdgeId === id);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
   const notify = useNotificationStore((s) => s.notify);
@@ -384,14 +386,19 @@ export const ContextEdge = memo(function ContextEdge({
               )}
 
               {(hovered || selected) && (
-                <button
-                  type="button"
+                <IconButton
+                  size="xs"
+                  tone="danger"
+                  commandId="deleteEdge"
+                  scope="canvas"
+                  shortcutDisabled={!commandTargetsThisEdge}
+                  hintClassName="absolute bottom-full right-0 z-30 mb-1"
+                  hintVariant="compact"
+                  label={t('canvas.cutEdge')}
+                  icon={<Trash2 className="h-2.5 w-2.5" />}
+                  className="ml-0.5"
                   onClick={handleDelete}
-                  aria-label={t('canvas.cutEdge')}
-                  className="ml-0.5 cursor-pointer rounded-full p-0.5 text-[var(--text-muted)] hover:bg-rose-500/15 hover:text-rose-500"
-                >
-                  <Trash2 className="h-2.5 w-2.5" />
-                </button>
+                />
               )}
             </div>
 

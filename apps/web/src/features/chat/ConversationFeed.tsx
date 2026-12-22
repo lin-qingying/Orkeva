@@ -24,7 +24,7 @@ import {
 import { Button } from '../../components/ui/Button';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
-import { Tooltip } from '../../components/ui/Tooltip';
+import { IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore';
@@ -425,35 +425,17 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                           </div>
 
                           {/* Subtle hover actions for User Message */}
-                          <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                            <Tooltip content={isZh ? '复制' : 'Copy'}>
-                              <button
-                                type="button"
-                                onClick={() => handleCopy(msg.id, msg.content)}
-                                className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                              >
-                                {copiedId === msg.id ? (
-                                  <Check className="h-3 w-3 text-emerald-500" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                              </button>
-                            </Tooltip>
-                            <Tooltip content={isZh ? '编辑并重发' : 'Edit & resend'}>
-                              <button
-                                type="button"
-                                aria-label={isZh ? '编辑并重发' : 'Edit & resend'}
-                                disabled={sendingMessage || chatRevision < 0}
-                                onClick={() => {
-                                  if (!activeTaskId || chatRevision < 0) return;
-                                  setEditDraft(msg.content);
-                                  setEditing({ taskId: activeTaskId, messageId: msg.id, revision: chatRevision });
-                                }}
-                                className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                            </Tooltip>
+                          <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                            <IconButton size="xs" label={isZh ? '复制' : 'Copy'}
+                              icon={copiedId === msg.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                              onClick={() => handleCopy(msg.id, msg.content)} />
+                            <IconButton size="xs" label={isZh ? '编辑并重发' : 'Edit & resend'}
+                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || chatRevision < 0}
+                              onClick={() => {
+                                if (!activeTaskId || chatRevision < 0) return;
+                                setEditDraft(msg.content);
+                                setEditing({ taskId: activeTaskId, messageId: msg.id, revision: chatRevision });
+                              }} />
                           </div>
                         </>
                       )}
@@ -572,34 +554,16 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     {/* Calm Message Action & Telemetry Bar */}
                     <div
                       className={`flex items-center justify-between gap-3 pt-0.5 transition-opacity ${
-                        isLast ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        isLast ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'
                       }`}
                     >
                       <div className="flex items-center gap-0.5">
-                        <Tooltip content={isZh ? '复制回复' : 'Copy'}>
-                          <button
-                            type="button"
-                            onClick={() => handleCopy(msg.id, msg.content)}
-                            className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          >
-                            {copiedId === msg.id ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </Tooltip>
-                        <Tooltip content={isZh ? '重新生成' : 'Regenerate'}>
-                          <button
-                            type="button"
-                            aria-label={isZh ? '重新生成' : 'Regenerate'}
-                            disabled={sendingMessage || chatRevision < 0}
-                            onClick={() => void handleRegenerate(msg)}
-                            className="cursor-pointer rounded-md p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
-                          >
-                            <RotateCw className="h-3.5 w-3.5" />
-                          </button>
-                        </Tooltip>
+                        <IconButton size="xs" label={isZh ? '复制回复' : 'Copy reply'}
+                          icon={copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                          onClick={() => handleCopy(msg.id, msg.content)} />
+                        <IconButton size="xs" label={isZh ? '重新生成' : 'Regenerate'}
+                          icon={<RotateCw className="h-3.5 w-3.5" />} disabled={sendingMessage || chatRevision < 0}
+                          onClick={() => void handleRegenerate(msg)} />
                       </div>
 
                       <div className="tabular-nums flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">

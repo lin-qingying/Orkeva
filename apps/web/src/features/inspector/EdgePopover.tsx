@@ -5,6 +5,7 @@ import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
 import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
 import { ArrowRight, Trash2, X } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
@@ -150,14 +151,9 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
             aria-labelledby={enableLabelId}
             aria-describedby={contextNotice ? contextNoticeId : undefined}
           />
-          <button
-            type="button"
+          <IconButton size="auto" label={t('inspector.closeEdgeDetails')} icon={<X className="h-3.5 w-3.5" />}
             onClick={() => selectEdge(null)}
-            aria-label={t('inspector.closeEdgeDetails')}
-            className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
+            className="rounded p-1" />
         </div>
       </div>
 

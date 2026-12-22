@@ -29,6 +29,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Input, Textarea } from '../../components/ui/Input';
@@ -349,13 +350,10 @@ export function ProviderEditor({
       {/* Sticky Top Bar — stays pinned while scrolling long provider forms */}
       <div className="sticky -top-5 z-20 -mx-6 -mt-5 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-6 py-3 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
+          <IconButton size="auto" label={isZh ? '返回供应商列表' : 'Back to providers'}
+            icon={<ArrowLeft className="h-4 w-4" />}
             onClick={requestBack}
-            className="cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
+            className="rounded-lg p-1.5" />
           <div className="min-w-0">
             <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
               {isNew ? t('provider.editor.newTitle') : draft.name}
@@ -574,13 +572,10 @@ export function ProviderEditor({
                   </div>
                 </div>
                 <Switch checked={k.enabled} onChange={(enabled) => updateKey(k.id, { enabled })} />
-                <button
-                  type="button"
+                <IconButton size="auto" tone="danger" label={isZh ? '移除此密钥' : 'Remove this key'}
+                  icon={<Trash2 className="h-3.5 w-3.5" />}
                   onClick={() => removeKey(k.id)}
-                  className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  className="rounded p-1" />
               </div>
             ))}
           </div>
@@ -777,26 +772,11 @@ export function ProviderEditor({
                         </button>
 
                         {/* Per-Model Deep Config Trigger */}
-                        <Tooltip content={t('model.config.title')}>
-                          <button
-                            type="button"
-                            onClick={() => setEditingModel(m)}
-                            aria-label={t('model.config.title')}
-                            className="ml-0.5 cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          >
-                            <SlidersHorizontal className="h-3 w-3" />
-                          </button>
-                        </Tooltip>
+                        <IconButton size="auto" label={t('model.config.title')} icon={<SlidersHorizontal className="h-3 w-3" />}
+                          onClick={() => setEditingModel(m)} className="ml-0.5 rounded p-0.5" />
 
-                        <Tooltip content={isZh ? '从此供应商移除' : 'Remove from provider'}>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveModel(m.id)}
-                            className="cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </Tooltip>
+                        <IconButton size="auto" tone="danger" label={isZh ? '从此供应商移除' : 'Remove from provider'}
+                          icon={<X className="h-3 w-3" />} onClick={() => handleRemoveModel(m.id)} className="rounded p-0.5" />
                       </div>
                     );
                   })}
@@ -990,17 +970,14 @@ export function ProviderEditor({
                     <span className="truncate text-[var(--text-primary)]">
                       {hk}: {hv}
                     </span>
-                    <button
-                      type="button"
+                    <IconButton size="auto" tone="danger" label={isZh ? '移除请求头 ' + hk : 'Remove header ' + hk}
+                      icon={<X className="h-3 w-3" />}
                       onClick={() => {
                         const next = { ...draft.customHeaders };
                         delete next[hk];
                         setDraft((d) => ({ ...d, customHeaders: next }));
                       }}
-                      className="cursor-pointer text-[var(--text-muted)] hover:text-rose-500"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    />
                   </div>
                 ))}
                 <div className="flex gap-2">

@@ -1,3 +1,4 @@
+import { IconButton } from '../../components/ui/ActionButton';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useNotificationStore, type AppNotification } from './notificationStore';
@@ -33,14 +34,8 @@ export function NotificationToast({ item, dismiss }: { item: AppNotification; di
         </button>
       )}
 
-      <button
-        type="button"
-        aria-label={announced ? t('common.close') : undefined}
-        onClick={() => dismiss(item.id)}
-        className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
+      <IconButton label={t('common.close')} size="xs" aria-describedby={messageId}
+        icon={<X className="h-3.5 w-3.5" />} onClick={() => dismiss(item.id)} />
     </div>
   );
 }

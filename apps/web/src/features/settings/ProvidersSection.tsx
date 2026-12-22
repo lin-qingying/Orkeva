@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { AssistantModelPoolScope, ProviderConfig, ProviderPreset } from '@orkeva/shared';
 import { Check, ChevronRight, KeyRound, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
@@ -170,13 +171,10 @@ export function ProvidersSection() {
                     checked={p.enabled}
                     onChange={(enabled) => void updateProvider(p.id, { enabled })}
                   />
-                  <button
-                    type="button"
+                  <IconButton size="auto" tone="danger" label={t('settings.providers.deleteTitle', { name: p.name })}
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
                     onClick={() => setConfirmDelete(p)}
-                    className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    className="rounded p-1" />
                 </div>
               </div>
             );

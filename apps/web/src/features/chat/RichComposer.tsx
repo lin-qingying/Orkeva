@@ -28,8 +28,8 @@ import {
   X,
 } from 'lucide-react';
 import { ModelSelect } from '../../components/ui/ModelSelect';
-import { useFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
-import { Tooltip } from '../../components/ui/Tooltip';
+import { fixedEditorConfirmation, matchesFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -340,7 +340,6 @@ export function RichComposer({
   const projectMenuId = useId();
   const projectPickerLabel = isZh ? '选择项目' : 'Select project';
   const browseProjectFilesLabel = isZh ? '浏览项目文件…' : 'Browse project files…';
-  const browseProjectConfirmation = useFixedEditorConfirmation(browseProjectFilesLabel);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectMenuPos, setProjectMenuPos] = useState<AnchorPos | null>(null);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -899,7 +898,7 @@ export function RichComposer({
 
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (activeProject && browseProjectConfirmation.matches(e.nativeEvent)) {
+    if (activeProject && matchesFixedEditorConfirmation(e.nativeEvent)) {
       e.preventDefault();
       openProjectFileBrowser();
     } else if (e.key === 'Escape') {
@@ -982,13 +981,11 @@ export function RichComposer({
               placeholder={t('composer.searchFiles')}
               className="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
             />
-            <button
-              type="button"
-              onClick={() => setFilePickerOpen(false)}
-              className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <IconButton size="xs" label={isZh ? '关闭文件搜索' : 'Close file search'}
+              icon={<X className="h-3.5 w-3.5" />} onClick={() => {
+                setFilePickerOpen(false);
+                textareaRef.current?.focus();
+              }} />
           </div>
           <div className="max-h-52 overflow-y-auto p-1.5">
             {fileResults.length === 0 ? (
@@ -1014,11 +1011,12 @@ export function RichComposer({
             )}
           </div>
           <div className="border-t border-[var(--border-subtle)] p-1.5">
-            <button type="button" onClick={() => openProjectFileBrowser()} {...browseProjectConfirmation.triggerProps}
+            <ActionButton variant="plain" label={browseProjectFilesLabel} fixedShortcut={fixedEditorConfirmation}
+              onClick={() => openProjectFileBrowser()}
               className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)]">
               <FolderOpen size={14} aria-hidden />
               {browseProjectFilesLabel}
-            </button>
+            </ActionButton>
           </div>
         </div>
       )}
@@ -1130,11 +1128,9 @@ export function RichComposer({
                   <Layers className="h-3 w-3 text-[var(--accent)]" />
                   <span>{isZh ? '本条消息引用：' : 'This message references:'}</span>
                   <span className="max-w-[180px] truncate" title={boundNode.id}>{boundNode.title} ({boundNode.id})</span>
-                  <button type="button" disabled={sending}
-                    aria-label={isZh ? '移除节点引用' : 'Remove node reference'}
-                    onClick={() => setNodeReference(null)}>
-                    <X className="h-3 w-3" />
-                  </button>
+                  <IconButton size="xs" className="!size-4" disabled={sending}
+                    label={isZh ? '移除节点引用' : 'Remove node reference'} icon={<X className="h-3 w-3" />}
+                    onClick={() => setNodeReference(null)} />
                 </span>
               ) : offeredNode && (
                 <button type="button" disabled={sending}
@@ -1150,13 +1146,8 @@ export function RichComposer({
                 <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
                   <ActiveHintIcon className="h-3 w-3" />
                   <span>{isZh ? activeHintMeta.zh : activeHintMeta.en}</span>
-                  <button
-                    type="button"
-                    onClick={() => setModeHint(null)}
-                    className="cursor-pointer rounded-full hover:opacity-70"
-                  >
-                    <X className="h-2.5 w-2.5" />
-                  </button>
+                  <IconButton size="xs" className="!size-4 !rounded-full" label={isZh ? '移除模式提示' : 'Remove mode hint'}
+                    icon={<X className="h-2.5 w-2.5" />} onClick={() => setModeHint(null)} />
                 </span>
               )}
 
@@ -1167,13 +1158,10 @@ export function RichComposer({
                     className="group relative h-11 w-11 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-input)]"
                   >
                     <AssetImage src={att.assetUrl} alt={att.label} className="h-full w-full object-cover" />
-                    <button
-                      type="button"
+                    <IconButton size="xs" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
+                      icon={<X className="h-2.5 w-2.5" />}
                       onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))}
-                      className="absolute top-0.5 right-0.5 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-black/70 text-white opacity-0 transition group-hover:opacity-100"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
+                      className="!absolute top-0.5 right-0.5 !size-4 !rounded-full !bg-black/70 !text-white opacity-0 transition focus-visible:opacity-100 group-hover:opacity-100" />
                   </div>
                 ) : (
                   <span
@@ -1192,13 +1180,8 @@ export function RichComposer({
                     >
                       {att.label}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))}
-                      className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
+                    <IconButton size="xs" className="!size-4" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
+                      icon={<X className="h-2.5 w-2.5" />} onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
                   </span>
                 ),
               )}
@@ -1225,9 +1208,11 @@ export function RichComposer({
           {/* Bottom Control Row (Unified h-8 Rhythm) */}
           <div className="mt-2.5 flex items-center justify-between gap-2">
             {/* Left: Extensible Scrollable `+` Button */}
-            <button
+            <IconButton
               ref={plusBtnRef}
-              type="button"
+              size="md"
+              label={isZh ? '添加素材或工具' : 'Add items'}
+              aria-expanded={plusMenuOpen}
               onClick={() => {
                 setProjectMenuOpen(false);
                 setModeMenuOpen(false);
@@ -1236,20 +1221,11 @@ export function RichComposer({
                   return !v;
                 });
               }}
-              aria-label={isZh ? '添加素材或工具' : 'Add items'}
-              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border transition outline-none ${
-                plusMenuOpen
-                  ? 'border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Plus
-                className={`h-4 w-4 transition-transform duration-150 ${
-                  plusMenuOpen ? 'rotate-45' : ''
-                }`}
-                strokeWidth={1.9}
-              />
-            </button>
+              icon={<Plus className={`h-4 w-4 transition-transform duration-150 ${plusMenuOpen ? 'rotate-45' : ''}`} strokeWidth={1.9} />}
+              className={`!rounded-full border ${plusMenuOpen
+                ? 'border-[var(--border-strong)] bg-[var(--bg-active)] text-[var(--text-primary)]'
+                : 'border-[var(--border-default)]'}`}
+            />
 
             {/* Right: Standalone Reasoning Effort (left) -> Standalone Model Select (right) -> Send/Stop */}
             <div className="flex items-center gap-1">
@@ -1296,26 +1272,13 @@ export function RichComposer({
               )}
 
               {sending && onStop ? (
-                <Tooltip content={isZh ? '停止生成' : 'Stop generating'}>
-                  <button
-                    type="button"
-                    onClick={onStop}
-                    aria-label={isZh ? '停止生成' : 'Stop generating'}
-                    className="ml-0.5 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] transition active:scale-95 hover:bg-[var(--btn-primary-hover)]"
-                  >
-                    <Square className="h-3 w-3 fill-current" />
-                  </button>
-                </Tooltip>
+                <IconButton size="md" variant="primary" label={isZh ? '停止生成' : 'Stop generating'}
+                  icon={<Square className="h-3 w-3 fill-current" />} onClick={onStop}
+                  className="ml-0.5 !size-8 !rounded-full !p-0" />
               ) : (
-                <button
-                  type="button"
-                  disabled={!canSend}
-                  onClick={() => void handleSend()}
-                  aria-label={t('composer.send')}
-                  className="ml-0.5 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] transition active:scale-95 hover:bg-[var(--btn-primary-hover)] disabled:cursor-not-allowed disabled:opacity-25"
-                >
-                  <ArrowUp className="h-4 w-4 stroke-[2.2]" />
-                </button>
+                <IconButton size="md" variant="primary" label={t('composer.send')}
+                  icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} disabled={!canSend} onClick={() => void handleSend()}
+                  className="ml-0.5 !size-8 !rounded-full !p-0" />
               )}
             </div>
           </div>
@@ -1449,13 +1412,8 @@ export function RichComposer({
               {plusQuery.length > 0 && (
                 <div className="mb-1 flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
                   <span className="truncate font-mono">{plusQuery}</span>
-                  <button
-                    type="button"
-                    onClick={() => setPlusQuery('')}
-                    className="cursor-pointer text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
+                  <IconButton size="xs" label={t('common.clear')} icon={<X className="h-3 w-3" />}
+                    onClick={() => setPlusQuery('')} />
                 </div>
               )}
 

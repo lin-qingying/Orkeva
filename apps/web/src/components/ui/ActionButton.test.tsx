@@ -1,27 +1,69 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ActionButton, IconButton } from './ActionButton';
+import { fixedBindingEditorConfirmation, fixedEditorConfirmation } from './fixed-editor-shortcut';
 
 describe('shared action buttons', () => {
-  it('keeps an icon-only submit button native and exposes localized name and hover text', () => {
+  it('keeps an icon-only submit native with a localized name and non-native tooltip content', () => {
     const html = renderToStaticMarkup(<IconButton label="前往" type="submit" icon={<svg aria-hidden="true" />} />);
+    expect(html.match(/<button\b/g)).toHaveLength(1);
     expect(html).toContain('type="submit"');
     expect(html).toContain('aria-label="前往"');
-    expect(html).toContain('title="前往"');
-    expect(html).toContain('<svg');
-    expect(html).not.toContain('>前往<');
+    expect(html).toContain('data-tooltip-content="前往"');
+    expect(html).not.toMatch(/\stitle=|role="tooltip"|>前往</);
+    expect(html).toMatch(/<span aria-hidden="true"[^>]*><svg/);
   });
 
-  it('preserves disabled and pressed states, focus description and rich trailing content', () => {
-    const icon = renderToStaticMarkup(<IconButton label="Hidden items" aria-pressed={false} disabled
-      icon={<svg aria-hidden="true" />} />);
-    expect(icon).toContain('disabled=""');
-    expect(icon).toContain('aria-pressed="false"');
-    expect(icon).toContain('title="Hidden items"');
+  it('preserves custom layout, base interaction classes, danger tone, and disabled/pressed state', () => {
+    const html = renderToStaticMarkup(<IconButton label="Hidden items" disabled aria-pressed={false}
+      size="auto" tone="danger" className="absolute right-0 h-5 w-6" icon={<svg />} />);
+    expect(html).toContain('disabled=""');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain('data-tooltip-content="Hidden items"');
+    expect(html).toContain('absolute right-0 h-5 w-6');
+    expect(html).toContain('focus-visible:outline-2');
+    expect(html).toContain('enabled:hover:bg-rose-500/12');
+    expect(html).toContain('disabled:opacity-35');
+    expect(html).not.toContain('size-7');
+    expect(html).not.toMatch(/\brelative\b/);
+    expect(renderToStaticMarkup(<IconButton label="Hidden" aria-pressed icon={<svg />} />))
+      .toContain('bg-[var(--bg-active)]');
+  });
+
+  it('respects the primary variant foreground and square geometry', () => {
+    const html = renderToStaticMarkup(<IconButton label="Submit decision" size="md" variant="primary" icon={<svg />} />);
+    expect(html).toContain('size-8');
+    expect(html).toContain('text-[var(--btn-primary-fg)]');
+    expect(html).not.toContain('text-[var(--text-secondary)]');
+    expect(html).not.toContain('px-2.5');
+  });
+
+  it('does not add shortcut metadata to disabled actions or redundant tooltips when disabled by choice', () => {
+    const disabled = renderToStaticMarkup(<ActionButton label="Confirm" disabled commandId="filePicker.confirm"
+      scope="file-picker">Select folder</ActionButton>);
+    expect(disabled).toContain('data-tooltip-content="Confirm"');
+    expect(disabled).not.toContain('aria-keyshortcuts');
+    expect(disabled).not.toContain('data-shortcut-binding');
     const action = renderToStaticMarkup(<ActionButton label="Confirm" description="A directory is selected"
-      aria-describedby="location-id" trailing={<span>Details</span>}>Select folder</ActionButton>);
+      aria-describedby="location-id" tooltip={false} trailing={<span>Details</span>}>Select folder</ActionButton>);
+    expect(action).not.toMatch(/\stitle=|data-tooltip-content=/);
     expect(action).toContain('aria-describedby="location-id"');
     expect(action).toContain('aria-description="A directory is selected"');
     expect(action).toContain('Select folder<span>Details</span>');
+  });
+
+  it('supports local editor metadata and only renders a local keycap on explicit request', () => {
+    const control = renderToStaticMarkup(<ActionButton label="Run query" fixedShortcut={fixedEditorConfirmation}>
+      Run query
+    </ActionButton>);
+    expect(control).toContain('aria-keyshortcuts="Control+Enter Meta+Enter"');
+    expect(control).toMatch(/data-tooltip-content="Run query \([^"]*Enter\)"/);
+    expect(control).not.toContain('<kbd');
+    const bare = renderToStaticMarkup(<ActionButton label="OK" fixedShortcut={fixedBindingEditorConfirmation}
+      hintMode="always" hintClassName="fixed-hint">OK</ActionButton>);
+    expect(bare).toContain('data-tooltip-content="OK (Enter)"');
+    expect(bare).toContain('aria-description=');
+    expect(bare).not.toContain('aria-keyshortcuts');
+    expect(bare).toMatch(/aria-hidden="true" class="fixed-hint"><kbd/);
   });
 });
