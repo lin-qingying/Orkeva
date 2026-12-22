@@ -96,6 +96,32 @@ describe('canvas node mutation acknowledgements', () => {
     expect(publish).toHaveBeenLastCalledWith('已创建分叉：稿件', { kind: 'success', announce: true });
   });
 
+  it('can bind shared stop feedback to the initiating workbench generation without losing the shared lease', async () => {
+    const wait = deferred<{ ok: boolean }>();
+    const api = mockApi();
+    api.stopToolNode.mockReturnValueOnce(wait.promise);
+    const publish = vi.fn();
+    const actions = createCanvasNodeActions(() => shown, publish, api);
+    let ownsOpening = true;
+    const old = actions.run(running.id, 'stop', 'Manuscript', false, undefined, undefined, () => ownsOpening);
+    ownsOpening = false;
+    await actions.run(running.id, 'stop', 'Manuscript', false);
+    expect(api.stopToolNode).toHaveBeenCalledTimes(1);
+    wait.reject(new Error('private backend'));
+    await old;
+    expect(publish).not.toHaveBeenCalled();
+
+    api.stopToolNode.mockResolvedValueOnce({ ok: false });
+    await actions.run(running.id, 'stop', 'Manuscript', false, undefined, undefined, () => true);
+    expect(publish).toHaveBeenCalledExactlyOnceWith('Could not stop tool: Manuscript', { kind: 'error', announce: true });
+
+    api.stopToolNode.mockResolvedValueOnce({ ok: false });
+    const publishInModal = vi.fn();
+    await actions.run(running.id, 'stop', 'Manuscript', false, undefined, undefined, () => true, publishInModal);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publishInModal).toHaveBeenCalledExactlyOnceWith('Could not stop tool: Manuscript', { kind: 'error', announce: true });
+  });
+
   it('allows a configured default terminal once and rejects a 200 tool-error snapshot', async () => {
     const idle = { ...running, toolSnapshot: ToolNodeSnapshotSchema.parse({ status: 'idle' }) };
     const state = { ...shown, graph: { ...graph, nodes: [idle] } };

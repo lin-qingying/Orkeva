@@ -12,6 +12,9 @@ import { exerciseComponentAccessibility } from './component-accessibility-browse
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
+import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
+import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
+import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
 import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './decision-visit-browser.mjs';
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
 import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactHttpAcknowledgement, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
@@ -321,6 +324,11 @@ try {
     await exerciseDecisionVisitIsolation(browser, { url, projectRoot: latest });
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
+    await exerciseToolWorkbenchStdinOwnership(browser, { url, projectRoot: latest });
+    await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
+    await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
+    await exerciseNetworkFieldOwnership(browser, { url });
+    await exerciseNetworkFieldOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });

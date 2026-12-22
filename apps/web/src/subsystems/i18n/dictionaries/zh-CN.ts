@@ -352,6 +352,7 @@ export const zhCN = {
   'settings.network.retriesDesc': '遇到网络抖动、429 或 5xx 时的默认重试次数',
   'settings.network.tlsSkip': '忽略 TLS 证书校验',
   'settings.network.tlsSkipDesc': '仅在连接自签名内网中转或调试抓包代理时开启',
+  'settings.network.fieldSaveFailed': '未能保存“{field}”。',
   'settings.network.probeCard': '出站连通性测试',
   'settings.network.probePlaceholder': '测试目标地址（如 https://api.openai.com）',
   'settings.network.probeBtn': '测试出站连通性',

@@ -151,7 +151,7 @@ export function createCanvasNodeActions(
   }
 
   async function run(nodeId: string, action: Action, target: string, isZh: boolean, expectedKey?: string,
-    choice?: CanvasDecisionChoice) {
+    choice?: CanvasDecisionChoice, ownsFeedback?: () => boolean, publishFeedback: Publish = publish) {
     const origin = captureCanvasNodeAction(read(), nodeId, action, choice);
     if (!origin) return;
     const key = actionKey(origin.visit, nodeId, action);
@@ -161,8 +161,8 @@ export function createCanvasNodeActions(
     try {
       changed(key);
       const result = await settleCanvasNodeAction(origin, action, read, api, choice, record);
-      if (result === 'obsolete' || !currentNode(origin, read())) return;
-      publish(namedCanvasAction(feedback[action][result][isZh ? 1 : 0], target, isZh),
+      if (result === 'obsolete' || !currentNode(origin, read()) || (ownsFeedback && !ownsFeedback())) return;
+      publishFeedback(namedCanvasAction(feedback[action][result][isZh ? 1 : 0], target, isZh),
         { kind: result === 'accepted' ? 'success' : 'error', announce: true });
     } finally {
       pending.delete(key);
@@ -189,7 +189,10 @@ const actions = createCanvasNodeActions(
   }),
 );
 
-export function useCanvasNodeAction<A extends Action>(nodeId: string | undefined, action: A, isZh: boolean) {
+export function useCanvasNodeAction<A extends Action>(
+  nodeId: string | undefined, action: A, isZh: boolean, ownsFeedback?: () => boolean,
+  publishFeedback?: Publish,
+) {
   const key = useGraphStore(state => {
     const visit = captureCanvasTaskVisit(state);
     return visit && nodeId ? actionKey(visit, nodeId, action) : '';
@@ -198,7 +201,7 @@ export function useCanvasNodeAction<A extends Action>(nodeId: string | undefined
   const getPending = useCallback(() => actions.isPending(key), [key]);
   const pending = useSyncExternalStore(subscribe, getPending, () => false);
   const run = useCallback((target: string, ...[choice]: ActionChoice<A>) => {
-    if (nodeId && key) void actions.run(nodeId, action, target, isZh, key, choice);
-  }, [nodeId, key, action, isZh]);
+    if (nodeId && key) void actions.run(nodeId, action, target, isZh, key, choice, ownsFeedback, publishFeedback);
+  }, [nodeId, key, action, isZh, ownsFeedback, publishFeedback]);
   return { pending, run };
 }

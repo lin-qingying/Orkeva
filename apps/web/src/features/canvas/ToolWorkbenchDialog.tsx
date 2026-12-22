@@ -1,6 +1,6 @@
 import { localToolExample } from '../../services/tool-example';
-import { useEffect, useId, useRef, useState } from 'react';
-import type { ToolNodeConfig } from '@orkeva/shared';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { GraphNode, ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
   Database,
@@ -20,7 +20,6 @@ import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
-import { useEditorComposition } from '../../components/ui/editor-composition';
 import { Input, Textarea } from '../../components/ui/Input';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { Select } from '../../components/ui/Select';
@@ -29,6 +28,109 @@ import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { namedCanvasAction, useCanvasNodeActionTarget } from './node-action-target';
+import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
+import {
+  acceptedTerminalInput, confirmedFixNode, createWorkbenchLeases, currentToolWorkbenchNode, runningTerminalSession,
+  sameWorkbenchRuntime, settleTerminalInputDraft, workbenchLeaseKey, type TerminalInputDraft, type ToolWorkbenchOpening,
+} from './tool-workbench-session';
+
+const workbenchLeases = createWorkbenchLeases();
+const noPendingWorkbenchAction = () => false;
+
+function useWorkbenchBusy(key: string) {
+  return useSyncExternalStore(workbenchLeases.subscribe, () => workbenchLeases.busy(key), noPendingWorkbenchAction);
+}
+
+type TerminalInputState = Readonly<{
+  sessionId: string | undefined;
+  draft: TerminalInputDraft;
+  feedback?: 'failed' | 'sent';
+}>;
+
+function emptyTerminalInput(sessionId: string | undefined): TerminalInputState {
+  return { sessionId, draft: { text: '' } };
+}
+
+function TerminalInput({ opening, title, sessionId, running }: {
+  opening: ToolWorkbenchOpening;
+  title: string;
+  sessionId: string | undefined;
+  running: boolean;
+}) {
+  const { locale } = useI18n();
+  const isZh = locale === 'zh-CN';
+  const stdinId = useId();
+  const feedbackId = useId();
+  const [stored, setInput] = useState(() => emptyTerminalInput(sessionId));
+  const input = stored.sessionId === sessionId ? stored : emptyTerminalInput(sessionId);
+  // Rotate the draft in the same render as session authority, keeping the real
+  // input element and focus if one running session is replaced directly.
+  if (input !== stored) setInput(input);
+  const mounted = useRef(false);
+  const leaseKey = workbenchLeaseKey(opening, 'stdin', sessionId);
+  const pending = useWorkbenchBusy(leaseKey);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const send = async () => {
+    const live = currentToolWorkbenchNode(opening, useGraphStore.getState());
+    const submitted = input.draft;
+    if (!sessionId || runningTerminalSession(live) !== sessionId || !submitted.text.trim()) return;
+    const release = workbenchLeases.begin(leaseKey);
+    if (!release) return;
+    setInput(current => current.sessionId === sessionId ? { ...current, feedback: undefined } : current);
+    try {
+      let accepted = false;
+      try {
+        accepted = acceptedTerminalInput(
+          await apiClient.sendToolInput(opening.visit.taskId, opening.nodeId, sessionId, submitted.text),
+        );
+      } catch {
+        // Do not leak backend detail or treat a transport error as delivery.
+      }
+      const stillLive = currentToolWorkbenchNode(opening, useGraphStore.getState());
+      if (!mounted.current || stillLive?.toolSnapshot?.sessionId !== sessionId) return;
+      setInput(current => current.sessionId === sessionId ? {
+        ...current,
+        draft: settleTerminalInputDraft(current.draft, submitted, accepted),
+        feedback: accepted ? 'sent' : 'failed',
+      } : current);
+    } finally {
+      release();
+    }
+  };
+
+  const label = (en: string, zh: string) => namedCanvasAction(isZh ? zh : en, title, isZh);
+  const feedback = input.feedback;
+  const feedbackText = pending ? label('Sending terminal input', '正在发送终端输入')
+    : feedback === 'failed' ? label('Could not send terminal input', '无法发送终端输入')
+    : feedback === 'sent' ? label('Terminal input sent', '已发送终端输入') : undefined;
+
+  return <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2.5">
+    <div className="flex items-center gap-2">
+      <label htmlFor={stdinId} className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+        {isZh ? '终端输入' : 'Terminal input'}
+      </label>
+      <Input id={stdinId} mono value={input.draft.text} aria-busy={pending || undefined}
+        aria-describedby={feedbackText ? feedbackId : undefined}
+        onChange={event => {
+          setInput({ sessionId, draft: { text: event.currentTarget.value } });
+        }}
+        onCommit={() => void send()}
+        placeholder={running
+          ? (isZh ? '向运行中的终端发送输入…' : 'Send stdin to running process…')
+          : (isZh ? '进程未运行，请先点击上方运行' : 'Start process first to send input')}
+        disabled={!running} />
+    </div>
+    {feedbackText && <p id={feedbackId} role={feedback === 'failed' && !pending ? 'alert' : 'status'}
+      className={`mt-1 break-words text-[11px] ${feedback === 'failed' && !pending ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
+      {feedbackText}
+    </p>}
+  </div>;
+}
 
 /**
  * Full Interactive Software Tool Workbench Modal:
@@ -36,60 +138,79 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
  * so humans and AI share the exact same live tool instance without cluttering or freezing the zoomed canvas.
  */
 export function ToolWorkbenchDialog() {
+  const taskId = useGraphStore(state => state.activeTaskId);
+  const visit = useGraphStore(state => state.getTaskVisit());
+  const graph = useGraphStore(state => state.graph);
+  const loading = useGraphStore(state => state.loadingTask);
+  const nodeId = useGraphStore(state => state.activeToolWorkbenchNodeId);
+  const generation = useGraphStore(state => state.toolWorkbenchOpening);
+  const node = graph?.nodes.find(item => item.id === nodeId);
+  const cfg = node?.toolConfig;
+  if (loading || !taskId || !graph || graph.taskId !== taskId || !node || !cfg) return null;
+  const opening: ToolWorkbenchOpening = { visit: {
+    taskId, visit, graphId: graph.id, graphCreatedAt: graph.createdAt,
+  }, nodeId: node.id, generation, toolKind: cfg.toolKind };
+  return <OpenToolWorkbench key={JSON.stringify(opening)} opening={opening} node={node} cfg={cfg} />;
+}
+
+type WorkbenchFeedback = Readonly<{ sessionId: string | undefined; kind: 'error' | 'success'; message: string }>;
+
+function OpenToolWorkbench({ opening, node, cfg }: {
+  opening: ToolWorkbenchOpening;
+  node: GraphNode;
+  cfg: ToolNodeConfig;
+}) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const runSqlLabel = isZh ? '执行 SQL' : 'Run SQL';
-  const notify = useNotificationStore((s) => s.notify);
+  const notify = useNotificationStore(s => s.notify);
+  const activeTaskId = opening.visit.taskId;
+  const snap = node.toolSnapshot;
+  const liveNode = () => currentToolWorkbenchNode(opening, useGraphStore.getState());
+  const close = () => { if (liveNode()) useGraphStore.getState().closeToolWorkbench(); };
 
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const graph = useGraphStore((s) => s.graph);
-  const nodeId = useGraphStore((s) => s.activeToolWorkbenchNodeId);
-  const close = useGraphStore((s) => s.closeToolWorkbench);
-
-  const node = graph?.nodes.find((n) => n.id === nodeId);
-  const cfg = node?.toolConfig;
-  const snap = node?.toolSnapshot;
-
-  const [command, setCommand] = useState('');
-  const [stdinLine, setStdinLine] = useState('');
-  const [url, setUrl] = useState('');
-  const [committedUrl, setCommittedUrl] = useState('');
+  const [command, setCommand] = useState(() => cfg.command ?? '');
+  const [url, setUrl] = useState(() => cfg.url ?? localToolExample());
+  const [committedUrl, setCommittedUrl] = useState(url);
   const [browserMode, setBrowserMode] = useState<'iframe' | 'snapshot'>('iframe');
-  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(() => cfg.viewport ?? 'desktop');
   const [iframeKey, setIframeKey] = useState(1);
-  const [method, setMethod] = useState<NonNullable<ToolNodeConfig['method']>>('GET');
-  const [headersJson, setHeadersJson] = useState('{}');
-  const [reqBody, setReqBody] = useState('');
-  const [dbPath, setDbPath] = useState('');
-  const [sql, setSql] = useState('');
-  const [previewFormat, setPreviewFormat] = useState<'html' | 'svg' | 'mermaid'>('html');
-  const [previewCode, setPreviewCode] = useState('');
+  const [method, setMethod] = useState<NonNullable<ToolNodeConfig['method']>>(() => cfg.method ?? 'GET');
+  const [headersJson, setHeadersJson] = useState(() => cfg.headers ? JSON.stringify(cfg.headers, null, 2) : '{}');
+  const [reqBody, setReqBody] = useState(() => cfg.body ?? '');
+  const [dbPath, setDbPath] = useState(() => cfg.dbPath ?? '');
+  const [sql, setSql] = useState(() => cfg.sql ?? "SELECT name FROM sqlite_master WHERE type='table';");
+  const [previewFormat, setPreviewFormat] = useState<'html' | 'svg' | 'mermaid'>(() => cfg.previewFormat ?? 'html');
+  const [previewCode, setPreviewCode] = useState(() => cfg.previewCode ??
+    '<!doctype html><html><body style="font-family:sans-serif;padding:24px;"><h2>Live Preview</h2></body></html>');
   const [running, setRunning] = useState(false);
   const runInFlight = useRef(false);
-  const composition = useEditorComposition();
-  const queryConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(Boolean(nodeId && cfg?.toolKind === 'database' && !running));
-  const stdinId = useId();
+  const queryConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(cfg.toolKind === 'database' && !running);
   const previewCodeId = useId();
   const termPreRef = useRef<HTMLPreElement>(null);
-
-  useEffect(() => {
-    if (!node || !cfg) return;
-    const initUrl = cfg.url ?? localToolExample();
-    setCommand(cfg.command ?? '');
-    setUrl(initUrl);
-    setCommittedUrl(initUrl);
-    setViewport(cfg.viewport ?? 'desktop');
-    setMethod(cfg.method ?? 'GET');
-    setHeadersJson(cfg.headers ? JSON.stringify(cfg.headers, null, 2) : '{}');
-    setReqBody(cfg.body ?? '');
-    setDbPath(cfg.dbPath ?? '');
-    setSql(cfg.sql ?? "SELECT name FROM sqlite_master WHERE type='table';");
-    setPreviewFormat(cfg.previewFormat ?? 'html');
-    setPreviewCode(
-      cfg.previewCode ??
-        '<!doctype html><html><body style="font-family:sans-serif;padding:24px;"><h2>Live Preview</h2></body></html>',
-    );
-  }, [node?.id]);
+  const runtimeSessionId = cfg.toolKind === 'terminal' ? snap?.sessionId : undefined;
+  const ownsRuntime = () => sameWorkbenchRuntime(opening, liveNode(), runtimeSessionId);
+  const fixLeaseKey = workbenchLeaseKey(opening, 'fix', runtimeSessionId);
+  const fixPending = useWorkbenchBusy(fixLeaseKey);
+  const terminalSession = runningTerminalSession(node);
+  const targetName = useCanvasNodeActionTarget(node, isZh);
+  const [fixFeedback, setFixFeedback] = useState<WorkbenchFeedback>();
+  const [stopFeedback, setStopFeedback] = useState<WorkbenchFeedback>();
+  const stop = useCanvasNodeAction(node.id, 'stop', isZh, ownsRuntime, (message, { kind }) => {
+    setStopFeedback({ sessionId: runtimeSessionId, kind, message });
+  });
+  const label = (en: string, zh: string) => namedCanvasAction(isZh ? zh : en, targetName, isZh);
+  const reportFixFailure = () => setFixFeedback({
+    sessionId: runtimeSessionId, kind: 'error', message: label('Could not create a fix node', '无法创建修复节点'),
+  });
+  const renderRuntimeFeedback = () => ([fixFeedback, stopFeedback] as const).map((feedback, index) => {
+    if (!feedback || feedback.sessionId !== runtimeSessionId) return null;
+    const isError = feedback.kind === 'error';
+    return <p key={index} role={isError ? 'alert' : 'status'}
+      className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-1.5 text-[11px] ${isError ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
+      {feedback.message}
+    </p>;
+  });
 
   // Auto-scroll live terminal output to bottom when new lines stream in
   useEffect(() => {
@@ -97,10 +218,8 @@ export function ToolWorkbenchDialog() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [snap?.logTail?.length]);
 
-  if (!activeTaskId || !node || !cfg) return null;
-
   const persistAndRun = async (patch: Partial<ToolNodeConfig>) => {
-    if (runInFlight.current) return;
+    if (runInFlight.current || !liveNode()) return;
     runInFlight.current = true;
     setRunning(true);
     try {
@@ -108,8 +227,8 @@ export function ToolWorkbenchDialog() {
         toolConfig: { ...cfg, ...patch, toolKind: cfg.toolKind },
       });
       await apiClient.runToolNode(activeTaskId, node.id, patch);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Execution failed', { kind: 'error' });
+    } catch {
+      if (liveNode()) notify(label('Execution failed', '执行失败'), { kind: 'error' });
     } finally {
       runInFlight.current = false;
       setRunning(false);
@@ -117,17 +236,40 @@ export function ToolWorkbenchDialog() {
   };
 
   const handleSendFixNode = async (errorContext: string) => {
-    await apiClient.appendNode(activeTaskId, node.id, {
-      title: isZh ? `修复 · ${node.title}` : `Fix · ${node.title}`,
-      prompt: errorContext,
-      type: 'fix',
-      edgeKind: 'feedback',
-      payloadMode: 'error',
-      placementHint: 'flow',
-      autoRun: true,
-    });
-    notify(isZh ? '已生成修复节点并开始排查' : 'Spawned fix node', { kind: 'success' });
-    close();
+    const target = liveNode();
+    if (!target || !sameWorkbenchRuntime(opening, target, runtimeSessionId)) return;
+    const release = workbenchLeases.begin(fixLeaseKey);
+    if (!release) return;
+    const title = isZh ? `修复 · ${target.title}` : `Fix · ${target.title}`;
+    setFixFeedback(undefined);
+    try {
+      const response = await apiClient.appendNode(activeTaskId, target.id, {
+        title, prompt: errorContext, type: 'fix', edgeKind: 'feedback',
+        payloadMode: 'error', placementHint: 'flow', autoRun: true,
+      });
+      if (!ownsRuntime()) return;
+      if (!confirmedFixNode(response, target.id, title, errorContext)) {
+        reportFixFailure();
+        return;
+      }
+      close();
+      notify(label('Created fix node', '已创建修复节点'), { kind: 'success', announce: true });
+    } catch {
+      if (ownsRuntime()) reportFixFailure();
+    } finally {
+      release();
+    }
+  };
+
+  const renderSendFix = (context: string, compact = false) => {
+    const text = isZh ? '发给修复节点' : 'Send to Fix';
+    return <ActionButton label={text} tooltip={false} variant="secondary" size={compact ? 'xs' : 'sm'}
+      aria-busy={fixPending || undefined} aria-disabled={fixPending || undefined}
+      className={compact ? 'mt-2 w-full aria-disabled:opacity-50' : 'aria-disabled:opacity-50'}
+      onClick={() => void handleSendFixNode(context)}>
+      <Wrench aria-hidden="true" className={compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
+      <span>{text}</span>
+    </ActionButton>;
   };
 
   const renderTerminal = () => (
@@ -147,27 +289,21 @@ export function ToolWorkbenchDialog() {
           <span>{snap?.status === 'running' ? (isZh ? '重启' : 'Restart') : isZh ? '运行' : 'Run'}</span>
         </Button>
         {snap?.status === 'running' && (
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={() => void apiClient.stopToolNode(activeTaskId, node.id)}
-          >
-            <Square className="h-3 w-3 fill-current" />
+          <ActionButton label={isZh ? '停止' : 'Stop'} tooltip={false} variant="danger" size="sm"
+            aria-busy={stop.pending || undefined} aria-disabled={stop.pending || undefined}
+            className="aria-disabled:opacity-50"
+            onClick={() => {
+              const current = liveNode();
+              if (current?.toolSnapshot?.status === 'running' && current.toolSnapshot.sessionId === snap.sessionId) {
+                if (!stop.pending) setStopFeedback(undefined);
+                stop.run(targetName);
+              }
+            }}>
+            <Square aria-hidden="true" className="h-3 w-3 fill-current" />
             <span>{isZh ? '停止' : 'Stop'}</span>
-          </Button>
+          </ActionButton>
         )}
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() =>
-            void handleSendFixNode(
-              `根据终端「${node.title}」的最新日志定位报错并修复。`,
-            )
-          }
-        >
-          <Wrench className="h-3.5 w-3.5" />
-          <span>{isZh ? '发给修复节点' : 'Send to Fix'}</span>
-        </Button>
+        {renderSendFix(`根据终端「${node.title}」的最新日志定位报错并修复。`)}
       </div>
 
       {snap?.ports && snap.ports.length > 0 && (
@@ -211,45 +347,18 @@ export function ToolWorkbenchDialog() {
         </div>
       )}
 
-      <pre
-        ref={termPreRef}
-        className="flex-1 overflow-auto bg-[#0c0e12] p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200"
-      >
-        {snap?.logTail?.join('\n') || (isZh ? '点击上方「运行」启动实时终端…' : 'Click Run to start live terminal…')}
-      </pre>
-
-      <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2.5">
-        <label htmlFor={stdinId} className="shrink-0 text-[11px] text-[var(--text-secondary)]">
-          {isZh ? '终端输入' : 'Terminal input'}
-        </label>
-        <input
-          id={stdinId}
-          type="text"
-          {...composition.bindings}
-          value={stdinLine}
-          onChange={(e) => setStdinLine(e.target.value)}
-          onKeyDown={(event) => {
-            const decision = composition.plainEnterDecision(event);
-            if (decision === 'pass') return;
-            event.preventDefault();
-            const text = event.currentTarget.value;
-            if (decision !== 'activate' || snap?.status !== 'running' || !text.trim()) return;
-            void apiClient.sendToolInput(activeTaskId, node.id, text);
-            setStdinLine('');
-          }}
-          placeholder={
-            snap?.status === 'running'
-              ? isZh
-                ? '向运行中的终端发送输入…'
-                : 'Send stdin to running process…'
-              : isZh
-                ? '进程未运行，请先点击上方运行'
-                : 'Start process first to send input'
-          }
-          disabled={snap?.status !== 'running'}
-          className="flex-1 bg-transparent font-mono text-[12px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none disabled:opacity-45"
-        />
+      <div className="flex min-h-0 flex-1 flex-col bg-[#0c0e12]">
+        {renderRuntimeFeedback()}
+        <pre
+          ref={termPreRef}
+          className="min-h-0 flex-1 overflow-auto p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200"
+        >
+          {snap?.logTail?.join('\n') || (isZh ? '点击上方「运行」启动实时终端…' : 'Click Run to start live terminal…')}
+        </pre>
       </div>
+
+      <TerminalInput opening={opening} title={targetName}
+        sessionId={snap?.sessionId} running={Boolean(terminalSession)} />
     </div>
   );
 
@@ -338,6 +447,7 @@ export function ToolWorkbenchDialog() {
           </Button>
         </div>
 
+        {renderRuntimeFeedback()}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex flex-1 items-start justify-center overflow-auto bg-[var(--bg-canvas)] p-3">
             {browserMode === 'snapshot' ? (
@@ -387,17 +497,7 @@ export function ToolWorkbenchDialog() {
                     <div key={i} className="rounded bg-rose-500/10 p-1.5">{e}</div>
                   ))}
                 </div>
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  className="mt-2 w-full"
-                  onClick={() =>
-                    void handleSendFixNode(`排查并修复内置浏览器访问 ${url} 时的页面与接口报错。`)
-                  }
-                >
-                  <Wrench className="h-3 w-3" />
-                  <span>{isZh ? '发给修复节点' : 'Send to Fix'}</span>
-                </Button>
+                {renderSendFix(`排查并修复内置浏览器访问 ${url} 时的页面与接口报错。`, true)}
               </div>
             ) : (
               <p className="mt-3 text-[11px] text-[var(--text-muted)]">
@@ -646,7 +746,7 @@ export function ToolWorkbenchDialog() {
 
   return (
     <Dialog
-      open={Boolean(node)}
+      open
       onClose={close}
       title={node.title}
       description={
@@ -664,6 +764,7 @@ export function ToolWorkbenchDialog() {
     >
       <div className="relative">
         <span className="sr-only">{headerIcon}</span>
+        {fixPending && <p role="status" className="sr-only">{label('Creating fix node', '正在创建修复节点')}</p>}
         {cfg.toolKind === 'terminal' && renderTerminal()}
         {cfg.toolKind === 'browser' && renderBrowser()}
         {cfg.toolKind === 'http_client' && renderHttpClient()}

@@ -349,10 +349,10 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/run`,
       { method: 'POST', body: JSON.stringify(toolConfigPatch ?? {}) },
     ),
-  sendToolInput: (taskId: string, nodeId: string, data: string) =>
+  sendToolInput: (taskId: string, nodeId: string, sessionId: string, data: string) =>
     request<{ ok: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/input`,
-      { method: 'POST', body: JSON.stringify({ data }) },
+      { method: 'POST', body: JSON.stringify({ sessionId, data }) },
     ),
   stopToolNode: (taskId: string, nodeId: string) =>
     request<{ ok: boolean; snapshot?: ToolNodeSnapshot }>(

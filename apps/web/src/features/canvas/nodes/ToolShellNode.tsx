@@ -1,3 +1,4 @@
+import { useRef, useState, type MouseEvent } from 'react';
 import { localToolExample } from '../../../services/tool-example';
 import type { GraphNode, ToolNodeKind } from '@orkeva/shared';
 import {
@@ -11,11 +12,12 @@ import {
   Square,
   Terminal,
 } from 'lucide-react';
-import { IconButton } from '../../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../../components/ui/ActionButton';
 import { AssetImage } from '../../../components/ui/AssetImage';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
+import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
 import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import {
   getNodeFrameClasses,
@@ -24,6 +26,7 @@ import {
   type NodeHighlightState,
 } from './NodePrimitives';
 import { canRunCanvasTool, useCanvasNodeAction } from './use-canvas-node-action';
+import { canvasTerminalPortKey, captureCanvasTerminalPort, isCanvasTerminalPortCurrent, openCanvasTerminalPort } from './canvas-terminal-port';
 
 interface Props {
   node: GraphNode;
@@ -57,6 +60,9 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const name = (action: string) => namedCanvasAction(action, target, isZh);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
+  const notify = useNotificationStore((s) => s.notify);
+  const portLeases = useRef(new Set<string>());
+  const [busyPorts, setBusyPorts] = useState<ReadonlySet<string>>(new Set());
 
   const cfg = node.toolConfig;
   const snap = node.toolSnapshot;
@@ -76,26 +82,32 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
     else run.run(target);
   };
 
-  const handleOpenPortInBrowser = (e: React.MouseEvent, port: number) => {
+  const handleOpenPortInBrowser = (e: MouseEvent<HTMLButtonElement>, port: number) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
-    const url = `http://localhost:${port}`;
-    void apiClient
-      .appendNode(activeTaskId, node.id, {
-        title: `Browser :${port}`,
-        prompt: url,
-        type: 'tool',
-        nodeKind: 'tool',
-        edgeKind: 'produces',
-        payloadMode: 'summary',
-        placementHint: 'flow',
-        toolConfig: { toolKind: 'browser', url, viewport: 'desktop' },
-        autoRun: false,
-      })
-      .then((res) => {
-        void apiClient.runToolNode(activeTaskId, res.node.id);
-        openToolWorkbench(res.node.id);
-      });
+    const state = useGraphStore.getState();
+    const opening = captureCanvasTerminalPort(state, node.id, port);
+    if (!opening) return;
+    const key = canvasTerminalPortKey(opening);
+    if (portLeases.current.has(key)) return;
+    const source = e.currentTarget;
+    const doc = source.ownerDocument;
+    const ownedFocus = doc.activeElement === source;
+    portLeases.current.add(key);
+    setBusyPorts(new Set(portLeases.current));
+    void openCanvasTerminalPort(opening, {
+      read: useGraphStore.getState,
+      ownsFocus: () => source.isConnected && doc.hasFocus() && (!ownedFocus || doc.activeElement === source),
+      api: apiClient,
+      reconcile: () => useGraphStore.getState().syncActiveTaskSilently(),
+      show: openToolWorkbench,
+    }).then(result => {
+      if (result === 'failed' && isCanvasTerminalPortCurrent(opening, useGraphStore.getState())) {
+        notify(name(isZh ? `无法查看端口 ${port}` : `Could not view port ${port}`), { kind: 'error', announce: true });
+      }
+    }).finally(() => {
+      portLeases.current.delete(key);
+      setBusyPorts(new Set(portLeases.current));
+    });
   };
 
   return (
@@ -166,17 +178,18 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           <>
             {snap?.ports && snap.ports.length > 0 && (
               <div className="flex flex-wrap gap-1">
-                {snap.ports.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={(e) => handleOpenPortInBrowser(e, p)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] text-sky-500 hover:bg-sky-500/20"
-                  >
-                    <Globe className="h-2.5 w-2.5" />
-                    <span>:{p}</span>
-                  </button>
-                ))}
+                {snap.ports.map((port) => {
+                  const opening = captureCanvasTerminalPort(useGraphStore.getState(), node.id, port);
+                  const busy = !!opening && busyPorts.has(canvasTerminalPortKey(opening));
+                  const label = isZh ? `在浏览器查看端口 ${port}` : `View port ${port} in browser`;
+                  return <ActionButton key={port} variant="plain" size="xs" label={label} aria-label={name(label)}
+                    aria-busy={busy || undefined} aria-disabled={busy || undefined}
+                    onClick={(event) => handleOpenPortInBrowser(event, port)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] text-sky-500 hover:bg-sky-500/20">
+                    <Globe aria-hidden="true" className="h-2.5 w-2.5" />
+                    <span>:{port}</span>
+                  </ActionButton>;
+                })}
               </div>
             )}
             <pre className="max-h-[96px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-[10px] leading-[1.45] text-[var(--text-secondary)]">

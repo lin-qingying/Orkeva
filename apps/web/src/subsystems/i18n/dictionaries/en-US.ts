@@ -354,6 +354,7 @@ export const enUS: Record<TranslationKey, string> = {
   'settings.network.retriesDesc': 'Retries on transient network errors, 429, or 5xx responses',
   'settings.network.tlsSkip': 'Skip TLS verification',
   'settings.network.tlsSkipDesc': 'Enable only for self-signed internal relays or local debugging proxies',
+  'settings.network.fieldSaveFailed': 'Could not save {field}.',
   'settings.network.probeCard': 'Outbound Connectivity Test',
   'settings.network.probePlaceholder': 'Target URL (e.g. https://api.openai.com)',
   'settings.network.probeBtn': 'Test outbound connection',

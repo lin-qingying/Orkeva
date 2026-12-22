@@ -103,6 +103,7 @@ interface GraphWorkspaceState {
   redoStack: CanvasUndoEntry[];
   nodeComposerRequest: NodeComposerRequest | null;
   activeToolWorkbenchNodeId: string | null;
+  toolWorkbenchOpening: number;
 
   // Ephemeral visual animations
   pulsingEdges: Record<string, EdgePulseVisual>;
@@ -320,6 +321,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     redoStack: [],
     nodeComposerRequest: null,
     activeToolWorkbenchNodeId: null,
+    toolWorkbenchOpening: 0,
 
     pulsingEdges: {},
     staleEdges: {},
@@ -344,7 +346,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     setForceCanvasTask: (forceCanvasTaskId) => set({ forceCanvasTaskId }),
     openNodeComposer: (nodeComposerRequest) => set({ nodeComposerRequest }),
     closeNodeComposer: () => set({ nodeComposerRequest: null }),
-    openToolWorkbench: (activeToolWorkbenchNodeId) => set({ activeToolWorkbenchNodeId }),
+    openToolWorkbench: (activeToolWorkbenchNodeId) => set(state =>
+      state.activeToolWorkbenchNodeId === activeToolWorkbenchNodeId ? state : {
+        activeToolWorkbenchNodeId, toolWorkbenchOpening: state.toolWorkbenchOpening + 1,
+      }),
     closeToolWorkbench: () => set({ activeToolWorkbenchNodeId: null }),
 
     pushUndoEntry: (entry, expectedOrigin) => {
