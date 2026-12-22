@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import { consumeOwnedEscape, consumeRepeatedNativeActivation } from './native-activation';
 import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, restoreOwningDialogVisibleFocus, useDialogOwnedPortal } from './dialog-layer';
-import { isVisibleOnScreen, observeAnchorVisibility, restoreVisibleFocus } from './focus-visibility';
+import { focusWithinSurface, isVisibleOnScreen, observeAnchorVisibility, restoreVisibleFocus } from './focus-visibility';
 
 
 export interface MenuSurfaceItem {
@@ -136,7 +136,7 @@ export function MenuSurface({
     const first = initialFocus === 'last' ? options.at(-1)
       : initialFocus === 'checked' ? options.find(option => option.getAttribute('aria-checked') === 'true') ?? options[0]
       : options[0];
-    (first ?? panel).focus({ preventScroll: true });
+    focusWithinSurface(first ?? panel, panel);
     const ownsFocus = () => panel.contains(panel.ownerDocument.activeElement);
     const inside = (target: EventTarget | null) => restoring.current || target instanceof Node &&
       (panel.contains(target) || keepOpenOnTrigger && Boolean(returnFocus?.contains(target)));
@@ -232,7 +232,8 @@ export function MenuSurface({
         if (next < 0) return;
         event.preventDefault();
         event.stopPropagation();
-        buttons[next]?.focus();
+        const target = buttons[next];
+        if (target) focusWithinSurface(target, event.currentTarget);
       }}>
       {groups ? groups.map((group, index) => {
         const groupLabelId = id + '-group-' + index;

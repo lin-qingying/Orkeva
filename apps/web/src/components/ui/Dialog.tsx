@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
-import { restoreVisibleFocus } from './focus-visibility';
+import { focusWithinSurface, restoreVisibleFocus } from './focus-visibility';
 import { consumeOwnedEscape } from './native-activation';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 
@@ -159,7 +159,7 @@ export function Dialog({
       // A menu may handle Tab itself. Do not traverse from a separate DOM subtree.
       event.preventDefault();
       const tabs = visibleTabStops(panel);
-      (event.shiftKey ? tabs.at(-1) ?? panel : tabs[0] ?? panel).focus({ preventScroll: true });
+      focusWithinSurface(event.shiftKey ? tabs.at(-1) ?? panel : tabs[0] ?? panel, panel);
     };
     doc.addEventListener('focusin', focusIn);
     doc.addEventListener('focusout', focusOut);
@@ -236,7 +236,7 @@ export function Dialog({
             (active instanceof HTMLElement && !tabs.includes(active)) ||
             (e.shiftKey ? active === first : active === last)) {
           e.preventDefault();
-          (e.shiftKey ? last ?? panel : first ?? panel).focus({ preventScroll: true });
+          focusWithinSurface(e.shiftKey ? last ?? panel : first ?? panel, panel);
         }
         return;
       }

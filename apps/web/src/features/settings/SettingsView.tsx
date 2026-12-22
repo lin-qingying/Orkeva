@@ -94,16 +94,17 @@ export function SettingsView() {
             </div>
           </header>
 
-          <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
-            {section === 'general' && <GeneralSection />}
-            {section === 'providers' && <ProvidersSection />}
-            {section === 'pricing' && <PricingSection />}
-            {section === 'network' && <NetworkSection />}
-            {section === 'canvas' && <CanvasExecutionSection />}
-            {section === 'keybindings' && <KeybindingsSection />}
-            {section === 'mcp' && <McpSection />}
-            {section === 'storage' && <StorageSection />}
-          </div>
+          {section === 'providers' ? <ProvidersSection /> : (
+            <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
+              {section === 'general' && <GeneralSection />}
+              {section === 'pricing' && <PricingSection />}
+              {section === 'network' && <NetworkSection />}
+              {section === 'canvas' && <CanvasExecutionSection />}
+              {section === 'keybindings' && <KeybindingsSection />}
+              {section === 'mcp' && <McpSection />}
+              {section === 'storage' && <StorageSection />}
+            </div>
+          )}
         </div>
       </AdaptiveNavigationLayout>
       <ConfirmDialog

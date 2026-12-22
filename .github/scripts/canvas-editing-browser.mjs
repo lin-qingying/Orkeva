@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { exerciseNodeInspectorActions, exerciseShortInspectorAppend, fakeInspectorKeymap, watchNodeComposerFirstFocus } from './node-inspector-actions-browser.mjs';
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 const paint = page => page.evaluate(() => new Promise(resolve =>
@@ -157,7 +158,9 @@ async function paneContextMenu(page, { url, task, canvas }) {
     await artifactOptions.waitFor({ state: 'hidden' });
     await focused(page, artifact);
     assert.equal(await field('textbox', 'Initial content (Markdown)').count(), 1);
-    await button(kinds, 'Decision').click();
+    const decision = button(kinds, 'Decision');
+    await decision.click();
+    assert.equal(await decision.getAttribute('aria-pressed'), 'true');
     assert.equal(await field('textbox', 'Options (one per line)').count(), 1);
     assert.equal(await field('textbox', 'Decision question').count(), 1);
     await page.keyboard.press('Escape');
@@ -190,6 +193,8 @@ export async function exerciseCanvasEditing(browser, { url }) {
     const { graph } = await response.json();
     const node = graph.nodes.find(item => item.title === 'SQLite action buttons QA');
     assert(node, 'isolated action test did not create its dormant test node');
+    await fakeInspectorKeymap(page, url);
+    await watchNodeComposerFirstFocus(page);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     const sidebar = page.locator('#workbench-sidebar');
     const row = button(sidebar, task.title);
@@ -198,7 +203,9 @@ export async function exerciseCanvasEditing(browser, { url }) {
     const canvas = page.getByRole('region', { name: 'Canvas', exact: true });
     await button(canvas, 'Add node').waitFor();
     await paneContextMenu(page, { url, task, canvas });
+    await exerciseNodeInspectorActions(page, { url, task, node, canvas });
     await nodeTitle(page, { url, task, node, canvas });
+    await exerciseShortInspectorAppend(browser, { url, task, project, node });
     assert.deepEqual(errors, []);
     console.log('Canvas editing: true inspector title IME Enter/Escape and one explicitly intercepted write per deliberate close; shared 19-option canvas menu, named node form fields and exposed selection, keyboard/pointer/focus without leaked shortcuts or node creation');
   } finally { await page.close(); }

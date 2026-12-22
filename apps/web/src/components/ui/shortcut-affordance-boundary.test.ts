@@ -28,7 +28,7 @@ function sourceFiles(dir = sourceRoot): string[] {
 
 type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'local-icon-button' | 'fixed-props-spread' |
   'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus' |
-  'missing-icon-tooltip' | 'transparent-hit-target';
+  'missing-icon-tooltip' | 'transparent-hit-target' | 'local-touch-target-policy';
 type Violation = { line: number; kind: ViolationKind };
 const auditedButtonTags = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
 const applicationCommand = /\b(?:invokeShortcutCommand|shortcutCommands\.dispatch)\s*\(/;
@@ -265,6 +265,8 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const opening = ts.isJsxElement(node) ? node.openingElement : node;
       const tag = tagName(opening.tagName);
+      if (opening.attributes.properties.some(node => ts.isJsxAttribute(node) &&
+          node.name.getText(file) === 'data-action-touch-target')) add(opening, 'local-touch-target-policy');
       const classes = parseClassTokens(opening.attributes);
       const hiddenHere = hasTransparentSurface(classes);
       if (auditedButtonTags.has(tag)) {
@@ -407,6 +409,8 @@ describe('shared shortcut presentation', () => {
     ['import { X as CloseGlyph } from "lucide-react"; <button>{open ? <CloseGlyph /> : null}</button>', 'raw-icon-action'],
     ['<button onClick={() => invokeShortcutCommand("newTask")}>New task</button>', 'raw-command-action'],
     ['<IconButton icon={<svg />} />', 'missing-icon-label'],
+    ['<IconButton label="Close" icon={<svg />} data-action-touch-target="compact" />', 'local-touch-target-policy'],
+    ['<a href="/report.svg" data-action-touch-target="minimum" download>File</a>', 'local-touch-target-policy'],
     ['<IconButton label="Open" icon={<svg />} className="focus-visible:outline-none" />', 'erases-icon-focus'],
     ['import { Tooltip } from "./Tooltip"; const Tip = Tooltip; <Tip><button>Copy</button></Tip>', 'wrapped-button'],
     ['import * as Icons from "lucide-react"; const Glyph = Icons.X; <button><Glyph /></button>', 'raw-icon-action'],

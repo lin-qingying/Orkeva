@@ -37,7 +37,7 @@ export function Input({
         type={isPassword && revealed ? 'text' : type}
         className={`h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-[12.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition-all duration-120 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] ${
           mono ? 'font-mono text-[12px]' : ''
-        } ${isPassword ? 'pr-8' : ''} ${className}`}
+        } ${isPassword ? 'pr-8 [@media(any-pointer:coarse)]:pr-[max(2rem,32px)]' : ''} ${className}`}
         {...props}
         onCompositionStart={onCommit ? event => {
           composition.bindings.onCompositionStart(event);

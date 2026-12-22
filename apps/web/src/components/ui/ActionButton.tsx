@@ -17,7 +17,7 @@ export interface ActionButtonProps extends Omit<ButtonProps, 'title'> {
   scope?: string;
   fixedShortcut?: FixedEditorShortcut;
   tooltip?: boolean;
-  /** Opt in on compact controls whose real button should grow on coarse pointers. */
+  /** Optional 32px coarse-pointer layout; icon actions already have a 24px minimum. */
   touchTarget?: 'comfortable';
   description?: string;
   shortcutDisabled?: boolean;
@@ -35,7 +35,7 @@ export interface ActionButtonProps extends Omit<ButtonProps, 'title'> {
 export function ActionButton({
   label, commandId, scope, fixedShortcut, tooltip = true, description, disabled, shortcutDisabled,
   hintClassName, hintPlacement, hintConstraint, hintVariant, hintMode, trailing, trailingClassName, trailingFirst, touchTarget, className,
-  onPointerEnter, onPointerLeave, onFocus, onBlur, children, ...props
+  onPointerEnter, onPointerLeave, onFocus, onBlur, iconOnly, children, ...props
 }: ActionButtonProps) {
   const { t } = useI18n();
   const accessibleDescription = description ?? props['aria-description'];
@@ -47,8 +47,8 @@ export function ActionButton({
       'data-tooltip-content': popupContent, onPointerEnter: enter, onPointerLeave: leave,
       onFocus: focus, onBlur: blur,
     }: TooltipTrigger) => (
-      <Button {...props} disabled={disabled} {...trigger}
-        className={['orkeva-action-button', className].filter(Boolean).join(' ')} data-action-touch-target={touchTarget}
+      <Button {...props} iconOnly={iconOnly} disabled={disabled} {...trigger}
+        className={['orkeva-action-button', className].filter(Boolean).join(' ')} data-action-touch-target={touchTarget ?? (iconOnly ? 'minimum' : undefined)}
         title={undefined} data-tooltip-content={popupContent}
         onPointerEnter={e => { onPointerEnter?.(e); enter?.(e); }}
         onPointerLeave={e => { onPointerLeave?.(e); leave?.(e); }}

@@ -75,7 +75,7 @@ export function ProvidersSection() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto px-3 py-5 sm:px-6">
       <div className="flex items-center justify-between gap-4">
         <div>
           <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">

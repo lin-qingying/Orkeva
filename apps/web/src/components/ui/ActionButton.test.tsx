@@ -9,6 +9,7 @@ describe('shared action buttons', () => {
     expect(html.match(/<button\b/g)).toHaveLength(1);
     expect(html).toContain('type="submit"');
     expect(html).toContain('aria-label="前往"');
+    expect(html).toContain('data-action-touch-target="minimum"');
     expect(html).toContain('data-tooltip-content="前往"');
     expect(html).not.toMatch(/\stitle=|role="tooltip"|>前往</);
     expect(html).toMatch(/<span aria-hidden="true"[^>]*><svg/);
@@ -21,6 +22,7 @@ describe('shared action buttons', () => {
     expect(html).toContain('aria-pressed="false"');
     expect(html).toContain('data-tooltip-content="Hidden items"');
     expect(html).toContain('absolute right-0 h-5 w-6');
+    expect(html).toContain('data-action-touch-target="minimum"');
     expect(html).toContain('orkeva-action-button');
     expect(html).toContain('enabled:hover:bg-rose-500/12');
     expect(html).toContain('disabled:opacity-35');
@@ -60,8 +62,15 @@ describe('shared action buttons', () => {
     expect(html).toContain('data-context-actions=""');
     expect(html).toMatch(/<button[^>]*data-contextual-action=""[^>]*data-action-touch-target="comfortable"/);
     expect(html).not.toMatch(/tabindex="-1"|aria-hidden="true"[^>]*><button|<button[^>]* disabled=/i);
-    expect(html).toMatch(/<a[^>]*href="\/example.png"[^>]*download="chart.png"/);
+    expect(html).toMatch(/<a[^>]*href="\/example.png"[^>]*download="chart.png"[^>]*data-action-touch-target="comfortable"/);
     expect(html).not.toContain('title=');
+  });
+
+  it('keeps ordinary text action density and supports explicit comfortable targets', () => {
+    const regular = renderToStaticMarkup(<ActionButton label="Save">Save</ActionButton>);
+    expect(regular).not.toContain('data-action-touch-target');
+    const comfortable = renderToStaticMarkup(<IconButton label="Close" touchTarget="comfortable" size="auto" icon={<svg />} />);
+    expect(comfortable).toContain('data-action-touch-target="comfortable"');
   });
 
   it('uses native current page metadata, not toggle-pressed semantics, for navigation', () => {

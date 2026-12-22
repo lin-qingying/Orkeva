@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ComponentPropsWithoutRef, type MouseEventHandler, type ReactNode } from 'react';
 import { ActionButton } from './ActionButton';
+import { revealWithinSurface } from './focus-visibility';
 import './adaptive-navigation.css';
 
 /** A page selector: full caption on a wide layout, labelled icon rail on narrow screens. */
@@ -41,10 +42,7 @@ export function AdaptiveNavigationLayout<Key extends string>({
   useLayoutEffect(() => {
     const nav = rail.current;
     const selected = nav?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!nav || !selected || nav.scrollWidth <= nav.clientWidth) return;
-    const frame = nav.getBoundingClientRect(), item = selected.getBoundingClientRect();
-    if (item.left < frame.left) nav.scrollLeft -= frame.left - item.left;
-    else if (item.right > frame.right) nav.scrollLeft += item.right - frame.right;
+    if (nav && selected) revealWithinSurface(selected, nav);
   }, [current]);
 
   return (
@@ -53,7 +51,11 @@ export function AdaptiveNavigationLayout<Key extends string>({
         <div className="orkeva-adaptive-navigation-heading flex h-[48px] shrink-0 items-center px-4">
           <span className="sr-only text-[13.5px] font-semibold text-[var(--text-primary)] sm:not-sr-only">{label}</span>
         </div>
-        <nav ref={rail} aria-label={label} className="orkeva-adaptive-navigation-rail min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-3">
+        <nav ref={rail} aria-label={label} className="orkeva-adaptive-navigation-rail min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-3"
+          onFocusCapture={event => {
+            // Do not move a partially visible button until its pointer press has committed.
+            if (event.target.matches(':focus-visible')) revealWithinSurface(event.target, event.currentTarget);
+          }}>
           {items.map(item => <NavigationAction key={item.id} label={item.label} icon={item.icon}
             current={current === item.id} onClick={() => onNavigate(item.id)} />)}
         </nav>

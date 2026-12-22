@@ -1,6 +1,6 @@
 import { EditorForm } from '../../components/ui/EditorForm';
 import { localToolExample } from '../../services/tool-example';
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type {
   ArtifactEntityKind,
   EdgeKind,
@@ -15,7 +15,7 @@ import { Select } from '../../components/ui/Select';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
-import { useGraphStore } from '../../stores/graphStore';
+import { useGraphStore, type NodeComposerRequest } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
@@ -28,49 +28,53 @@ import {
   NODE_TYPE_META,
 } from './theme';
 
+const requestKeys = new WeakMap<NodeComposerRequest, number>();
+let nextRequestKey = 0;
+
+function requestKey(req: NodeComposerRequest) {
+  // Open actions allocate a request. Keep that identity stable across ordinary
+  // canvas updates, without owning a second copy of the request in the store.
+  const current = requestKeys.get(req);
+  if (current !== undefined) return current;
+  const key = ++nextRequestKey;
+  requestKeys.set(req, key);
+  return key;
+}
+
 export function NodeComposerDialog() {
+  const activeTaskId = useGraphStore(s => s.activeTaskId);
+  const req = useGraphStore(s => s.nodeComposerRequest);
+  if (!req || !activeTaskId) return null;
+  return <NodeComposerEditor key={`${activeTaskId}:${requestKey(req)}`} req={req} activeTaskId={activeTaskId} />;
+}
+
+function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; activeTaskId: string }) {
   const autoRunFieldId = useId();
   const selectionGroupId = useId();
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const notify = useNotificationStore((s) => s.notify);
+  const notify = useNotificationStore(s => s.notify);
 
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const graph = useGraphStore((s) => s.graph);
-  const req = useGraphStore((s) => s.nodeComposerRequest);
-  const closeNodeComposer = useGraphStore((s) => s.closeNodeComposer);
-  const selectNode = useGraphStore((s) => s.selectNode);
-  const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
-  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
+  const graph = useGraphStore(s => s.graph);
+  const closeNodeComposer = useGraphStore(s => s.closeNodeComposer);
+  const selectNode = useGraphStore(s => s.selectNode);
+  const openToolWorkbench = useGraphStore(s => s.openToolWorkbench);
+  const pushUndoEntry = useGraphStore(s => s.pushUndoEntry);
 
-  const [nodeType, setNodeType] = useState<NodeType>(() => req?.defaultType ?? 'code');
-  const [title, setTitle] = useState('');
+  const [nodeType, setNodeType] = useState<NodeType>(req.defaultType);
+  const [title, setTitle] = useState(() => {
+    const meta = NODE_TYPE_META[req.defaultType];
+    return isZh ? meta.labelZh : meta.labelEn;
+  });
   const [prompt, setPrompt] = useState('');
-  const [edgeKind, setEdgeKind] = useState<EdgeKind>('context');
-  const [payloadMode, setPayloadMode] = useState<EdgePayloadMode>(() => req?.mode === 'append' ? req.defaultPayloadMode : 'summary');
+  const [edgeKind, setEdgeKind] = useState<EdgeKind>(() => req.defaultType === 'artifact' ? 'produces' : 'context');
+  const [payloadMode, setPayloadMode] = useState<EdgePayloadMode>(() => req.mode === 'append' ? req.defaultPayloadMode : 'summary');
   const [toolKind, setToolKind] = useState<ToolNodeKind>('terminal');
   const [toolTarget, setToolTarget] = useState('');
   const [artifactKind, setArtifactKind] = useState<ArtifactEntityKind>('document');
-  const [decisionOptionsRaw, setDecisionOptionsRaw] = useState('方案 A\n方案 B');
+  const [decisionOptionsRaw, setDecisionOptionsRaw] = useState(() => isZh ? '方案 A\n方案 B' : 'Option A\nOption B');
   const [autoRun, setAutoRun] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (!req) return;
-    setNodeType(req.defaultType);
-    const meta = NODE_TYPE_META[req.defaultType];
-    setTitle(isZh ? meta.labelZh : meta.labelEn);
-    setPrompt('');
-    setEdgeKind(req.defaultType === 'artifact' ? 'produces' : 'context');
-    setPayloadMode(req.mode === 'append' ? req.defaultPayloadMode : 'summary');
-    setToolKind('terminal');
-    setToolTarget('');
-    setArtifactKind('document');
-    setDecisionOptionsRaw(isZh ? '方案 A\n方案 B' : 'Option A\nOption B');
-    setAutoRun(false);
-  }, [req, isZh]);
-
-  if (!req || !activeTaskId) return null;
 
   const parentNode =
     req.mode === 'append' ? graph?.nodes.find((n) => n.id === req.parentNodeId) : undefined;
@@ -214,9 +218,12 @@ export function NodeComposerDialog() {
           },
         });
       }
-      closeNodeComposer();
-      if (isTool && createdId) {
-        openToolWorkbench(createdId);
+      // If the user closed this request during submission, do not close or
+      // replace a different editor they subsequently chose to open.
+      const latest = useGraphStore.getState();
+      if (latest.nodeComposerRequest === req && latest.activeTaskId === activeTaskId) {
+        closeNodeComposer();
+        if (isTool && createdId) openToolWorkbench(createdId);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create node', { kind: 'error' });
@@ -227,7 +234,7 @@ export function NodeComposerDialog() {
 
   return (
     <Dialog
-      open={Boolean(req)}
+      open
       onClose={closeNodeComposer}
       title={
         req.mode === 'append'

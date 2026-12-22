@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type {
   InputModality,
   OutputModality,
@@ -9,6 +9,7 @@ import type {
 } from '@orkeva/shared';
 import { CheckCircle2, DollarSign, Play, Plus, RefreshCw, X, XCircle } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
@@ -19,9 +20,8 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 
 interface ModelConfigDialogProps {
-  open: boolean;
   provider: ProviderConfig;
-  model: ProviderModelEntry | null;
+  model: ProviderModelEntry;
   onClose: () => void;
   onApply: (updated: ProviderModelEntry) => void;
 }
@@ -43,33 +43,52 @@ const OUTPUT_MODALITIES: Array<{ value: OutputModality; zh: string; en: string }
 
 const COMMON_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
+function ModelOptionChip({ text, label, pressed, onClick, mono, removable }: {
+  text: string;
+  label?: string;
+  pressed: boolean;
+  onClick: () => void;
+  mono?: boolean;
+  removable?: boolean;
+}) {
+  return (
+    <Button variant="plain" aria-label={label} aria-pressed={pressed} onClick={onClick}
+      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 transition ${mono ? 'font-mono text-[11px]' : 'text-[11.5px]'} ${
+        pressed
+          ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+      }`}>
+      <span>{text}</span>
+      {removable && <X aria-hidden="true" className="h-2.5 w-2.5" />}
+    </Button>
+  );
+}
+
 export function ModelConfigDialog({
-  open,
   provider,
   model,
   onClose,
   onApply,
 }: ModelConfigDialogProps) {
   const capabilityLabelId = useId();
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
   const setSettingsSection = useLayoutStore((s) => s.setSettingsSection);
 
-  const [draft, setDraft] = useState<ProviderModelEntry | null>(null);
+  // This instance owns a single opening and must never present another model's draft.
+  const [draft, setDraft] = useState(() => structuredClone(model));
   const [customEffortInput, setCustomEffortInput] = useState('');
   const [testing, setTesting] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
   const [testResult, setTestResult] = useState<ProviderProbeResult | null>(null);
+  const [confirmPricing, setConfirmPricing] = useState(false);
+  const hasUnappliedChanges = JSON.stringify(draft) !== JSON.stringify(model) || customEffortInput.trim().length > 0;
+  const navigateToPricing = () => {
+    onClose();
+    // Remain subject to the Settings guard for a separately edited provider.
+    setSettingsSection('pricing');
+  };
 
-  useEffect(() => {
-    if (open && model) {
-      setDraft(structuredClone(model));
-      setTestResult(null);
-      setCustomEffortInput('');
-    }
-  }, [open, model]);
-
-  if (!draft) return null;
 
   const parseOptionalInt = (raw: string): number | undefined => {
     const cleaned = raw.trim();
@@ -184,7 +203,7 @@ export function ModelConfigDialog({
 
   return (
     <Dialog
-      open={open}
+      open
       onClose={onClose}
       title={isZh ? '模型参数与能力配置' : 'Model Configuration'}
       description={draft.id}
@@ -254,55 +273,27 @@ export function ModelConfigDialog({
             {isZh ? '输入与输出模态（Modalities）' : 'Input & Output Modalities'}
           </div>
 
-          <div className="space-y-2">
-            <div className="text-[11px] text-[var(--text-muted)]">
+          <fieldset className="min-w-0">
+            <legend className="mb-2 text-[11px] text-[var(--text-muted)]">
               {isZh ? '输入模态（Input）' : 'Input modalities'}
-            </div>
+            </legend>
             <div className="flex flex-wrap gap-1.5">
-              {INPUT_MODALITIES.map((m) => {
-                const active = draft.modalities.input.includes(m.value);
-                return (
-                  <button
-                    key={m.value}
-                    type="button"
-                    onClick={() => toggleInputModality(m.value)}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] transition ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {isZh ? m.zh : m.en}
-                  </button>
-                );
-              })}
+              {INPUT_MODALITIES.map(m => <ModelOptionChip key={m.value} text={isZh ? m.zh : m.en}
+                label={isZh ? `输入：${m.zh}` : `${m.en} input`}
+                pressed={draft.modalities.input.includes(m.value)} onClick={() => toggleInputModality(m.value)} />)}
             </div>
-          </div>
+          </fieldset>
 
-          <div className="space-y-2">
-            <div className="text-[11px] text-[var(--text-muted)]">
+          <fieldset className="min-w-0">
+            <legend className="mb-2 text-[11px] text-[var(--text-muted)]">
               {isZh ? '输出模态（Output）' : 'Output modalities'}
-            </div>
+            </legend>
             <div className="flex flex-wrap gap-1.5">
-              {OUTPUT_MODALITIES.map((m) => {
-                const active = draft.modalities.output.includes(m.value);
-                return (
-                  <button
-                    key={m.value}
-                    type="button"
-                    onClick={() => toggleOutputModality(m.value)}
-                    className={`cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] transition ${
-                      active
-                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {isZh ? m.zh : m.en}
-                  </button>
-                );
-              })}
+              {OUTPUT_MODALITIES.map(m => <ModelOptionChip key={m.value} text={isZh ? m.zh : m.en}
+                label={isZh ? `输出：${m.zh}` : `${m.en} output`}
+                pressed={draft.modalities.output.includes(m.value)} onClick={() => toggleOutputModality(m.value)} />)}
             </div>
-          </div>
+          </fieldset>
         </div>
 
         {/* 2. Functional Capabilities */}
@@ -345,49 +336,34 @@ export function ModelConfigDialog({
               {isZh ? '思考强度档位配置（Reasoning Effort）' : 'Reasoning Effort Configuration'}
             </div>
 
-            <div>
-              <div className="mb-1.5 text-[11px] text-[var(--text-muted)]">
-                {isZh
-                  ? '勾选该模型支持的思考强度档位（可自定义新增）：'
-                  : 'Select supported effort levels (or add custom values):'}
-              </div>
+            <fieldset className="min-w-0">
+              <legend className="mb-1.5 text-[11px] text-[var(--text-muted)]">
+                {isZh ? '支持的思考强度档位' : 'Supported effort levels'}
+              </legend>
               <div className="flex flex-wrap gap-1.5">
-                {allEffortChips.map((level) => {
+                {allEffortChips.map(level => {
                   const active = draft.reasoningConfig.supportedEfforts.includes(level);
-                  return (
-                    <button
-                      key={level}
-                      type="button"
-                      onClick={() => toggleEffortOption(level)}
-                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
-                        active
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span>{level}</span>
-                      {active && !COMMON_EFFORT_LEVELS.includes(level) && (
-                        <X className="h-2.5 w-2.5" />
-                      )}
-                    </button>
-                  );
+                  return <ModelOptionChip key={level} text={level} pressed={active} mono
+                    removable={active && !COMMON_EFFORT_LEVELS.includes(level)} onClick={() => toggleEffortOption(level)} />;
                 })}
               </div>
-            </div>
+            </fieldset>
 
-            <div className="flex gap-2">
-              <Input
-                mono
-                value={customEffortInput}
-                onChange={(e) => setCustomEffortInput(e.target.value)}
-                onCommit={addCustomEffort}
-                placeholder={isZh ? '自定义强度标识（如 ultra）' : 'Custom effort level (e.g. ultra)'}
-              />
-              <Button variant="secondary" size="sm" onClick={addCustomEffort}>
-                <Plus className="h-3.5 w-3.5" />
-                <span>{isZh ? '添加档位' : 'Add'}</span>
-              </Button>
-            </div>
+            <FieldRow layout="stacked" label={isZh ? '自定义思考强度' : 'Custom effort level'} control={
+              <div className="flex gap-2">
+                <Input
+                  mono
+                  value={customEffortInput}
+                  onChange={(e) => setCustomEffortInput(e.target.value)}
+                  onCommit={addCustomEffort}
+                  placeholder={isZh ? '自定义强度标识（如 ultra）' : 'Custom effort level (e.g. ultra)'}
+                />
+                <Button variant="secondary" size="sm" onClick={addCustomEffort}>
+                  <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                  <span>{isZh ? '添加档位' : 'Add'}</span>
+                </Button>
+              </div>
+            } />
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <FieldRow layout="stacked" label={isZh ? '默认思考强度' : 'Default effort'} control={
@@ -407,10 +383,7 @@ export function ModelConfigDialog({
                 />
               } />
 
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {isZh ? '思考 Token 预算（可选）' : 'Thinking budget tokens (optional)'}
-                </label>
+              <FieldRow layout="stacked" label={isZh ? '思考 Token 预算（可选）' : 'Thinking budget tokens (optional)'} control={
                 <Input
                   mono
                   type="number"
@@ -426,7 +399,7 @@ export function ModelConfigDialog({
                   }
                   placeholder="16000"
                 />
-              </div>
+              } />
             </div>
           </div>
         )}
@@ -504,12 +477,13 @@ export function ModelConfigDialog({
           <Button
             variant="ghost"
             size="xs"
+            aria-haspopup={hasUnappliedChanges ? 'dialog' : undefined}
             onClick={() => {
-              onClose();
-              setSettingsSection('pricing');
+              if (hasUnappliedChanges) setConfirmPricing(true);
+              else navigateToPricing();
             }}
           >
-            <DollarSign className="h-3 w-3" />
+            <DollarSign aria-hidden="true" className="h-3 w-3" />
             <span>{isZh ? '前往模型定价管理' : 'Manage pricing'}</span>
           </Button>
         </div>
@@ -563,6 +537,17 @@ export function ModelConfigDialog({
           </Button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmPricing}
+        title={isZh ? '放弃尚未应用的模型更改？' : 'Discard unapplied model changes?'}
+        description={isZh ? '打开定价设置不会保存此模型的更改。' : 'Opening pricing settings will not save your model changes.'}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={isZh ? '放弃并打开定价' : 'Discard and open pricing'}
+        danger
+        onClose={() => setConfirmPricing(false)}
+        onConfirm={navigateToPricing}
+      />
     </Dialog>
   );
 }

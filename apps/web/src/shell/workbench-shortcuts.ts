@@ -2,6 +2,9 @@ import { useEffect } from 'react';
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
 import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
 import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
+import {
+  DELETE_SELECTION_COMMAND_ID, isCurrentDeleteVisit, resolveDeleteSelection, type PendingNodeDelete,
+} from '../features/canvas/delete-selection';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -35,7 +38,6 @@ import {
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
-type PendingDelete = { taskId: string; id: string; title: string };
 const layoutState = () => useLayoutStore.getState();
 const graphState = () => useGraphStore.getState();
 const settingsState = () => useSettingsStore.getState().settings;
@@ -110,8 +112,13 @@ function macroFor(args: unknown): KeymapMacro | undefined {
   return settingsState()?.keymap?.macros?.find(macro => macro.id === (args as { id: string }).id);
 }
 const commandCanUseCanvas = (ctx: WorkbenchShortcutContext) => ctx.values.taskOpen === true && (ctx.via === 'ui' || !ctx.preview && ctx.scopes.includes('canvas'));
+const selectedDeleteTarget = (ctx: WorkbenchShortcutContext, args?: unknown) => {
+  if (!commandCanUseCanvas(ctx) || (ctx.via === 'shortcut' &&
+      (ctx.modal || ctx.typing || ctx.protectedInput || args !== undefined))) return null;
+  return resolveDeleteSelection(layoutState().route, graphState(), args);
+};
 
-export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelete: (value: PendingDelete | null) => void) {
+export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelete: (value: PendingNodeDelete | null) => void) {
   const tapTimeoutMs = useSettingsStore(s => s.settings?.keybindingTapIntervalMs ?? 400);
   useEffect(() => {
     const owner = Symbol('workbench shortcuts');
@@ -163,24 +170,21 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       isEnabled: ctx => commandCanUseCanvas(ctx) && Boolean(graphState().graph?.nodes.length),
       execute: () => graphState().runAutoLayout(true),
     });
-    add('deleteEdge', {
-      isEnabled: ctx => {
-        const { activeTaskId, selectedEdgeId, selectedNodeId, graph } = graphState();
-        return commandCanUseCanvas(ctx) && Boolean(activeTaskId && (selectedEdgeId ||
-          graph?.nodes.some(node => node.id === selectedNodeId && node.type !== 'goal')));
-      },
-      execute: async () => {
-        const { activeTaskId, selectedEdgeId, selectedNodeId, graph, selectEdge } = graphState();
-        if (!activeTaskId) return;
-        if (selectedEdgeId) {
-          const edge = graph?.edges.find(candidate => candidate.id === selectedEdgeId);
-          await cutEdgeWithUndo(activeTaskId, selectedEdgeId, edge ? { ...edge } : null, t('canvas.cutEdge'), locale === 'zh-CN');
-          if (graphState().activeTaskId === activeTaskId && graphState().selectedEdgeId === selectedEdgeId) selectEdge(null);
-          notify(t('canvas.edgeDisconnected'));
-        } else {
-          const node = graph?.nodes.find(candidate => candidate.id === selectedNodeId);
-          if (node && node.type !== 'goal') pendingDelete({ taskId: activeTaskId, id: node.id, title: node.title });
+    add(DELETE_SELECTION_COMMAND_ID, {
+      isEnabled: (ctx, args) => selectedDeleteTarget(ctx, args) !== null,
+      execute: async (ctx, args) => {
+        const target = selectedDeleteTarget(ctx, args);
+        if (!target) return;
+        if (target.kind === 'node') {
+          pendingDelete(target);
+          return;
         }
+        await cutEdgeWithUndo(target.taskId, target.edge.id, target.edge, t('canvas.cutEdge'), locale === 'zh-CN');
+        const current = graphState();
+        if (isCurrentDeleteVisit(layoutState().route, current, target) && current.selectedEdgeId === target.edge.id) {
+          current.selectEdge(null);
+        }
+        notify(t('canvas.edgeDisconnected'));
       },
     });
     add('closeOverlay', {

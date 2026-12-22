@@ -348,9 +348,8 @@ export function ProviderEditor({
   const displayNameCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const m of draft.models) {
-      if (m.displayName) {
-        counts.set(m.displayName, (counts.get(m.displayName) ?? 0) + 1);
-      }
+      const alias = m.displayName?.trim();
+      if (alias) counts.set(alias, (counts.get(alias) ?? 0) + 1);
     }
     return counts;
   }, [draft.models]);
@@ -359,40 +358,8 @@ export function ProviderEditor({
   const isZh = locale === 'zh-CN';
   const presetNote = locale === 'zh-CN' ? preset?.noteZh || preset?.note : preset?.note;
 
-  return (
-    <div className="space-y-5">
-      {/* Sticky Top Bar — stays pinned while scrolling long provider forms */}
-      <div className="sticky -top-5 z-20 -mx-6 -mt-5 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)]/95 px-6 py-3 backdrop-blur-md">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <IconButton size="auto" label={isZh ? '返回供应商列表' : 'Back to providers'}
-            icon={<ArrowLeft className="h-4 w-4" />}
-            onClick={requestBack}
-            className="rounded-lg p-1.5" />
-          <div className="min-w-0">
-            <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
-              {isNew ? t('provider.editor.newTitle') : draft.name}
-            </h3>
-            {presetNote && (
-              <p className="truncate text-[11.5px] text-[var(--text-muted)]">{presetNote}</p>
-            )}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={requestBack}>
-            {t('common.cancel')}
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={saving || !draft.name.trim()}
-            onClick={() => void handleSave()}
-          >
-            {saving ? t('common.saving') : t('provider.editor.saveBtn')}
-          </Button>
-        </div>
-      </div>
-
+  const form = (
+    <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto px-3 py-5 sm:px-6">
       {/* 1. Endpoints */}
       <div className="space-y-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="grid grid-cols-2 gap-3">
@@ -585,10 +552,10 @@ export function ProviderEditor({
                 </div>
                 <Switch checked={k.enabled} aria-label={isZh ? `API 密钥 ${index + 1}` : `API key ${index + 1}`}
                   onChange={(enabled) => updateKey(k.id, { enabled })} />
-                <IconButton size="auto" tone="danger" label={isZh ? '移除此密钥' : 'Remove this key'}
+                <IconButton size="xs" touchTarget="comfortable" tone="danger"
+                  label={t('provider.editor.removeKey', { number: index + 1 })}
                   icon={<Trash2 className="h-3.5 w-3.5" />}
-                  onClick={() => removeKey(k.id)}
-                  className="rounded p-1" />
+                  onClick={() => removeKey(k.id)} />
               </div>
             ))}
           </div>
@@ -678,9 +645,10 @@ export function ProviderEditor({
                 <div className="flex flex-wrap gap-1.5">
                   {models.map((m) => {
                     const ctxBadge = formatCompactContext(m.limit.context);
-                    const nameCollides =
-                      Boolean(m.displayName) && (displayNameCounts.get(m.displayName!) ?? 0) > 1;
-                    const primaryLabel = nameCollides ? m.id : m.displayName || m.id;
+                    const alias = m.displayName?.trim();
+                    // A visible alias must not be mistaken for a different registered model's ID.
+                    const primaryLabel = alias && displayNameCounts.get(alias) === 1
+                      && (alias === m.id || !addedModelIds.has(alias)) ? alias : m.id;
 
                     const isZh = locale === 'zh-CN';
                     const ctxTooltip = m.limit.context
@@ -695,19 +663,21 @@ export function ProviderEditor({
                     return (
                       <div
                         key={m.id}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-[11px] transition ${
+                        role="group"
+                        aria-label={primaryLabel}
+                        className={`inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border py-0.5 pr-1 pl-2 font-mono text-[11px] transition ${
                           m.picked
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-default)]'
                         }`}
                       >
-                        <button
-                          type="button"
+                        <Button
+                          variant="plain"
                           aria-pressed={m.picked}
                           aria-label={primaryLabel}
                           aria-description={describeModelCapabilities(m, isZh)}
                           onClick={() => toggleModelPicked(m.id)}
-                          className="flex cursor-pointer items-center gap-1.5"
+                          className="flex min-w-0 max-w-full cursor-pointer flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-sm py-1"
                         >
                           <Tooltip
                             content={
@@ -732,7 +702,7 @@ export function ProviderEditor({
                           </Tooltip>
 
                           <Tooltip content={m.id}>
-                            <span>{primaryLabel}</span>
+                            {trigger => <span {...trigger} className="min-w-0 max-w-full truncate">{primaryLabel}</span>}
                           </Tooltip>
 
                           {ctxBadge && (
@@ -743,14 +713,18 @@ export function ProviderEditor({
                             </Tooltip>
                           )}
                           <ModelCapabilityBadges model={m} chinese={isZh} decorative />
-                        </button>
+                        </Button>
 
-                        {/* Per-Model Deep Config Trigger */}
-                        <IconButton size="auto" label={t('model.config.title')} icon={<SlidersHorizontal className="h-3 w-3" />}
-                          onClick={() => setEditingModel(m)} className="ml-0.5 rounded p-0.5" />
-
-                        <IconButton size="auto" tone="danger" label={isZh ? '从此供应商移除' : 'Remove from provider'}
-                          icon={<X className="h-3 w-3" />} onClick={() => handleRemoveModel(m.id)} className="rounded p-0.5" />
+                        <div className="ml-auto flex shrink-0 items-center gap-1">
+                          <IconButton size="xs" touchTarget="comfortable" aria-haspopup="dialog"
+                            label={t('provider.editor.configureModel', { model: primaryLabel })}
+                            icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+                            onClick={() => setEditingModel(m)} />
+                          <IconButton size="xs" touchTarget="comfortable" tone="danger"
+                            label={t('provider.editor.removeModel', { model: primaryLabel })}
+                            icon={<X className="h-3.5 w-3.5" />}
+                            onClick={() => handleRemoveModel(m.id)} />
+                        </div>
                       </div>
                     );
                   })}
@@ -930,12 +904,12 @@ export function ProviderEditor({
                 {Object.entries(draft.customHeaders).map(([hk, hv]) => (
                   <div
                     key={hk}
-                    className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-[11px]"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-[11px]"
                   >
                     <span className="truncate text-[var(--text-primary)]">
                       {hk}: {hv}
                     </span>
-                    <IconButton size="auto" tone="danger" label={isZh ? '移除请求头 ' + hk : 'Remove header ' + hk}
+                    <IconButton size="xs" touchTarget="comfortable" tone="danger" label={isZh ? '移除请求头 ' + hk : 'Remove header ' + hk}
                       icon={<X className="h-3 w-3" />}
                       onClick={() => {
                         const next = { ...draft.customHeaders };
@@ -982,6 +956,44 @@ export function ProviderEditor({
           </div>
         )}
       </div>
+    </div>
+  );
+
+  return (
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-3 sm:px-6">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <IconButton size="auto" label={isZh ? '返回供应商列表' : 'Back to providers'}
+            icon={<ArrowLeft className="h-4 w-4" />}
+            onClick={requestBack}
+            className="rounded-lg p-1.5" />
+          <div className="min-w-0">
+            <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+              {isNew ? t('provider.editor.newTitle') : draft.name}
+            </h3>
+            {presetNote && (
+              <p className="truncate text-[11.5px] text-[var(--text-muted)]">{presetNote}</p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="ghost" size="sm" onClick={requestBack}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={saving || !draft.name.trim()}
+            onClick={() => void handleSave()}
+          >
+            {saving ? t('common.saving') : t('provider.editor.saveBtn')}
+          </Button>
+        </div>
+      </header>
+
+      {/* The scrolling form and its persistent toolbar never cover each other. */}
+      {form}
 
       {/* Dedicated Searchable Upstream Model Browser (Built for 500+ model providers) */}
       <ModelBrowserDialog
@@ -999,13 +1011,15 @@ export function ProviderEditor({
       />
 
       {/* Per-Model Detailed Parameter & Capability Dialog */}
-      <ModelConfigDialog
-        open={Boolean(editingModel)}
-        provider={draft}
-        model={editingModel}
-        onClose={() => setEditingModel(null)}
-        onApply={handleApplyModelConfig}
-      />
+      {editingModel && (
+        <ModelConfigDialog
+          key={editingModel.id}
+          provider={draft}
+          model={editingModel}
+          onClose={() => setEditingModel(null)}
+          onApply={handleApplyModelConfig}
+        />
+      )}
 
       <ConfirmDialog
         open={confirmDiscardBack}
@@ -1025,6 +1039,6 @@ export function ProviderEditor({
           onBack();
         }}
       />
-    </div>
+    </section>
   );
 }

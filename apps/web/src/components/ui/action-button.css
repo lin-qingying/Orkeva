@@ -3,12 +3,20 @@
   outline-offset: 1px;
 }
 
-/* Don't hide anything on a touch-first or hybrid device, or enlarge hitboxes
-   with out-of-flow pseudo-elements. The actual button expands in layout. */
-@media (any-pointer: coarse) {
-  .orkeva-action-button[data-action-touch-target="comfortable"] {
-    min-inline-size: max(2rem, 32px);
-    min-block-size: max(2rem, 32px);
+/* Size the real control, not an overlapping pseudo-element. Base-layer
+   important minima win over utility-level compact overrides (including
+   important utilities), without changing any fine-pointer desktop sizes. */
+@layer base {
+  @media (any-pointer: coarse) {
+    .orkeva-action-button[data-action-touch-target="minimum"] {
+      min-inline-size: max(1.5rem, 24px) !important;
+      min-block-size: max(1.5rem, 24px) !important;
+    }
+
+    .orkeva-action-button[data-action-touch-target="comfortable"] {
+      min-inline-size: max(2rem, 32px) !important;
+      min-block-size: max(2rem, 32px) !important;
+    }
   }
 }
 

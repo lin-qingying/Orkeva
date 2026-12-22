@@ -31,7 +31,7 @@ vi.mock('../../subsystems/i18n', async importActual => {
   };
 });
 
-function render(request: NodeComposerRequest, locale: 'en-US' | 'zh-CN' = 'en-US') {
+function render(request: NodeComposerRequest | null, locale: 'en-US' | 'zh-CN' = 'en-US') {
   fixture.request = request;
   fixture.locale = locale;
   return renderToStaticMarkup(<NodeComposerDialog />);
@@ -59,7 +59,7 @@ describe('accessible node creation fields', () => {
     expect(selectedValueId).toBeDefined();
     expect(html).toContain('id="' + selectedValueId + '"');
     expect(html).toContain('>Terminal</span>');
-    expectLabel(html, 'input', 'Title');
+    expect(expectLabel(html, 'input', 'Title')).toContain('value="Live Tool"');
     expectLabel(html, 'input', 'Command (optional)');
     expect(html).toContain('role="group" aria-label="Node type"');
     expect(html.match(/role="group" aria-labelledby=/g)).toHaveLength(4);
@@ -73,6 +73,7 @@ describe('accessible node creation fields', () => {
     expectLabel(artifact, 'textarea', 'Initial content (Markdown)');
     const decision = render({ mode: 'standalone', position: { x: 0, y: 0 }, defaultType: 'decision' });
     expectLabel(decision, 'textarea', 'Options (one per line)');
+    expect(decision).toContain('Option A\nOption B');
     expectLabel(decision, 'textarea', 'Decision question');
   });
 
@@ -82,11 +83,19 @@ describe('accessible node creation fields', () => {
     expect(html).toMatch(/role="group" aria-labelledby="[^"]+"[^>]*><span id="[^"]+"[^>]*>Edge kind</);
     expect(html).toMatch(/role="group" aria-labelledby="[^"]+"[^>]*><span id="[^"]+"[^>]*>Payload mode</);
     expect(pressed(html)).toEqual(['Code', 'Context', 'diff']);
+    expect(expectLabel(html, 'input', 'Title')).toContain('value="Code"');
+  });
+
+  it('renders no draft when closed and honors the new append edge on its initial render', () => {
+    expect(render(null)).toBe('');
+    const html = render({ mode: 'append', parentNodeId: 'parent', defaultType: 'artifact', defaultPayloadMode: 'full' });
+    expect(pressed(html)).toEqual(['Asset Card', 'Produces', 'full']);
+    expect(expectLabel(html, 'input', 'Title')).toContain('value="Asset Card"');
   });
 
   it('links the same displayed field names in Chinese', () => {
     const html = render({ mode: 'standalone', position: { x: 0, y: 0 }, defaultType: 'tool' }, 'zh-CN');
-    expectLabel(html, 'input', '节点标题');
+    expect(expectLabel(html, 'input', '节点标题')).toContain('value="活体软件工具"');
     expectLabel(html, 'combobox', '软件工具类型');
     expectLabel(html, 'input', '启动命令（可选）');
     expect(html).toContain('role="group" aria-label="节点类型"');

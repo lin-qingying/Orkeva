@@ -22,7 +22,7 @@ export function translate(
   let text: string = dict[key] ?? zhCN[key] ?? key;
   if (vars) {
     for (const [k, v] of Object.entries(vars)) {
-      text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));
+      text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
     }
   }
   return text;
