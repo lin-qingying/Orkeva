@@ -1,4 +1,4 @@
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
@@ -47,6 +47,8 @@ interface DialogProps {
   /** Leave Escape to a scoped shortcut owner; normal focus trapping still applies. */
   delegateEscape?: boolean;
   layerRef?: Ref<DialogLayer>;
+  /** Redirect focus of the bare panel, never of one of its controls. */
+  panelFocusTarget?: RefObject<HTMLElement | null>;
   title?: string;
   description?: string;
   maxWidthClass?: string;
@@ -65,6 +67,7 @@ export function Dialog({
   onEscape,
   delegateEscape = false,
   layerRef,
+  panelFocusTarget,
   title,
   description,
   maxWidthClass = 'max-w-[540px]',
@@ -154,6 +157,12 @@ export function Dialog({
         aria-modal={ariaLabel ? true : undefined}
         aria-label={ariaLabel}
         tabIndex={trapFocus ? -1 : undefined}
+        onFocus={panelFocusTarget ? event => {
+          const panel = event.currentTarget;
+          const target = panelFocusTarget.current;
+          if (event.target === panel && target && target !== panel && panel.contains(target) &&
+              !target.matches(':disabled,[aria-disabled="true"]')) target.focus({ preventScroll: true });
+        } : undefined}
         className={`orkeva-dialog-in w-full ${maxWidthClass} overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-dialog)]`}
       >
         {!hideHeader && (

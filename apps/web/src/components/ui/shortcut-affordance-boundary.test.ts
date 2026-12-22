@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
 import { matchesFixedEditorConfirmation } from './fixed-editor-shortcut';
 import { describeShortcutTrigger } from './shortcut-trigger-props';
 
@@ -63,6 +64,29 @@ describe('shared shortcut presentation', () => {
           /aria-keyshortcuts\s*=\s*["'][^"']*\+/.test(contents)) {
         violations.push(name);
       }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('keeps command buttons composed inside the shared action components', () => {
+    const violations: string[] = [];
+    const actuation = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
+    for (const path of sourceFiles()) {
+      const name = relative(sourceRoot, path).split(sep).join('/');
+      if (name === 'components/ui/ActionButton.tsx') continue;
+      const contents = readFileSync(path, 'utf8');
+      if (!contents.includes('ShortcutAffordance')) continue;
+      const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      function visit(node: ts.Node, insideAffordance = false) {
+        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+          const opening = ts.isJsxElement(node) ? node.openingElement : node;
+          const tag = opening.tagName.getText(file);
+          if (insideAffordance && actuation.has(tag)) violations.push(name);
+          insideAffordance ||= tag === 'ShortcutAffordance';
+        }
+        ts.forEachChild(node, child => visit(child, insideAffordance));
+      }
+      visit(file);
     }
     expect(violations).toEqual([]);
   });
