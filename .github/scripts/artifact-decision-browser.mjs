@@ -31,7 +31,7 @@ const decisionNode = (id, title, pos) => ({
   decisionState: { question: 'Private fixture question', options: [], allowCustom: true },
 });
 
-async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includeActions = false } = {}) {
+async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includeActions = false, firstVersion = 1 } = {}) {
   const page = await makeIsolatedPage(browser, url, { viewport: { width: 1480, height: 910 } });
   const initialSettings = await page.request.get(url + '/api/settings');
   assert(initialSettings.ok(), await initialSettings.text());
@@ -42,7 +42,7 @@ async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includ
     createdAt: now, updatedAt: now };
   const details = {
     a: { task: { id: 'qa-artifact-task-a', title: 'QA artifact visit A' }, nodes: [
-      artifactNode('qa-shared-artifact-id', 'Alpine brief', { x: 100, y: 100 }, 1, now),
+      artifactNode('qa-shared-artifact-id', 'Alpine brief', { x: 100, y: 100 }, firstVersion, now),
       artifactNode('qa-beach-artifact-id', 'Beach brief', { x: 510, y: 100 }, 2, now),
       decisionNode('qa-first-decision-id', 'Alpine decision', { x: 100, y: 440 }),
       decisionNode('qa-second-decision-id', 'Beach decision', { x: 510, y: 440 }),
@@ -96,6 +96,8 @@ async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includ
     window.qaArtifactDecoded = 0;
     window.qaArtifactClipboard = [];
     window.qaArtifactSaveSuccess = 0;
+    window.qaArtifactSuccessSnapshots = [];
+    window.qaArtifactConfirmFailures = 0;
     window.qaCanvasActionAnnouncements = [];
     const observed = new WeakSet();
     new MutationObserver(records => {
@@ -106,6 +108,11 @@ async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includ
           if (item.textContent === 'Saved new revision') {
             observed.add(item);
             window.qaArtifactSaveSuccess++;
+            const card = document.querySelector('[data-testid="rf__node-qa-shared-artifact-id"]');
+            window.qaArtifactSuccessSnapshots.push({ content: card?.textContent ?? '', editing: Boolean(card?.querySelector('textarea')) });
+          } else if (/^Could not confirm the saved revision:/.test(item.textContent ?? '')) {
+            observed.add(item);
+            window.qaArtifactConfirmFailures++;
           } else if (/^(Could not fork node|Could not stop tool|Fork created|Stop requested):/.test(item.textContent ?? '')) {
             observed.add(item);
             window.qaCanvasActionAnnouncements.push({ role: item.getAttribute('role'), text: item.textContent });
@@ -168,6 +175,7 @@ async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includ
       if (result.websocket !== false) publish(phase.detail, fork);
       return route.fulfill({ json: { node: fork } });
     }
+    if (result.nodeOverride !== undefined) return route.fulfill({ json: { node: result.nodeOverride } });
     const entity = node.artifactEntity;
     if (method === 'PATCH') {
       const version = Math.max(...entity.revisions.map(rev => rev.version)) + 1;
@@ -211,8 +219,8 @@ async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includ
     await action();
     assert.deepEqual(await Promise.race([phase.arrived.promise, response.then(() => { throw Error('Mutation escaped held fixture'); })]),
       { pathname: phase.pathname, method, body: expected });
-    return async (status, websocket = true) => {
-      phase.release.resolve({ status, websocket });
+    return async (status, websocket = true, nodeOverride) => {
+      phase.release.resolve({ status, websocket, nodeOverride });
       assert.equal((await response).status(), status);
       await page.waitForFunction(seen => window.qaArtifactDecoded > seen, before);
       await paint(page);
@@ -227,6 +235,7 @@ async function fixture(browser, { url, projectRoot }, { locale = 'en-US', includ
   };
   await open('a');
   return { page, details, card, open, pathFor, act, writes, unexpected, errors, waitSocket,
+    sendGraphNode(key, node) { publish(details[key], node); },
     async close() {
       for (const phase of holds) phase.release.resolve({ status: 409 });
       await page.close();
@@ -628,5 +637,139 @@ export async function exerciseArtifactCanvasActionFeedback(browser, options, { l
     assert.deepEqual(test.unexpected, []);
     console.log(legacy ? 'Old exact Chromium: two native downloads have the same name; real failed Fork/Stop generated unhandled page errors without owned failure feedback.'
       : 'Canvas Fork/Stop: keyboard, toolbar and native Context Menu routes scoped; honest owned 503/ack/focus, no stale Stop feedback across same-ID task visits; named image links keep native attrs and are never invoked.');
+  } finally { await test.close(); }
+}
+
+function appendFixtureRevision(node, content, editor = 'user') {
+  const next = structuredClone(node);
+  const version = Math.max(...next.artifactEntity.revisions.map(revision => revision.version)) + 1;
+  next.artifactEntity.content = content;
+  next.artifactEntity.activeVersion = version;
+  next.artifactEntity.revisions.push({ id: next.id + '-independent-fixture-' + version,
+    createdAt: Date.now() + version, editedBy: editor, version, content });
+  return next;
+}
+
+export async function exerciseArtifactHttpAcknowledgement(browser, options, { legacy = false } = {}) {
+  const test = await fixture(browser, options, { firstVersion: 2 });
+  const { page, details, writes } = test;
+  const lang = context.en;
+  try {
+    const [alpine] = details.a.nodes;
+    const [harbor] = details.b.nodes;
+    let ui = documentControls(test, alpine, lang);
+    const oldPrefix = structuredClone(alpine);
+    const save = value => test.act('a', alpine, 'artifact-content', 'PATCH', { content: value }, () => ui.save.click());
+    await test.waitSocket('a');
+    await ui.open();
+    assert.equal(await ui.content.inputValue(), articleBody(alpine.title, 2));
+    const submit = 'HTTP-only accepted revision v3';
+    await ui.content.fill(submit);
+    const first = await save(submit);
+    await first(200, false);
+    await page.waitForFunction(() => window.qaArtifactSuccessSnapshots.length === 1);
+    await ui.content.waitFor({ state: 'hidden' });
+    const atSuccess = await page.evaluate(() => window.qaArtifactSuccessSnapshots[0]);
+    if (legacy) {
+      assert(!atSuccess.content.includes(submit) && atSuccess.content.includes('Alpine brief fixture body v2'));
+      assert(await ui.local.getByText('Alpine brief fixture body v2', { exact: true }).isVisible());
+      await ui.open();
+      assert.equal(await ui.content.inputValue(), articleBody(alpine.title, 2));
+      assert.equal(alpine.artifactEntity.activeVersion, 3, 'synthetic backend must have actually persisted and returned v3');
+      assert.equal(writes.length, 1);
+      console.log('Old exact Chromium: real Artifact PATCH persisted and returned exact v3 without WS; at actual success the card still displayed v2, and reopening edited obsolete text.');
+      return;
+    }
+    assert(atSuccess.content.includes(submit) && !atSuccess.editing, 'the visible success preceded the confirmed revision body');
+    await ui.local.getByText(submit, { exact: true }).waitFor();
+    await focused(page, ui.edit);
+    await ui.open();
+    assert.equal(await ui.content.inputValue(), submit);
+    await ui.cancel.click();
+
+    // Establish that the delayed graph event was received, not simply absent, by
+    // changing a distinct public node field while its artifact ledger is stale.
+    const priorTitle = alpine.title;
+    alpine.title = 'Alpine document from delayed event';
+    test.sendGraphNode('a', { ...oldPrefix, title: alpine.title });
+    await ui.local.getByText(alpine.title, { exact: true }).waitFor();
+    assert.equal(await ui.local.getByText(priorTitle, { exact: true }).count(), 0);
+    assert(await ui.local.getByText(submit, { exact: true }).isVisible());
+    ui = documentControls(test, alpine, lang);
+    await ui.open();
+    assert.equal(await ui.content.inputValue(), submit, 'an older ledger prefix regressed the next edit');
+    await ui.cancel.click();
+
+    // An equal full ledger, by contrast, can intentionally select an older revision.
+    alpine.artifactEntity.activeVersion = 1;
+    alpine.artifactEntity.content = alpine.artifactEntity.revisions[0].content;
+    test.sendGraphNode('a', structuredClone(alpine));
+    await ui.local.getByText('Alpine brief fixture body v1', { exact: true }).waitFor();
+
+    await ui.open();
+    await ui.content.fill('Saved while editor was explicitly reopened');
+    const reopened = await save('Saved while editor was explicitly reopened');
+    await ui.cancel.click();
+    await ui.open();
+    await ui.content.fill('Unsubmitted replacement stays owned');
+    const replacement = await ui.content.elementHandle();
+    await reopened(200, false);
+    assert(await page.evaluate(node => node.isConnected && document.activeElement === node, replacement));
+    assert.equal(await ui.content.inputValue(), 'Unsubmitted replacement stays owned');
+    assert.equal(await page.evaluate(() => window.qaArtifactSaveSuccess), 1);
+    await ui.cancel.click();
+    await ui.local.getByText('Saved while editor was explicitly reopened', { exact: true }).waitFor();
+
+    await ui.open();
+    const invalidBody = 'Attempt whose malformed acknowledgement must not close';
+    await ui.content.fill(invalidBody);
+    const malformed = await save(invalidBody);
+    await focused(page, ui.save);
+    await malformed(200, false, appendFixtureRevision(alpine, 'Wrong HTTP artifact content'));
+    await page.waitForFunction(() => window.qaArtifactConfirmFailures === 1);
+    await focused(page, ui.save);
+    assert.equal(await ui.content.inputValue(), invalidBody);
+    assert.equal(await page.evaluate(() => window.qaArtifactSaveSuccess), 1);
+    assert.equal(await ui.local.getByText('Wrong HTTP artifact content', { exact: true }).count(), 0);
+
+    await ui.content.fill('Earlier valid acknowledgement from replaced timeline');
+    const stale = await save('Earlier valid acknowledgement from replaced timeline');
+    const olderResponse = appendFixtureRevision(alpine, 'Earlier valid acknowledgement from replaced timeline');
+    const newer = appendFixtureRevision(appendFixtureRevision(alpine, 'External independent revision'), 'Higher authoritative artifact content');
+    alpine.artifactEntity = newer.artifactEntity;
+    alpine.title = 'Alpine document from higher authority';
+    test.sendGraphNode('a', structuredClone(alpine));
+    await ui.local.getByText(alpine.title, { exact: true }).waitFor();
+    ui = documentControls(test, alpine, lang);
+    await stale(200, false, olderResponse);
+    await page.waitForFunction(() => window.qaArtifactConfirmFailures === 2);
+    assert.equal(await ui.content.inputValue(), 'Earlier valid acknowledgement from replaced timeline');
+    assert.equal(await page.evaluate(() => window.qaArtifactSaveSuccess), 1);
+    await ui.cancel.click();
+    await ui.local.getByText('Higher authoritative artifact content', { exact: true }).waitFor();
+
+    await ui.open();
+    await ui.content.fill('Old same-ID task HTTP-only artifact');
+    const oldTask = await save('Old same-ID task HTTP-only artifact');
+    await test.open('b');
+    await test.waitSocket('b');
+    assert.equal(harbor.id, alpine.id);
+    const b = documentControls(test, harbor, lang);
+    await b.open();
+    await b.content.fill('Harbor draft remains private and unsubmitted');
+    const current = await b.content.elementHandle();
+    await oldTask(200, false);
+    assert(await page.evaluate(node => node.isConnected && document.activeElement === node, current));
+    assert.equal(await b.content.inputValue(), 'Harbor draft remains private and unsubmitted');
+    assert.equal(await page.evaluate(() => window.qaArtifactSaveSuccess), 1);
+    await b.cancel.click();
+    await b.local.getByText('Harbor brief fixture body v2', { exact: true }).waitFor();
+    assert.deepEqual(writes.map(write => [write.pathname, write.method, write.body.content]), [
+      submit, 'Saved while editor was explicitly reopened', invalidBody,
+      'Earlier valid acknowledgement from replaced timeline', 'Old same-ID task HTTP-only artifact',
+    ].map(value => [test.pathFor('a', alpine, 'artifact-content'), 'PATCH', value]));
+    assert.deepEqual(test.unexpected, []);
+    assert.deepEqual(test.errors, []);
+    console.log('Artifact HTTP acknowledgement: verified revision visible/reopened at success without WS, older WS prefix cannot regress while equal ledger can intentionally select; malformed/newer authority/reopened and same-ID task preserve exact scope.');
   } finally { await test.close(); }
 }

@@ -16,7 +16,6 @@ import { AssetImage } from '../../../components/ui/AssetImage';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
-import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
 import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import {
   getNodeFrameClasses,
@@ -24,7 +23,7 @@ import {
   OmniHandles,
   type NodeHighlightState,
 } from './NodePrimitives';
-import { useCanvasNodeAction } from './use-canvas-node-action';
+import { canRunCanvasTool, useCanvasNodeAction } from './use-canvas-node-action';
 
 interface Props {
   node: GraphNode;
@@ -58,7 +57,6 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const name = (action: string) => namedCanvasAction(action, target, isZh);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
-  const notify = useNotificationStore((s) => s.notify);
 
   const cfg = node.toolConfig;
   const snap = node.toolSnapshot;
@@ -66,19 +64,16 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const meta = TOOL_META[kind];
   const Icon = meta.icon;
   const stop = useCanvasNodeAction(node.id, 'stop', isZh);
-  const showStop = snap?.status === 'running' || stop.pending;
+  const run = useCanvasNodeAction(node.id, 'run', isZh);
+  const showStop = stop.pending || (!run.pending && snap?.status === 'running');
+  const pending = run.pending || stop.pending;
+  const unavailable = !activeTaskId || (!showStop && !canRunCanvasTool(node));
 
-  const handleRun = (e: React.MouseEvent) => {
+  const handleRunToggle = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
-    void apiClient
-      .runToolNode(activeTaskId, node.id)
-      .catch((err) => notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }));
-  };
-
-  const handleStop = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    stop.run(target);
+    if (pending || unavailable) return;
+    if (showStop) stop.run(target);
+    else run.run(target);
   };
 
   const handleOpenPortInBrowser = (e: React.MouseEvent, port: number) => {
@@ -105,10 +100,6 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
   return (
     <div
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        openToolWorkbench(node.id);
-      }}
       className={`orkeva-node-grow group relative w-[348px] rounded-2xl border bg-[var(--bg-panel)] shadow-xs transition-all duration-180 ${getNodeFrameClasses(
         node,
         highlightState,
@@ -148,17 +139,17 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
         <div role="group" aria-label={name(isZh ? '工具操作' : 'Tool actions')}
           className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          {/* Keep the focused native control as a stop becomes runnable again. */}
+          {/* Keep the same native control focused while an action changes the tool state. */}
           <IconButton
             size="xs"
             tone={showStop ? 'danger' : 'accent'}
-            disabled={!activeTaskId}
-            aria-busy={stop.pending || undefined}
-            aria-disabled={stop.pending || undefined}
+            disabled={unavailable && !pending}
+            aria-busy={pending || undefined}
+            aria-disabled={pending || undefined}
             label={showStop ? stopLabel : runLabel}
             aria-label={name(showStop ? stopLabel : runLabel)}
             icon={showStop ? <Square className="h-2.5 w-2.5 fill-current" /> : <Play className="h-2.5 w-2.5 fill-current" />}
-            onClick={showStop ? handleStop : handleRun}
+            onClick={handleRunToggle}
           />
           <IconButton
             size="xs"

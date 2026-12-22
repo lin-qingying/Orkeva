@@ -21,9 +21,11 @@ import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
 import { captureCanvasTaskVisit, type CanvasTaskVisit } from '../canvas-task-visit';
+import { getNodeDisplayRole } from '../node-display-role';
 import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import { ArtifactRevisionControls, useArtifactRevisionNavigation } from './ArtifactRevisionControls';
 import { artifactSaveResultOwner, isCurrentArtifactEditor, type ArtifactSaveAttempt, type ArtifactTextDraft } from './artifact-edit-attempt';
+import { applyArtifactSaveAcknowledgement, artifactGraphNode, readArtifactSaveAcknowledgement } from './artifact-save-acknowledgement';
 import {
   getNodeFrameClasses,
   NodeHoverActions,
@@ -51,7 +53,15 @@ export function ArtifactEntityNode(props: Props) {
   return <ArtifactCard key={JSON.stringify([visitKey, props.node.id])} {...props} />;
 }
 
-function ArtifactCard({ node, highlightState, isShaking }: Props) {
+function artifactBodyText(node: GraphNode): string {
+  const entity = node.artifactEntity;
+  const active = entity?.revisions.find(item => item.version === entity.activeVersion) ?? entity?.revisions.at(-1);
+  return active?.content ?? entity?.content ?? node.artifact?.summary ?? node.prompt ?? '';
+}
+
+function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
+  const latest = useGraphStore(state => artifactGraphNode(state.graph?.nodes, canvasNode.id));
+  const node = latest && getNodeDisplayRole(latest) === 'artifact' ? latest : canvasNode;
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const downloadLabel = isZh ? '下载图片' : 'Download image';
@@ -68,7 +78,7 @@ function ArtifactCard({ node, highlightState, isShaking }: Props) {
   const activeVersion = entity?.activeVersion ?? 1;
   const activeRev =
     revisions.find((r) => r.version === activeVersion) ?? revisions[revisions.length - 1];
-  const bodyText = activeRev?.content ?? entity?.content ?? node.artifact?.summary ?? node.prompt ?? '';
+  const bodyText = artifactBodyText(node);
   const media = activeRev?.assetUrl ?? entity?.assetUrl;
   const assetUrl = useAssetSource(media);
 
@@ -109,9 +119,10 @@ function ArtifactCard({ node, highlightState, isShaking }: Props) {
     if (liveDraft.current || revisionNavigation.busy) return;
     const state = useGraphStore.getState();
     const visit = captureCanvasTaskVisit(state);
-    if (!visit || !isCurrentArtifactEditor({ nodeId: node.id, visit }, state)) return;
+    const openingNode = artifactGraphNode(state.graph?.nodes, node.id);
+    if (!visit || !openingNode || !isCurrentArtifactEditor({ nodeId: node.id, visit }, state)) return;
     restoreFocus.current = null;
-    setDraft({ generation: Symbol(), text: bodyText });
+    setDraft({ generation: Symbol(), text: artifactBodyText(openingNode) });
   };
 
   const closeEditor = () => {
@@ -130,6 +141,7 @@ function ArtifactCard({ node, highlightState, isShaking }: Props) {
     if (!submitted || !visit) return;
     const attempt: ArtifactSaveAttempt = { visit, nodeId: node.id, draft: submitted };
     if (!isCurrentArtifactEditor(attempt, state)) return;
+    const opening = artifactGraphNode(state.graph?.nodes, node.id)?.artifactEntity;
 
     // This lease is synchronous; double clicks and key repeats cannot send a duplicate.
     pendingSave.current = attempt;
@@ -137,8 +149,18 @@ function ArtifactCard({ node, highlightState, isShaking }: Props) {
     const resultOwner = () => mounted.current && pendingSave.current === attempt
       ? artifactSaveResultOwner(attempt, liveDraft.current, useGraphStore.getState()) : 'stale';
     try {
-      await apiClient.editArtifactContent(visit.taskId, node.id, submitted.text);
+      const response = await apiClient.editArtifactContent(visit.taskId, node.id, submitted.text);
+      if (!mounted.current || pendingSave.current !== attempt) return;
+      const accepted = readArtifactSaveAcknowledgement(response, node.id, opening, submitted.text);
+      const current = accepted && useGraphStore.getState().reconcileCanvasNodeAcknowledgement(
+        visit, node.id, item => applyArtifactSaveAcknowledgement(item, accepted),
+      );
       if (resultOwner() !== 'submitted-draft') return;
+      if (!current) {
+        // Show the unsaved/uncertain state as such; this draft is still available.
+        notify(actionName(isZh ? '无法确认当前版本' : 'Could not confirm the saved revision'), { kind: 'error' });
+        return;
+      }
       closeEditor();
       notify(isZh ? '已保存新版本并更新下游状态' : 'Saved new revision', { kind: 'success' });
     } catch {

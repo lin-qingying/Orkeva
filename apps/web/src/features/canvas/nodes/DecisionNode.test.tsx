@@ -4,10 +4,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { DecisionNode } from './DecisionNode';
 
 const fixture = vi.hoisted(() => ({ nodes: [] as GraphNode[] }));
-vi.mock('../../../stores/graphStore', () => ({
-  useGraphStore: (select: (state: { activeTaskId: string; graph: { nodes: GraphNode[] } }) => unknown) =>
-    select({ activeTaskId: 'fixture-task', graph: { nodes: fixture.nodes } }),
-}));
+vi.mock('../../../stores/graphStore', () => {
+  const getState = () => ({
+    activeTaskId: 'fixture-task', loadingTask: false, getTaskVisit: () => 1,
+    graph: { taskId: 'fixture-task', id: 'fixture-graph', createdAt: 10, nodes: fixture.nodes },
+  });
+  return { useGraphStore: Object.assign(
+    (select: (state: ReturnType<typeof getState>) => unknown) => select(getState()), { getState },
+  ) };
+});
 vi.mock('./NodePrimitives', () => ({
   getNodeFrameClasses: () => '',
   NodeStatusIndicator: () => null,
@@ -15,6 +20,27 @@ vi.mock('./NodePrimitives', () => ({
 }));
 
 describe('canvas custom decision controls', () => {
+  it('gives the selected native option and unselected sibling truthful pressed/disabled semantics', () => {
+    const node = NodeSchema.parse({
+      id: 'internal-id', title: 'Fixture decision', type: 'decision', prompt: '', position: { x: 0, y: 0 },
+      decisionState: { question: 'Choose', options: [{ id: 'x', label: 'One' }, { id: 'y', label: 'Two' }],
+        selectedOptionId: 'x', decidedAt: 20, allowCustom: false },
+    });
+    fixture.nodes = [node];
+    vi.stubGlobal('navigator', { language: 'en-US' });
+    try {
+      const html = renderToStaticMarkup(<DecisionNode node={node} highlightState="normal" isShaking={false} />);
+      expect(html).toContain('role="group" aria-label="Decision options: Fixture decision"');
+      expect(html).toContain('aria-label="One" aria-pressed="true" aria-disabled="true"');
+      expect(html).toContain('aria-label="Two" aria-pressed="false"');
+      expect(html).not.toMatch(/<button[^>]* (?:disabled="")/);
+      expect(html).toMatch(/<svg(?=[^>]*aria-hidden="true")(?=[^>]*lucide-check)[^>]*>/);
+    } finally {
+      fixture.nodes = [];
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each(['en-US', 'zh-CN'])('names each native form, field and submit with its target while keeping short hover (%s)', language => {
     vi.stubGlobal('navigator', { language });
     try {

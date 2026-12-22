@@ -1,10 +1,10 @@
-import { GraphSchema, NodeSchema } from '@orkeva/shared';
+import { GraphSchema, NodeSchema, ToolNodeSnapshotSchema } from '@orkeva/shared';
 import { describe, expect, it, vi } from 'vitest';
-import { captureCanvasNodeAction, createCanvasNodeActions, settleCanvasNodeAction } from './use-canvas-node-action';
+import { canRunCanvasTool, captureCanvasNodeAction, createCanvasNodeActions, settleCanvasNodeAction } from './use-canvas-node-action';
 
 const running = NodeSchema.parse({
-  id: 'source', type: 'tool', title: 'Manuscript', prompt: '', position: { x: 0, y: 0 },
-  toolSnapshot: { status: 'running' },
+  id: 'source', type: 'tool', nodeKind: 'tool', title: 'Manuscript', prompt: '', position: { x: 0, y: 0 },
+  toolConfig: { toolKind: 'terminal' }, toolSnapshot: { status: 'running' },
 });
 const fork = { ...running, id: 'new-fork' };
 const graph = GraphSchema.parse({
@@ -29,6 +29,8 @@ function mockApi() {
   return {
     forkNode: vi.fn(async (): Promise<{ node: typeof running }> => ({ node: fork })),
     stopToolNode: vi.fn(async (): Promise<{ ok: boolean }> => ({ ok: true })),
+    runToolNode: vi.fn(async () => ({ snapshot: ToolNodeSnapshotSchema.parse({ status: 'running' }) })),
+    resolveDecision: vi.fn(async (): Promise<{ node: typeof running }> => ({ node: running })),
   };
 }
 
@@ -92,6 +94,34 @@ describe('canvas node mutation acknowledgements', () => {
     await actions.run(running.id, 'fork', '稿件', true);
     expect(api.forkNode).toHaveBeenCalledTimes(2);
     expect(publish).toHaveBeenLastCalledWith('已创建分叉：稿件', { kind: 'success', announce: true });
+  });
+
+  it('allows a configured default terminal once and rejects a 200 tool-error snapshot', async () => {
+    const idle = { ...running, toolSnapshot: ToolNodeSnapshotSchema.parse({ status: 'idle' }) };
+    const state = { ...shown, graph: { ...graph, nodes: [idle] } };
+    const api = mockApi();
+    const publish = vi.fn();
+    const record = vi.fn();
+    const wait = deferred<Awaited<ReturnType<typeof api.runToolNode>>>();
+    api.runToolNode.mockReturnValueOnce(wait.promise);
+    const actions = createCanvasNodeActions(() => state, publish, api, record);
+    const led = actions.run(idle.id, 'run', idle.title, false);
+    await actions.run(idle.id, 'run', idle.title, false);
+    expect(api.runToolNode).toHaveBeenCalledExactlyOnceWith('task-a', 'source');
+    expect(publish).not.toHaveBeenCalled();
+    wait.resolve({ snapshot: ToolNodeSnapshotSchema.parse({ status: 'error' }) });
+    await led;
+    expect(record).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledExactlyOnceWith('Could not run tool: Manuscript', { kind: 'error', announce: true });
+
+    await actions.run(idle.id, 'run', idle.title, false);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ nodeId: idle.id }),
+      expect.objectContaining({ kind: 'run', accepted: expect.objectContaining({ status: 'running' }) }));
+    expect(publish).toHaveBeenLastCalledWith('Tool run accepted: Manuscript', { kind: 'success', announce: true });
+    expect(canRunCanvasTool(running)).toBe(false);
+    expect(canRunCanvasTool({ ...idle, toolConfig: undefined })).toBe(false);
+    expect(canRunCanvasTool({ ...idle, toolConfig: { toolKind: 'http_client', url: ' ' } })).toBe(false);
+    expect(canRunCanvasTool(idle)).toBe(true); // intentionally blank interactive shell command
   });
 
   it.each([

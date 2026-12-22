@@ -51,6 +51,7 @@ import { OpenChatAction } from '../chat/OpenChatAction';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { CanvasZoomActions } from './CanvasZoomActions';
 import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
+import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
 import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
@@ -849,8 +850,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => void handleDropFiles(e, false)}
+      data-canvas-node-interaction=""
       onKeyDownCapture={(event) => {
         const target = event.target;
+        if (protectCanvasNodeControlKey(event.currentTarget, target, event.key)) return;
         const openContext = isContextMenuKey(event.nativeEvent);
         if (openContext && target === event.currentTarget && openPaneCreateMenu(event.nativeEvent)) {
           event.preventDefault();
@@ -969,7 +972,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           setPaneCreateMenu(null);
           selectNode(node.id);
         }}
-        onNodeDoubleClick={(_, node) => {
+        onNodeDoubleClick={(event, node) => {
+          // One card-level workbench opener. Inner actions keep the double-click they own.
+          if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target) ||
+              isCanvasNodeControlTarget(event.target)) return;
           const target = nodesById.get(node.id);
           if (target && (target.nodeKind === 'tool' || target.toolConfig)) {
             openToolWorkbench(target.id);

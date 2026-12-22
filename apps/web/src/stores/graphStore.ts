@@ -4,6 +4,7 @@ import type {
   ChatToolStep,
   EdgePayloadMode,
   Graph,
+  GraphNode,
   NodeType,
   Position,
   Project,
@@ -15,6 +16,8 @@ import { retainedBoxMoveSelection, type BoxMoveSelection } from '../features/can
 import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from '../features/canvas/canvas-task-visit';
 import { createDragPositionNotice } from '../features/canvas/drag-position-notice';
 import { computeElkLayout } from '../features/canvas/layout';
+import { reconcileArtifactGraphNode } from '../features/canvas/nodes/artifact-save-acknowledgement';
+import { reconcileDecisionGraphNode } from '../features/canvas/nodes/canvas-decision-choice';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
 import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
@@ -112,6 +115,10 @@ interface GraphWorkspaceState {
   syncActiveTaskSilently: () => Promise<Graph | null | undefined>;
   clearActiveTask: () => void;
   applyEvent: (event: WsServerEvent) => void;
+  /** Publish confirmed, narrowly reconciled node fields without reopening the graph or resurrecting a node. */
+  reconcileCanvasNodeAcknowledgement: (
+    origin: CanvasTaskVisit, nodeId: string, reconcile: (node: GraphNode) => GraphNode | null,
+  ) => boolean;
   selectNode: (nodeId: string | null) => void;
   selectEdge: (edgeId: string | null) => void;
   beginBoxMoveSelection: () => BoxMoveSelection | null;
@@ -545,6 +552,25 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       }
     },
 
+    reconcileCanvasNodeAcknowledgement: (origin, nodeId, reconcile) => {
+      let accepted = false;
+      set(state => {
+        if (!state.graph || !isCurrentCanvasTaskVisit(origin, state)) return state;
+        const index = state.graph.nodes.findIndex(node => node.id === nodeId);
+        const current = state.graph.nodes[index];
+        if (!current) return state;
+        const next = reconcile(current);
+        if (!next || next.id !== nodeId) return state;
+        accepted = true;
+        if (next === current) return state;
+        latest.graph = ++detailOrder;
+        const nodes = state.graph.nodes.slice();
+        nodes[index] = next;
+        return { graph: { ...state.graph, nodes } };
+      });
+      return accepted;
+    },
+
     selectNode: (nodeId) =>
       set((s) => ({
         selectedNodeId: nodeId,
@@ -817,8 +843,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
             if (event.upsertNodes) {
               for (const incoming of event.upsertNodes) {
                 const idx = baseGraph.nodes.findIndex((n) => n.id === incoming.id);
-                if (idx >= 0) baseGraph.nodes[idx] = incoming;
-                else {
+                if (idx >= 0) {
+                  const current = baseGraph.nodes[idx]!;
+                  baseGraph.nodes[idx] = reconcileDecisionGraphNode(current, reconcileArtifactGraphNode(current, incoming));
+                } else {
                   baseGraph.nodes.push(incoming);
                   topologyChanged = true;
                   newestNodeId = incoming.id;
