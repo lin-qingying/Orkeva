@@ -4,7 +4,6 @@ import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from './revie
 import { exactReviewForInspection } from './review-input-inspection-scope';
 import { hasInspectorFieldDraft, isReviewModelSettingsFocusTarget, type ReadInspectorDraft } from './review-model-settings-navigation';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type Ref, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
 import type { EdgePayloadMode, GraphNode, NodeType } from '@orkeva/shared';
@@ -56,6 +55,7 @@ import {
 } from '../canvas/theme';
 import { DiffViewer } from './DiffViewer';
 import { recordedAttempts, RunInputManifest } from './RunInputManifest';
+import { DialogOwnedPortal, isTopPopoverLayer } from '../../components/ui/dialog-layer';
 import { useExpandedInspectorFocus } from './expanded-inspector-focus';
 
 type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
@@ -240,7 +240,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
   useLayoutEffect(() => {
     if (!appendMenuOpen) return;
-    pushPopoverLayer(appendPopoverId);
+    pushPopoverLayer(appendPopoverId, appendBtnRef.current);
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -253,7 +253,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (isTopPopoverLayer(appendPopoverId) && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
         setAppendMenuOpen(false);
@@ -439,6 +439,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               : (isZh ? '关闭节点详情' : 'Close node details')}
             icon={<X className="h-3.5 w-3.5" />}
             ref={inFocusModal ? expandedInspector.closeButtonRef : undefined}
+            data-dialog-initial-focus={inFocusModal ? "" : undefined}
             onClick={(event) => {
               const button = event.currentTarget;
               if (inFocusModal) {
@@ -509,10 +510,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         </div>
 
         {/* 4-Family Typed Node Append Picker (Portaled to body so short Goal cards never clip it) */}
-        {appendMenuOpen &&
-          appendMenuPos &&
-          typeof document !== 'undefined' &&
-          createPortal(
+        {appendMenuOpen && appendMenuPos &&
+          <DialogOwnedPortal root={appendMenuRef}>
             <div
               ref={appendMenuRef}
               data-node-append-picker
@@ -550,9 +549,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                   </div>
                 ))}
               </div>
-            </div>,
-            document.body,
-          )}
+            </div>
+          </DialogOwnedPortal>}
       </div>
 
       {/* Role-Adaptive Tabs */}
@@ -804,6 +802,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
                           <div className="flex shrink-0 items-center gap-1.5">
                             <Switch
+                              aria-label={t('inspector.edgeEnableSwitch') + ' · ' + (src?.title ?? edge.source)}
                               checked={edge.enabled !== false}
                               onChange={(enabled) =>
                                 void apiClient.updateEdge(activeTaskId, edge.id, { enabled })
@@ -1103,6 +1102,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     {isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
                   </span>
                   <Switch
+                    aria-label={isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
                     checked={node.config.inheritGoal}
                     onChange={(inheritGoal) =>
                       void apiClient.updateNode(activeTaskId, node.id, { inheritGoal })
@@ -1142,6 +1142,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         onClose={() => expandedInspector.close()}
         onEscape={(event) => expandedInspector.close(event.isComposing || event.repeat ? null : event.target)}
         hideHeader
+        ariaLabel={isZh ? '节点详情' : 'Node details'}
         maxWidthClass="max-w-[820px]"
       >
         <div ref={expandedInspector.expandedRegionRef} className="h-[640px] max-h-[84vh] bg-[var(--bg-panel)]">

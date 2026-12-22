@@ -159,8 +159,8 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center bg-[var(--bg-app)] px-6">
-      <div className="-mt-12 w-full max-w-[700px]">
+    <div className="@container/welcome flex h-full w-full flex-col items-center justify-center bg-[var(--bg-app)]">
+      <div className="-mt-12 w-[calc(100%-1rem)] max-w-[700px] @min-[360px]/welcome:w-[calc(100%-3rem)]">
         {/* Clean Centered Brand Title */}
         <div className="mb-7 flex flex-col items-center text-center">
           <div className="flex items-center gap-2.5">

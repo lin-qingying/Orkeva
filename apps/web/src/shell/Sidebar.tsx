@@ -269,7 +269,7 @@ export function Sidebar() {
           e.preventDefault();
           setMenuState({ ...contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'task', task });
         }}
-        className={`group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
+        className={`orkeva-sidebar-task-row group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         }`}
       >
@@ -310,7 +310,7 @@ export function Sidebar() {
         )}
 
         {!isRenaming && (
-          <span className="flex shrink-0 items-center gap-0.5">
+          <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5">
             {status && StatusIcon ? (
               <span
                 role="img"
@@ -363,14 +363,15 @@ export function Sidebar() {
     >
       {/* Top Brand Row */}
       <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
-        <div className="flex items-center gap-2 px-1.5 py-1">
+        <div className="flex min-w-0 items-center gap-2 px-1.5 py-1">
           <OrkevaMark size={22} className="shrink-0 shadow-xs" />
-          <span className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="truncate text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
             {t('app.name')}
           </span>
         </div>
 
         <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
+          aria-controls="workbench-sidebar" aria-expanded touchTarget="comfortable"
           icon={<PanelLeftClose className="h-4 w-4" />}
           onClick={() => void invokeShortcutCommand('toggleSidebar')}
           hintPlacement="before" size="md" />
@@ -448,7 +449,7 @@ export function Sidebar() {
                         e.preventDefault();
                         setMenuState({ ...contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'project', project: proj });
                       }}
-                      className="group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="orkeva-sidebar-project-row group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <span
                         aria-hidden
@@ -491,7 +492,7 @@ export function Sidebar() {
                         </ActionButton>
                       )}
 
-                      <span className="flex shrink-0 items-center gap-0.5">
+                      <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5">
                         {hasGit && (
                           <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
                             <GitBranch className="h-3 w-3 shrink-0" />
@@ -535,7 +536,7 @@ export function Sidebar() {
                     </ContextActionGroup>
 
                     {isExpanded && (
-                      <div className="mt-0.5 ml-4 space-y-0.5 pl-1.5">
+                      <div className="orkeva-sidebar-project-tasks mt-0.5 ml-4 space-y-0.5 pl-1.5">
                         {projTasks.length === 0 ? (
                           <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
                             {t('sidebar.noProjectTasks')}
@@ -590,7 +591,7 @@ export function Sidebar() {
         title={t('sidebar.moveToProject')}
         maxWidthClass="max-w-[380px]"
       >
-        <div className="space-y-1.5 p-4">
+        <div tabIndex={-1} data-dialog-initial-focus className="space-y-1.5 p-4 outline-none">
           {projects.map((proj) => {
             const isCurrent = movingTask?.projectId === proj.id;
             return (

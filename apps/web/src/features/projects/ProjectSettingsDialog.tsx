@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ExternalLink, FileText, FolderGit2, GitBranch } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -22,6 +22,7 @@ export function ProjectSettingsDialog() {
 
   const project = projects.find((p) => p.id === projectSettingsId) ?? null;
 
+  const fieldId = useId();
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
@@ -91,20 +92,23 @@ export function ProjectSettingsDialog() {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
               {t('project.nameLabel')}
             </label>
             <Input
+              id={fieldId + '-name'}
+              data-dialog-initial-focus
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t('project.namePlaceholder')}
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-description'} className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
               {t('project.descLabel')}
             </label>
             <Input
+              id={fieldId + '-description'}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder={t('project.descPlaceholder')}
@@ -113,10 +117,11 @@ export function ProjectSettingsDialog() {
         </div>
 
         <div>
-          <label className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+          <label htmlFor={fieldId + '-instructions'} className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
             {t('project.instructions')}
           </label>
           <Textarea
+            id={fieldId + '-instructions'}
             value={instructions}
             onChange={(e) => setInstructions(e.target.value)}
             rows={6}

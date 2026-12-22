@@ -265,13 +265,15 @@ export function SearchEverywhere() {
         setQuery('');
       }}
       hideHeader
+      ariaLabel={t('keybinding.searchEverywhere')}
       maxWidthClass="max-w-[520px]"
     >
       <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
         <Search className="h-4 w-4 text-[var(--text-muted)]" />
         <input
           type="text"
-          autoFocus
+          data-dialog-initial-focus
+          aria-label={t('cmd.placeholder')}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleInputKeyDown}

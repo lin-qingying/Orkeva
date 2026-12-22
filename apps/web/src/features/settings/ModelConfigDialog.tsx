@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type {
   InputModality,
   OutputModality,
@@ -49,6 +49,7 @@ export function ModelConfigDialog({
   onClose,
   onApply,
 }: ModelConfigDialogProps) {
+  const capabilityLabelId = useId();
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const setSettingsSection = useLayoutStore((s) => s.setSettingsSection);
@@ -327,8 +328,8 @@ export function ModelConfigDialog({
                 key={key}
                 className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2"
               >
-                <span className="text-[11.5px] text-[var(--text-secondary)]">{label}</span>
-                <Switch
+                <span id={capabilityLabelId + '-' + key} className="text-[11.5px] text-[var(--text-secondary)]">{label}</span>
+                <Switch aria-labelledby={capabilityLabelId + '-' + key}
                   checked={Boolean(draft.capabilities[key])}
                   onChange={(val) =>
                     setDraft({ ...draft, capabilities: { ...draft.capabilities, [key]: val } })

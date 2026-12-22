@@ -23,7 +23,7 @@ const control = 'h-8 rounded-lg border border-[var(--border-default)] bg-[var(--
 export function KeybindingPreferencesDialog(props: Props) {
   const { t } = useI18n();
   const title = t(props.view === 'profile' ? 'kb.disclosure' : 'kb.options');
-  return <Dialog open nested trapFocus ariaLabel={title} closeLabel={t('common.close')} onClose={props.close} title={title}
+  return <Dialog open nested ariaLabel={title} closeLabel={t('common.close')} onClose={props.close} title={title}
     maxWidthClass="max-w-[420px]">
     <PreferencesContent {...props} />
   </Dialog>;

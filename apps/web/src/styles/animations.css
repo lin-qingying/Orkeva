@@ -171,3 +171,8 @@
 .react-flow__attribution {
   display: none;
 }
+
+/* A body portal owned by a background layer must not paint above its modal. */
+[data-dialog-portal][inert] {
+  visibility: hidden;
+}

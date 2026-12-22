@@ -8,12 +8,17 @@ import { ShortcutAffordance, ShortcutKeycap, shortcutAriaKeyshortcuts, shortcutH
 const fixture = vi.hoisted(() => ({
   bindings: [] as EffectiveKeybinding[], keys: [] as ShortcutEventKey[], context: undefined as WorkbenchShortcutContext | undefined, enabled: true,
 }));
-vi.mock('../../subsystems/keybindings/runtime', async (original) => ({
-  ...await original<typeof import('../../subsystems/keybindings/runtime')>(),
-  useEffectiveShortcutBindings: () => fixture.bindings,
-  currentWorkbenchShortcutContext: () => fixture.context,
-  shortcutCommands: { get: () => ({}), isEnabled: () => fixture.enabled },
-}));
+vi.mock('../../subsystems/keybindings/runtime', async (original) => {
+  const { configuredShortcutIndex, shortcutPresentationIndex } = await import('../../subsystems/keybindings/shortcut-presentation');
+  return {
+    ...await original<typeof import('../../subsystems/keybindings/runtime')>(),
+    useShortcutPresentation: () => {
+      if (fixture.context) return shortcutPresentationIndex({ context: fixture.context, bindings: fixture.bindings }, () => fixture.enabled);
+      const configured = configuredShortcutIndex(fixture.bindings, 'other');
+      return { configured, active: configured, discovery: configured, ranked: [] };
+    },
+  };
+});
 vi.mock('../../subsystems/keybindings/reveal', async (original) => ({
   ...await original<typeof import('../../subsystems/keybindings/reveal')>(),
   useHeldShortcutKeys: () => fixture.keys,

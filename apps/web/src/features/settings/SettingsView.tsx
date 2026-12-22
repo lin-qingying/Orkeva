@@ -15,7 +15,7 @@ import {
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { IconButton } from '../../components/ui/ActionButton';
 import { Dialog } from '../../components/ui/Dialog';
-import { NavigationAction } from '../../components/ui/NavigationAction';
+import { AdaptiveNavigationLayout } from '../../components/ui/NavigationAction';
 import { useLayoutStore, type SettingsSectionId } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -54,34 +54,12 @@ export function SettingsView() {
   const activeNav = navItems.find((n) => n.id === section) ?? navItems[0]!;
 
   return (
-    <Dialog open={open} onClose={closeSettings} hideHeader ariaLabel={t('settings.title')} isolateFocus
+    <Dialog open={open} onClose={closeSettings} hideHeader ariaLabel={t('settings.title')}
       focusScopeName="settings" maxWidthClass="max-w-[980px]">
-      <div tabIndex={-1} data-dialog-initial-focus=""
-        className="flex h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] outline-none">
-        <aside className="flex w-[50px] shrink-0 sm:w-[216px] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
-          <div className="flex h-[48px] items-center px-4">
-            <span className="sr-only text-[13.5px] font-semibold text-[var(--text-primary)] sm:not-sr-only">
-              {t('settings.title')}
-            </span>
-          </div>
-
-          <nav aria-label={t('settings.title')} className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-3">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = section === item.id;
-              return (
-                <NavigationAction
-                  key={item.id}
-                  label={item.label}
-                  icon={<Icon className="h-3.5 w-3.5" />}
-                  current={active}
-                  onClick={() => setSettingsSection(item.id)}
-                />
-              );
-            })}
-          </nav>
-        </aside>
-
+      <AdaptiveNavigationLayout label={t('settings.title')} current={section} onNavigate={setSettingsSection}
+        items={navItems.map(({ icon: Icon, ...item }) => ({ ...item, icon: <Icon className="h-3.5 w-3.5" /> }))}
+        tabIndex={-1} data-dialog-initial-focus=""
+        className="h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] outline-none">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 sm:px-6">
             <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
@@ -127,7 +105,7 @@ export function SettingsView() {
             {section === 'storage' && <StorageSection />}
           </div>
         </div>
-      </div>
+      </AdaptiveNavigationLayout>
       <ConfirmDialog
         open={Boolean(pendingSettingsNav)}
         title={isZh ? '放弃未保存的供应商修改？' : 'Discard unsaved provider changes?'}

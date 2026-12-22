@@ -168,6 +168,7 @@ export function ProvidersSection() {
 
                 <div className="flex shrink-0 items-center gap-2.5 border-l border-[var(--border-subtle)] pl-3">
                   <Switch
+                    aria-label={locale === 'zh-CN' ? '启用供应商：' + p.name : 'Enable provider: ' + p.name}
                     checked={p.enabled}
                     onChange={(enabled) => void updateProvider(p.id, { enabled })}
                   />

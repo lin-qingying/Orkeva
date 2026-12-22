@@ -265,7 +265,7 @@ export function BindingEditor({
 
   return (
     <Dialog open onClose={dismiss} onEscape={close} ariaLabel={title} closeLabel={t('common.close')}
-      nested trapFocus returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
+      nested returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
       <div className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto px-5 py-3.5">
         <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px] outline-none">
           <span className="font-medium text-[var(--text-primary)]">{commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}</span>

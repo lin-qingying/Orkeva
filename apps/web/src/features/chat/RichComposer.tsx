@@ -5,7 +5,6 @@ import type { ChatAttachment, Project, TaskSummary, ToolNodeKind } from '@orkeva
 import {
   ArrowUp,
   AtSign,
-  Check,
   ChevronDown,
   Compass,
   FilePlus2,
@@ -27,7 +26,9 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { MenuSurface, type MenuInitialFocus } from '../../components/ui/MenuSurface';
 import { ModelSelect } from '../../components/ui/ModelSelect';
+import { useEditorComposition } from '../../components/ui/editor-composition';
 import { fixedEditorConfirmation, matchesFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
@@ -44,6 +45,7 @@ import { captureChatNode, resolveChatNode, remainingDraftAttachments, type ChatN
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
+import './composer-controls.css';
 
 export type ComposerModeHint = 'explore' | 'image_gen' | 'write' | 'review';
 
@@ -342,8 +344,9 @@ export function RichComposer({
   const browseProjectFilesLabel = isZh ? '浏览项目文件…' : 'Browse project files…';
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectMenuPos, setProjectMenuPos] = useState<AnchorPos | null>(null);
-  const [modeMenuOpen, setModeMenuOpen] = useState(false);
-  const [modeMenuPos, setModeMenuPos] = useState<AnchorPos | null>(null);
+  const modeMenuId = useId();
+  const [modeMenu, setModeMenu] = useState<{ anchor: HTMLButtonElement; openingEvent: Event; initialFocus: MenuInitialFocus } | null>(null);
+  const modeMenuOpen = modeMenu !== null;
 
   // Extensible scrollable `+` menu with direct type-to-search (no search box)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -364,6 +367,7 @@ export function RichComposer({
   const [slashIdx, setSlashIdx] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composerComposition = useEditorComposition();
   const pickerRef = useRef<HTMLDivElement>(null);
   const plusBtnRef = useRef<HTMLButtonElement>(null);
   const plusMenuRef = useRef<HTMLDivElement>(null);
@@ -371,8 +375,6 @@ export function RichComposer({
   const plusItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const projectBtnRef = useRef<HTMLButtonElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
-  const modeBtnRef = useRef<HTMLButtonElement>(null);
-  const modeMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!externalDraft) return;
@@ -453,13 +455,10 @@ export function RichComposer({
       const width = Math.min(256, Math.max(0, window.innerWidth - 20));
       setProjectMenuPos(computePopoverAnchor(projectBtnRef.current, width, 238, 'left'));
     }
-    if (modeMenuOpen) {
-      setModeMenuPos(computePopoverAnchor(modeBtnRef.current, 264, 150, 'left'));
-    }
     if (plusMenuOpen) {
       setPlusMenuPos(computePopoverAnchor(plusBtnRef.current, 224, 150, 'left'));
     }
-  }, [modeMenuOpen, plusMenuOpen, projectMenuOpen]);
+  }, [plusMenuOpen, projectMenuOpen]);
 
   useLayoutEffect(() => {
     refreshOpenMenuPositions();
@@ -625,7 +624,7 @@ export function RichComposer({
   }, [plusMenuOpen]);
 
   const handlePlusFilterKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.defaultPrevented || composerComposition.isProtected(e)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -654,7 +653,7 @@ export function RichComposer({
   };
 
   useEffect(() => {
-    if (!filePickerOpen && !plusMenuOpen && !projectMenuOpen && !modeMenuOpen) return;
+    if (!filePickerOpen && !plusMenuOpen && !projectMenuOpen) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (filePickerOpen && pickerRef.current && !pickerRef.current.contains(target)) {
@@ -679,15 +678,6 @@ export function RichComposer({
       ) {
         setProjectMenuOpen(false);
       }
-      if (
-        modeMenuOpen &&
-        modeBtnRef.current &&
-        !modeBtnRef.current.contains(target) &&
-        modeMenuRef.current &&
-        !modeMenuRef.current.contains(target)
-      ) {
-        setModeMenuOpen(false);
-      }
     };
     const closeProjectOnFocusLeave = (e: FocusEvent) => {
       const target = e.target as Node;
@@ -696,29 +686,29 @@ export function RichComposer({
         setProjectMenuOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (modeMenuOpen) setModeMenuOpen(false);
-      }
-    };
 
     document.addEventListener('focusin', closeProjectOnFocusLeave);
     window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
     window.addEventListener('resize', refreshOpenMenuPositions);
     window.addEventListener('scroll', refreshOpenMenuPositions, true);
     return () => {
       document.removeEventListener('focusin', closeProjectOnFocusLeave);
       window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', refreshOpenMenuPositions);
       window.removeEventListener('scroll', refreshOpenMenuPositions, true);
     };
-  }, [filePickerOpen, modeMenuOpen, plusMenuOpen, projectMenuOpen, refreshOpenMenuPositions]);
+  }, [filePickerOpen, plusMenuOpen, projectMenuOpen, refreshOpenMenuPositions]);
 
   const setExecutionMode = (next: 'autopilot' | 'plan_first') => {
     if (!settings) return;
     void patchSettings({ canvas: { executionMode: next } });
+  };
+
+  const openModeMenu = (anchor: HTMLButtonElement, openingEvent: Event, initialFocus: MenuInitialFocus) => {
+    setProjectMenuOpen(false);
+    setPlusMenuOpen(false);
+    setFilePickerOpen(false);
+    setModeMenu({ anchor, openingEvent, initialFocus });
   };
 
   const activeModeOption =
@@ -843,6 +833,9 @@ export function RichComposer({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Candidate selection belongs to the native input even when the current
+    // preedit resembles a slash command or project-file action.
+    if (e.defaultPrevented || composerComposition.isProtected(e)) return;
     if (slashMatches.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -866,7 +859,7 @@ export function RichComposer({
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
     } else if (e.key === '@' && activeProject) {
@@ -897,7 +890,7 @@ export function RichComposer({
   };
 
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.defaultPrevented || composerComposition.isProtected(e)) return;
     if (activeProject && matchesFixedEditorConfirmation(e.nativeEvent)) {
       e.preventDefault();
       openProjectFileBrowser();
@@ -977,6 +970,7 @@ export function RichComposer({
               autoFocus
               value={fileQuery}
               onChange={(e) => setFileQuery(e.target.value)}
+              {...composerComposition.bindings}
               onKeyDown={handlePickerKeyDown}
               placeholder={t('composer.searchFiles')}
               className="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
@@ -1041,7 +1035,7 @@ export function RichComposer({
                   aria-expanded={projectMenuOpen}
                   aria-controls={projectMenuOpen ? projectMenuId : undefined}
                   onClick={() => {
-                    setModeMenuOpen(false);
+                    setModeMenu(null);
                     setPlusMenuOpen(false);
                     setFilePickerOpen(false);
                     setProjectMenuOpen((v) => !v);
@@ -1071,15 +1065,29 @@ export function RichComposer({
               )}
 
               {showModeSelector && (
-                <button
-                  ref={modeBtnRef}
+                <ActionButton
                   type="button"
-                  onClick={() => {
-                    setProjectMenuOpen(false);
-                    setPlusMenuOpen(false);
-                    setModeMenuOpen((v) => !v);
+                  variant="plain"
+                  label={isZh ? activeModeOption.labelZh : activeModeOption.labelEn}
+                  tooltip={false}
+                  touchTarget="comfortable"
+                  description={isZh ? '执行模式' : 'Execution mode'}
+                  aria-haspopup="menu"
+                  aria-expanded={modeMenuOpen}
+                  aria-controls={modeMenuOpen ? modeMenuId : undefined}
+                  onClick={(event) => {
+                    if (modeMenuOpen) setModeMenu(null);
+                    else openModeMenu(event.currentTarget, event.nativeEvent, 'checked');
                   }}
-                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition outline-none ${
+                  onKeyDown={(event) => {
+                    if (event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+                        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.getModifierState('AltGraph') ||
+                        (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openModeMenu(event.currentTarget, event.nativeEvent, event.key === 'ArrowDown' ? 'first' : 'last');
+                  }}
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                     modeMenuOpen
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                       : executionMode === 'plan_first'
@@ -1087,14 +1095,14 @@ export function RichComposer({
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <ActiveModeIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                  <ActiveModeIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
                   <span>{isZh ? activeModeOption.labelZh : activeModeOption.labelEn}</span>
-                  <ChevronDown
+                  <ChevronDown aria-hidden="true"
                     className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
                       modeMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
-                </button>
+                </ActionButton>
               )}
             </div>
 
@@ -1146,7 +1154,7 @@ export function RichComposer({
                 <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
                   <ActiveHintIcon className="h-3 w-3" />
                   <span>{isZh ? activeHintMeta.zh : activeHintMeta.en}</span>
-                  <IconButton size="xs" className="!size-4 !rounded-full" label={isZh ? '移除模式提示' : 'Remove mode hint'}
+                  <IconButton size="xs" touchTarget="comfortable" className="!size-4 !rounded-full" label={isZh ? '移除模式提示' : 'Remove mode hint'}
                     icon={<X className="h-2.5 w-2.5" />} onClick={() => setModeHint(null)} />
                 </span>
               )}
@@ -1193,6 +1201,7 @@ export function RichComposer({
             value={value}
             readOnly={sending && Boolean(nodeReference)}
             onChange={(e) => setValue(e.target.value)}
+            {...composerComposition.bindings}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={placeholder ?? t('composer.placeholderActive')}
@@ -1204,17 +1213,18 @@ export function RichComposer({
             }`}
           />
 
-          {/* Bottom Control Row (Unified h-8 Rhythm) */}
-          <div className="mt-2.5 flex items-center justify-between gap-2">
+          {/* Attachments, flexible model controls, and a protected submit slot. */}
+          <div className="orkeva-composer-controls mt-2.5">
             {/* Left: Extensible Scrollable `+` Button */}
             <IconButton
               ref={plusBtnRef}
               size="md"
+              touchTarget="comfortable"
               label={isZh ? '添加素材或工具' : 'Add items'}
               aria-expanded={plusMenuOpen}
               onClick={() => {
                 setProjectMenuOpen(false);
-                setModeMenuOpen(false);
+                setModeMenu(null);
                 setPlusMenuOpen((v) => {
                   if (v) setPlusQuery('');
                   return !v;
@@ -1226,8 +1236,7 @@ export function RichComposer({
                 : 'border-[var(--border-default)]'}`}
             />
 
-            {/* Right: Standalone Reasoning Effort (left) -> Standalone Model Select (right) -> Send/Stop */}
-            <div className="flex items-center gap-1">
+            <div className="orkeva-composer-options">
               {effortLevels.length > 0 && (
                 <ReasoningEffortPicker
                   levels={effortLevels}
@@ -1240,7 +1249,7 @@ export function RichComposer({
               {activeModelMeta || (!loadingModelContext && enabledModels.length > 0) ? (
                 <>
                   {!activeModelMeta && (
-                    <span role="status" className="text-[12px] text-[var(--text-muted)]">
+                    <span role="status" className="min-w-0 text-right text-[12px] break-words text-[var(--text-muted)]">
                       {t('composer.taskModelUnavailable')}
                     </span>
                   )}
@@ -1250,36 +1259,33 @@ export function RichComposer({
                     onChange={(value) => setPickedModel({ scope: modelScope, value })}
                     variant="ghost"
                     align="right"
-                    className="max-w-[180px]"
+                    className="orkeva-composer-model min-w-0"
                   />
                 </>
               ) : (
                 <>
-                  <span role="status" className="text-[12px] text-[var(--text-muted)]">
+                  <span role="status" className="min-w-0 text-right text-[12px] break-words text-[var(--text-muted)]">
                     {t(loadingModelContext ? 'composer.loadingModels' : 'composer.noEnabledModel')}
                   </span>
                   {!loadingModelContext && (
-                    <button
-                      type="button"
-                      onClick={() => openSettings('providers')}
-                      className="cursor-pointer rounded-full px-2 py-1 text-[12px] text-[var(--accent)] hover:bg-[var(--bg-hover)]"
-                    >
+                    <ActionButton label={t('composer.configureModel')} variant="ghost" size="xs" touchTarget="comfortable"
+                      onClick={() => openSettings('providers')} className="min-w-0 whitespace-normal break-words text-[var(--accent)]">
                       {t('composer.configureModel')}
-                    </button>
+                    </ActionButton>
                   )}
                 </>
               )}
-
-              {sending && onStop ? (
-                <IconButton size="md" variant="primary" label={isZh ? '停止生成' : 'Stop generating'}
-                  icon={<Square className="h-3 w-3 fill-current" />} onClick={onStop}
-                  className="ml-0.5 !size-8 !rounded-full !p-0" />
-              ) : (
-                <IconButton size="md" variant="primary" label={t('composer.send')}
-                  icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} disabled={!canSend} onClick={() => void handleSend()}
-                  className="ml-0.5 !size-8 !rounded-full !p-0" />
-              )}
             </div>
+
+            {sending && onStop ? (
+              <IconButton size="md" variant="primary" touchTarget="comfortable" label={isZh ? '停止生成' : 'Stop generating'}
+                icon={<Square className="h-3 w-3 fill-current" />} onClick={onStop}
+                className="!size-8 !rounded-full !p-0" />
+            ) : (
+              <IconButton size="md" variant="primary" touchTarget="comfortable" label={t('composer.send')}
+                icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} disabled={!canSend} onClick={() => void handleSend()}
+                className="!size-8 !rounded-full !p-0" />
+            )}
           </div>
         </div>
       </div>
@@ -1321,66 +1327,22 @@ export function RichComposer({
           document.body,
         )}
 
-      {/* Portal: Execution Mode Dropdown (Pure 2-Mode Orkeva Orchestration) */}
-      {modeMenuOpen &&
-        modeMenuPos &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={modeMenuRef}
-            style={{
-              left: modeMenuPos.left,
-              top: modeMenuPos.top,
-              bottom: modeMenuPos.bottom,
-            }}
-            className="fixed z-[9998]"
-          >
-            <div className="orkeva-pop-in w-[264px] overflow-hidden rounded-[16px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-[var(--shadow-dropdown)]">
-              <div className="space-y-0.5">
-                {EXECUTION_MODES.map((opt) => {
-                  const Icon = opt.icon;
-                  const selected = opt.id === executionMode;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setExecutionMode(opt.id);
-                        setModeMenuOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
-                        selected
-                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <Icon
-                          className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                            selected ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'
-                          }`}
-                          strokeWidth={1.85}
-                        />
-                        <div className="min-w-0">
-                          <div className="text-[12.5px] font-medium">
-                            {isZh ? opt.labelZh : opt.labelEn}
-                          </div>
-                          <div className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
-                            {isZh ? opt.descZh : opt.descEn}
-                          </div>
-                        </div>
-                      </div>
-                      {selected && (
-                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+      {/* Execution mode is a choice menu, not a searchable chooser. */}
+      {showModeSelector && modeMenu && typeof document !== 'undefined' && createPortal(
+        <MenuSurface id={modeMenuId} anchor={modeMenu.anchor} returnFocus={modeMenu.anchor}
+          openingEvent={modeMenu.openingEvent} initialFocus={modeMenu.initialFocus}
+          label={isZh ? '执行模式' : 'Execution mode'} onDismiss={() => setModeMenu(null)}
+          items={EXECUTION_MODES.map(option => ({
+            id: option.id,
+            label: isZh ? option.labelZh : option.labelEn,
+            description: isZh ? option.descZh : option.descEn,
+            icon: <option.icon className="h-3.5 w-3.5" strokeWidth={1.85} />,
+            checked: option.id === executionMode,
+            disabled: !settings,
+            onSelect: () => setExecutionMode(option.id),
+          }))} />,
+        document.body,
+      )}
 
       {/* Portal: Scrollable, Direct Type-to-Search `+` Popover (No Search Box, No "More" Submenu) */}
       {plusMenuOpen &&
@@ -1403,6 +1365,7 @@ export function RichComposer({
                 type="text"
                 value={plusQuery}
                 onChange={(e) => setPlusQuery(e.target.value)}
+                {...composerComposition.bindings}
                 onKeyDown={handlePlusFilterKeyDown}
                 aria-label={isZh ? '直接输入筛选菜单项' : 'Type to filter items'}
                 className="sr-only"

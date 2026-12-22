@@ -154,7 +154,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   return (
     <Dialog open={open} onClose={dismiss} onEscape={event => { if (!event.repeat) dismiss(); }}
       title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
-      closeLabel={t('common.close')} trapFocus returnFocus={returnFocus} description={t('project.newDesc')}
+      closeLabel={t('common.close')} returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
       <form onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5"
         onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }}>

@@ -2,6 +2,7 @@ import { useState, type InputHTMLAttributes, type TextareaHTMLAttributes } from 
 import { Eye, EyeOff } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
+import { useFieldControlLabels } from './field-control-labels';
 
 /**
  * Standard compact field surface for native controls that are deliberately
@@ -19,6 +20,7 @@ interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 
 export function Input({ mono = false, type = 'text', className = '', ...props }: InputProps) {
   const { t } = useI18n();
+  const field = useFieldControlLabels();
   const [revealed, setRevealed] = useState(false);
   const isPassword = type === 'password';
 
@@ -30,6 +32,8 @@ export function Input({ mono = false, type = 'text', className = '', ...props }:
           mono ? 'font-mono text-[12px]' : ''
         } ${isPassword ? 'pr-8' : ''} ${className}`}
         {...props}
+        aria-labelledby={props['aria-labelledby'] ?? (props['aria-label'] ? undefined : field.labelledBy)}
+        aria-describedby={props['aria-describedby'] ?? field.describedBy}
       />
       {isPassword && (
         <IconButton label={t(revealed ? 'common.hidePassword' : 'common.showPassword')} size="xs"
@@ -46,12 +50,15 @@ interface TextareaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
 }
 
 export function Textarea({ mono = false, className = '', ...props }: TextareaProps) {
+  const field = useFieldControlLabels();
   return (
     <textarea
       className={`w-full resize-none rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] p-2.5 text-[12.5px] leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition-all duration-120 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] ${
         mono ? 'font-mono text-[12px]' : ''
       } ${className}`}
       {...props}
+      aria-labelledby={props['aria-labelledby'] ?? (props['aria-label'] ? undefined : field.labelledBy)}
+      aria-describedby={props['aria-describedby'] ?? field.describedBy}
     />
   );
 }

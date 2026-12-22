@@ -60,8 +60,8 @@ function InteractiveSession({ session }: { session: ChooserSession }) {
   if (request.kind === 'open-files' && (phase === 'grant' || !grantedSource)) {
     const supported = canGrantBrowserDirectory();
     const title = t('workspacePicker.selectFile');
-    return <Dialog open onClose={close} title={title} ariaLabel={title} trapFocus nested={session.nested}
-      returnFocus={session.anchor} closeLabel={t('common.close')} maxWidthClass="max-w-[460px]">
+    return <Dialog open onClose={close} title={title} ariaLabel={title} nested={session.nested}
+      returnFocus={session.anchor} returnFocusAfterCommit closeLabel={t('common.close')} maxWidthClass="max-w-[460px]">
       <div className="space-y-3 px-5 py-4">
         <div className="flex items-center gap-3 text-[13px] text-[var(--text-secondary)]">
           <FolderOpen size={19} aria-hidden className="shrink-0 text-[var(--accent)]" />

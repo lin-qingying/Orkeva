@@ -514,7 +514,7 @@ export function ProviderEditor({
           </div>
         ) : (
           <div className="space-y-2">
-            {draft.keys.map((k) => (
+            {draft.keys.map((k, index) => (
               <div
                 key={k.id}
                 className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2"
@@ -566,7 +566,8 @@ export function ProviderEditor({
                     />
                   </div>
                 </div>
-                <Switch checked={k.enabled} onChange={(enabled) => updateKey(k.id, { enabled })} />
+                <Switch checked={k.enabled} aria-label={isZh ? `API 密钥 ${index + 1}` : `API key ${index + 1}`}
+                  onChange={(enabled) => updateKey(k.id, { enabled })} />
                 <IconButton size="auto" tone="danger" label={isZh ? '移除此密钥' : 'Remove this key'}
                   icon={<Trash2 className="h-3.5 w-3.5" />}
                   onClick={() => removeKey(k.id)}

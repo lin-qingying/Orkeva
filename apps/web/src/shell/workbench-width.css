@@ -1,0 +1,44 @@
+.orkeva-sidebar-frame {
+  container: orkeva-sidebar / inline-size;
+}
+
+.orkeva-sidebar-frame > aside {
+  max-inline-size: 100%;
+}
+
+/* Clamp the rendering, not the user's persisted desktop splitter position. */
+@media (max-width: 639px) {
+  .orkeva-sidebar-frame {
+    max-inline-size: 43vw;
+  }
+
+  .orkeva-sidebar-resize {
+    display: none;
+  }
+}
+
+/* Give the text its own line before fixed-size touch actions can squeeze it
+   to zero. All actions stay reachable; only the compact layout changes. */
+@container orkeva-sidebar (max-width: 190px) {
+  .orkeva-sidebar-task-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .125rem;
+  }
+
+  .orkeva-sidebar-project-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .orkeva-sidebar-row-actions {
+    grid-column: 1 / -1;
+    max-inline-size: 100%;
+    justify-self: end;
+  }
+
+  .orkeva-sidebar-project-tasks {
+    margin-inline-start: .375rem;
+    padding-inline-start: 0;
+  }
+}

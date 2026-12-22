@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Brain, Check, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useModelCatalog, type CatalogModelOption } from '../../subsystems/providers/useModelCatalog';
-import { popPopoverLayer, pushPopoverLayer } from './Dialog';
+import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
+import { useFieldControlLabels } from './field-control-labels';
 
 interface ModelGroup {
   providerId: string;
@@ -20,6 +21,8 @@ export interface ModelPickerPanelProps {
   unsetLabel?: string;
   maxListHeight?: number;
   onConfigureClick?: () => void;
+  ownsKey?: (event: KeyboardEvent) => boolean;
+  onTabExit?: () => void;
 }
 
 /**
@@ -32,7 +35,7 @@ export function ModelPickerPanel({
   allowUnset = false,
   unsetLabel,
   maxListHeight = 280,
-  onConfigureClick,
+  onConfigureClick, ownsKey = plainPopoverKey, onTabExit,
 }: ModelPickerPanelProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
@@ -40,15 +43,14 @@ export function ModelPickerPanel({
   const options = providedOptions ?? catalog.options;
   const openSettings = useLayoutStore((s) => s.openSettings);
 
+  const listId = useId();
+  const searchLabel = isZh ? '搜索模型' : 'Search models';
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    const timer = setTimeout(() => inputRef.current?.focus(), 10);
-    return () => clearTimeout(timer);
-  }, []);
+  const configureRef = useRef<HTMLButtonElement>(null);
+  const optionId = (idx: number) => listId + '-' + idx;
 
   const filteredGroups = useMemo<ModelGroup[]>(() => {
     const q = query.trim().toLowerCase();
@@ -97,17 +99,20 @@ export function ModelPickerPanel({
 
   useEffect(() => {
     itemRefs.current[activeIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [activeIdx]);
+  }, [activeIdx, flatValues]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!ownsKey(e.nativeEvent) || e.shiftKey) return;
     if (e.key === 'ArrowDown' && flatValues.length > 0) {
+      e.stopPropagation();
       e.preventDefault();
       setActiveIdx((i) => (i + 1) % flatValues.length);
     } else if (e.key === 'ArrowUp' && flatValues.length > 0) {
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       setActiveIdx((i) => (i - 1 + flatValues.length) % flatValues.length);
     } else if (e.key === 'Enter' && flatValues.length > 0) {
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
+      if (e.repeat) return;
       const target = flatValues[activeIdx];
       if (target !== undefined) onSelect(target);
     }
@@ -116,42 +121,55 @@ export function ModelPickerPanel({
   let flatCursor = 0;
 
   return (
-    <div className="orkeva-pop-in w-[272px] overflow-hidden rounded-[18px] border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-dropdown)]">
+    <div className="orkeva-pop-in w-[min(272px,calc(100vw-20px))] overflow-hidden rounded-[18px] border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-dropdown)]"
+      onKeyDown={event => {
+        if (event.key !== 'Tab' || !onTabExit || !ownsKey(event.nativeEvent)) return;
+        event.stopPropagation();
+        if (!event.shiftKey && event.target === inputRef.current && configureRef.current) {
+          event.preventDefault(); configureRef.current.focus();
+        } else if (event.shiftKey && event.target === configureRef.current) {
+          event.preventDefault(); inputRef.current?.focus();
+        } else onTabExit();
+      }}>
       {/* Clean search header */}
       <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
         <input
           ref={inputRef}
           type="text"
+          role="combobox"
+          data-popup-initial-focus=""
+          aria-label={searchLabel}
+          aria-expanded={true}
+          aria-autocomplete="list"
+          aria-controls={listId}
+          aria-activedescendant={flatValues[activeIdx] !== undefined ? optionId(activeIdx) : undefined}
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => { setActiveIdx(0); setQuery(e.target.value); }}
           onKeyDown={handleKeyDown}
           placeholder={isZh ? '搜索模型...' : 'Search models...'}
           className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
         />
       </div>
 
-      {/* Scrollable grouped model list */}
-      <div style={{ maxHeight: maxListHeight }} className="overflow-y-auto px-1.5 py-1.5">
-        {options.length === 0 ? (
-          <div className="px-3 py-5 text-center">
-            <p className="text-[12px] text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
-            <button
-              type="button"
-              onClick={() => {
-                onConfigureClick?.();
-                openSettings('providers');
-              }}
-              className="mt-2.5 inline-flex cursor-pointer items-center rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent)] transition hover:brightness-105"
-            >
-              {t('composer.configureModel')}
-            </button>
-          </div>
-        ) : flatValues.length === 0 ? (
-          <div className="px-3 py-5 text-center text-[12px] text-[var(--text-muted)]">
-            {isZh ? '未找到匹配模型' : 'No matching models'}
-          </div>
-        ) : (
+      {options.length === 0 ? (
+        <div className="px-3 py-5 text-center">
+          <p role="status" className="text-[12px] text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
+          <button ref={configureRef} type="button"
+            onClick={() => { onConfigureClick?.(); openSettings('providers'); }}
+            className="mt-2.5 inline-flex cursor-pointer items-center rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent)] transition hover:brightness-105">
+            {t('composer.configureModel')}
+          </button>
+        </div>
+      ) : flatValues.length === 0 && (
+        <div role="status" className="px-3 py-5 text-center text-[12px] text-[var(--text-muted)]">
+          {isZh ? '未找到匹配模型' : 'No matching models'}
+        </div>
+      )}
+      {/* Search controls this listbox; configuration is a separate button. */}
+      <div id={listId} role="listbox" aria-label={isZh ? '匹配模型' : 'Matching models'}
+        style={{ maxHeight: maxListHeight }} className="overflow-y-auto px-1.5 py-1.5 empty:hidden">
+        {flatValues.length > 0 && (
           <>
             {allowUnset && !query.trim() && (
               (() => {
@@ -164,6 +182,11 @@ export function ModelPickerPanel({
                       itemRefs.current[idx] = el;
                     }}
                     type="button"
+                    id={optionId(idx)}
+                    role="option"
+                    aria-selected={selected}
+                    tabIndex={-1}
+                    onMouseDown={event => event.preventDefault()}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => onSelect('')}
                     className={`mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition ${
@@ -175,18 +198,19 @@ export function ModelPickerPanel({
                     }`}
                   >
                     <span className="truncate">{unsetLabel ?? (isZh ? '跟随默认模型' : 'Inherit default')}</span>
-                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                    {selected && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
                   </button>
                 );
               })()
             )}
 
             {filteredGroups.map((group, groupIdx) => (
-              <div key={group.providerId} className={groupIdx === 0 ? 'pt-0.5' : 'pt-2.5'}>
-                <div className="px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-[var(--text-muted)]">
+              <div key={group.providerId} role="group" aria-labelledby={listId + '-provider-' + groupIdx}
+                className={groupIdx === 0 ? 'pt-0.5' : 'pt-2.5'}>
+                <div id={listId + '-provider-' + groupIdx} className="px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-[var(--text-muted)]">
                   {group.providerName}
                 </div>
-                <div className="space-y-0.5">
+                <div role="none" className="space-y-0.5">
                   {group.items.map((item) => {
                     const idx = flatCursor++;
                     const active = idx === activeIdx;
@@ -198,6 +222,11 @@ export function ModelPickerPanel({
                           itemRefs.current[idx] = el;
                         }}
                         type="button"
+                        id={optionId(idx)}
+                        role="option"
+                        aria-selected={selected}
+                        tabIndex={-1}
+                        onMouseDown={event => event.preventDefault()}
                         onMouseEnter={() => setActiveIdx(idx)}
                         onClick={() => onSelect(item.value)}
                         className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[13px] transition ${
@@ -211,10 +240,10 @@ export function ModelPickerPanel({
                         <span className="flex min-w-0 items-center gap-1.5">
                           <span className="truncate">{item.label}</span>
                           {item.reasoning && (
-                            <Brain className="h-3 w-3 shrink-0 text-[var(--accent)]/80" />
+                            <Brain aria-hidden className="h-3 w-3 shrink-0 text-[var(--accent)]/80" />
                           )}
                         </span>
-                        {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                        {selected && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
                       </button>
                     );
                   })}
@@ -230,6 +259,7 @@ export function ModelPickerPanel({
 
 interface ModelSelectProps {
   value: string;
+  ariaLabel?: string;
   options?: CatalogModelOption[];
   onChange: (modelId: string) => void;
   allowUnset?: boolean;
@@ -242,6 +272,7 @@ interface ModelSelectProps {
 
 export function ModelSelect({
   value,
+  ariaLabel,
   options: providedOptions,
   onChange,
   allowUnset = false,
@@ -257,6 +288,9 @@ export function ModelSelect({
   const options = providedOptions ?? catalog.options;
 
   const popoverId = useId();
+  const valueId = popoverId + '-value';
+  const { labelledBy, describedBy } = useFieldControlLabels();
+  const popupLabel = isZh ? '选择模型' : 'Select model';
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{
     left: number;
@@ -270,9 +304,10 @@ export function ModelSelect({
   const current = useMemo(() => options.find((m) => m.value === value), [options, value]);
 
   const updatePosition = useCallback(() => {
-    const rect = triggerRef.current?.getBoundingClientRect();
+    const control = triggerRef.current;
+    const rect = control?.getBoundingClientRect();
     if (!rect) return;
-    const menuWidth = 272;
+    const menuWidth = Math.min(272, Math.max(0, window.innerWidth - 20));
     const gap = 8;
     const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
     const spaceAbove = rect.top - gap - 12;
@@ -289,45 +324,10 @@ export function ModelSelect({
     }
   }, [align]);
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    updatePosition();
-  }, [open, updatePosition]);
-
-  useEffect(() => {
-    if (!open) return;
-    pushPopoverLayer(popoverId);
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        triggerRef.current &&
-        !triggerRef.current.contains(target) &&
-        menuRef.current &&
-        !menuRef.current.contains(target)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setOpen(false);
-      }
-    };
-
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('resize', updatePosition);
-    window.addEventListener('scroll', updatePosition, true);
-    return () => {
-      popPopoverLayer(popoverId);
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('resize', updatePosition);
-      window.removeEventListener('scroll', updatePosition, true);
-    };
-  }, [open, popoverId, updatePosition]);
+  const popup = useAnchoredPopover({
+    id: popoverId, open, mounted: Boolean(open && pos), trigger: triggerRef, panel: menuRef,
+    position: updatePosition, onClose: () => setOpen(false), focusOnOpen: true,
+  });
 
   const displayLabel =
     current?.label ??
@@ -344,34 +344,56 @@ export function ModelSelect({
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="dialog"
+        aria-label={labelledBy ? undefined : ariaLabel}
+        aria-labelledby={labelledBy}
+        aria-describedby={[labelledBy || ariaLabel ? valueId : undefined, describedBy].filter(Boolean).join(' ') || undefined}
+        aria-expanded={open}
+        aria-controls={open && pos ? popoverId : undefined}
+        onClick={event => {
+          if (open) { popup.close(true); return; }
+          event.currentTarget.focus({ preventScroll: true });
+          setPos(null); setOpen(true);
+        }}
+        onKeyDown={event => {
+          if (!plainPopoverKey(event.nativeEvent) || event.shiftKey) return;
+          if (event.key === 'Enter' || event.key === ' ') {
+            if (event.repeat) event.preventDefault();
+            event.stopPropagation(); // Leave native activation to the launcher.
+            return;
+          }
+          if (event.key === 'ArrowDown' && !open) {
+            event.preventDefault(); event.stopPropagation();
+            setPos(null); setOpen(true);
+          }
+        }}
         className={
           isGhost
-            ? `inline-flex h-8 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12.5px] transition outline-none ${
+            ? `inline-flex h-8 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12.5px] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                 open
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                   : current
                     ? 'font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]'
               }`
-            : `flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition outline-none ${
+            : `flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                 open
                   ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
                   : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
               } ${size === 'xs' ? 'h-7 px-2.5 text-[11.5px]' : 'h-8 px-2.5 text-[12px]'}`
         }
       >
-        <span className={`truncate ${current ? '' : 'text-[var(--text-muted)]'}`}>
+        <span id={valueId} className={`truncate ${current ? '' : 'text-[var(--text-muted)]'}`}>
           {displayLabel}
         </span>
         {isGhost ? (
-          <ChevronUp
+          <ChevronUp aria-hidden
             className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
               open ? '' : 'rotate-180'
             }`}
           />
         ) : (
-          <ChevronDown
+          <ChevronDown aria-hidden
             className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
               open ? 'rotate-180' : ''
             }`}
@@ -385,6 +407,9 @@ export function ModelSelect({
         createPortal(
           <div
             ref={menuRef}
+            id={popoverId}
+            role="dialog"
+            aria-label={popupLabel}
             style={{
               left: pos.left,
               top: pos.top,
@@ -398,11 +423,10 @@ export function ModelSelect({
               allowUnset={allowUnset}
               unsetLabel={unsetLabel}
               maxListHeight={pos.maxListHeight}
-              onConfigureClick={() => setOpen(false)}
-              onSelect={(id) => {
-                onChange(id);
-                setOpen(false);
-              }}
+              ownsKey={popup.ownsKey}
+              onTabExit={() => popup.close(true)}
+              onConfigureClick={() => popup.close(true)}
+              onSelect={(id) => { if (popup.close(true)) onChange(id); }}
             />
           </div>,
           document.body,

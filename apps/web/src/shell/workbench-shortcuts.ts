@@ -23,6 +23,7 @@ import {
   setShortcutInteractionMode,
   currentWorkbenchShortcutContext,
   installWorkbenchShortcutContext,
+  invalidateShortcutPresentation,
   shortcutCommands,
   shortcutExtensionSnapshot,
   shortcutPlatform,
@@ -248,7 +249,6 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       },
     }, locale === 'zh-CN' ? '撤销快捷键宏' : 'Undo shortcut macro');
 
-    const uninstallContext = installWorkbenchShortcutContext(() => createContext(shortcutFocusedElement(undefined, document)).context);
     const platform = shortcutPlatform();
     const platformPatches = shortcutPlatformPatches(platform);
     let previousKeymap: NonNullable<ReturnType<typeof settingsState>>['keymap'] | undefined;
@@ -259,11 +259,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     let pickerBindings: typeof bindings = [];
     let settingsBindings: typeof bindings = [];
     let settingsWithToggle: typeof bindings = [];
-    const uninstallInput = attachBrowserShortcuts({
-      win: window,
-      platform: platform === 'mac' ? 'mac' : 'other',
-      tapTimeoutMs,
-      snapshot: element => {
+    const snapshot = (element: Element | null) => {
         const { context, extensions, workspaceId, epoch, filePickerActive, settingsToggleAllowed } = createContext(element);
         const settings = settingsState();
         if (settings?.keymap !== previousKeymap || settings?.keybindings !== previousLegacy ||
@@ -289,10 +285,20 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
               .map(binding => ({ ...binding, scope: 'settings' })),
           ];
         }
-        return { epoch, context, bindings: filePickerActive ? pickerBindings : context.values.settingsOpen
+        return { epoch, context, catalog: bindings, bindings: filePickerActive ? pickerBindings : context.values.settingsOpen
           ? settingsToggleAllowed ? settingsWithToggle : settingsBindings
           : bindings };
-      },
+    };
+    const focused = () => shortcutFocusedElement(undefined, document);
+    const uninstallContext = installWorkbenchShortcutContext(
+      () => createContext(focused()).context,
+      () => snapshot(focused()),
+    );
+    const uninstallInput = attachBrowserShortcuts({
+      win: window,
+      platform: platform === 'mac' ? 'mac' : 'other',
+      tapTimeoutMs,
+      snapshot,
       isEnabled: (binding, context) => shortcutCommands.isEnabled(binding.commandId, context, binding.args),
       execute: (binding, context) => {
         void shortcutCommands.dispatch(binding.commandId, context, { args: binding.args }).then(result => {
@@ -302,7 +308,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       onResetNeeded: reset => {
         const stop = [
           subscribeShortcutExtensions(reset),
-          subscribeFilePickerShortcutSessions(reset),
+          subscribeFilePickerShortcutSessions(() => { reset(); invalidateShortcutPresentation(); }),
           shortcutCommands.subscribe(reset),
           useLayoutStore.subscribe((state, previous) => {
             if (state.route !== previous.route || state.settingsOpen !== previous.settingsOpen ||

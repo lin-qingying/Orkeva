@@ -111,9 +111,11 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   const openWorkbench = button(page, 'Open workbench').and(page.locator('[data-tooltip-content="Open workbench"]'));
   await expectStyledTooltip(page, openWorkbench, 'Open workbench');
   await openWorkbench.click();
-  const workbenchHeading = page.getByRole('heading', { name: nodeTitle, exact: true });
-  const workbench = page.locator('.orkeva-dialog-in').filter({ has: workbenchHeading });
-  await workbenchHeading.waitFor();
+  const workbench = page.getByRole('dialog', { name: nodeTitle, exact: true });
+  await workbench.waitFor();
+  assert.equal(await workbench.getAttribute('aria-modal'), 'true');
+  assert.equal(await page.locator('#root').getAttribute('inert'), '', 'SQLite workbench did not cover the canvas');
+  await page.waitForFunction(element => element.contains(document.activeElement), await workbench.elementHandle());
   const run = button(workbench, 'Run SQL');
   assert.equal(await run.getAttribute('aria-keyshortcuts'), 'Control+Enter Meta+Enter');
   await expectStyledTooltip(page, run, /^Run SQL .*Ctrl.*Enter/i);
@@ -155,5 +157,7 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   assert.deepEqual(runs().map(request => request.body.sql), [command], 'one Ctrl+Enter must run one query');
   await page.keyboard.press('Escape');
   await workbench.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#root').getAttribute('inert'), null);
+  await page.waitForFunction(element => document.activeElement === element, await openWorkbench.elementHandle());
   console.log('Action buttons: actual composer + menu and draft, styled tooltips without native or AT duplicate, shortcut settings menu, canvas zoom step, and one real read-only SQLite Ctrl+Enter with Chromium composition suppression');
 }

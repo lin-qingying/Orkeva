@@ -1,4 +1,5 @@
 import { Button } from './Button';
+import { useId } from 'react';
 import { Dialog } from './Dialog';
 
 interface ConfirmDialogProps {
@@ -22,12 +23,13 @@ export function ConfirmDialog({
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
+  const descriptionId = useId();
   return (
-    <Dialog open={open} onClose={onClose} title={title} maxWidthClass="max-w-[400px]">
+    <Dialog open={open} onClose={onClose} title={title} descriptionId={descriptionId} maxWidthClass="max-w-[400px]">
       <div className="p-5">
-        <p className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
+        <p id={descriptionId} className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
         <div className="mt-5 flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={onClose} data-dialog-initial-focus>
             {cancelLabel}
           </Button>
           <Button

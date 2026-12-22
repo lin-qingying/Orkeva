@@ -126,7 +126,7 @@ export function ModelBrowserDialog({
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
               <Input
-                autoFocus
+                data-dialog-initial-focus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={isZh ? '输入关键字快速搜索模型 ID 或别名…' : 'Search model ID or name…'}

@@ -4,6 +4,7 @@ import { ExternalLink, FileDiff, GitBranch, History, RotateCcw, X } from 'lucide
 import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { Dialog } from '../../components/ui/Dialog';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
@@ -86,13 +87,9 @@ export function ChangesDrawer() {
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
-    >
-      <div className="orkeva-panel-in flex h-full w-[560px] max-w-[92vw] flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl">
+    <Dialog open presentation="drawer" hideHeader ariaLabel={t('changes.title')}
+      onClose={() => setOpen(false)} maxWidthClass="max-w-[min(560px,92vw)]">
+      <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div>
             <div className="flex items-center gap-2">
@@ -125,8 +122,7 @@ export function ChangesDrawer() {
             )}
             <IconButton
               size="sm"
-              commandId="closeOverlay"
-              scope="canvas"
+              data-dialog-initial-focus=""
               label={t('common.close')}
               icon={<X className="h-4 w-4" />}
               onClick={() => setOpen(false)}
@@ -305,6 +301,6 @@ export function ChangesDrawer() {
             .finally(() => setRestoring(false));
         }}
       />
-    </div>
+    </Dialog>
   );
 }

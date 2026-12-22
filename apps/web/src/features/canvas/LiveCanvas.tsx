@@ -1,3 +1,4 @@
+import './canvas-controls.css';
 import { captureBoxMoveDrag, completedBoxMoves, isCurrentBoxMoveDrag, type BoxMoveDrag } from './box-move-drag';
 import { boxedMoveNodeIds, type BoxMoveSelection } from './box-move-selection';
 import { captureEdgeHistoryVisit, recordCreatedEdgeUndo } from './cut-edge-with-undo';
@@ -710,7 +711,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 ? '你可以直接新建代码节点、内容实体卡、活体终端/浏览器工具，拖入图片/文件，或让右侧总控助手为你规划编排。'
                 : 'Add a node, drop files/images directly onto the canvas, or open Chat to orchestrate.'}
             </p>
-            <div className="mt-1 flex items-center gap-2">
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
               <Button
                 variant="primary"
                 size="sm"
@@ -879,7 +880,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (nodeId === selectedNodeId) nodeInspectionRef.current?.focus({ preventScroll: true });
         else selectNode(nodeId);
       }}
-      className="relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
+      className="@container/orkeva-canvas relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
     >
       <ReactFlow
         nodes={flowNodes}
@@ -989,6 +990,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         {canvasSettings?.showMiniMap !== false && (
           <MiniMap
             position="bottom-left"
+            className="orkeva-canvas-minimap"
             pannable
             zoomable
             maskColor="var(--minimap-mask)"
@@ -1086,7 +1088,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         <div
           style={{ left: paneCreateMenu.screenX, top: paneCreateMenu.screenY }}
           onClick={(e) => e.stopPropagation()}
-          className="orkeva-dialog-in absolute z-40 w-[304px] space-y-2 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 shadow-[var(--shadow-dropdown)]"
+          className="orkeva-dialog-in absolute z-40 w-[304px] max-h-[calc(100%-24px)] max-w-[calc(100%-24px)] space-y-2 overflow-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 shadow-[var(--shadow-dropdown)]"
         >
           <div className="flex items-center justify-between px-0.5">
             <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
@@ -1127,10 +1129,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         </div>
       )}
 
-      {/* Canvas Controls */}
-      <div className="absolute right-3.5 bottom-3.5 z-20 flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]">
-        <button
-          type="button"
+      <div className="orkeva-canvas-controls absolute right-3.5 bottom-3.5 z-20 flex flex-wrap items-center justify-end gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]">
+        <ActionButton label={t('canvas.addNode')} variant="ghost" size="xs" touchTarget="comfortable"
           onClick={() => {
             const maxX = graph.nodes.reduce(
               (acc, n) => Math.max(acc, (layoutPositions[n.id] ?? n.position).x),
@@ -1141,59 +1141,39 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
               position: { x: maxX + 340, y: 220 },
               defaultType: 'code',
             });
-          }}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-        >
-          <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
+          }}>
+          <Plus className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
           <span>{t('canvas.addNode')}</span>
-        </button>
+        </ActionButton>
 
-        <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="plain" shortcutDisabled={!graph?.nodes.length}
-          onClick={() => void handleAutoLayout()}
-          hintPlacement="above-end"
-          className="relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <LayoutGrid className="h-3.5 w-3.5" />
+        <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="ghost" size="xs"
+          touchTarget="comfortable" shortcutDisabled={!graph?.nodes.length}
+          onClick={() => void handleAutoLayout()} hintPlacement="above-end" className="relative">
+          <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t('canvas.layout')}</span>
         </ActionButton>
 
-        <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <button
-          type="button"
-          onClick={() => setFollowActive(!followActive)}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] transition ${
-            followActive
-              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-              : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <Crosshair className="h-3.5 w-3.5" />
+        <ActionButton label={t('canvas.follow')} aria-pressed={followActive} variant="ghost" size="xs"
+          touchTarget="comfortable" onClick={() => setFollowActive(!followActive)}
+          className="aria-pressed:bg-[var(--bg-active)] aria-pressed:text-[var(--text-primary)]">
+          <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t('canvas.follow')}</span>
-        </button>
+        </ActionButton>
 
-        <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <IconButton
-          size="xs"
-          label={t('canvas.zoomOut')}
-          icon={<Minus className="h-3.5 w-3.5" />}
-          onClick={() => void zoomOut({ duration: 180 })}
-        />
-        <IconButton
-          size="xs"
-          label={t('canvas.zoomIn')}
-          icon={<Plus className="h-3.5 w-3.5" />}
-          onClick={() => void zoomIn({ duration: 180 })}
-        />
-        <IconButton
-          size="xs"
-          label={t('canvas.fitView')}
-          icon={<Maximize2 className="h-3.5 w-3.5" />}
-          onClick={() => void fitView({ padding: 0.2, duration: 280 })}
-        />
+        <div className="flex shrink-0 items-center gap-1">
+          <IconButton size="xs" touchTarget="comfortable" label={t('canvas.zoomOut')}
+            icon={<Minus className="h-3.5 w-3.5" />} onClick={() => void zoomOut({ duration: 180 })} />
+          <IconButton size="xs" touchTarget="comfortable" label={t('canvas.zoomIn')}
+            icon={<Plus className="h-3.5 w-3.5" />} onClick={() => void zoomIn({ duration: 180 })} />
+          <IconButton size="xs" touchTarget="comfortable" label={t('canvas.fitView')}
+            icon={<Maximize2 className="h-3.5 w-3.5" />} onClick={() => void fitView({ padding: 0.2, duration: 280 })} />
+        </div>
       </div>
 
       <EdgePopover canvasSize={canvasSize} />

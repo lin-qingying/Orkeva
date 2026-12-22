@@ -271,7 +271,7 @@ try {
     await nativeChooser.setFiles(path.join(home, 'ordinary file.txt'));
     await page.getByText('ordinary file.txt', { exact: true }).waitFor();
     await exerciseActionButtons(page, { url, projectRoot: latest, requests });
-    await exerciseComponentAccessibility(browser, { url, projectRoot: latest });
+    await exerciseComponentAccessibility(browser, { url, projectRoot: latest, alternateProjectRoot: old });
     assert.deepEqual(pageErrors, []);
 
     // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.

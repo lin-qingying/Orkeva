@@ -1,9 +1,9 @@
+import { SidebarReveal } from './SidebarReveal';
 import { graphPlanInput, isWorkflowProcess, type Graph } from '@orkeva/shared';
 import { useMemo, useState } from 'react';
 import {
   FileDiff,
   MessageSquare,
-  PanelLeftOpen,
   PanelRight,
   Pause,
   Play,
@@ -38,7 +38,6 @@ export function TitleBar() {
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
 
-  const sidebarOpen = useLayoutStore((s) => s.sidebarOpen);
   const route = useLayoutStore((s) => s.route);
   const openProjectSettings = useLayoutStore((s) => s.openProjectSettings);
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
@@ -112,12 +111,7 @@ export function TitleBar() {
     <header className="flex h-[44px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 select-none">
       {/* Left: Sidebar Toggle + Breadcrumb */}
       <div className="flex min-w-0 items-center gap-2">
-        {!sidebarOpen && (
-          <IconButton commandId="toggleSidebar" label={t('sidebar.expand')} variant="plain"
-            icon={<PanelLeftOpen className="h-4 w-4" />}
-            onClick={() => void invokeShortcutCommand('toggleSidebar')}
-            hintPlacement="below-start" touchTarget="comfortable" />
-        )}
+        <SidebarReveal />
 
         <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
           {currentProject && (

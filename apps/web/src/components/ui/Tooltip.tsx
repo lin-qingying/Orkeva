@@ -2,6 +2,7 @@ import {
   useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { useDialogOwnedPortal } from './dialog-layer';
 
 export type TooltipTrigger = Pick<HTMLAttributes<HTMLElement>,
   'aria-describedby' | 'onPointerEnter' | 'onPointerLeave' | 'onFocus' | 'onBlur'> & {
@@ -108,8 +109,10 @@ export function Tooltip({ content, children, decorative = false, disabled = fals
   const width = anchorDocument?.defaultView?.innerWidth ?? 0;
   const below = rect !== undefined && rect.top < 42;
   const margin = Math.min(148, width / 2);
+  const portalRef = useRef<HTMLDivElement>(null);
+  useDialogOwnedPortal(portalRef, Boolean(rect && anchorDocument));
   const popup = rect && anchorDocument && createPortal(
-    <div id={id} role="tooltip" aria-hidden={decorative || undefined}
+    <div ref={portalRef} id={id} role="tooltip" aria-hidden={decorative || undefined}
       onPointerEnter={() => { clearTimer(); popupHover.current = true; }}
       onPointerLeave={() => { popupHover.current = false; maybeHide(true); }}
       style={{

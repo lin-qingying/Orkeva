@@ -1,5 +1,5 @@
 import { localToolExample } from '../../services/tool-example';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type {
   ArtifactEntityKind,
   EdgeKind,
@@ -27,6 +27,7 @@ import {
 } from './theme';
 
 export function NodeComposerDialog() {
+  const autoRunFieldId = useId();
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -380,7 +381,7 @@ export function NodeComposerDialog() {
                     : 'Node prompt'}
             </label>
             <Textarea
-              autoFocus
+              data-dialog-initial-focus
               rows={4}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
@@ -453,16 +454,17 @@ export function NodeComposerDialog() {
         {isProcess && (
           <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
             <div>
-              <div className="text-[12px] font-medium text-[var(--text-primary)]">
+              <div id={autoRunFieldId + '-label'} className="text-[12px] font-medium text-[var(--text-primary)]">
                 {isZh ? '创建后立即开始执行' : 'Run immediately after creating'}
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div id={autoRunFieldId + '-description'} className="text-[11px] text-[var(--text-muted)]">
                 {isZh
                   ? '关闭时保持等待状态，方便你连线或调整模型后再运行'
                   : 'Leave off to keep pending while wiring edges'}
               </div>
             </div>
-            <Switch checked={autoRun} onChange={setAutoRun} />
+            <Switch checked={autoRun} onChange={setAutoRun}
+              aria-labelledby={autoRunFieldId + '-label'} aria-describedby={autoRunFieldId + '-description'} />
           </div>
         )}
 

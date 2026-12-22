@@ -402,7 +402,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     {(sheet === 'profile' || sheet === 'options') && <KeybindingPreferencesDialog view={sheet} close={closeSheet}
       activeProfile={activeProfile} defaultPreset={defaultPreset} profiles={map.profiles} onCreateProfile={createProfile}
       onChoosePreset={choosePreset} interval={interval} onSaveInterval={value => persist({ keybindingTapIntervalMs: value })} />}
-    {sheet === 'macro' && <Dialog open nested trapFocus ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.macro')}>
+    {sheet === 'macro' && <Dialog open nested ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.macro')}>
       <div className="max-h-[70dvh] overflow-auto p-4">
         <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => { setSheet(null); setEditor(binding); }} save={macro => {
           const current = currentMap();
@@ -410,10 +410,10 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         }} />
       </div>
     </Dialog>}
-    {sheet === 'diagnostics' && <Dialog open nested trapFocus ariaLabel={t('kb.trace')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.trace')}>
+    {sheet === 'diagnostics' && <Dialog open nested ariaLabel={t('kb.trace')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.trace')}>
       <div className="max-h-[70dvh] overflow-auto p-4"><ShortcutDiagnostics embedded /></div>
     </Dialog>}
-    {detailTitle && <Dialog open nested trapFocus ariaLabel={detailTitle} closeLabel={t('common.close')} onClose={closeSheet} title={detailTitle} maxWidthClass="max-w-[500px]">
+    {detailTitle && <Dialog open nested ariaLabel={detailTitle} closeLabel={t('common.close')} onClose={closeSheet} title={detailTitle} maxWidthClass="max-w-[500px]">
       <div className="max-h-[70dvh] divide-y divide-[var(--border-subtle)] overflow-auto px-5">
         {details.map(row => <div className="space-y-2 py-4" key={row.binding.id}>
           {(row.binding.combo || row.maskedCombo) && <div className="flex items-center gap-2">
@@ -434,7 +434,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         </div>)}
       </div>
     </Dialog>}
-    {sheet === 'reset' && <Dialog open nested trapFocus ariaLabel={t('kb.layerReset')} closeLabel={t('common.close')}
+    {sheet === 'reset' && <Dialog open nested ariaLabel={t('kb.layerReset')} closeLabel={t('common.close')}
       onClose={closeSheet} title={t('kb.layerReset')} maxWidthClass="max-w-[400px]">
       <div className="space-y-4 p-5">
         <p className="text-[12px] text-[var(--text-secondary)]">{t('kb.layerResetConfirm')}</p>

@@ -295,6 +295,7 @@ export function McpSection() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2.5">
                   <Switch
+                    aria-label={isZh ? '启用 MCP 服务：' + s.name : 'Enable MCP server: ' + s.name}
                     checked={s.enabled}
                     onChange={(enabled) => {
                       void patchSettings({

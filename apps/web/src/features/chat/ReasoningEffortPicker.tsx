@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Brain } from 'lucide-react';
-import { popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
+import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, useDialogOwnedPortal } from '../../components/ui/dialog-layer';
 import { useI18n } from '../../subsystems/i18n';
 
 function formatEffortLabel(level: string, isZh: boolean): string {
@@ -59,6 +59,7 @@ export function ReasoningEffortPicker({
   const trackRef = useRef<HTMLDivElement>(null);
 
   const stops = useMemo<string[]>(() => Array.from(new Set(levels.filter(Boolean))), [levels]);
+  useDialogOwnedPortal(popoverRef, open && pos !== null && stops.length >= 2);
 
   const effectiveValue = useMemo(() => {
     if (value && stops.includes(value)) return value;
@@ -95,7 +96,7 @@ export function ReasoningEffortPicker({
 
   useEffect(() => {
     if (!open) return;
-    pushPopoverLayer(popoverId);
+    pushPopoverLayer(popoverId, triggerRef.current);
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (
@@ -108,7 +109,7 @@ export function ReasoningEffortPicker({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (isTopPopoverLayer(popoverId) && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
         setOpen(false);

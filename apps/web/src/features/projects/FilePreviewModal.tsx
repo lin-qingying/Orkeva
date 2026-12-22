@@ -50,11 +50,12 @@ export function FilePreviewModal() {
     };
   }, [filePreview, isZh]);
 
+  if (!filePreview) return null;
   return (
     <Dialog
-      open={Boolean(filePreview)}
+      open
       onClose={() => setFilePreview(null)}
-      title={filePreview?.path ?? ''}
+      title={filePreview.path || (isZh ? '文件预览' : 'File preview')}
       maxWidthClass="max-w-[740px]"
     >
       <div className="max-h-[70vh] overflow-auto bg-[var(--bg-input)] p-4">

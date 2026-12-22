@@ -25,10 +25,12 @@ import { useNotificationStore } from '../subsystems/notifications/notificationSt
 import { useThemeSynchronizer } from '../subsystems/theme';
 import { SearchEverywhere } from './SearchEverywhere';
 import { Sidebar } from './Sidebar';
+import { SidebarReveal } from './SidebarReveal';
 import { useWorkbenchShortcuts } from './workbench-shortcuts';
 import { useShortcutPending } from '../subsystems/keybindings/browser-host';
 import { ShortcutKeycap } from '../components/ui/ShortcutHint';
 import { TitleBar } from './TitleBar';
+import './workbench-width.css';
 
 export function DesktopShell() {
   useThemeSynchronizer();
@@ -158,15 +160,18 @@ export function DesktopShell() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {sidebarOpen && (
-        <>
-          <Sidebar />
-          <VerticalResizeHandle onResize={(dx) => adjustSidebarWidth(dx)} />
-        </>
-      )}
+      <div id="workbench-sidebar" hidden={!sidebarOpen} className="orkeva-sidebar-frame shrink-0"
+        style={{ width: sidebarWidth }}>
+        {sidebarOpen && <Sidebar />}
+      </div>
+      {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize" onResize={adjustSidebarWidth} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {route.kind !== 'new_task' && <TitleBar />}
+        {route.kind !== 'new_task' ? <TitleBar /> : !sidebarOpen && (
+          <div className="relative z-10 flex h-[44px] shrink-0 items-center px-3">
+            <SidebarReveal />
+          </div>
+        )}
 
         <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (

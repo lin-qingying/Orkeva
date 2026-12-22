@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { exerciseTransactionalControls } from './transactional-controls-browser.mjs';
+import { exerciseNarrowTouchWorkbench, exerciseWinningShortcutPresentation } from './component-responsive-browser.mjs';
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 const draftBox = page => page.getByPlaceholder(/Describe your goal/);
@@ -86,7 +88,7 @@ async function exerciseTouch(page, { url, project, task, title }) {
     + ', remove image ' + removalHit.width + '×' + removalHit.height);
 }
 
-async function exerciseKeyboard(page, { url, project, title }) {
+async function exerciseKeyboard(page, { url, project, alternateProject, task, title }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   const draft = draftBox(page);
   const prompt = 'Do not change the covered composer draft';
@@ -286,16 +288,161 @@ async function exerciseKeyboard(page, { url, project, title }) {
   await focused(settingsItem);
   await page.keyboard.press('Enter');
   await projectMenu.waitFor({ state: 'hidden' });
-  const projectHeading = page.getByRole('heading', { name: 'Project settings', exact: true });
+  const projectSettings = page.getByRole('dialog', { name: 'Project settings', exact: true });
+  const projectHeading = projectSettings.getByRole('heading', { name: 'Project settings', exact: true });
   await projectHeading.waitFor();
+  const verifyBlocking = async (modal, attemptedBackground) => {
+    assert.equal(await modal.getAttribute('aria-modal'), 'true');
+    assert.equal(await page.locator('#root').getAttribute('inert'), '');
+    assert(await focusIn(modal), 'opened blocking dialog left focus on the workbench');
+    await attemptedBackground.evaluate(e => e.focus());
+    assert(await focusIn(modal), 'a covered workbench action could steal focus');
+    await page.keyboard.press('Tab');
+    assert(await focusIn(modal), 'Tab reached the covered workbench');
+    await page.keyboard.press('Shift+Tab');
+    assert(await focusIn(modal), 'Shift+Tab reached the covered workbench');
+    await assertBackground();
+  };
+  await verifyBlocking(projectSettings, await draft.elementHandle());
   await page.keyboard.press('Escape');
-  await projectHeading.waitFor({ state: 'hidden' });
+  await projectSettings.waitFor({ state: 'hidden' });
   await focused(projectRow);
+  // Repeat through the genuine pointer-opened context menu: Enter must open
+  // a modal, not leave focus on the project's workbench popup launcher.
+  const coveredNewTask = await button(page, 'New task').elementHandle();
+  await projectRow.click({ button: 'right' });
+  await projectMenu.waitFor();
+  await focused(settingsItem);
+  await page.keyboard.press('Enter');
+  await projectSettings.waitFor();
+  await verifyBlocking(projectSettings, coveredNewTask);
+  await page.keyboard.press('Escape');
+  await projectSettings.waitFor({ state: 'hidden' });
+  await focused(projectRow);
+
+  // With an actual alternate project, the old move surface leaked Tab to
+  // Archive. Check that the requested option is real, but never select it.
+  const coveredArchive = await archive.elementHandle();
+  const taskMenu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'Move to project', exact: true }) });
+  const move = page.getByRole('dialog', { name: 'Move to project', exact: true });
+  const showMove = async () => {
+    await taskButton.click({ button: 'right' });
+    await taskMenu.getByRole('menuitem', { name: 'Move to project', exact: true }).click();
+    await move.waitFor();
+  };
+  await showMove();
+  await button(move, alternateProject.name).waitFor();
+  await verifyBlocking(move, coveredArchive);
+  await page.keyboard.press('Escape');
+  await move.waitFor({ state: 'hidden' });
+  await focused(taskButton);
+
+  // Verify a real Enter after an attempted Archive focus, but only once a
+  // known non-mutating modal action has proven it still owns the key.
+  await showMove();
+  const closeMove = button(move, 'Close');
+  await closeMove.focus();
+  await coveredArchive.evaluate(e => e.focus());
+  await focused(closeMove);
+  await page.keyboard.press('Enter');
+  await move.waitFor({ state: 'hidden' });
+  await focused(taskButton);
+  assert.equal(writes.filter(write => write.method === 'PATCH' && write.route === '/api/tasks/' + task.id).length, 0,
+    'keyboard reached Archive behind Move to project');
+  await taskButton.waitFor();
+  assert.equal(await page.locator('#root').getAttribute('inert'), null);
   await nextPaint(page);
   await assertBackground();
 }
 
-export async function exerciseComponentAccessibility(browser, { url, projectRoot }) {
+async function exerciseExecutionMode(page, url, touch = false) {
+  const draft = draftBox(page);
+  const prompt = touch ? 'Keep this touch mode draft' : 'Keep this keyboard mode draft';
+  await draft.fill(prompt);
+  const menu = page.getByRole('menu', { name: 'Execution mode', exact: true });
+  const launch = name => button(page, name);
+  const option = name => menu.getByRole('menuitemradio', { name, exact: true });
+  const modeWrites = [];
+  page.on('request', request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/settings') {
+      modeWrites.push(request.postDataJSON()?.canvas?.executionMode);
+    }
+  });
+  const openState = async (current, initiallyFocused = current) => {
+    await menu.waitFor();
+    assert.equal(await launch(current).getAttribute('aria-haspopup'), 'menu');
+    assert.equal(await launch(current).getAttribute('aria-expanded'), 'true');
+    const menuId = await menu.getAttribute('id');
+    assert(menuId && await launch(current).getAttribute('aria-controls') === menuId);
+    assert.equal(await option(current).getAttribute('aria-checked'), 'true');
+    assert.equal(await option(current === 'Autopilot' ? 'Plan first' : 'Autopilot').getAttribute('aria-checked'), 'false');
+    await focused(option(initiallyFocused));
+  };
+  const closedState = async (current, expectedFocus) => {
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await launch(current).getAttribute('aria-expanded'), 'false');
+    if (expectedFocus) await focused(expectedFocus);
+    assert.equal(await draft.inputValue(), prompt);
+  };
+  const selectMode = async (act, expected, current) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings'
+        && response.request().method() === 'PATCH' && response.request().postDataJSON()?.canvas?.executionMode === expected),
+      act(),
+    ]);
+    assert(response.ok(), await response.text());
+    assert.equal((await response.json()).settings.canvas.executionMode, expected);
+    await closedState(current, launch(current));
+  };
+
+  if (touch) {
+    await launch('Autopilot').tap();
+    await openState('Autopilot');
+    const hit = await inspectTarget(option('Plan first'));
+    assert(hit.centerHit && hit.height >= 24, 'touch mode option is not a usable target');
+    await selectMode(() => option('Plan first').tap(), 'plan_first', 'Plan first');
+    assert.deepEqual(modeWrites, ['plan_first']);
+    return;
+  }
+
+  await launch('Autopilot').click();
+  await openState('Autopilot');
+  await page.keyboard.press('ArrowDown');
+  await focused(option('Plan first'));
+  await page.keyboard.press('Home');
+  await focused(option('Autopilot'));
+  await page.keyboard.press('End');
+  await focused(option('Plan first'));
+  await page.keyboard.press('Escape');
+  await closedState('Autopilot', launch('Autopilot'));
+  assert.deepEqual(modeWrites, [], 'escape or navigation changed execution mode');
+
+  await page.keyboard.press('ArrowDown');
+  await openState('Autopilot');
+  await page.keyboard.press('ArrowDown');
+  await focused(option('Plan first'));
+  await selectMode(() => page.keyboard.press('Enter'), 'plan_first', 'Plan first');
+
+  await page.keyboard.press('ArrowUp');
+  await openState('Plan first', 'Plan first');
+  await page.keyboard.press('Tab');
+  await closedState('Plan first', draft);
+
+  await launch('Plan first').click();
+  await openState('Plan first');
+  await page.keyboard.press('Shift+Tab');
+  await closedState('Plan first', button(page, 'Select project'));
+  assert.deepEqual(modeWrites, ['plan_first'], 'Tab or Shift+Tab changed execution mode');
+
+  await launch('Plan first').click();
+  await openState('Plan first');
+  const hit = await inspectTarget(option('Autopilot'));
+  assert(hit.centerHit && hit.opacity > 0.9, 'mouse mode option is not visible/hit-testable');
+  await selectMode(() => option('Autopilot').click(), 'autopilot', 'Autopilot');
+  assert.deepEqual(modeWrites, ['plan_first', 'autopilot']);
+}
+
+export async function exerciseComponentAccessibility(browser, { url, projectRoot, alternateProjectRoot }) {
   const desktop = { viewport: { width: 1280, height: 820 } };
   const mobile = { isMobile: true, hasTouch: true, viewport: { width: 900, height: 800 } };
   await usePage(browser, url, desktop, async page => {
@@ -304,12 +451,25 @@ export async function exerciseComponentAccessibility(browser, { url, projectRoot
     const { projects } = await response.json();
     const project = projects.find(project => project.repoPath === projectRoot);
     assert(project, 'the existing action-browser gate must create a synthetic local project');
+    const alternate = await page.request.post(url + '/api/projects', { data: {
+      repoPath: alternateProjectRoot, name: 'Component accessibility alternate fixture',
+    } });
+    assert(alternate.ok(), await alternate.text());
+    const { project: alternateProject } = await alternate.json();
     const title = 'Component accessibility archive fixture';
     const seeded = await page.request.post(url + '/api/tasks', { data: { projectId: project.id, title } });
     assert(seeded.ok(), await seeded.text());
     const { task } = await seeded.json();
-    await exerciseKeyboard(page, { url, project, title });
-    await usePage(browser, url, mobile, touch => exerciseTouch(touch, { url, project, task, title }));
+    await exerciseKeyboard(page, { url, project, alternateProject, task, title });
+    await exerciseExecutionMode(page, url);
+    await usePage(browser, url, mobile, async touch => {
+      await exerciseTouch(touch, { url, project, task, title });
+      await exerciseExecutionMode(touch, url, true);
+    });
+    await usePage(browser, url, { ...mobile, viewport: { width: 392, height: 760 } },
+      narrow => exerciseNarrowTouchWorkbench(narrow, { url, project }));
+    await exerciseWinningShortcutPresentation(page);
+    await exerciseTransactionalControls(browser, { url, project, usePage });
   });
-  console.log('Component accessibility: coarse touch Archive and PNG remove, compact mouse/keyboard actions, narrow Settings and nested focus isolation, desktop right-click and ContextMenu navigation with exact focus restore');
+  console.log('Component accessibility: coarse touch Archive and PNG remove, compact mouse/keyboard actions, narrow Settings and nested focus isolation, desktop right-click and ContextMenu navigation, Project settings/Move to project isolation, execution-mode keyboard/pointer/touch with exact focus restore');
 }

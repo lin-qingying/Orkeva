@@ -508,8 +508,8 @@ function WorkspacePathPickerSession({
   const filterLabel = t('workspacePicker.filter');
   const activateLabel = t('keybinding.filePicker.activate');
 
-  return <Dialog open onClose={close} delegateEscape layerRef={dialogLayer} panelFocusTarget={list} hideHeader ariaLabel={title} trapFocus nested={nested}
-    returnFocus={returnFocus} maxWidthClass="max-w-[820px]">
+  return <Dialog open onClose={close} delegateEscape layerRef={dialogLayer} panelFocusTarget={list} hideHeader ariaLabel={title} nested={nested}
+    returnFocus={returnFocus} returnFocusAfterCommit maxWidthClass="max-w-[820px]">
     <div ref={pickerRoot} className="@container flex h-[475px] min-h-0 max-h-[calc(100dvh-32px)] flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]">
       <header className="flex shrink-0 items-center gap-3 px-4 pt-3 pb-2 @min-[620px]:px-5">
         <div className="grid size-8 shrink-0 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--accent-soft)] text-[var(--accent)]">

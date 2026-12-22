@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
+import { FieldControlLabelContext } from './field-control-labels';
 
 export function SectionCard({
   title,
@@ -33,18 +34,23 @@ export function FieldRow({
   description?: string;
   control: ReactNode;
 }) {
+  const fieldId = useId();
+  const labelledBy = fieldId + '-label';
+  const describedBy = description ? fieldId + '-description' : undefined;
   return (
     <div
       style={{ paddingTop: 'var(--row-py)', paddingBottom: 'var(--row-py)' }}
       className="flex items-center justify-between gap-4 px-4"
     >
       <div className="min-w-0">
-        <div className="text-[12.5px] font-medium text-[var(--text-primary)]">{label}</div>
+        <div id={labelledBy} className="text-[12.5px] font-medium text-[var(--text-primary)]">{label}</div>
         {description && (
-          <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">{description}</div>
+          <div id={describedBy} className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">{description}</div>
         )}
       </div>
-      <div className="shrink-0">{control}</div>
+      <div className="shrink-0"><FieldControlLabelContext.Provider value={{ labelledBy, describedBy }}>
+        {control}
+      </FieldControlLabelContext.Provider></div>
     </div>
   );
 }

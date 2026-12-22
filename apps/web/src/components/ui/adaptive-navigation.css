@@ -1,0 +1,32 @@
+/* A touch control cannot rely on hover to explain where an icon takes you. */
+@media (max-width: 639px) and (any-pointer: coarse) {
+  .orkeva-adaptive-navigation-layout {
+    flex-direction: column;
+  }
+  .orkeva-adaptive-navigation-aside {
+    inline-size: 100%;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--border-subtle);
+  }
+  .orkeva-adaptive-navigation-heading {
+    display: none;
+  }
+  .orkeva-adaptive-navigation-rail {
+    display: flex;
+    gap: .25rem;
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+    padding: .375rem .625rem;
+    scrollbar-width: thin;
+  }
+  .orkeva-adaptive-navigation-rail > .orkeva-navigation-action {
+    inline-size: auto;
+    min-block-size: 32px;
+    margin-block: 0;
+    padding: .375rem .5rem;
+  }
+  .orkeva-adaptive-navigation-rail .orkeva-navigation-caption {
+    display: inline;
+    white-space: nowrap;
+  }
+}
