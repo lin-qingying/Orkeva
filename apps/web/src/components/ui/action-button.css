@@ -28,7 +28,8 @@
     pointer-events: none;
   }
   [data-context-actions]:is(:hover, :has(:focus-visible)) [data-contextual-action],
-  [data-context-actions] [data-contextual-action]:focus-visible {
+  [data-context-actions] [data-contextual-action]:focus-visible,
+  [data-context-actions] [data-contextual-action][aria-haspopup="menu"][aria-expanded="true"]:not(:disabled) {
     opacity: 1;
     pointer-events: auto;
   }

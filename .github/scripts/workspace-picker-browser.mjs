@@ -20,8 +20,10 @@ import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } fr
 import { exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
+import { exerciseModelPricing, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
+import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
@@ -305,8 +307,12 @@ try {
     await exerciseTitleBarHitTargets(browser, { url });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
+    await exerciseSettingsCloseScope(browser, { url });
+    await exerciseGraphlessWorkbenchActions(browser, { url, projectRoot: latest });
     await exerciseDialogTabVisibility(browser, { url });
     await exerciseProviderModelActions(browser, { url });
+    await exerciseModelPricing(browser, { url });
+    await exerciseModelPricingTouch(browser, { url });
     await exerciseKeybindingMenuAnchors(browser, { url });
     await exerciseSidebarMenuAnchors(browser, { url, projectRoot: latest });
     await exerciseSelectAnchor(browser, { url });

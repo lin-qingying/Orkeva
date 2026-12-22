@@ -1,5 +1,5 @@
 import { useEditorComposition } from '../components/ui/editor-composition';
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
   Archive,
@@ -37,6 +37,7 @@ import {
 } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
 import { restoreVisibleFocus } from '../components/ui/focus-visibility';
+import { consumeOwnedEscape } from '../components/ui/native-activation';
 import { ActionButton, ContextActionGroup, IconButton } from '../components/ui/ActionButton';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { apiClient } from '../services/api-client';
@@ -114,6 +115,8 @@ export function Sidebar() {
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [projectRenameDraft, setProjectRenameDraft] = useState('');
+  const renameOrigins = useRef<Partial<Record<MenuOwner['kind'], { id: string; opener?: HTMLElement | null }>>>({});
+  const cancelledRename = useRef<{ field: HTMLInputElement; opener?: HTMLElement | null }>(null);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
   const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
@@ -134,9 +137,42 @@ export function Sidebar() {
     void openTask(task.id);
   };
 
+  const finishRename = (kind: MenuOwner['kind'], id: string, field?: HTMLInputElement) => {
+    const origin = renameOrigins.current[kind];
+    if (origin?.id !== id) return false;
+    delete renameOrigins.current[kind];
+    if (field && field.ownerDocument.activeElement === field) cancelledRename.current = { field, opener: origin.opener };
+    if (kind === 'task') setRenamingId(null);
+    else setRenamingProjectId(null);
+    return true;
+  };
+
+  useLayoutEffect(() => {
+    const request = cancelledRename.current;
+    if (!request) return;
+    cancelledRename.current = null;
+    const doc = request.field.ownerDocument;
+    // Only explicit cancellation requests focus restoration. Never replace
+    // focus already transferred to another control (e.g. a pointer click).
+    if (!request.field.isConnected && doc.hasFocus() && doc.activeElement === doc.body) {
+      restoreVisibleFocus(request.opener, rowMenuFallback.current);
+    }
+  }, [renamingId, renamingProjectId]);
+
+  const handleRenameKey = (event: KeyboardEvent<HTMLInputElement>, kind: MenuOwner['kind'], id: string) => {
+    if (event.defaultPrevented || renameComposition.isProtected(event)) return;
+    const decision = renameComposition.plainEnterDecision(event);
+    if (decision !== 'pass') {
+      event.preventDefault();
+      if (decision === 'activate') event.currentTarget.blur();
+    } else if (event.key === 'Escape' && consumeOwnedEscape(event)) {
+      finishRename(kind, id, event.currentTarget);
+    }
+  };
+
   const commitRename = async (taskId: string) => {
+    if (!finishRename('task', taskId)) return;
     const trimmed = renameDraft.trim();
-    setRenamingId(null);
     if (!trimmed) return;
     try {
       await updateTask(taskId, { title: trimmed });
@@ -146,8 +182,8 @@ export function Sidebar() {
   };
 
   const commitProjectRename = async (projectId: string) => {
+    if (!finishRename('project', projectId)) return;
     const trimmed = projectRenameDraft.trim();
-    setRenamingProjectId(null);
     if (!trimmed) return;
     const project = projects.find((p) => p.id === projectId);
     if (!project || project.name === trimmed) return;
@@ -190,6 +226,7 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
+                renameOrigins.current.task = { id: task.id, opener: menuState.opening.returnFocus };
                 setRenamingId(task.id);
                 setRenameDraft(task.title);
               },
@@ -242,6 +279,7 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
+                renameOrigins.current.project = { id: project.id, opener: menuState.opening.returnFocus };
                 setRenamingProjectId(project.id);
                 setProjectRenameDraft(project.name);
               },
@@ -287,7 +325,7 @@ export function Sidebar() {
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         }`}
       >
-        {isRenaming ? (
+        {isRenaming && (
           <input
             type="text"
             autoFocus
@@ -302,73 +340,63 @@ export function Sidebar() {
               renameComposition.bindings.onBlur(event);
               if (!provisional) void commitRename(task.id);
             }}
-            onKeyDown={event => {
-              if (event.defaultPrevented || renameComposition.isProtected(event)) return;
-              const decision = renameComposition.plainEnterDecision(event);
-              if (decision !== 'pass') {
-                event.preventDefault();
-                if (decision === 'activate') event.currentTarget.blur();
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                setRenamingId(null);
-              }
-            }}
+            onKeyDown={event => handleRenameKey(event, 'task', task.id)}
             className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
           />
-        ) : (
-          <ActionButton label={task.title} tooltip={false} variant="plain"
-            aria-current={active ? 'page' : undefined} data-row-navigation=""
-            onKeyDown={(event) => {
-              if (!isContextMenuKey(event.nativeEvent)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'task', task });
-            }}
-            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+        )}
+        {/* Keep the live row triggers mounted so Escape can return to the exact opener. */}
+        <ActionButton label={task.title} tooltip={false} variant="plain"
+          hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}
+          aria-current={active ? 'page' : undefined} data-row-navigation=""
+          onKeyDown={(event) => {
+            if (!isContextMenuKey(event.nativeEvent)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'task', task });
+          }}
+          className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+        >
+          <span
+            aria-hidden
+            className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)]"
           >
-            <span
-              aria-hidden
-              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)]"
-            >
-              <Layers className="h-3.5 w-3.5" />
-            </span>
-            <span className="truncate text-[12.5px]">{task.title}</span>
-          </ActionButton>
-        )}
-
-        {!isRenaming && (
-          <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5">
-            {status && StatusIcon ? (
-              <span
-                role="img"
-                aria-label={t(status.labelKey)}
-                title={t(status.labelKey)}
-                className="flex items-center justify-end"
-              >
-                <StatusIcon
-                  className={`h-3.5 w-3.5 ${status.className} ${status.spin ? 'animate-spin' : ''}`}
-                />
-              </span>
-            ) : (
-              <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
-                {formatTaskTime(task.updatedAt)}
-              </span>
-            )}
-            <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleArchive(task);
-              }}
-            />
-            <IconButton size="xs" visibility="contextual" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-              aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleRowMenu({ kind: 'task', task }, e.currentTarget, e.nativeEvent);
-              }}
-            />
+            <Layers className="h-3.5 w-3.5" />
           </span>
-        )}
+          <span className="truncate text-[12.5px]">{task.title}</span>
+        </ActionButton>
+
+        <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5"
+          hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}>
+          {status && StatusIcon ? (
+            <span
+              role="img"
+              aria-label={t(status.labelKey)}
+              title={t(status.labelKey)}
+              className="flex items-center justify-end"
+            >
+              <StatusIcon
+                className={`h-3.5 w-3.5 ${status.className} ${status.spin ? 'animate-spin' : ''}`}
+              />
+            </span>
+          ) : (
+            <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+              {formatTaskTime(task.updatedAt)}
+            </span>
+          )}
+          <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleArchive(task);
+            }}
+          />
+          <IconButton size="xs" visibility="contextual" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+            aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleRowMenu({ kind: 'task', task }, e.currentTarget, e.nativeEvent);
+            }}
+          />
+        </span>
       </ContextActionGroup>
     );
   };
@@ -482,7 +510,7 @@ export function Sidebar() {
                         )}
                       </span>
 
-                      {isRenamingProject ? (
+                      {isRenamingProject && (
                         <input
                           type="text"
                           autoFocus
@@ -497,33 +525,23 @@ export function Sidebar() {
                             renameComposition.bindings.onBlur(event);
                             if (!provisional) void commitProjectRename(proj.id);
                           }}
-                          onKeyDown={event => {
-                            if (event.defaultPrevented || renameComposition.isProtected(event)) return;
-                            const decision = renameComposition.plainEnterDecision(event);
-                            if (decision !== 'pass') {
-                              event.preventDefault();
-                              if (decision === 'activate') event.currentTarget.blur();
-                            } else if (event.key === 'Escape') {
-                              event.preventDefault();
-                              setRenamingProjectId(null);
-                            }
-                          }}
+                          onKeyDown={event => handleRenameKey(event, 'project', proj.id)}
                           className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                         />
-                      ) : (
-                        <ActionButton label={proj.name} tooltip={false} variant="plain"
-                          aria-expanded={isExpanded} data-row-navigation=""
-                          onKeyDown={(event) => {
-                            if (!isContextMenuKey(event.nativeEvent)) return;
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
-                          }}
-                          className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
-                        >
-                          <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
-                        </ActionButton>
                       )}
+                      <ActionButton label={proj.name} tooltip={false} variant="plain"
+                        hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
+                        aria-expanded={isExpanded} data-row-navigation=""
+                        onKeyDown={(event) => {
+                          if (!isContextMenuKey(event.nativeEvent)) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
+                        }}
+                        className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
+                      >
+                        <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
+                      </ActionButton>
 
                       <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5">
                         {hasGit && (
@@ -541,22 +559,22 @@ export function Sidebar() {
                             )}
                           </span>
                         )}
-                        {!isRenamingProject && <>
-                          <IconButton size="xs" visibility="contextual" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleNewTask(proj.id);
-                            }}
-                            aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
-                          />
-                          <IconButton size="xs" visibility="contextual" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-                            aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleRowMenu({ kind: 'project', project: proj }, e.currentTarget, e.nativeEvent);
-                            }}
-                          />
-                        </>}
+                        <IconButton size="xs" visibility="contextual" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
+                          hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleNewTask(proj.id);
+                          }}
+                          aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
+                        />
+                        <IconButton size="xs" visibility="contextual" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                          hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
+                          aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRowMenu({ kind: 'project', project: proj }, e.currentTarget, e.nativeEvent);
+                          }}
+                        />
                       </span>
                     </ContextActionGroup>
 

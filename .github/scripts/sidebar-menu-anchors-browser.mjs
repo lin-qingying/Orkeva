@@ -177,8 +177,64 @@ export async function exerciseSidebarMenuAnchors(browser, { url, projectRoot }) 
       await menu.waitFor({ state: 'hidden' });
       await focused(page, row);
     }
-    assert.deepEqual(writes, []);
+    // Enter the menu with the pointer: the active ellipsis must remain
+    // visible and hittable even though hover has left its underlying row.
+    for (const [row, more, menu, title] of [
+      [projectRow, projectMore, projectMenu, project.name],
+      [taskRow, taskMore, taskMenu, tasks[0].title],
+    ]) {
+      await arrange(await row.elementHandle());
+      await open(row, more, menu);
+      const rename = menu.getByRole('menuitem', { name: 'Rename', exact: true });
+      await rename.hover();
+      const shown = await more.evaluate(element => {
+        const style = getComputedStyle(element);
+        return { enabled: Number(style.opacity) > 0.95, pointer: style.pointerEvents };
+      });
+      assert.deepEqual(shown, { enabled: true, pointer: 'auto' }, 'hovering the open menu faded its actual ellipsis trigger');
+      assert((await hitSamples(more)).center, 'opened menu disabled the actual matching ellipsis hit target');
+      await more.click();
+      await closed(more, menu);
+      await focused(page, more);
+
+      for (const keyboard of [false, true]) {
+        const original = await (keyboard ? row : more).elementHandle();
+        if (keyboard) {
+          await row.focus();
+          await page.keyboard.press('Shift+F10');
+          await menu.waitFor();
+        } else await open(row, more, menu);
+        await rename.click();
+        const field = sidebar.getByRole('textbox', { name: 'Rename: ' + title, exact: true });
+        await field.waitFor();
+        await focused(page, field);
+        await field.fill('Uncommitted row title to cancel');
+        await page.keyboard.press('Escape');
+        await field.waitFor({ state: 'hidden' });
+        await page.waitForFunction(element => element.isConnected && element === document.activeElement, original);
+        assert.equal(await row.count(), 1, 'canceled Rename changed the live model name');
+        assert.deepEqual(writes, [], 'explicit Rename Escape attempted a hidden write');
+      }
+    }
+
+    await arrange(await taskRow.elementHandle());
+    await open(taskRow, taskMore, taskMenu);
+    await taskMenu.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    const field = sidebar.getByRole('textbox', { name: 'Rename: ' + tasks[0].title, exact: true });
+    await field.fill('Dirty task title whose request is intercepted');
+    const [blur] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/tasks/' + tasks[0].id &&
+        response.request().method() === 'PATCH'),
+      button(sidebar, 'Settings').click(),
+    ]);
+    assert.equal(blur.status(), 409);
+    const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+    await settings.waitFor();
+    await field.waitFor({ state: 'hidden' });
+    await paint(page);
+    assert(await settings.evaluate(element => element.contains(document.activeElement)), 'Rename blur stole the deliberate Settings focus');
+    assert.deepEqual(writes, [['PATCH', '/api/tasks/' + tasks[0].id]]);
     assert.deepEqual(errors, []);
-    console.log('Sidebar anchored menus at 870x470: real wheel tracks/clips without rewind, visible focus restores, project/task ellipses toggle, native Tab continues, and point/keyboard context menus remain distinct; zero writes');
+    console.log('Sidebar anchored menus at 870x470: real wheel tracks/clips without rewind, visible focus restores, project/task ellipses toggle, native Tab continues, and point/keyboard menus distinct, canceled project/task Rename restores exact live opener, blur preserves deliberate focus; no real writes');
   } finally { await page.close(); }
 }

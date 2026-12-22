@@ -5,6 +5,7 @@ import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
 import {
   DELETE_SELECTION_COMMAND_ID, isCurrentDeleteVisit, resolveDeleteSelection, type PendingNodeDelete,
 } from '../features/canvas/delete-selection';
+import { currentChangesAvailability } from '../features/changes/changes-availability';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -159,7 +160,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     });
     add('newProject', { execute: () => layoutState().setNewProjectOpen(true) }, t('sidebar.newProject'));
     add('showChanges', {
-      isEnabled: () => Boolean(graphState().activeTaskId && graphState().graph),
+      isEnabled: () => currentChangesAvailability().enabled,
       execute: () => layoutState().setChangesDrawerOpen(true),
     }, t('changes.title'));
     add('stopGraph', {

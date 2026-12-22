@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RotateCcw, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
@@ -13,58 +13,61 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { formatCostUsd, formatTokens } from '../canvas/theme';
 import { DiffViewer } from '../inspector/DiffViewer';
+import { currentChangesAvailability, useChangesAvailability } from './changes-availability';
+
+type RepoResult = { taskId: string; projectId: string; changes: WorkspaceGitFileChange[]; diff: string; error?: string };
 
 export function ChangesDrawer() {
   const { t } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const graph = useGraphStore((s) => s.graph);
-  const activeProject = useGraphStore((s) => s.activeProject);
+  const { taskId, graph, project: activeProject, enabled } = useChangesAvailability();
+  const projectId = activeProject?.id;
   const selectNode = useGraphStore((s) => s.selectNode);
 
   const [tab, setTab] = useState<'graph_diff' | 'repo_git' | 'checkpoints'>('graph_diff');
-  const [repoChanges, setRepoChanges] = useState<WorkspaceGitFileChange[]>([]);
-  const [repoDiff, setRepoDiff] = useState('');
-  const [repoError, setRepoError] = useState<string | null>(null);
+  const [repoResult, setRepoResult] = useState<RepoResult | null>(null);
+  const repoRequest = useRef(0);
   const [pendingRestoreNodeId, setPendingRestoreNodeId] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
 
   const refreshRepoGit = useCallback(() => {
-    if (!activeProject) {
-      setRepoChanges([]);
-      setRepoDiff('');
-      setRepoError(null);
-      return;
-    }
-    const targetProjectId = activeProject.id;
-    setRepoError(null);
-    void apiClient
-      .getProjectGitChanges(targetProjectId)
-      .then((res) => {
-        if (useGraphStore.getState().activeProject?.id !== targetProjectId) return;
-        setRepoChanges(res.changes);
-        setRepoDiff(res.diff);
+    if (!taskId || !projectId) return;
+    const matchesCurrent = () => {
+      const target = currentChangesAvailability();
+      return useLayoutStore.getState().changesDrawerOpen && target.taskId === taskId && target.project?.id === projectId;
+    };
+    if (!matchesCurrent()) return;
+    const request = ++repoRequest.current;
+    const isCurrent = () => repoRequest.current === request && matchesCurrent();
+    void apiClient.getProjectGitChanges(projectId)
+      .then(({ changes, diff }) => {
+        if (isCurrent()) setRepoResult({ taskId, projectId, changes, diff });
       })
       .catch((err) => {
-        if (useGraphStore.getState().activeProject?.id !== targetProjectId) return;
-        setRepoChanges([]);
-        setRepoDiff('');
-        setRepoError(err instanceof Error ? err.message : 'Failed to inspect git status');
+        if (isCurrent()) setRepoResult({
+          taskId, projectId, changes: [], diff: '',
+          error: err instanceof Error ? err.message : 'Failed to inspect git status',
+        });
       });
-  }, [activeProject]);
+  }, [taskId, projectId]);
 
   useEffect(() => {
-    setRepoChanges([]);
-    setRepoDiff('');
-    setRepoError(null);
-  }, [activeProject?.id]);
+    setRepoResult(null);
+    if (open) refreshRepoGit();
+    return () => { repoRequest.current++; };
+  }, [open, refreshRepoGit]);
 
   useEffect(() => {
-    if (!open || !activeProject) return;
-    refreshRepoGit();
-  }, [open, activeProject, refreshRepoGit]);
+    if (open && !enabled) setOpen(false);
+  }, [open, enabled, setOpen]);
+
+  const currentRepo = repoResult && repoResult.taskId === taskId && repoResult.projectId === projectId ? repoResult : null;
+  const repoChanges = currentRepo?.changes ?? [];
+  const repoDiff = currentRepo?.diff ?? '';
+  const repoError = currentRepo?.error;
+  const visibleTab = !graph ? 'repo_git' : !activeProject && tab === 'repo_git' ? 'graph_diff' : tab;
 
   const diffNodes = useMemo(
     () => (graph?.nodes ?? []).filter((n) => Boolean(n.artifact?.diff)),
@@ -84,7 +87,7 @@ export function ChangesDrawer() {
     return { tokens, costLabel: formatCostUsd(costUsd) };
   }, [graph]);
 
-  if (!open) return null;
+  if (!open || !enabled) return null;
 
   return (
     <Dialog open presentation="drawer" hideHeader ariaLabel={t('changes.title')}
@@ -135,13 +138,14 @@ export function ChangesDrawer() {
             { id: 'graph_diff' as const, label: `${t('changes.graphDiff')} (${diffNodes.length})`, icon: FileDiff },
             { id: 'repo_git' as const, label: `${t('changes.repoGit')} (${repoChanges.length})`, icon: GitBranch },
             { id: 'checkpoints' as const, label: `${t('changes.checkpoints')} (${checkpointNodes.length})`, icon: History },
-          ].map((item) => {
+          ].filter(item => item.id === 'repo_git' ? activeProject : graph).map((item) => {
             const Icon = item.icon;
-            const active = tab === item.id;
+            const active = visibleTab === item.id;
             return (
-              <button
+              <Button
                 key={item.id}
-                type="button"
+                variant="plain"
+                aria-pressed={active}
                 onClick={() => setTab(item.id)}
                 className={`relative flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[12px] font-medium transition ${
                   active
@@ -154,13 +158,13 @@ export function ChangesDrawer() {
                 {active && (
                   <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />
                 )}
-              </button>
+              </Button>
             );
           })}
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'graph_diff' && (
+          {visibleTab === 'graph_diff' && (
             <div className="space-y-4">
               {diffNodes.length === 0 ? (
                 <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
@@ -192,7 +196,7 @@ export function ChangesDrawer() {
             </div>
           )}
 
-          {tab === 'repo_git' && (
+          {visibleTab === 'repo_git' && (
             <div className="space-y-3">
               {repoError ? (
                 <p className="rounded-xl border border-rose-500/25 bg-rose-500/8 px-3.5 py-3 text-[12px] text-rose-500">
@@ -221,7 +225,7 @@ export function ChangesDrawer() {
             </div>
           )}
 
-          {tab === 'checkpoints' && (
+          {visibleTab === 'checkpoints' && (
             <div className="space-y-2">
               {checkpointNodes.length === 0 ? (
                 <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
@@ -279,12 +283,12 @@ export function ChangesDrawer() {
         danger
         onClose={() => setPendingRestoreNodeId(null)}
         onConfirm={() => {
-          if (!pendingRestoreNodeId || !activeTaskId) return;
+          if (!taskId || !checkpointNodes.some(node => node.id === pendingRestoreNodeId) || !pendingRestoreNodeId) return;
           const nodeId = pendingRestoreNodeId;
           setPendingRestoreNodeId(null);
           setRestoring(true);
           void apiClient
-            .restoreCheckpoint(activeTaskId, nodeId)
+            .restoreCheckpoint(taskId, nodeId)
             .then((res) => {
               notify(
                 t('changes.restored', {

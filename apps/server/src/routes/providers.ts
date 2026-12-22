@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { ProviderConfigSchema, ProviderEndpointsSchema, ProviderKeyAccountSchema } from '@orkeva/shared';
+import { ModelPricingMutationRequestSchema, ProviderConfigSchema, ProviderEndpointsSchema, ProviderKeyAccountSchema } from '@orkeva/shared';
 import { PROVIDER_PRESETS } from '../infrastructure/providers/presets.js';
 import {
   ProviderCredentialSourceError,
@@ -62,6 +62,23 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
     const provider = providerStore.patch(c.req.param('id'), parsed.data);
     if (!provider) return c.json({ error: 'Provider not found' }, 404);
     return c.json({ provider });
+  });
+
+  router.patch('/:id/model-pricing', async (c) => {
+    const parsed = ModelPricingMutationRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ code: 'invalid_model_pricing', error: 'Invalid model pricing request.' }, 400);
+    const updated = providerStore.patchModelPricing(c.req.param('id'), parsed.data);
+    switch (updated.kind) {
+      case 'updated': return c.json(updated.result);
+      case 'not_found': return c.json({ code: 'model_pricing_not_found', error: 'Provider or model not found.' }, 404);
+      case 'pricing_conflict': return c.json({
+        code: 'pricing_conflict', error: 'The saved model pricing changed. Reopen the editor to review the latest rates.',
+        current: updated.current,
+      }, 409);
+      case 'catalog_pricing_unavailable': return c.json({
+        code: 'catalog_pricing_unavailable', error: 'No synced catalog pricing is available for this model.',
+      }, 422);
+    }
   });
 
   router.delete('/:id', (c) => {

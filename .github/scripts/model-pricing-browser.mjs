@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { focused, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+
+const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+const paint = page => page.evaluate(() => new Promise(resolve =>
+  requestAnimationFrame(() => requestAnimationFrame(resolve))));
+const id = 'qa-provider-pricing';
+const names = { a: 'QA model Alpha', b: 'QA model Beta', absent: 'QA model No Fact' };
+const modelId = name => 'qa-price-' + name;
+const customPrice = (input, reasoning) => ({
+  input, output: 6, cacheRead: 0.25, cacheWrite: 0.75, reasoning, currency: 'USD', source: 'manual', overridden: true,
+});
+const synced = { input: 14, output: 17, reasoning: 19, currency: 'USD', source: 'catalog', overridden: false };
+const rateKeys = ['input', 'output', 'cacheRead', 'cacheWrite'];
+const oldCatalogPath = '/api/catalog/lookup';
+const providerPath = '/api/providers/' + id;
+const pricePath = providerPath + '/model-pricing';
+
+async function setupPricing(page, { url, locale = 'en-US', legacy = false }) {
+  const record = {
+    id, name: 'Pricing-only mock provider', enabled: true, primaryProtocol: 'chat',
+    endpoints: { chat: 'http://127.0.0.1:1/never-dispatch' }, keys: [],
+    keyRoutingStrategy: 'priority', authHeader: 'auto', customHeaders: {}, extraBody: '',
+    proxyMode: 'inherit_global', proxyUrl: '', timeoutMs: 60000, maxConcurrency: 4,
+    maxRetries: 2, streamEnabled: true, priceRate: 1,
+    models: Object.entries(names).map(([name, displayName], index) => ({
+      id: modelId(name), displayName, source: 'manual', picked: true, userEdited: true,
+      metadataSource: 'manual', modalities: { input: ['text'], output: ['text'] }, capabilities: {},
+      reasoningConfig: { supportedEfforts: [], defaultEffort: '' }, limit: {},
+      pricing: customPrice(index + 1, index + 8),
+    })),
+  };
+  const find = key => record.models.find(model => model.id === modelId(key));
+  const requests = [], accepted = [], lookups = [], unexpected = [];
+  const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+  const endpoint = url + '/api/settings';
+  const previous = await page.request.get(endpoint);
+  assert(previous.ok(), await previous.text());
+  const { settings } = await previous.json();
+  const reply = (route, status, error, code, current) => route.fulfill({ status, json: { error, code, ...(current && { current }) } });
+
+  await page.route(candidate => new URL(candidate).origin === url && new URL(candidate).pathname.startsWith('/api/'), async route => {
+    const request = route.request();
+    const uri = new URL(request.url());
+    const method = request.method();
+    const path = uri.pathname;
+    if (method === 'GET') {
+      if (path === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale,
+        appearance: { ...settings.appearance, reduceMotion: true } } } });
+      if (path === '/api/providers') return route.fulfill({ json: { providers: [record] } });
+      if (path === oldCatalogPath) {
+        const item = uri.searchParams.get('modelId');
+        lookups.push(item);
+        if (!legacy) return reply(route, 409, 'Browser pricing must not fetch catalog facts', 'unexpected_lookup');
+        if (item === modelId('a')) {
+          gate.arrived.resolve();
+          await gate.release.promise;
+        }
+        return route.fulfill({ json: { fact: item === modelId('absent') ? null : { pricing: synced } } });
+      }
+      return route.continue();
+    }
+    const body = request.postDataJSON();
+    requests.push({ method, path, body });
+    if (legacy && method === 'PATCH' && path === providerPath && Array.isArray(body?.models)) {
+      record.models = structuredClone(body.models);
+      accepted.push(structuredClone(body));
+      return route.fulfill({ json: { provider: record } });
+    }
+    if (!legacy && method === 'PATCH' && path === pricePath && typeof body?.modelId === 'string') {
+      const model = record.models.find(item => item.id === body.modelId);
+      const operation = body.operation;
+      const current = model?.pricing ?? null;
+      if (!model || !operation) return reply(route, 422, 'Invalid fixture request', 'invalid_request');
+      if (operation.kind === 'reset') {
+        if (body.modelId === modelId('a')) {
+          gate.arrived.resolve();
+          await gate.release.promise;
+        }
+        if (body.modelId === modelId('absent')) {
+          return reply(route, 422, 'No synced catalog price is available for this model.', 'catalog_pricing_unavailable');
+        }
+        if (JSON.stringify(operation.expectedPricing) !== JSON.stringify(current)) {
+          // Object property order does not affect actual server equality.
+          const keys = [...new Set([...Object.keys(operation.expectedPricing ?? {}), ...Object.keys(current ?? {})])];
+          if (keys.some(key => operation.expectedPricing?.[key] !== current?.[key]) || Boolean(current) !== Boolean(operation.expectedPricing)) {
+            return reply(route, 409, 'The saved model pricing changed. Reopen the editor to review the latest rates.',
+            'pricing_conflict', { modelId: model.id, pricing: current });
+          }
+        }
+        model.pricing = structuredClone(synced);
+      } else if (operation.kind === 'manual') {
+        const changes = Object.entries(operation.changes ?? {});
+        if (operation.expectedCurrency !== (current?.currency ?? 'USD') ||
+            changes.some(([key, field]) => !rateKeys.includes(key) || (current?.[key] ?? null) !== field.expected)) {
+          return reply(route, 409, 'The saved model pricing changed. Reopen the editor to review the latest rates.',
+            'pricing_conflict', { modelId: model.id, pricing: current });
+        }
+        const next = { ...current, currency: operation.expectedCurrency, source: 'manual', overridden: true };
+        for (const [key, field] of changes) {
+          if (field.value === null) delete next[key];
+          else {
+            assert(Number.isFinite(field.value) && field.value >= 0);
+            next[key] = field.value;
+          }
+        }
+        model.pricing = next;
+      } else return reply(route, 422, 'Invalid pricing operation', 'invalid_operation');
+      accepted.push({ body: structuredClone(body), pricing: structuredClone(model.pricing) });
+      return route.fulfill({ json: { modelId: model.id, pricing: model.pricing } });
+    }
+    unexpected.push({ method, path });
+    return reply(route, 409, 'No real writes or provider operations from pricing QA', 'forbidden_fixture_write');
+  });
+  return { find, requests, accepted, lookups, unexpected, gate };
+}
+
+const priceLabels = {
+  english: { settings: 'Settings', section: 'Model Pricing', edit: 'Edit', save: 'Save', cancel: 'Cancel',
+    reset: 'Reset to synced price', rate: 'Price rate', fields: ['Input / 1M', 'Output / 1M', 'Cache Read / 1M', 'Cache Write / 1M'] },
+  chinese: { settings: '设置', section: '模型定价', edit: '编辑', save: '保存', cancel: '取消',
+    reset: '恢复自动同步价', rate: '供应商费率倍率', fields: ['输入 / 1M', '输出 / 1M', '缓存读 / 1M', '缓存写 / 1M'] },
+};
+
+async function openPricing(page, url, lang, touch = false) {
+  const interact = target => touch ? target.tap() : target.click();
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await interact(button(page, lang.settings));
+  const modal = page.getByRole('dialog', { name: lang.settings, exact: true });
+  await interact(button(modal, lang.section));
+  const row = key => modal.getByRole('row').filter({ has: page.getByText(names[key], { exact: true }) });
+  await row('b').waitFor();
+  return { modal, row, interact };
+}
+
+const priceResponse = (page, path, method) => page.waitForResponse(response =>
+  new URL(response.url()).pathname === path && response.request().method() === method);
+const editorName = (lang, index, key) => lang.fields[index] + ' ' + names[key] + ' ' + modelId(key);
+
+async function inspectPricingAX(page, targets) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Accessibility.enable');
+    for (const [name, input] of targets) {
+      const id = await input.getAttribute('id');
+      const labelledBy = await input.getAttribute('aria-labelledby');
+      assert(id || labelledBy?.trim().split(/\s+/).length === 2, 'price editor is not associated with its caption or two table headers');
+      const selector = id ? '[id=' + JSON.stringify(id) + ']' : 'input[aria-labelledby=' + JSON.stringify(labelledBy) + ']';
+      const { root } = await cdp.send('DOM.getDocument');
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      const { node } = await cdp.send('DOM.describeNode', { nodeId });
+      const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+      const result = nodes.find(item => item.backendDOMNodeId === node.backendNodeId);
+      assert.deepEqual([result?.ignored, result?.role?.value, result?.name?.value], [false, 'spinbutton', name]);
+    }
+  } finally { await cdp.detach(); }
+}
+export async function captureLegacyPricing(browser, { url }) {
+  const page = await makeIsolatedPage(browser, url, { viewport: { width: 1280, height: 820 } });
+  const fixture = await setupPricing(page, { url, legacy: true });
+  const lang = priceLabels.english;
+  try {
+    const { row, interact } = await openPricing(page, url, lang);
+    await interact(button(row('a'), lang.reset));
+    await fixture.gate.arrived.promise;
+    await interact(button(row('b'), lang.edit));
+    await row('b').getByRole('spinbutton').first().fill('77');
+    const [manual] = await Promise.all([priceResponse(page, providerPath, 'PATCH'), interact(button(row('b'), lang.save))]);
+    assert(manual.ok());
+    await row('b').getByRole('cell', { name: '$77.00', exact: true }).waitFor();
+    assert.equal(fixture.accepted[0].models.find(model => model.id === modelId('b')).pricing.reasoning, undefined,
+      'prior browser did not reproduce dropping reasoning in whole-array payload');
+    const late = priceResponse(page, providerPath, 'PATCH');
+    fixture.gate.release.resolve();
+    assert((await late).ok());
+    await row('a').getByRole('cell', { name: '$14.00', exact: true }).waitFor();
+    await row('b').getByRole('cell', { name: '$2.00', exact: true }).waitFor();
+    assert.equal(fixture.find('b').pricing.input, 2);
+    const [empty] = await Promise.all([priceResponse(page, providerPath, 'PATCH'), interact(button(row('absent'), lang.reset))]);
+    assert(empty.ok());
+    assert.equal(fixture.find('absent').pricing, undefined, 'prior browser did not reproduce clearing a known manual price after null lookup');
+    await page.getByText('Reset to synced catalog pricing', { exact: true }).first().waitFor();
+    console.log('Old exact pricing reproduced: whole-array edit lost reasoning=9, delayed reset Alpha rewrote Beta 77→2, null catalog fact cleared known pricing with success; mock only');
+  } finally {
+    fixture.gate.release.resolve();
+    await page.close();
+  }
+}
+
+export async function exerciseModelPricing(browser, { url }) {
+  const page = await makeIsolatedPage(browser, url, { viewport: { width: 1280, height: 820 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const fixture = await setupPricing(page, { url });
+  await page.addInitScript(() => {
+    const seen = new WeakSet();
+    window.__qaPricingResetSuccess = 0;
+    const exact = 'Reset to synced catalog pricing';
+    new MutationObserver(records => {
+      for (const { addedNodes } of records) for (const node of addedNodes) {
+        if (!(node instanceof HTMLElement)) continue;
+        for (const candidate of [node, ...node.querySelectorAll('span')]) {
+          if (seen.has(candidate) || candidate.tagName !== 'SPAN' || candidate.textContent !== exact) continue;
+          seen.add(candidate);
+          window.__qaPricingResetSuccess++;
+        }
+      }
+    }).observe(document, { subtree: true, childList: true });
+  });
+  const lang = priceLabels.english;
+  try {
+    const { row, interact } = await openPricing(page, url, lang);
+    const field = key => row(key).getByRole('spinbutton', { name: editorName(lang, 0, key), exact: true });
+    await Promise.all([page.waitForRequest(req => new URL(req.url()).pathname === pricePath && req.method() === 'PATCH'),
+      interact(button(row('a'), lang.reset))]);
+    await fixture.gate.arrived.promise;
+    await interact(button(row('b'), lang.edit));
+    await inspectPricingAX(page, lang.fields.map((_, index) => {
+      const name = editorName(lang, index, 'b');
+      return [name, row('b').getByRole('spinbutton', { name, exact: true })];
+    }));
+    await field('b').fill('77');
+    const [saveB] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), lang.save))]);
+    assert(saveB.ok(), await saveB.text());
+    await row('b').getByRole('cell', { name: '$77.00', exact: true }).waitFor();
+    assert.equal(fixture.find('b').pricing.reasoning, 9, 'changing Input overwrote unedited reasoning');
+    const bEdit = { modelId: modelId('b'), operation: { kind: 'manual', expectedCurrency: 'USD',
+      changes: { input: { expected: 2, value: 77 } } } };
+    assert.deepEqual(fixture.accepted.map(result => result.body), [bEdit]);
+
+    const aReset = priceResponse(page, pricePath, 'PATCH');
+    fixture.gate.release.resolve();
+    const reset = await aReset;
+    assert(reset.ok(), await reset.text());
+    await row('a').getByRole('cell', { name: '$14.00', exact: true }).waitFor();
+    await row('b').getByRole('cell', { name: '$77.00', exact: true }).waitFor();
+    assert.deepEqual(fixture.find('a').pricing, synced);
+    await page.waitForFunction(() => window.__qaPricingResetSuccess === 1);
+    assert.deepEqual(fixture.find('b').pricing, { ...customPrice(2, 9), input: 77 });
+    assert.deepEqual(fixture.requests.map(request => request.body), [
+      { modelId: modelId('a'), operation: { kind: 'reset', expectedPricing: customPrice(1, 8) } },
+      bEdit,
+    ]);
+
+    const [unavailable] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('absent'), lang.reset))]);
+    assert.equal(unavailable.status(), 422);
+    assert.equal((await unavailable.json()).code, 'catalog_pricing_unavailable');
+    await page.getByText('No synced catalog price is available for this model.', { exact: true }).waitFor();
+    assert.equal(fixture.accepted.length, 2, 'missing catalog pricing was acknowledged as a successful save');
+    assert.equal(await page.evaluate(() => window.__qaPricingResetSuccess), 1, 'missing catalog price produced a false success toast');
+    await row('absent').getByRole('cell', { name: '$3.00', exact: true }).waitFor();
+    assert.deepEqual(fixture.find('absent').pricing, customPrice(3, 10));
+
+    await interact(button(row('b'), lang.edit));
+    await field('b').fill('-1');
+    const beforeInvalid = fixture.requests.length;
+    await interact(button(row('b'), lang.save));
+    await paint(page);
+    await page.getByText('Enter a non-negative price or leave it blank to clear.', { exact: true }).waitFor();
+    assert.equal(await field('b').inputValue(), '-1', 'invalid manual rate discarded the active draft');
+    assert.equal(await field('b').getAttribute('aria-invalid'), 'true');
+    assert.equal(fixture.requests.length, beforeInvalid, 'invalid manual rate attempted a network write');
+
+    await field('b').fill('85');
+    fixture.find('b').pricing.input = 91; // Independent remote change in the synthetic server only.
+    const [conflict] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), lang.save))]);
+    assert.equal(conflict.status(), 409);
+    assert.equal((await conflict.json()).code, 'pricing_conflict');
+    await page.getByText('This price changed elsewhere. Cancel and reopen the editor to review the latest rates.', { exact: true }).waitFor();
+    assert.equal(await field('b').inputValue(), '85', 'same-field conflict discarded the newer draft');
+    assert.equal(fixture.find('b').pricing.input, 91, 'same-field conflict overwrote the latest server value');
+    assert.equal(fixture.find('b').pricing.reasoning, 9);
+    assert.deepEqual(fixture.requests.at(-1).body, { modelId: modelId('b'), operation: {
+      kind: 'manual', expectedCurrency: 'USD', changes: { input: { expected: 77, value: 85 } },
+    } });
+    await interact(button(row('b'), lang.cancel));
+    await row('b').getByRole('cell', { name: '$91.00', exact: true }).waitFor();
+    assert.deepEqual(fixture.lookups, [], 'browser Reset still issued a catalog-fetch request');
+    assert.deepEqual(fixture.unexpected, [], 'pricing table attempted a whole-provider or unrelated actual write');
+    assert.deepEqual(errors, []);
+    console.log('Model pricing: actual concurrent Reset Alpha and save Beta merge target-only with reasoning preserved; absent catalog data and conflicting/invalid drafts never overwrite pricing');
+  } finally {
+    fixture.gate.release.resolve();
+    await page.close();
+  }
+}
+
+export async function exerciseModelPricingTouch(browser, { url }) {
+  const page = await makeIsolatedPage(browser, url, {
+    viewport: { width: 430, height: 650 }, locale: 'zh-CN', hasTouch: true, isMobile: true, deviceScaleFactor: 1,
+  });
+  const fixture = await setupPricing(page, { url, locale: 'zh-CN' });
+  const lang = priceLabels.chinese;
+  try {
+    const { modal, row, interact } = await openPricing(page, url, lang, true);
+    const rateCaption = modal.locator('label').filter({ hasText: new RegExp('^' + lang.rate + '$') });
+    const rate = modal.getByRole('spinbutton', { name: lang.rate, exact: true });
+    await interact(rateCaption);
+    await focused(page, rate);
+    assert.equal(await rateCaption.getAttribute('for'), await rate.getAttribute('id'));
+    assert.equal(await rate.inputValue(), '1');
+    await inspectPricingAX(page, [[lang.rate, rate]]);
+    await interact(button(row('b'), lang.edit));
+    const targets = lang.fields.map((_, index) => {
+      const name = editorName(lang, index, 'b');
+      return [name, row('b').getByRole('spinbutton', { name, exact: true })];
+    });
+    await inspectPricingAX(page, targets);
+    await interact(targets[0][1]);
+    await focused(page, targets[0][1]);
+    assert.equal(await targets[0][1].inputValue(), '2');
+    await interact(button(row('b'), lang.cancel));
+    assert.deepEqual(fixture.requests, []);
+    assert.deepEqual(fixture.lookups, []);
+    assert.deepEqual(fixture.unexpected, []);
+    console.log('Model pricing 430px Chinese touch: actual native provider caption focuses the rate, four localized column and model names appear in real Chromium AX, no writes');
+  } finally {
+    fixture.gate.release.resolve();
+    await page.close();
+  }
+}

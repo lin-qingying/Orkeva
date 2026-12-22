@@ -123,6 +123,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const singleArrow = useRef<{ event: KeyboardEvent; nodeId: string } | null>(null);
   const [boxPreview, setBoxPreview] = useState<Record<string, Position> | null>(null);
   const openSettings = useLayoutStore((s) => s.openSettings);
+  const assistantOpen = useLayoutStore((s) => s.assistantOpen);
   const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -750,14 +751,11 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('canvas.addNode')}</span>
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setAssistantOpen(true)}
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
+              <ActionButton commandId="toggleAssistant" label={t('canvas.openChat')} hintPlacement="below-end"
+                variant="secondary" size="sm" disabled={assistantOpen} onClick={() => setAssistantOpen(true)}>
+                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t('canvas.openChat')}</span>
-              </Button>
+              </ActionButton>
             </div>
             <NodeComposerDialog />
             <ToolWorkbenchDialog />

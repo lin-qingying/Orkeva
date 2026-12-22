@@ -12,6 +12,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { ActionButton, IconButton } from '../components/ui/ActionButton';
+import { useChangesAvailability } from '../features/changes/changes-availability';
 import { formatCostUsd, formatTokens } from '../features/canvas/theme';
 import { captureReviewStartAttempt, reportReviewDocumentStartError } from '../features/inspector/review-document-start-notice';
 import { apiClient } from '../services/api-client';
@@ -50,6 +51,7 @@ export function TitleBar() {
   const activeTask = useGraphStore((s) => s.activeTask);
   const activeProject = useGraphStore((s) => s.activeProject);
   const graph = useGraphStore((s) => s.graph);
+  const changes = useChangesAvailability();
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
 
@@ -109,7 +111,8 @@ export function TitleBar() {
   const pauseLabel = isRunning ? t('titlebar.pause') : t('titlebar.resume');
   const canvasLabel = isZh ? '切换到画布' : 'Open canvas';
   const backToChatLabel = isZh ? '返回对话' : 'Back to chat';
-  const changesSummary = taskTelemetry.files > 0
+  const hasDiff = Boolean(changes.graph && taskTelemetry.files > 0);
+  const changesSummary = hasDiff
     ? `+${taskTelemetry.insertions} −${taskTelemetry.deletions} · ${taskTelemetry.files} ${isZh ? '个文件' : 'files'}`
     : undefined;
 
@@ -206,14 +209,14 @@ export function TitleBar() {
             </div>
           )}
 
-          {route.kind === 'task' && (taskTelemetry.files > 0 || activeProject) && (
-            <ActionButton commandId="showChanges" label={changesLabel} variant="secondary" shortcutDisabled={!graph} touchTarget="comfortable"
+          {route.kind === 'task' && (
+            <ActionButton commandId="showChanges" label={changesLabel} variant="secondary" disabled={!changes.enabled} touchTarget="comfortable"
               aria-label={changesLabel} description={changesSummary}
               onClick={() => void invokeShortcutCommand('showChanges')}
               hintPlacement="below-end" className="tabular-nums relative font-mono text-[11px]"
             >
               <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              {taskTelemetry.files > 0 ? (
+              {hasDiff ? (
                 <>
                   <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
                   <span className="text-rose-500 dark:text-rose-400">-{taskTelemetry.deletions}</span>

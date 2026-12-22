@@ -1,6 +1,6 @@
 import { sessionFetch } from './local-session';
 import { reviewDocumentStartError } from './review-document-start-error';
-import { WorkspaceNativePickerResponseSchema } from '@orkeva/shared';
+import { ModelPricingMutationResponseSchema, WorkspaceNativePickerResponseSchema } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -19,6 +19,8 @@ import type {
   ModelLimits,
   ModelModalities,
   ModelPricing,
+  ModelPricingMutationRequest,
+  ModelPricingMutationResponse,
   ModelReasoningConfig,
   NetworkProbeResult,
   NetworkSettings,
@@ -48,6 +50,22 @@ import type {
 } from '@orkeva/shared';
 
 export class LockedReviewEdgeConflict extends Error {}
+const apiPricingFailureReasons = [
+  'pricing_conflict', 'catalog_pricing_unavailable', 'model_pricing_not_found', 'invalid_model_pricing',
+] as const;
+type ApiPricingFailureReason = typeof apiPricingFailureReasons[number];
+
+export class ModelPricingMutationError extends Error {
+  constructor(
+    readonly reason: ApiPricingFailureReason | 'pricing_in_progress',
+    message: string,
+    readonly current?: ModelPricingMutationResponse,
+  ) {
+    super(message);
+    this.name = 'ModelPricingMutationError';
+  }
+}
+
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
 
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
@@ -65,7 +83,12 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
     if (res.status === 409 && data?.code === 'locked-review-edge-changed') {
       throw new LockedReviewEdgeConflict(data.error);
     }
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    if (apiPricingFailureReasons.includes(data?.code)) {
+      const current = ModelPricingMutationResponseSchema.safeParse(data.current);
+      throw new ModelPricingMutationError(data.code, message, current.success ? current.data : undefined);
+    }
+    throw new Error(message);
   }
   return data as T;
 }
@@ -392,6 +415,11 @@ export const apiClient = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
+  patchModelPricing: (id: string, input: ModelPricingMutationRequest) =>
+    request<unknown>(`/api/providers/${encodeURIComponent(id)}/model-pricing`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(data => ModelPricingMutationResponseSchema.parse(data)),
   deleteProvider: (id: string) =>
     request<{ ok: boolean }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   fetchProviderModels: (id: string, override?: Partial<ProviderConfig>) =>

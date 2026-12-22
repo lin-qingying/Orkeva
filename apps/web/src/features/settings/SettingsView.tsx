@@ -88,8 +88,8 @@ export function SettingsView() {
                 )}
               </div>
 
-              <IconButton size="auto" label={t('common.close')} icon={<X className="h-4 w-4" />}
-                onClick={closeSettings}
+              <IconButton commandId="openSettings" scope="settings" hintPlacement="before"
+                size="auto" label={t('common.close')} icon={<X className="h-4 w-4" />} onClick={closeSettings}
                 className="rounded-lg p-1" />
             </div>
           </header>
