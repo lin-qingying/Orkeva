@@ -1,0 +1,67 @@
+.orkeva-titlebar {
+  container: orkeva-titlebar / inline-size;
+}
+
+.orkeva-titlebar-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(66%);
+  align-items: center;
+  gap: .375rem .75rem;
+  min-block-size: 43px;
+  padding-inline: .75rem;
+}
+
+.orkeva-titlebar-identity,
+.orkeva-titlebar-breadcrumbs {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  gap: .5rem;
+}
+
+.orkeva-titlebar-breadcrumbs {
+  gap: .375rem;
+}
+
+.orkeva-titlebar-project-slot {
+  flex: 0 1 auto;
+  min-inline-size: 32px;
+  max-inline-size: min(160px, 40%);
+}
+
+.orkeva-titlebar-task-slot {
+  flex: 0 1 auto;
+  min-inline-size: 32px;
+  max-inline-size: min(280px, 100%);
+}
+
+.orkeva-titlebar-project-slot > button,
+.orkeva-titlebar-task-slot > :is(button, input) {
+  max-inline-size: 100%;
+}
+
+.orkeva-titlebar-actions {
+  display: flex;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: .375rem .5rem;
+}
+
+@container orkeva-titlebar (max-width: 540px) {
+  .orkeva-titlebar-layout {
+    grid-template-columns: minmax(0, 1fr);
+    padding-block: .375rem;
+  }
+
+  .orkeva-titlebar-actions:empty {
+    display: none;
+  }
+}
+
+@media (any-pointer: coarse) {
+  .orkeva-titlebar-task-slot > input {
+    min-block-size: 32px;
+  }
+}

@@ -15,6 +15,7 @@ import {
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { IconButton } from '../../components/ui/ActionButton';
 import { Dialog } from '../../components/ui/Dialog';
+import { AdaptiveNavigationLayout } from '../../components/ui/NavigationAction';
 import { useLayoutStore, type SettingsSectionId } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -53,40 +54,12 @@ export function SettingsView() {
   const activeNav = navItems.find((n) => n.id === section) ?? navItems[0]!;
 
   return (
-    <Dialog open={open} onClose={closeSettings} hideHeader maxWidthClass="max-w-[980px]">
-      <div className="flex h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-        <aside className="flex w-[50px] shrink-0 sm:w-[216px] flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none">
-          <div className="flex h-[48px] items-center px-4">
-            <span className="sr-only text-[13.5px] font-semibold text-[var(--text-primary)] sm:not-sr-only">
-              {t('settings.title')}
-            </span>
-          </div>
-
-          <nav className="flex-1 space-y-0.5 px-2.5 pb-3">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = section === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSettingsSection(item.id)}
-                  aria-label={item.label}
-                  title={item.label}
-                  className={`flex w-full cursor-pointer items-center justify-center gap-2.5 rounded-lg py-2 text-left text-[12.5px] transition sm:justify-start sm:px-2.5 ${
-                    active
-                      ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  <span className="hidden sm:inline">{item.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </aside>
-
+    <Dialog open={open} onClose={closeSettings} hideHeader ariaLabel={t('settings.title')}
+      focusScopeName="settings" maxWidthClass="max-w-[980px]">
+      <AdaptiveNavigationLayout label={t('settings.title')} current={section} onNavigate={setSettingsSection}
+        items={navItems.map(({ icon: Icon, ...item }) => ({ ...item, icon: <Icon className="h-3.5 w-3.5" /> }))}
+        tabIndex={-1} data-dialog-initial-focus=""
+        className="h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] outline-none">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 sm:px-6">
             <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
@@ -115,24 +88,25 @@ export function SettingsView() {
                 )}
               </div>
 
-              <IconButton size="auto" label={t('common.close')} icon={<X className="h-4 w-4" />}
-                onClick={closeSettings}
+              <IconButton commandId="openSettings" scope="settings" hintPlacement="before"
+                size="auto" label={t('common.close')} icon={<X className="h-4 w-4" />} onClick={closeSettings}
                 className="rounded-lg p-1" />
             </div>
           </header>
 
-          <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
-            {section === 'general' && <GeneralSection />}
-            {section === 'providers' && <ProvidersSection />}
-            {section === 'pricing' && <PricingSection />}
-            {section === 'network' && <NetworkSection />}
-            {section === 'canvas' && <CanvasExecutionSection />}
-            {section === 'keybindings' && <KeybindingsSection />}
-            {section === 'mcp' && <McpSection />}
-            {section === 'storage' && <StorageSection />}
-          </div>
+          {section === 'providers' ? <ProvidersSection /> : (
+            <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
+              {section === 'general' && <GeneralSection />}
+              {section === 'pricing' && <PricingSection />}
+              {section === 'network' && <NetworkSection />}
+              {section === 'canvas' && <CanvasExecutionSection />}
+              {section === 'keybindings' && <KeybindingsSection />}
+              {section === 'mcp' && <McpSection />}
+              {section === 'storage' && <StorageSection />}
+            </div>
+          )}
         </div>
-      </div>
+      </AdaptiveNavigationLayout>
       <ConfirmDialog
         open={Boolean(pendingSettingsNav)}
         title={isZh ? '放弃未保存的供应商修改？' : 'Discard unsaved provider changes?'}

@@ -5,11 +5,9 @@ import {
   Check,
   CheckCircle2,
   Eye,
-  FileText,
   Image as ImageIcon,
   RefreshCw,
   Search,
-  Volume2,
   Wrench,
   XCircle,
 } from 'lucide-react';
@@ -18,6 +16,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Tooltip } from '../../components/ui/Tooltip';
+import { ModelCapabilityBadges } from './ModelCapabilityBadges';
 import { useI18n } from '../../subsystems/i18n';
 
 interface ModelBrowserDialogProps {
@@ -127,7 +126,7 @@ export function ModelBrowserDialog({
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
               <Input
-                autoFocus
+                data-dialog-initial-focus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={isZh ? '输入关键字快速搜索模型 ID 或别名…' : 'Search model ID or name…'}
@@ -318,36 +317,7 @@ export function ModelBrowserDialog({
                               <span className="tabular-nums font-mono">{ctx}</span>
                             </Tooltip>
                           )}
-                          {m.modalities.input.includes('image') && (
-                            <Tooltip content={isZh ? '图像输入（视觉）' : 'Image input'}>
-                              <Eye className="h-3 w-3 text-sky-500" />
-                            </Tooltip>
-                          )}
-                          {m.modalities.input.includes('audio') && (
-                            <Tooltip content={isZh ? '音频输入' : 'Audio input'}>
-                              <Volume2 className="h-3 w-3 text-emerald-500" />
-                            </Tooltip>
-                          )}
-                          {m.modalities.input.includes('pdf') && (
-                            <Tooltip content={isZh ? 'PDF / 文档输入' : 'PDF input'}>
-                              <FileText className="h-3 w-3 text-cyan-500" />
-                            </Tooltip>
-                          )}
-                          {m.modalities.output.includes('image') && (
-                            <Tooltip content={isZh ? '图像生成' : 'Image generation'}>
-                              <ImageIcon className="h-3 w-3 text-violet-500" />
-                            </Tooltip>
-                          )}
-                          {m.capabilities.reasoning && (
-                            <Tooltip content={isZh ? '深度思考 / 推理' : 'Reasoning'}>
-                              <Brain className="h-3 w-3 text-amber-500" />
-                            </Tooltip>
-                          )}
-                          {m.capabilities.toolCall && (
-                            <Tooltip content={isZh ? '工具调用' : 'Tool calling'}>
-                              <Wrench className="h-2.5 w-2.5 opacity-65" />
-                            </Tooltip>
-                          )}
+                          <ModelCapabilityBadges model={m} chinese={isZh} />
                           {m.pricing?.input !== undefined && m.pricing?.output !== undefined && (
                             <span className="tabular-nums font-mono opacity-85">
                               ${m.pricing.input} / ${m.pricing.output}

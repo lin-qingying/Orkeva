@@ -45,7 +45,9 @@ import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
 import { captureReviewStartAttempt, isCurrentStartVisit, rerunWithReviewInputFeedback } from '../../inspector/review-document-start-notice';
+import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import { formatDuration } from '../theme';
+import { useCanvasNodeAction } from './use-canvas-node-action';
 
 export type NodeHighlightState =
   | 'normal'
@@ -214,16 +216,20 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
   const notify = useNotificationStore((s) => s.notify);
+  const target = useCanvasNodeActionTarget(node, isZh);
+  const name = (action: string) => namedCanvasAction(action, target, isZh);
+  const fork = useCanvasNodeAction(node.id, 'fork', isZh);
 
   if (!activeTaskId) return null;
 
   // XYFlow's nokey boundary keeps native button keys out of canvas selection and movement.
   return (
-    <div className="nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-140 group-hover:opacity-100 group-focus-within:opacity-100">
+    <div role="group" aria-label={name(isZh ? '节点操作' : 'Node actions')}
+      className="nodrag nopan nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5">
       {node.type !== 'goal' && (
         <IconButton
-          size="xs"
-          label={t('canvas.rerun')}
+          size="xs" touchTarget="comfortable"
+          label={t('canvas.rerun')} aria-label={name(t('canvas.rerun'))}
           icon={<Play className="h-3 w-3" />}
           onClick={(e) => {
             e.stopPropagation();
@@ -235,18 +241,19 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
         />
       )}
       <IconButton
-        size="xs"
-        label={t('canvas.fork')}
+        size="xs" touchTarget="comfortable"
+        label={t('canvas.fork')} aria-label={name(t('canvas.fork'))}
+        aria-disabled={fork.pending || undefined}
+        aria-busy={fork.pending || undefined}
         icon={<GitBranch className="h-3 w-3" />}
         onClick={(e) => {
           e.stopPropagation();
-          void apiClient.forkNode(activeTaskId, node.id);
-          notify(`${t('canvas.fork')} · ${node.title}`);
+          fork.run(target);
         }}
       />
       <IconButton
-        size="xs"
-        label={t('canvas.append')}
+        size="xs" touchTarget="comfortable"
+        label={t('canvas.append')} aria-label={name(t('canvas.append'))}
         icon={<Plus className="h-3 w-3" />}
         onClick={(e) => {
           e.stopPropagation();

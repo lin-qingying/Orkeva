@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
+import { canConfirmNodeDelete, shouldClearDeletedNodeSelection, type PendingNodeDelete } from '../features/canvas/delete-selection';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
 import { ConversationFeed } from '../features/chat/ConversationFeed';
@@ -25,10 +26,12 @@ import { useNotificationStore } from '../subsystems/notifications/notificationSt
 import { useThemeSynchronizer } from '../subsystems/theme';
 import { SearchEverywhere } from './SearchEverywhere';
 import { Sidebar } from './Sidebar';
+import { SidebarReveal } from './SidebarReveal';
 import { useWorkbenchShortcuts } from './workbench-shortcuts';
 import { useShortcutPending } from '../subsystems/keybindings/browser-host';
 import { ShortcutKeycap } from '../components/ui/ShortcutHint';
 import { TitleBar } from './TitleBar';
+import './workbench-width.css';
 
 export function DesktopShell() {
   useThemeSynchronizer();
@@ -42,7 +45,7 @@ export function DesktopShell() {
   const route = useLayoutStore((s) => s.route);
   const mainRef = useRef<HTMLElement>(null);
   const [startupReady, setStartupReady] = useState(false);
-  const [pendingDeleteNode, setPendingDeleteNode] = useState<{ taskId: string; id: string; title: string } | null>(null);
+  const [pendingDeleteNode, setPendingDeleteNode] = useState<PendingNodeDelete | null>(null);
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
   const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
@@ -64,7 +67,6 @@ export function DesktopShell() {
   const activeTask = useGraphStore((s) => s.activeTask);
   const graph = useGraphStore((s) => s.graph);
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
-  const selectNode = useGraphStore((s) => s.selectNode);
   const notify = useNotificationStore((s) => s.notify);
 
   // WS is scoped to the active task; periodic reads refresh the other summaries.
@@ -158,15 +160,18 @@ export function DesktopShell() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {sidebarOpen && (
-        <>
-          <Sidebar />
-          <VerticalResizeHandle onResize={(dx) => adjustSidebarWidth(dx)} />
-        </>
-      )}
+      <div id="workbench-sidebar" hidden={!sidebarOpen} className="orkeva-sidebar-frame shrink-0"
+        style={{ width: sidebarWidth }}>
+        {sidebarOpen && <Sidebar />}
+      </div>
+      {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize" onResize={adjustSidebarWidth} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {route.kind !== 'new_task' && <TitleBar />}
+        {route.kind !== 'new_task' ? <TitleBar /> : !sidebarOpen && (
+          <div className="relative z-10 flex h-[44px] shrink-0 items-center px-3">
+            <SidebarReveal />
+          </div>
+        )}
 
         <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (
@@ -236,7 +241,7 @@ export function DesktopShell() {
       <ConfirmDialog
         open={Boolean(pendingDeleteNode)}
         title={t('canvas.deleteNode')}
-        description={pendingDeleteNode?.title ?? ''}
+        description={pendingDeleteNode ? `“${pendingDeleteNode.title}” ${t('canvas.deleteNodeDesc')}` : ''}
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         danger
@@ -245,10 +250,15 @@ export function DesktopShell() {
           if (!pendingDeleteNode) return;
           const target = pendingDeleteNode;
           setPendingDeleteNode(null);
+          if (!canConfirmNodeDelete(useLayoutStore.getState().route, useGraphStore.getState(), target)) {
+            notify(t('canvas.nodeDeleteUnavailable'), { kind: 'error' });
+            return;
+          }
           void apiClient
-            .deleteNode(target.taskId, target.id)
+            .deleteNode(target.taskId, target.nodeId)
             .then(() => {
-              selectNode(null);
+              const current = useGraphStore.getState();
+              if (shouldClearDeletedNodeSelection(useLayoutStore.getState().route, current, target)) current.selectNode(null);
               notify(t('canvas.nodeDeleted', { title: target.title }));
             })
             .catch((err) =>

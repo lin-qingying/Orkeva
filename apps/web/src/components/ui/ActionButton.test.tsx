@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { ActionButton, IconButton } from './ActionButton';
+import { ActionButton, ContextActionGroup, IconActionLink, IconButton } from './ActionButton';
 import { fixedBindingEditorConfirmation, fixedEditorConfirmation } from './fixed-editor-shortcut';
 
 describe('shared action buttons', () => {
@@ -9,6 +9,7 @@ describe('shared action buttons', () => {
     expect(html.match(/<button\b/g)).toHaveLength(1);
     expect(html).toContain('type="submit"');
     expect(html).toContain('aria-label="前往"');
+    expect(html).toContain('data-action-touch-target="minimum"');
     expect(html).toContain('data-tooltip-content="前往"');
     expect(html).not.toMatch(/\stitle=|role="tooltip"|>前往</);
     expect(html).toMatch(/<span aria-hidden="true"[^>]*><svg/);
@@ -21,7 +22,8 @@ describe('shared action buttons', () => {
     expect(html).toContain('aria-pressed="false"');
     expect(html).toContain('data-tooltip-content="Hidden items"');
     expect(html).toContain('absolute right-0 h-5 w-6');
-    expect(html).toContain('focus-visible:outline-2');
+    expect(html).toContain('data-action-touch-target="minimum"');
+    expect(html).toContain('orkeva-action-button');
     expect(html).toContain('enabled:hover:bg-rose-500/12');
     expect(html).toContain('disabled:opacity-35');
     expect(html).not.toContain('size-7');
@@ -52,18 +54,50 @@ describe('shared action buttons', () => {
     expect(action).toContain('Select folder<span>Details</span>');
   });
 
-  it('supports local editor metadata and only renders a local keycap on explicit request', () => {
+  it('does not turn contextual desktop visibility into disabled or remove keyboard access from touch actions', () => {
+    const html = renderToStaticMarkup(<ContextActionGroup>
+      <IconButton label="Archive" visibility="contextual" size="xs" icon={<svg />} />
+      <IconActionLink label="Download" href="/example.png" download="chart.png" icon={<svg />} />
+    </ContextActionGroup>);
+    expect(html).toContain('data-context-actions=""');
+    expect(html).toMatch(/<button[^>]*data-contextual-action=""[^>]*data-action-touch-target="comfortable"/);
+    expect(html).not.toMatch(/tabindex="-1"|aria-hidden="true"[^>]*><button|<button[^>]* disabled=/i);
+    expect(html).toMatch(/<a[^>]*href="\/example.png"[^>]*download="chart.png"[^>]*data-action-touch-target="comfortable"/);
+    expect(html).not.toContain('title=');
+  });
+
+  it('keeps ordinary text action density and supports explicit comfortable targets', () => {
+    const regular = renderToStaticMarkup(<ActionButton label="Save">Save</ActionButton>);
+    expect(regular).not.toContain('data-action-touch-target');
+    const comfortable = renderToStaticMarkup(<IconButton label="Close" touchTarget="comfortable" size="auto" icon={<svg />} />);
+    expect(comfortable).toContain('data-action-touch-target="comfortable"');
+  });
+
+  it('uses native current page metadata, not toggle-pressed semantics, for navigation', () => {
+    const html = renderToStaticMarkup(<ActionButton label="Keybindings" variant="navigation" size="auto"
+      aria-current="page">Keybindings</ActionButton>);
+    expect(html).toContain('aria-current="page"');
+    expect(html).toContain('aria-[current=page]:bg-');
+    expect(html).not.toMatch(/aria-pressed|px-2\.5/);
+  });
+
+  it('shows local editor metadata only when supplied, and a shared keycap for the held modifier or active recorder', () => {
     const control = renderToStaticMarkup(<ActionButton label="Run query" fixedShortcut={fixedEditorConfirmation}>
       Run query
     </ActionButton>);
     expect(control).toContain('aria-keyshortcuts="Control+Enter Meta+Enter"');
     expect(control).toMatch(/data-tooltip-content="Run query \([^"]*Enter\)"/);
     expect(control).not.toContain('<kbd');
+    const held = renderToStaticMarkup(<ActionButton label="Run query" fixedShortcut={{ ...fixedEditorConfirmation, combo: 'Ctrl+Enter', matched: [0] }} hintPlacement="below-end">Run query</ActionButton>);
+    expect(held).toMatch(/absolute z-30[^<]*><kbd/);
+    expect(held).toMatch(/font-semibold[^>]*>Ctrl/);
+    const inactive = renderToStaticMarkup(<ActionButton label="Run query">Run query</ActionButton>);
+    expect(inactive).not.toMatch(/aria-keyshortcuts|<kbd|Ctrl/);
     const bare = renderToStaticMarkup(<ActionButton label="OK" fixedShortcut={fixedBindingEditorConfirmation}
       hintMode="always" hintClassName="fixed-hint">OK</ActionButton>);
     expect(bare).toContain('data-tooltip-content="OK (Enter)"');
     expect(bare).toContain('aria-description=');
     expect(bare).not.toContain('aria-keyshortcuts');
-    expect(bare).toMatch(/aria-hidden="true" class="fixed-hint"><kbd/);
+    expect(bare).toMatch(/aria-hidden="true" class="pointer-events-none fixed-hint"><kbd/);
   });
 });

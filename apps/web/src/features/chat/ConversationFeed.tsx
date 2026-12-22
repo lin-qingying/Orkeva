@@ -22,9 +22,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
+import { Disclosure } from '../../components/ui/Disclosure';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore';
@@ -52,42 +53,42 @@ function ThinkingDisclosure({
     if (!streaming && open) setOpen(false);
   }, [streaming]);
 
-  if (!content.trim() && !streaming) return null;
+  const hasDetails = Boolean(content.trim());
+  if (!hasDetails && !streaming) return null;
 
   return (
-    <div className="mb-2">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
-      >
-        {streaming ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-        ) : (
-          <Brain className="h-3.5 w-3.5 text-amber-500/80" />
-        )}
-        <span>
-          {streaming
-            ? isZh
-              ? '正在思考…'
-              : 'Thinking…'
-            : durationMs
+    <Disclosure className="mb-2"
+      expanded={open} onExpandedChange={setOpen}
+      headerClassName="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] transition"
+      triggerClassName="hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
+      panelClassName="mt-1.5 ml-2 border-l-2 border-[var(--border-default)] pl-3 text-[12px] leading-[1.65] whitespace-pre-wrap text-[var(--text-muted)]"
+      panel={hasDetails ? content : null}
+      header={
+        <>
+          {streaming ? (
+            <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+          ) : (
+            <Brain aria-hidden="true" className="h-3.5 w-3.5 text-amber-500/80" />
+          )}
+          <span>
+            {streaming
               ? isZh
-                ? `已思考 ${formatDuration(durationMs)}`
-                : `Thought for ${formatDuration(durationMs)}`
-              : isZh
-                ? '思考过程'
-                : 'Reasoning'}
-        </span>
-        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-      </button>
-
-      {open && content && (
-        <div className="mt-1.5 ml-2 border-l-2 border-[var(--border-default)] pl-3 text-[12px] leading-[1.65] whitespace-pre-wrap text-[var(--text-muted)]">
-          {content}
-        </div>
-      )}
-    </div>
+                ? '正在思考…'
+                : 'Thinking…'
+              : durationMs
+                ? isZh
+                  ? `已思考 ${formatDuration(durationMs)}`
+                  : `Thought for ${formatDuration(durationMs)}`
+                : isZh
+                  ? '思考过程'
+                  : 'Reasoning'}
+          </span>
+          {hasDetails && (open
+            ? <ChevronDown aria-hidden="true" className="h-3 w-3" />
+            : <ChevronRight aria-hidden="true" className="h-3 w-3" />)}
+        </>
+      }
+    />
   );
 }
 
@@ -97,27 +98,26 @@ function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
 
   return (
     <div className="mb-2.5 space-y-1">
-      {steps.map((s) => {
-        const isOpen = expanded[s.callId] ?? false;
-        return (
-          <div
-            key={s.callId}
-            className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80"
-          >
-            <button
-              type="button"
-              onClick={() => setExpanded((p) => ({ ...p, [s.callId]: !isOpen }))}
-              className="flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] transition hover:bg-[var(--bg-hover)]"
-            >
+      {steps.map((s) => (
+        <Disclosure key={s.callId}
+          className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80"
+          expanded={expanded[s.callId] ?? false}
+          onExpandedChange={open => setExpanded(previous => ({ ...previous, [s.callId]: open }))}
+          headerClassName="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] transition"
+          triggerClassName="hover:bg-[var(--bg-hover)]"
+          panelClassName="border-t border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+          panel={s.preview?.trim() ? s.preview : null}
+          header={
+            <>
               <span className="flex min-w-0 items-center gap-2">
                 {s.status === 'running' ? (
-                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--accent)]" />
+                  <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin text-[var(--accent)]" />
                 ) : s.status === 'ok' ? (
-                  <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+                  <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0 text-emerald-500" />
                 ) : (
-                  <XCircle className="h-3 w-3 shrink-0 text-rose-500" />
+                  <XCircle aria-hidden="true" className="h-3 w-3 shrink-0 text-rose-500" />
                 )}
-                <Wrench className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <Wrench aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                 <span className="font-mono text-[11px] font-medium text-[var(--text-primary)]">
                   {s.tool}
                 </span>
@@ -128,15 +128,10 @@ function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
                   {s.durationMs}ms
                 </span>
               )}
-            </button>
-            {isOpen && s.preview && (
-              <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                {s.preview}
-              </div>
-            )}
-          </div>
-        );
-      })}
+            </>
+          }
+        />
+      ))}
     </div>
   );
 }
@@ -349,6 +344,9 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   );
 
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
+  // Count only rendered message/action rows, never include message text or internal IDs in action names.
+  let userMessageNumber = 0;
+  let replyNumber = 0;
 
   return (
     <div
@@ -374,8 +372,9 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 const isEditing = editing !== null && editing.taskId === activeTaskId && editing.messageId === msg.id;
 
                 if (isUser) {
+                  const number = ++userMessageNumber;
                   return (
-                    <div key={msg.id} className="group flex flex-col items-end">
+                    <ContextActionGroup key={msg.id} className="flex flex-col items-end">
                       {isEditing ? renderEditor(msg) : (
                         <>
                           <div
@@ -424,12 +423,13 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                             <div className="whitespace-pre-wrap">{msg.content}</div>
                           </div>
 
-                          {/* Subtle hover actions for User Message */}
-                          <div className="mt-1 flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-                            <IconButton size="xs" label={isZh ? '复制' : 'Copy'}
+                          <div className="mt-1 flex items-center gap-1">
+                            <IconButton size="xs" visibility="contextual" label={isZh ? '复制' : 'Copy'}
+                              aria-label={isZh ? `复制第 ${number} 条消息` : `Copy message ${number}`}
                               icon={copiedId === msg.id ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                               onClick={() => handleCopy(msg.id, msg.content)} />
-                            <IconButton size="xs" label={isZh ? '编辑并重发' : 'Edit & resend'}
+                            <IconButton size="xs" visibility="contextual" label={isZh ? '编辑并重发' : 'Edit & resend'}
+                              aria-label={isZh ? `编辑并重发第 ${number} 条消息` : `Edit & resend message ${number}`}
                               icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || chatRevision < 0}
                               onClick={() => {
                                 if (!activeTaskId || chatRevision < 0) return;
@@ -439,55 +439,56 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                           </div>
                         </>
                       )}
-                    </div>
+                    </ContextActionGroup>
                   );
                 }
 
                 // Compact Collapsible Wave Orchestration Chip
                 if (msg.eventKind === 'orchestration') {
                   const isOpen = expandedOrch[msg.id] ?? false;
+                  const steps = msg.toolSteps ?? [];
+                  const hasDetails = Boolean(msg.content.trim() || steps.length);
                   return (
-                    <div
-                      key={msg.id}
+                    <Disclosure key={msg.id}
                       className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setExpandedOrch((p) => ({ ...p, [msg.id]: !isOpen }))}
-                        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                          <span className="truncate font-medium text-[var(--text-primary)]">
-                            {msg.actionCards[0]?.title || (isZh ? '自动编排推进' : 'Wave orchestration')}
+                      expanded={isOpen} onExpandedChange={open => setExpandedOrch(previous => ({ ...previous, [msg.id]: open }))}
+                      headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)]"
+                      triggerClassName="hover:bg-[var(--bg-hover)]"
+                      panelClassName="space-y-2 border-t border-[var(--border-subtle)] px-3.5 py-2.5"
+                      header={
+                        <>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                            <span className="truncate font-medium text-[var(--text-primary)]">
+                              {msg.actionCards[0]?.title || (isZh ? '自动编排推进' : 'Wave orchestration')}
+                            </span>
                           </span>
-                        </span>
-                        {isOpen ? (
-                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        ) : (
-                          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                        )}
-                      </button>
-                      {isOpen && (
-                        <div className="space-y-2 border-t border-[var(--border-subtle)] px-3.5 py-2.5">
-                          <ToolStepsTrace steps={msg.toolSteps ?? []} />
-                          <MarkdownView
-                            content={msg.content}
-                            className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
-                          />
-                        </div>
-                      )}
-                    </div>
+                          {hasDetails && (isOpen ? (
+                            <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          ) : (
+                            <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                          ))}
+                        </>
+                      }
+                      panel={hasDetails ? (
+                        <>
+                          <ToolStepsTrace steps={steps} />
+                          <MarkdownView content={msg.content}
+                            className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]" />
+                        </>
+                      ) : null}
+                    />
                   );
                 }
 
                 // Flagship Borderless Assistant Message (Claude / Codex Style)
+                const number = ++replyNumber;
                 const isLast = msg.id === lastAssistantId;
                 const shortModel = msg.model ? msg.model.split('/').pop() : undefined;
                 const costStr = formatCostUsd(msg.usage?.costUsd);
 
                 return (
-                  <div key={msg.id} className="group space-y-2">
+                  <ContextActionGroup key={msg.id} className="space-y-2">
                     <div className="flex items-center gap-2">
                       <OrkevaMark size={18} className="shrink-0" />
                       <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -511,6 +512,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     <ToolStepsTrace steps={msg.toolSteps ?? []} />
 
                     <MarkdownView
+                      replyNumber={number}
                       content={msg.content}
                       className={
                         standalone
@@ -552,16 +554,16 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     )}
 
                     {/* Calm Message Action & Telemetry Bar */}
-                    <div
-                      className={`flex items-center justify-between gap-3 pt-0.5 transition-opacity ${
-                        isLast ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'
-                      }`}
-                    >
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
                       <div className="flex items-center gap-0.5">
-                        <IconButton size="xs" label={isZh ? '复制回复' : 'Copy reply'}
+                        <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
+                          label={isZh ? '复制回复' : 'Copy reply'}
+                          aria-label={isZh ? `复制第 ${number} 条回复` : `Copy reply ${number}`}
                           icon={copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
                           onClick={() => handleCopy(msg.id, msg.content)} />
-                        <IconButton size="xs" label={isZh ? '重新生成' : 'Regenerate'}
+                        <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
+                          label={isZh ? '重新生成' : 'Regenerate'}
+                          aria-label={isZh ? `重新生成第 ${number} 条回复` : `Regenerate reply ${number}`}
                           icon={<RotateCw className="h-3.5 w-3.5" />} disabled={sendingMessage || chatRevision < 0}
                           onClick={() => void handleRegenerate(msg)} />
                       </div>
@@ -576,12 +578,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         {costStr && <span>· {costStr}</span>}
                       </div>
                     </div>
-                  </div>
+                  </ContextActionGroup>
                 );
               })}
 
               {/* Live Streaming Assistant Turn (Thinking + Live Tool Steps + Live Text) */}
-              {streamingEntries.map(([msgId, draft]) => (
+              {streamingEntries.map(([msgId, draft], index) => (
                 <div key={msgId} className="space-y-2">
                   <div className="flex items-center gap-2">
                     <OrkevaMark size={18} className="shrink-0" />
@@ -600,6 +602,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                   {draft.text && (
                     <div>
                       <MarkdownView
+                        replyNumber={replyNumber + index + 1}
                         content={draft.text}
                         className={
                           standalone

@@ -45,8 +45,9 @@ describe('silent refresh of a loaded task', () => {
   it('refreshes an uncontested detail and clears an old disconnected chat draft', async () => {
     const api = await setup();
     state().applyEvent({ type: 'chat.delta', taskId: 'a', messageId: 'm', delta: 'old', timestamp: 1 });
-    api.mockResolvedValueOnce(detail('recovered'));
-    await state().syncActiveTaskSilently();
+    const recovered = detail('recovered');
+    api.mockResolvedValueOnce(recovered);
+    expect(await state().syncActiveTaskSilently()).toBe(recovered.graph);
     expect([state().graph?.title, state().runs.r?.output, state().streamingMessages]).toEqual(['recovered', 'recovered', {}]);
   });
 
@@ -164,7 +165,8 @@ describe('silent refresh of a loaded task', () => {
     stale.graph!.nodes[0]!.userPositioned = false;
     stale.graph!.nodes.push({ ...stale.graph!.nodes[0]!, id: 'old-only' });
     if (kind === 'silent') {
-      recovery.resolve(stale); await oldRefresh;
+      recovery.resolve(stale);
+      expect(await oldRefresh).toBeUndefined();
       opening.reject(new Error('old connection closed'));
     } else {
       opening.resolve(stale);

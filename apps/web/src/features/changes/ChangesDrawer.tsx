@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkspaceGitFileChange } from '@orkeva/shared';
-import { ExternalLink, FileDiff, GitBranch, History, RotateCcw, X } from 'lucide-react';
+import { ExternalLink, FileDiff, GitBranch, History, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { Dialog } from '../../components/ui/Dialog';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
@@ -12,58 +13,69 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { formatCostUsd, formatTokens } from '../canvas/theme';
 import { DiffViewer } from '../inspector/DiffViewer';
+import { currentChangesAvailability, useChangesAvailability } from './changes-availability';
+
+type RepoScope = { taskId: string; projectId: string; visit: number };
+type RepoRead = RepoScope & (
+  | { status: 'pending' }
+  | { status: 'success'; changes: WorkspaceGitFileChange[]; diff: string }
+  | { status: 'error'; detail?: string }
+);
 
 export function ChangesDrawer() {
   const { t } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const graph = useGraphStore((s) => s.graph);
-  const activeProject = useGraphStore((s) => s.activeProject);
+  const { taskId, graph, project: activeProject, enabled } = useChangesAvailability();
+  const projectId = activeProject?.id;
+  const visit = useGraphStore(state => state.getTaskVisit());
   const selectNode = useGraphStore((s) => s.selectNode);
 
   const [tab, setTab] = useState<'graph_diff' | 'repo_git' | 'checkpoints'>('graph_diff');
-  const [repoChanges, setRepoChanges] = useState<WorkspaceGitFileChange[]>([]);
-  const [repoDiff, setRepoDiff] = useState('');
-  const [repoError, setRepoError] = useState<string | null>(null);
+  const [repoRead, setRepoRead] = useState<RepoRead | null>(null);
+  const repoRequest = useRef(0);
   const [pendingRestoreNodeId, setPendingRestoreNodeId] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
 
   const refreshRepoGit = useCallback(() => {
-    if (!activeProject) {
-      setRepoChanges([]);
-      setRepoDiff('');
-      setRepoError(null);
-      return;
-    }
-    const targetProjectId = activeProject.id;
-    setRepoError(null);
-    void apiClient
-      .getProjectGitChanges(targetProjectId)
-      .then((res) => {
-        if (useGraphStore.getState().activeProject?.id !== targetProjectId) return;
-        setRepoChanges(res.changes);
-        setRepoDiff(res.diff);
+    if (!taskId || !projectId) return;
+    const matchesCurrent = () => {
+      const target = currentChangesAvailability();
+      return useLayoutStore.getState().changesDrawerOpen && target.taskId === taskId &&
+        target.project?.id === projectId && useGraphStore.getState().getTaskVisit() === visit;
+    };
+    if (!matchesCurrent()) return;
+    const scope = { taskId, projectId, visit };
+    const request = ++repoRequest.current;
+    setRepoRead({ ...scope, status: 'pending' });
+    const isCurrent = () => repoRequest.current === request && matchesCurrent();
+    void apiClient.getProjectGitChanges(projectId)
+      .then(({ changes, diff }) => {
+        if (isCurrent()) setRepoRead({ ...scope, status: 'success', changes, diff });
       })
       .catch((err) => {
-        if (useGraphStore.getState().activeProject?.id !== targetProjectId) return;
-        setRepoChanges([]);
-        setRepoDiff('');
-        setRepoError(err instanceof Error ? err.message : 'Failed to inspect git status');
+        if (isCurrent()) setRepoRead({ ...scope, status: 'error', detail: err instanceof Error ? err.message : undefined });
       });
-  }, [activeProject]);
+  }, [taskId, projectId, visit]);
 
   useEffect(() => {
-    setRepoChanges([]);
-    setRepoDiff('');
-    setRepoError(null);
-  }, [activeProject?.id]);
+    setRepoRead(null);
+    if (open) refreshRepoGit();
+    return () => { repoRequest.current++; };
+  }, [open, refreshRepoGit]);
 
   useEffect(() => {
-    if (!open || !activeProject) return;
-    refreshRepoGit();
-  }, [open, activeProject, refreshRepoGit]);
+    if (open && !enabled) setOpen(false);
+  }, [open, enabled, setOpen]);
+
+  const currentRepo = repoRead?.taskId === taskId && repoRead.projectId === projectId && repoRead.visit === visit
+    ? repoRead : null;
+  const repoResult = currentRepo?.status === 'success' ? currentRepo : null;
+  const repoProblem = currentRepo?.status === 'error' ? currentRepo : null;
+  const repoPending = !repoResult && !repoProblem;
+  const repoLabel = repoResult ? `${t('changes.repoGit')} (${repoResult.changes.length})` : t('changes.repoGit');
+  const visibleTab = !graph ? 'repo_git' : !activeProject && tab === 'repo_git' ? 'graph_diff' : tab;
 
   const diffNodes = useMemo(
     () => (graph?.nodes ?? []).filter((n) => Boolean(n.artifact?.diff)),
@@ -83,16 +95,12 @@ export function ChangesDrawer() {
     return { tokens, costLabel: formatCostUsd(costUsd) };
   }, [graph]);
 
-  if (!open) return null;
+  if (!open || !enabled) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setOpen(false);
-      }}
-    >
-      <div className="orkeva-panel-in flex h-full w-[560px] max-w-[92vw] flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl">
+    <Dialog open presentation="drawer" hideHeader ariaLabel={t('changes.title')}
+      onClose={() => setOpen(false)} maxWidthClass="max-w-[min(560px,92vw)]">
+      <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div>
             <div className="flex items-center gap-2">
@@ -125,8 +133,7 @@ export function ChangesDrawer() {
             )}
             <IconButton
               size="sm"
-              commandId="closeOverlay"
-              scope="canvas"
+              data-dialog-initial-focus=""
               label={t('common.close')}
               icon={<X className="h-4 w-4" />}
               onClick={() => setOpen(false)}
@@ -137,15 +144,16 @@ export function ChangesDrawer() {
         <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-5 pt-2">
           {[
             { id: 'graph_diff' as const, label: `${t('changes.graphDiff')} (${diffNodes.length})`, icon: FileDiff },
-            { id: 'repo_git' as const, label: `${t('changes.repoGit')} (${repoChanges.length})`, icon: GitBranch },
+            { id: 'repo_git' as const, label: repoLabel, icon: GitBranch },
             { id: 'checkpoints' as const, label: `${t('changes.checkpoints')} (${checkpointNodes.length})`, icon: History },
-          ].map((item) => {
+          ].filter(item => item.id === 'repo_git' ? activeProject : graph).map((item) => {
             const Icon = item.icon;
-            const active = tab === item.id;
+            const active = visibleTab === item.id;
             return (
-              <button
+              <Button
                 key={item.id}
-                type="button"
+                variant="plain"
+                aria-pressed={active}
                 onClick={() => setTab(item.id)}
                 className={`relative flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[12px] font-medium transition ${
                   active
@@ -158,13 +166,17 @@ export function ChangesDrawer() {
                 {active && (
                   <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />
                 )}
-              </button>
+              </Button>
             );
           })}
+          {visibleTab === 'repo_git' && activeProject && !repoProblem && (
+            <IconButton size="xs" className="ml-auto" label={t('changes.refreshRepo')}
+              icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={refreshRepoGit} disabled={repoPending} />
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
-          {tab === 'graph_diff' && (
+          {visibleTab === 'graph_diff' && (
             <div className="space-y-4">
               {diffNodes.length === 0 ? (
                 <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
@@ -196,36 +208,48 @@ export function ChangesDrawer() {
             </div>
           )}
 
-          {tab === 'repo_git' && (
+          {visibleTab === 'repo_git' && (
             <div className="space-y-3">
-              {repoError ? (
-                <p className="rounded-xl border border-rose-500/25 bg-rose-500/8 px-3.5 py-3 text-[12px] text-rose-500">
-                  {repoError}
+              {repoPending && (
+                <p role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                  {t('changes.loadingRepo')}
                 </p>
-              ) : repoChanges.length === 0 ? (
+              )}
+              {repoProblem && (
+                <div className="space-y-2 rounded-xl border border-rose-500/25 bg-rose-500/8 px-3.5 py-3">
+                  <div role="alert" className="text-[12px] text-rose-500">
+                    <p>{t('changes.repoReadError')}</p>
+                    {repoProblem.detail && <p className="mt-1 break-words text-[var(--text-muted)]">{repoProblem.detail}</p>}
+                  </div>
+                  <Button variant="secondary" size="xs" onClick={refreshRepoGit}>{t('changes.retryRepo')}</Button>
+                </div>
+              )}
+              {repoResult && (repoResult.changes.length === 0 && !repoResult.diff ? (
                 <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
                   {t('changes.cleanRepo')}
                 </p>
               ) : (
                 <>
-                  <div className="space-y-1">
-                    {repoChanges.map((ch) => (
-                      <div
-                        key={ch.path}
-                        className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-[11.5px]"
-                      >
-                        <span className="truncate text-[var(--text-primary)]">{ch.path}</span>
-                        <span className="ml-2 shrink-0 text-[10.5px] text-amber-500">{ch.status}</span>
-                      </div>
-                    ))}
-                  </div>
-                  {repoDiff && <DiffViewer diff={repoDiff} />}
+                  {repoResult.changes.length > 0 && (
+                    <div className="space-y-1">
+                      {repoResult.changes.map((ch) => (
+                        <div
+                          key={ch.path}
+                          className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-[11.5px]"
+                        >
+                          <span className="truncate text-[var(--text-primary)]">{ch.path}</span>
+                          <span className="ml-2 shrink-0 text-[10.5px] text-amber-500">{ch.status}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {repoResult.diff && <DiffViewer diff={repoResult.diff} />}
                 </>
-              )}
+              ))}
             </div>
           )}
 
-          {tab === 'checkpoints' && (
+          {visibleTab === 'checkpoints' && (
             <div className="space-y-2">
               {checkpointNodes.length === 0 ? (
                 <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
@@ -283,12 +307,12 @@ export function ChangesDrawer() {
         danger
         onClose={() => setPendingRestoreNodeId(null)}
         onConfirm={() => {
-          if (!pendingRestoreNodeId || !activeTaskId) return;
+          if (!taskId || !checkpointNodes.some(node => node.id === pendingRestoreNodeId) || !pendingRestoreNodeId) return;
           const nodeId = pendingRestoreNodeId;
           setPendingRestoreNodeId(null);
           setRestoring(true);
           void apiClient
-            .restoreCheckpoint(activeTaskId, nodeId)
+            .restoreCheckpoint(taskId, nodeId)
             .then((res) => {
               notify(
                 t('changes.restored', {
@@ -305,6 +329,6 @@ export function ChangesDrawer() {
             .finally(() => setRestoring(false));
         }}
       />
-    </div>
+    </Dialog>
   );
 }

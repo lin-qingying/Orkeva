@@ -1,6 +1,8 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { platformBridge } from '../../services/platform-bridge';
+import { useI18n } from '../../subsystems/i18n';
+import { ActionButton } from './ActionButton';
 
 type Block =
   | { kind: 'code'; lang: string; content: string }
@@ -203,8 +205,19 @@ function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ lang, content }: { lang: string; content: string }) {
+function CodeBlock({ lang, content, number, replyNumber, artifactTarget }: {
+  lang: string; content: string; number: number; replyNumber?: number; artifactTarget?: string;
+}) {
+  const { locale } = useI18n();
+  const isZh = locale === 'zh-CN';
   const [copied, setCopied] = useState(false);
+  const label = isZh ? (copied ? '已复制' : '复制') : (copied ? 'Copied' : 'Copy');
+  const source = replyNumber !== undefined
+    ? (isZh ? `第 ${replyNumber} 条回复` : `reply ${replyNumber}`)
+    : artifactTarget;
+  const target = isZh
+    ? (source ? `${source}中的` : '') + `第 ${number} 个代码块`
+    : ` code block ${number}` + (source ? ` in ${source}` : '');
 
   const handleCopy = () => {
     void platformBridge.copyText(content).then((ok) => {
@@ -218,19 +231,16 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
   return (
     <div className="my-1.5 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)]">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-        <span className="font-mono text-[10px] text-[var(--text-muted)]">{lang || 'code'}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
+        <span className="font-mono text-[10px] text-[var(--text-muted)]">{lang || (isZh ? '代码' : 'code')}</span>
+        <ActionButton variant="ghost" size="xs" label={label} aria-label={label + target}
+          onClick={handleCopy}>
           {copied ? (
-            <Check className="h-2.5 w-2.5 text-emerald-500" />
+            <Check aria-hidden="true" className="h-2.5 w-2.5 text-emerald-500" />
           ) : (
-            <Copy className="h-2.5 w-2.5" />
+            <Copy aria-hidden="true" className="h-2.5 w-2.5" />
           )}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
-        </button>
+          <span>{label}</span>
+        </ActionButton>
       </div>
       <pre className="overflow-x-auto p-2.5 font-mono text-[11px] leading-[1.55] text-[var(--text-secondary)]">
         <code>{content}</code>
@@ -241,19 +251,27 @@ function CodeBlock({ lang, content }: { lang: string; content: string }) {
 
 export function MarkdownView({
   content,
+  replyNumber,
+  artifactTarget,
   className = 'text-[12.5px] leading-[1.65] text-[var(--text-primary)]',
 }: {
   content: string;
+  /** Visible reply ordinal for code-copy actions in a conversation. */
+  replyNumber?: number;
+  /** Visible canvas card target for code-copy actions; never its path or internal ID. */
+  artifactTarget?: string;
   className?: string;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
+  let codeNumber = 0;
 
   return (
     <div className={`space-y-2 break-words ${className}`}>
       {blocks.map((block, idx) => {
         switch (block.kind) {
           case 'code':
-            return <CodeBlock key={idx} lang={block.lang} content={block.content} />;
+            return <CodeBlock key={idx} lang={block.lang} content={block.content} number={++codeNumber}
+              replyNumber={replyNumber} artifactTarget={artifactTarget} />;
           case 'heading':
             return (
               <div

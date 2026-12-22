@@ -75,7 +75,7 @@ export function ProvidersSection() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto px-3 py-5 sm:px-6">
       <div className="flex items-center justify-between gap-4">
         <div>
           <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
@@ -168,6 +168,7 @@ export function ProvidersSection() {
 
                 <div className="flex shrink-0 items-center gap-2.5 border-l border-[var(--border-subtle)] pl-3">
                   <Switch
+                    aria-label={locale === 'zh-CN' ? '启用供应商：' + p.name : 'Enable provider: ' + p.name}
                     checked={p.enabled}
                     onChange={(enabled) => void updateProvider(p.id, { enabled })}
                   />
@@ -201,8 +202,7 @@ export function ProvidersSection() {
                     ['fix', t('settings.providers.roleFix')],
                   ] as const
                 ).map(([roleKey, label]) => (
-                  <div key={roleKey} className="space-y-1">
-                    <div className="text-[11.5px] text-[var(--text-secondary)]">{label}</div>
+                  <FieldRow key={roleKey} layout="stacked" label={label} control={
                     <ModelSelect
                       size="sm"
                       align="left"
@@ -216,7 +216,7 @@ export function ProvidersSection() {
                       }
                       className="w-full"
                     />
-                  </div>
+                  } />
                 ))}
               </div>
             )}

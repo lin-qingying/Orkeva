@@ -58,17 +58,6 @@ const errorKeys: Record<ErrorReason, TranslationKey> = {
 const locationKeys = {
   home: 'workspacePicker.home', root: 'workspacePicker.root', drive: 'workspacePicker.drive', project: 'workspacePicker.project',
 } as const;
-// Floating keycaps never take space from controls. Keep simultaneous history
-// hints on different sides; the upper-folder hint sits inside the toolbar line.
-const pickerHintClass = 'absolute z-30 max-w-[min(12rem,calc(100cqw-3rem))] overflow-hidden whitespace-nowrap';
-const aboveStart = pickerHintClass + ' bottom-full left-0 mb-0.5';
-const belowStart = pickerHintClass + ' left-0 top-full mt-0.5';
-const aboveEnd = pickerHintClass + ' bottom-full right-0 mb-0.5';
-const beforeControl = pickerHintClass + ' right-full top-1/2 mr-0.5 -translate-y-1/2';
-const afterControl = pickerHintClass + ' left-full top-1/2 ml-0.5 -translate-y-1/2';
-const fieldHintClass = 'absolute left-0 z-30 max-w-[min(12rem,calc(100cqw-8rem))] overflow-hidden whitespace-nowrap';
-const rowHintClass = pickerHintClass + ' right-4 top-1/2 -translate-y-1/2';
-
 export function mergeWorkspacePickerPage(previous: Listing, page: Listing): Listing {
   if (previous.path !== page.path) return page;
   const entries = new Map(previous.entries.map(entry => [entry.path, entry]));
@@ -519,8 +508,8 @@ function WorkspacePathPickerSession({
   const filterLabel = t('workspacePicker.filter');
   const activateLabel = t('keybinding.filePicker.activate');
 
-  return <Dialog open onClose={close} delegateEscape layerRef={dialogLayer} panelFocusTarget={list} hideHeader ariaLabel={title} trapFocus nested={nested}
-    returnFocus={returnFocus} maxWidthClass="max-w-[820px]">
+  return <Dialog open onClose={close} delegateEscape layerRef={dialogLayer} panelFocusTarget={list} hideHeader ariaLabel={title} nested={nested}
+    returnFocus={returnFocus} returnFocusAfterCommit maxWidthClass="max-w-[820px]">
     <div ref={pickerRoot} className="@container flex h-[475px] min-h-0 max-h-[calc(100dvh-32px)] flex-col bg-[var(--bg-panel)] text-[var(--text-primary)]">
       <header className="flex shrink-0 items-center gap-3 px-4 pt-3 pb-2 @min-[620px]:px-5">
         <div className="grid size-8 shrink-0 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--accent-soft)] text-[var(--accent)]">
@@ -528,18 +517,18 @@ function WorkspacePathPickerSession({
         </div>
         <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">{title}</h2>
         <IconButton commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} shortcutDisabled={escapeRestoresAddress}
-          hintClassName={beforeControl} hintVariant="compact" label={t('common.close')} icon={<X size={17} />} onClick={close} />
+          hintPlacement="before" hintConstraint="picker" hintVariant="compact" label={t('common.close')} icon={<X size={17} />} onClick={close} />
       </header>
       {sourceNotice && <div className="shrink-0 px-4 pb-2 @min-[620px]:px-5">{sourceNotice}</div>}
 
       <div className="flex shrink-0 items-center gap-1.5 px-3 pb-3 @min-[620px]:gap-2 @min-[620px]:px-5">
         <div className="flex shrink-0 items-center gap-0.5">
-          <IconButton commandId="filePicker.back" scope={FILE_PICKER_SCOPE} hintClassName={aboveStart} hintVariant="compact"
+          <IconButton commandId="filePicker.back" scope={FILE_PICKER_SCOPE} hintPlacement="above-start" hintConstraint="picker" hintVariant="compact"
             label={t('workspacePicker.back')} icon={<ArrowLeft size={15} />} disabled={history.index <= 0 || choosing} onClick={() => stepHistory(-1)} />
-          <IconButton commandId="filePicker.forward" scope={FILE_PICKER_SCOPE} hintClassName={belowStart} hintVariant="compact"
+          <IconButton commandId="filePicker.forward" scope={FILE_PICKER_SCOPE} hintPlacement="below-start" hintConstraint="picker" hintVariant="compact"
             label={t('workspacePicker.forward')} icon={<ArrowRight size={15} />} disabled={history.index >= history.paths.length - 1 || choosing}
             onClick={() => stepHistory(1)} />
-          <IconButton commandId="filePicker.up" scope={FILE_PICKER_SCOPE} hintClassName={afterControl} hintVariant="compact"
+          <IconButton commandId="filePicker.up" scope={FILE_PICKER_SCOPE} hintPlacement="after" hintConstraint="picker" hintVariant="compact"
             label={t('workspacePicker.up')} icon={<ArrowUp size={15} />} disabled={!listing?.parentPath || choosing}
             onClick={() => { if (listing?.parentPath) navigate(listing.parentPath, true); }} />
         </div>
@@ -547,7 +536,7 @@ function WorkspacePathPickerSession({
           <FolderOpen size={14} aria-hidden className="ml-0.5 shrink-0 text-[var(--accent)]" />
           <div className="relative min-w-0 flex-1">
             <ShortcutAffordance commandId="filePicker.focusLocation" scope={FILE_PICKER_SCOPE} label={locationLabel}
-              disabled={choosing} className={fieldHintClass + ' bottom-full mb-0.5'} variant="compact">
+              disabled={choosing} placement="above-start" constraint="field" variant="compact">
               {({ triggerProps, hint }) => <>
                 <input ref={addressInput} aria-label={locationLabel}
                   {...triggerProps} spellCheck={false} autoComplete="off"
@@ -585,7 +574,7 @@ function WorkspacePathPickerSession({
           <IconButton type="submit" label={goLabel} icon={<CornerDownLeft size={15} />}
             disabled={!address.trim() || choosing || busy && request.path === address} />
         </form>
-        <IconButton commandId="filePicker.refresh" scope={FILE_PICKER_SCOPE} hintClassName={aboveEnd} hintVariant="compact"
+        <IconButton commandId="filePicker.refresh" scope={FILE_PICKER_SCOPE} hintPlacement="above-end" hintConstraint="picker" hintVariant="compact"
           label={t('workspacePicker.refresh')} icon={<RefreshCw size={15} />} disabled={choosing || busy || !searchAvailable}
           onClick={() => browseCurrent({ refresh: true })} />
       </div>
@@ -614,7 +603,7 @@ function WorkspacePathPickerSession({
                 : <Search size={13} aria-hidden className="shrink-0 text-[var(--text-muted)]" />}
               <div className="relative min-w-0 flex-1">
                 <ShortcutAffordance commandId="filePicker.focusFilter" scope={FILE_PICKER_SCOPE} label={filterLabel}
-                  disabled={!listHasFocus || !searchAvailable || choosing} className={fieldHintClass + ' top-full mt-0.5'} variant="compact">
+                  disabled={!listHasFocus || !searchAvailable || choosing} placement="below-start" constraint="field" variant="compact">
                   {({ triggerProps, hint }) => <>
                     <input ref={filterInput} aria-label={filterLabel} {...triggerProps} placeholder={filterLabel} type="text"
                       value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })}
@@ -644,7 +633,7 @@ function WorkspacePathPickerSession({
               {t('workspacePicker.previousFolder', { name: basename(listing.path) })}
             </span>
             <ActionButton size="xs" variant="ghost" className="relative" commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} label={t('workspacePicker.returnToFolder')}
-              shortcutDisabled={!escapeRestoresAddress} hintClassName={aboveEnd} hintVariant="compact" onClick={restoreAddress}>
+              shortcutDisabled={!escapeRestoresAddress} hintPlacement="above-end" hintConstraint="picker" hintVariant="compact" onClick={restoreAddress}>
               {t('workspacePicker.returnToFolder')}
             </ActionButton>
           </div>}
@@ -660,7 +649,7 @@ function WorkspacePathPickerSession({
               <span aria-hidden />
             </div>
             <ShortcutAffordance commandId="filePicker.activate" scope={FILE_PICKER_SCOPE} label={activateLabel}
-              disabled={!listHasFocus || !canConfirm || !entries.length} className={rowHintClass} variant="compact" tooltip={false}>
+              disabled={!listHasFocus || !canConfirm || !entries.length} placement="row-end" constraint="picker" variant="compact" tooltip={false}>
               {({ triggerProps, hint }) => <div ref={list} role="listbox" tabIndex={0} data-dialog-initial-focus aria-busy={busy || choosing} {...triggerProps}
                 aria-label={t(mode === 'directory' ? 'workspacePicker.folders' : 'workspacePicker.entries')}
                 aria-multiselectable={multiple || undefined} aria-activedescendant={activeOptionId}
@@ -754,9 +743,9 @@ function WorkspacePathPickerSession({
             disabled={choosing} onClick={() => { setMany([]); rangeAnchor.current = undefined; setLimitExceeded(false); }} />}
         </div>
         <ActionButton size="md" variant="ghost" className="relative" commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} label={cancelLabel} aria-label={cancelLabel}
-          shortcutDisabled={escapeRestoresAddress} hintClassName={beforeControl} hintVariant="compact" onClick={close}>{cancelLabel}</ActionButton>
+          shortcutDisabled={escapeRestoresAddress} hintPlacement="before" hintConstraint="picker" hintVariant="compact" onClick={close}>{cancelLabel}</ActionButton>
         <ActionButton size="md" variant="primary" className="relative" commandId="filePicker.confirm" scope={FILE_PICKER_SCOPE} label={title} aria-label={title}
-          hintClassName={aboveEnd} hintVariant="compact" aria-describedby={detail ? id + '-selection' : undefined}
+          hintPlacement="above-end" hintConstraint="picker" hintVariant="compact" aria-describedby={detail ? id + '-selection' : undefined}
           disabled={choosing || !paths.length} onClick={() => void choose(paths)}>
           {choosing && <LoaderCircle size={13} aria-hidden className="animate-spin" />}{title}
         </ActionButton>

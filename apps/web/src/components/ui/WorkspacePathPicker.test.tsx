@@ -13,17 +13,19 @@ const hints = vi.hoisted(() => ({ combos: new Map<string, string>(), held: [] as
 vi.mock('../../subsystems/keybindings/file-picker-shortcuts', () => ({
   installFilePickerShortcutSession: vi.fn(),
 }));
-vi.mock('../../subsystems/keybindings/runtime', async importOriginal => ({
-  ...await importOriginal<typeof import('../../subsystems/keybindings/runtime')>(),
-  useEffectiveShortcutBindings: () => [...hints.combos].map(([id, combo]) => ({
-    id, commandId: id, combo, scope: 'file-picker', source: 'default', sourceRank: 0,
-  })),
-  currentWorkbenchShortcutContext: () => ({
-    values: {}, scopes: ['file-picker'], typing: false, modal: true, preview: false,
-    protectedInput: false, filePickerSessionId: 1, via: 'shortcut',
-  }),
-  shortcutCommands: { get: () => ({}), isEnabled: () => true },
-}));
+vi.mock('../../subsystems/keybindings/runtime', async importOriginal => {
+  const { shortcutPresentationIndex } = await import('../../subsystems/keybindings/shortcut-presentation');
+  return {
+    ...await importOriginal<typeof import('../../subsystems/keybindings/runtime')>(),
+    useShortcutPresentation: () => shortcutPresentationIndex({
+      bindings: [...hints.combos].map(([id, combo]) => ({ id, commandId: id, combo, scope: 'file-picker', source: 'default', sourceRank: 0 })),
+      context: {
+        values: {}, scopes: ['file-picker'], typing: false, modal: true, preview: false,
+        protectedInput: false, filePickerSessionId: 1, via: 'shortcut',
+      },
+    }, () => true),
+  };
+});
 vi.mock('../../subsystems/keybindings/reveal', async importOriginal => ({
   ...await importOriginal<typeof import('../../subsystems/keybindings/reveal')>(),
   useHeldShortcutKeys: () => hints.held,

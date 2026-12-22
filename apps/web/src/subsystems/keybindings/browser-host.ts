@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react';
+import { suppressRawRepeatedButtonClick, takeSuppressedButtonClick } from '../../components/ui/native-activation';
 import { selectShortcutBindings } from './candidate-selection';
 import { areShortcutDiagnosticsEnabled, publishShortcutDiagnostics } from './diagnostics';
 import { gestureConflictKind } from './gesture-expression';
+import { filePickerNativeKey } from './file-picker-native-input';
 import { createInputEngine, type InputEvent as ShortcutInputEvent, type InputResult } from './input-engine';
 import type { EffectiveKeybinding } from './keymap';
 import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended } from './recording';
@@ -64,20 +66,6 @@ function flags(e: KeyboardEvent | MouseEvent) {
   };
 }
 
-const filePickerNativeButtons = 'button, input[type="button"], input[type="submit"], input[type="reset"], ' +
-  'input[type="checkbox"], input[type="radio"], [role="button"], a[href], summary';
-
-function filePickerNativeKey(event: ShortcutInputEvent | undefined, element: Element | null, typing: boolean): boolean {
-  if (event?.kind !== 'key') return false;
-  if (!event.altKey && !event.ctrlKey && !event.metaKey) {
-    if (event.key === 'Tab') return true; // Tab and Shift+Tab are the dialog focus loop.
-    return (event.key === 'Enter' || event.key === ' ') && Boolean(element?.closest(filePickerNativeButtons));
-  }
-  // Allow explicit chooser shortcuts in text fields without stealing normal
-  // clipboard/select-all/undo even if an imported binding opts into typing.
-  return typing && !event.altKey && Boolean(event.ctrlKey || event.metaKey) && /^[acvxyz]$/i.test(event.key);
-}
-
 export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => void {
   const { win } = options;
   const doc = win.document;
@@ -99,12 +87,14 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
     preventedMouse = undefined;
   };
 
-  function process(event: Event | undefined, shortcut?: ShortcutInputEvent) {
+  function process(event: KeyboardEvent | MouseEvent | undefined, shortcut?: ShortcutInputEvent) {
     if (isShortcutCaptureActive() || isWorkbenchShortcutInputSuspended() || composing || doc.visibilityState === 'hidden') { reset(); return; }
     const started = now();
     const focus = shortcutFocusedElement(event, doc);
     const frame = options.snapshot(focus);
-    if (frame.context.filePickerSessionId !== undefined && filePickerNativeKey(shortcut, focus, frame.context.typing)) {
+    if (frame.context.filePickerSessionId !== undefined && shortcut?.kind === 'key' && filePickerNativeKey(shortcut, {
+      typing: frame.context.typing, activation: frame.context.filePickerNativeActivation === true,
+    })) {
       reset(); return;
     }
     if (frame.context.protectedInput) {
@@ -127,6 +117,12 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
       preventedMouse = result.consumed ? { button: shortcut.button, until: now() + 750 } : undefined;
     }
     executeResult(result, frame, active);
+    // An unwrapped native button may otherwise repeat its browser click.
+    // Only veto the default after the engine and the owning UI have had
+    // their chance, never stopping propagation or redispatching input.
+    if (event && shortcut?.kind === 'key' && 'repeat' in event && event.repeat) {
+      suppressRawRepeatedButtonClick(event, focus);
+    }
     if (trace) {
       const selected = active.find(binding => binding.id === result.matched.at(-1));
       publishShortcutDiagnostics({
@@ -150,7 +146,9 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
   const keyboard = (e: KeyboardEvent) => {
     const unsafe = e.isComposing || e.keyCode === 229 || e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified';
     if (unsafe || e.getModifierState('AltGraph')) { reset(); return; }
-    if (e.defaultPrevented) { reset(); return; }
+    // Only the shared Button's native-click veto may coexist with an explicit
+    // Repeat binding; input already owned by other components is still out.
+    if (e.defaultPrevented && !takeSuppressedButtonClick(e)) { reset(); return; }
     process(e, {
       kind: 'key', phase: e.type === 'keydown' ? 'down' : 'up', at: now(),
       key: e.key, code: e.code, location: e.location, repeat: e.repeat, ...flags(e),

@@ -1,7 +1,11 @@
 import { useEffect } from 'react';
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
-import { hasOpenDialogs, hasOpenPopovers } from '../components/ui/Dialog';
+import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
 import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
+import {
+  DELETE_SELECTION_COMMAND_ID, isCurrentDeleteVisit, resolveDeleteSelection, type PendingNodeDelete,
+} from '../features/canvas/delete-selection';
+import { currentChangesAvailability } from '../features/changes/changes-availability';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -11,6 +15,7 @@ import type { TranslationKey } from '../subsystems/i18n';
 import { attachBrowserShortcuts, shortcutFocusedElement, shortcutInputKind } from '../subsystems/keybindings/browser-host';
 import { type CommandDefinition, type CommandUndoAction } from '../subsystems/keybindings/commands';
 import { compileWhen, inheritShortcutContext } from '../subsystems/keybindings/context';
+import { hasFilePickerNativeActivation } from '../subsystems/keybindings/file-picker-native-input';
 import { FILE_PICKER_SCOPE, FILE_PICKER_SHORTCUT_DEFINITIONS, isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
 import {
   canRunFilePickerShortcut, filePickerShortcutFrame, runFilePickerShortcut, subscribeFilePickerShortcutSessions,
@@ -23,6 +28,7 @@ import {
   setShortcutInteractionMode,
   currentWorkbenchShortcutContext,
   installWorkbenchShortcutContext,
+  invalidateShortcutPresentation,
   shortcutCommands,
   shortcutExtensionSnapshot,
   shortcutPlatform,
@@ -33,7 +39,6 @@ import {
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 
 type Translate = (key: TranslationKey, vars?: Record<string, string | number>) => string;
-type PendingDelete = { taskId: string; id: string; title: string };
 const layoutState = () => useLayoutStore.getState();
 const graphState = () => useGraphStore.getState();
 const settingsState = () => useSettingsStore.getState().settings;
@@ -91,13 +96,15 @@ function createContext(element: Element | null) {
   const context: WorkbenchShortcutContext = {
     values, scopes: filePicker.active ? scopes : [...new Set([...extensions.scopes, ...scopes])],
     typing, preview, protectedInput, filePickerSessionId: filePicker.focusedSession,
+    filePickerNativeActivation: filePicker.focusedSession !== undefined && hasFilePickerNativeActivation(element),
     modal: dialog || changesDrawer, via: 'shortcut',
   };
   const targetKey = layout.route.kind === 'task' ? layout.route.taskId : layout.route.projectId;
+  const settingsToggleAllowed = layout.settingsOpen && ownsDialogFocus('settings', element);
   return {
-    context, extensions, workspaceId, filePickerActive: filePicker.active,
+    context, extensions, workspaceId, filePickerActive: filePicker.active, settingsToggleAllowed,
     epoch: [targetKey, workspaceId, context.scopes.join(','), dialog, changesDrawer, filePicker.focusedSession,
-      layout.searchEverywhereOpen, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
+      layout.searchEverywhereOpen, settingsToggleAllowed, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
   };
 }
 
@@ -106,8 +113,13 @@ function macroFor(args: unknown): KeymapMacro | undefined {
   return settingsState()?.keymap?.macros?.find(macro => macro.id === (args as { id: string }).id);
 }
 const commandCanUseCanvas = (ctx: WorkbenchShortcutContext) => ctx.values.taskOpen === true && (ctx.via === 'ui' || !ctx.preview && ctx.scopes.includes('canvas'));
+const selectedDeleteTarget = (ctx: WorkbenchShortcutContext, args?: unknown) => {
+  if (!commandCanUseCanvas(ctx) || (ctx.via === 'shortcut' &&
+      (ctx.modal || ctx.typing || ctx.protectedInput || args !== undefined))) return null;
+  return resolveDeleteSelection(layoutState().route, graphState(), args);
+};
 
-export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelete: (value: PendingDelete | null) => void) {
+export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelete: (value: PendingNodeDelete | null) => void) {
   const tapTimeoutMs = useSettingsStore(s => s.settings?.keybindingTapIntervalMs ?? 400);
   useEffect(() => {
     const owner = Symbol('workbench shortcuts');
@@ -148,7 +160,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     });
     add('newProject', { execute: () => layoutState().setNewProjectOpen(true) }, t('sidebar.newProject'));
     add('showChanges', {
-      isEnabled: () => Boolean(graphState().activeTaskId && graphState().graph),
+      isEnabled: () => currentChangesAvailability().enabled,
       execute: () => layoutState().setChangesDrawerOpen(true),
     }, t('changes.title'));
     add('stopGraph', {
@@ -159,24 +171,21 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       isEnabled: ctx => commandCanUseCanvas(ctx) && Boolean(graphState().graph?.nodes.length),
       execute: () => graphState().runAutoLayout(true),
     });
-    add('deleteEdge', {
-      isEnabled: ctx => {
-        const { activeTaskId, selectedEdgeId, selectedNodeId, graph } = graphState();
-        return commandCanUseCanvas(ctx) && Boolean(activeTaskId && (selectedEdgeId ||
-          graph?.nodes.some(node => node.id === selectedNodeId && node.type !== 'goal')));
-      },
-      execute: async () => {
-        const { activeTaskId, selectedEdgeId, selectedNodeId, graph, selectEdge } = graphState();
-        if (!activeTaskId) return;
-        if (selectedEdgeId) {
-          const edge = graph?.edges.find(candidate => candidate.id === selectedEdgeId);
-          await cutEdgeWithUndo(activeTaskId, selectedEdgeId, edge ? { ...edge } : null, t('canvas.cutEdge'), locale === 'zh-CN');
-          if (graphState().activeTaskId === activeTaskId && graphState().selectedEdgeId === selectedEdgeId) selectEdge(null);
-          notify(t('canvas.edgeDisconnected'));
-        } else {
-          const node = graph?.nodes.find(candidate => candidate.id === selectedNodeId);
-          if (node && node.type !== 'goal') pendingDelete({ taskId: activeTaskId, id: node.id, title: node.title });
+    add(DELETE_SELECTION_COMMAND_ID, {
+      isEnabled: (ctx, args) => selectedDeleteTarget(ctx, args) !== null,
+      execute: async (ctx, args) => {
+        const target = selectedDeleteTarget(ctx, args);
+        if (!target) return;
+        if (target.kind === 'node') {
+          pendingDelete(target);
+          return;
         }
+        await cutEdgeWithUndo(target.taskId, target.edge.id, target.edge, t('canvas.cutEdge'), locale === 'zh-CN');
+        const current = graphState();
+        if (isCurrentDeleteVisit(layoutState().route, current, target) && current.selectedEdgeId === target.edge.id) {
+          current.selectEdge(null);
+        }
+        notify(t('canvas.edgeDisconnected'));
       },
     });
     add('closeOverlay', {
@@ -195,14 +204,14 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       },
     });
     add('undoCanvas', {
-      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().undoStack.length > 0,
+      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().canMoveCanvasHistory('undo'),
       execute: async () => {
         const label = await graphState().undoCanvas();
         if (label) notify(t('canvas.undone', { label }), 'info');
       },
     });
     add('redoCanvas', {
-      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().redoStack.length > 0,
+      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().canMoveCanvasHistory('redo'),
       execute: async () => {
         const label = await graphState().redoCanvas();
         if (label) notify(t('canvas.redone', { label }), 'info');
@@ -247,7 +256,6 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       },
     }, locale === 'zh-CN' ? '撤销快捷键宏' : 'Undo shortcut macro');
 
-    const uninstallContext = installWorkbenchShortcutContext(() => createContext(shortcutFocusedElement(undefined, document)).context);
     const platform = shortcutPlatform();
     const platformPatches = shortcutPlatformPatches(platform);
     let previousKeymap: NonNullable<ReturnType<typeof settingsState>>['keymap'] | undefined;
@@ -256,12 +264,10 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     let previousExtensions: ReturnType<typeof shortcutExtensionSnapshot> | undefined;
     let bindings: ReturnType<typeof resolveKeymap> = [];
     let pickerBindings: typeof bindings = [];
-    const uninstallInput = attachBrowserShortcuts({
-      win: window,
-      platform: platform === 'mac' ? 'mac' : 'other',
-      tapTimeoutMs,
-      snapshot: element => {
-        const { context, extensions, workspaceId, epoch, filePickerActive } = createContext(element);
+    let settingsBindings: typeof bindings = [];
+    let settingsWithToggle: typeof bindings = [];
+    const snapshot = (element: Element | null) => {
+        const { context, extensions, workspaceId, epoch, filePickerActive, settingsToggleAllowed } = createContext(element);
         const settings = settingsState();
         if (settings?.keymap !== previousKeymap || settings?.keybindings !== previousLegacy ||
             workspaceId !== previousWorkspace || extensions !== previousExtensions) {
@@ -276,9 +282,30 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
           // User or extension bindings for other commands must not borrow the
           // exclusive picker scope. Its only actions belong to the owned picker.
           pickerBindings = bindings.filter(binding => isFilePickerShortcut(binding.commandId));
+          settingsBindings = bindings.filter(binding => binding.commandId !== 'openSettings');
+          // Move only the existing, editable toggle into its own modal.
+          // A child dialog/menu never borrows it or any other global command.
+          settingsWithToggle = [
+            ...settingsBindings,
+            ...bindings.filter(binding => binding.commandId === 'openSettings' &&
+              ['global', 'application', 'window', 'settings'].includes(binding.scope))
+              .map(binding => ({ ...binding, scope: 'settings' })),
+          ];
         }
-        return { epoch, context, bindings: filePickerActive ? pickerBindings : bindings };
-      },
+        return { epoch, context, catalog: bindings, bindings: filePickerActive ? pickerBindings : context.values.settingsOpen
+          ? settingsToggleAllowed ? settingsWithToggle : settingsBindings
+          : bindings };
+    };
+    const focused = () => shortcutFocusedElement(undefined, document);
+    const uninstallContext = installWorkbenchShortcutContext(
+      () => createContext(focused()).context,
+      () => snapshot(focused()),
+    );
+    const uninstallInput = attachBrowserShortcuts({
+      win: window,
+      platform: platform === 'mac' ? 'mac' : 'other',
+      tapTimeoutMs,
+      snapshot,
       isEnabled: (binding, context) => shortcutCommands.isEnabled(binding.commandId, context, binding.args),
       execute: (binding, context) => {
         void shortcutCommands.dispatch(binding.commandId, context, { args: binding.args }).then(result => {
@@ -288,7 +315,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       onResetNeeded: reset => {
         const stop = [
           subscribeShortcutExtensions(reset),
-          subscribeFilePickerShortcutSessions(reset),
+          subscribeFilePickerShortcutSessions(() => { reset(); invalidateShortcutPresentation(); }),
           shortcutCommands.subscribe(reset),
           useLayoutStore.subscribe((state, previous) => {
             if (state.route !== previous.route || state.settingsOpen !== previous.settingsOpen ||

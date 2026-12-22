@@ -392,7 +392,7 @@ export const ContextEdge = memo(function ContextEdge({
                   commandId="deleteEdge"
                   scope="canvas"
                   shortcutDisabled={!commandTargetsThisEdge}
-                  hintClassName="absolute bottom-full right-0 z-30 mb-1"
+                  hintPlacement="above-end"
                   hintVariant="compact"
                   label={t('canvas.cutEdge')}
                   icon={<Trash2 className="h-2.5 w-2.5" />}

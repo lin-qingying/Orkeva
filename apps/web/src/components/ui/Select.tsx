@@ -1,7 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
-import { popPopoverLayer, pushPopoverLayer } from './Dialog';
+import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
+import { useFieldControlLabels } from './field-control-labels';
+import { consumeRepeatedNativeActivation } from './native-activation';
 
 export interface SelectOption {
   value: string;
@@ -14,6 +16,7 @@ interface SelectProps {
   value: string;
   options: SelectOption[];
   placeholder?: string;
+  ariaLabel?: string;
   emptyAction?: { label: string; onClick: () => void };
   onChange: (value: string) => void;
   prefix?: ReactNode;
@@ -23,197 +26,146 @@ interface SelectProps {
 }
 
 export function Select({
-  value,
-  options,
-  placeholder = 'Select…',
-  emptyAction,
-  onChange,
-  prefix,
-  size = 'sm',
-  align = 'left',
-  className = '',
+  value, options, placeholder = 'Select…', ariaLabel, emptyAction, onChange, prefix,
+  size = 'sm', align = 'left', className = '',
 }: SelectProps) {
-  const popoverId = useId();
+  const id = useId();
+  const listId = id + '-choices';
+  const valueId = id + '-value';
+  const { labelledBy, describedBy } = useFieldControlLabels();
   const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [pos, setPos] = useState<{
-    left: number;
-    top?: number;
-    bottom?: number;
-    width: number;
-  } | null>(null);
+  const [activeValue, setActiveValue] = useState<string>();
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const emptyActionRef = useRef<HTMLButtonElement>(null);
+  const current = options.find(option => option.value === value);
+  const selectedIndex = options.findIndex(option => option.value === value);
+  const transientIndex = options.findIndex(option => option.value === activeValue);
+  const activeIndex = transientIndex >= 0 ? transientIndex : Math.max(selectedIndex, 0);
+  const optionId = (idx: number) => listId + '-' + idx;
 
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  const updatePosition = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const menuWidth = Math.max(200, rect.width);
-    const spaceBelow = window.innerHeight - rect.bottom;
+  const updatePosition = useCallback(() => {
+    const control = trigger.current;
+    const win = control?.ownerDocument.defaultView;
+    if (!control || !win) return;
+    const rect = control.getBoundingClientRect();
+    const width = Math.min(Math.max(200, rect.width), Math.max(0, win.innerWidth - 20));
+    const spaceBelow = win.innerHeight - rect.bottom;
     const openUp = spaceBelow < 240 && rect.top > spaceBelow;
-    const rawLeft = align === 'right' ? rect.right - menuWidth : rect.left;
-    const left = Math.max(10, Math.min(rawLeft, window.innerWidth - menuWidth - 10));
-    setPos(
-      openUp
-        ? { left, bottom: window.innerHeight - rect.top + 6, width: menuWidth }
-        : { left, top: rect.bottom + 6, width: menuWidth },
-    );
-  };
-
+    const rawLeft = align === 'right' ? rect.right - width : rect.left;
+    const left = Math.max(10, Math.min(rawLeft, win.innerWidth - width - 10));
+    setPos(openUp ? { left, bottom: win.innerHeight - rect.top + 6, width }
+      : { left, top: rect.bottom + 6, width });
+  }, [align]);
+  const popup = useAnchoredPopover({ id, open, mounted: Boolean(open && pos), trigger, panel,
+    onClose: () => setOpen(false), position: updatePosition });
   useLayoutEffect(() => {
-    if (!open) return;
-    updatePosition();
-    const idx = Math.max(
-      0,
-      options.findIndex((o) => o.value === value),
-    );
-    setActiveIndex(idx);
-  }, [open]);
+    if (open && pos && options[activeIndex]) trigger.current?.ownerDocument.getElementById(optionId(activeIndex))?.scrollIntoView({ block: 'nearest' });
+  }, [open, Boolean(pos), activeIndex, listId, options.length]);
 
-  useEffect(() => {
-    if (!open) return;
-    pushPopoverLayer(popoverId);
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        triggerRef.current &&
-        !triggerRef.current.contains(target) &&
-        menuRef.current &&
-        !menuRef.current.contains(target)
-      ) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setOpen(false);
-      } else if (e.key === 'ArrowDown' && options.length > 0) {
-        e.preventDefault();
-        setActiveIndex((i) => (i + 1) % options.length);
-      } else if (e.key === 'ArrowUp' && options.length > 0) {
-        e.preventDefault();
-        setActiveIndex((i) => (i - 1 + options.length) % options.length);
-      } else if (e.key === 'Enter' && options[activeIndex]) {
-        e.preventDefault();
-        onChange(options[activeIndex]!.value);
-        setOpen(false);
-      }
-    };
-    const onViewportChange = () => updatePosition();
-
-    window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
-    return () => {
-      popPopoverLayer(popoverId);
-      window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange, true);
-    };
-  }, [activeIndex, onChange, open, options, popoverId]);
-
-  const current = options.find((o) => o.value === value);
+  const launch = (index = Math.max(selectedIndex, 0)) => {
+    trigger.current?.focus({ preventScroll: true });
+    setPos(null);
+    setActiveValue(options[index]?.value);
+    setOpen(true);
+  };
+  const choose = (next: string) => { if (popup.close(true)) onChange(next); };
+  const advance = (delta: number, index: number) => options.length ? (index + delta + options.length) % options.length : -1;
 
   return (
-    <div className={`relative inline-block ${className}`}>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={`flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] outline-none transition ${
-          open
-            ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
+    <div className={'relative inline-block ' + className}>
+      <button ref={trigger} type="button" role="combobox" aria-haspopup="listbox"
+        aria-label={labelledBy ? undefined : ariaLabel} aria-labelledby={labelledBy}
+        aria-describedby={[labelledBy || ariaLabel ? valueId : undefined, describedBy].filter(Boolean).join(' ') || undefined}
+        aria-expanded={open} aria-controls={open && pos ? listId : undefined}
+        aria-activedescendant={open && pos && options[activeIndex] ? optionId(activeIndex) : undefined}
+        onClick={() => { if (open) popup.close(true); else launch(); }}
+        onKeyDown={event => {
+          const native = event.nativeEvent;
+          if (!plainPopoverKey(native) || (event.shiftKey && event.key !== 'Tab')) return;
+          if (event.key === 'Tab' && open && popup.ownsKey(native)) {
+            event.stopPropagation(); // Browser still performs native tab traversal.
+            if (!event.shiftKey && !options.length && emptyActionRef.current) {
+              event.preventDefault(); emptyActionRef.current.focus();
+            } else popup.close();
+            return;
+          }
+          const choice = event.key === 'ArrowDown' ? (open ? advance(1, activeIndex) : advance(1, selectedIndex))
+            : event.key === 'ArrowUp' ? (open ? advance(-1, activeIndex) : selectedIndex < 0 ? options.length - 1 : advance(-1, selectedIndex))
+              : event.key === 'Home' && open ? 0 : event.key === 'End' && open ? options.length - 1 : -1;
+          if (choice >= 0 && (!open || popup.ownsKey(native))) {
+            event.preventDefault(); event.stopPropagation();
+            if (open) setActiveValue(options[choice]?.value); else launch(choice);
+            return;
+          }
+          if (event.key === 'Enter' || event.key === ' ') {
+            if (consumeRepeatedNativeActivation(event)) return;
+            if (!open) { event.stopPropagation(); return; } // Let the native button click open it.
+            if (!popup.ownsKey(native)) return;
+            event.preventDefault(); event.stopPropagation();
+            const option = options[activeIndex];
+            if (option) choose(option.value);
+            else emptyActionRef.current?.focus();
+          }
+        }}
+        className={`flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+          open ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
             : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
         } ${size === 'xs' ? 'h-7 px-2.5 text-[11.5px]' : 'h-8 px-2.5 text-[12px]'}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {prefix}
-          <span className={`truncate ${current ? '' : 'text-[var(--text-muted)]'}`}>
-            {current?.label ?? placeholder}
-          </span>
+          <span id={valueId} className={`truncate ${current ? '' : 'text-[var(--text-muted)]'}`}>{current?.label ?? placeholder}</span>
         </span>
-        <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
-            open ? 'rotate-180' : ''
-          }`}
-        />
+        <ChevronDown aria-hidden className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
       </button>
 
-      {open &&
-        pos &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={menuRef}
-            style={{
-              left: pos.left,
-              top: pos.top,
-              bottom: pos.bottom,
-              width: pos.width,
-              boxShadow: 'var(--shadow-dropdown)',
-            }}
-            className="fixed z-[9998] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
-          >
-            {options.length === 0 ? (
-              <div className="p-2 text-center">
-                <p className="text-[11.5px] text-[var(--text-muted)]">{placeholder}</p>
-                {emptyAction && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      emptyAction.onClick();
-                    }}
-                    className="mt-2 w-full cursor-pointer rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
-                  >
-                    {emptyAction.label}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="max-h-60 overflow-y-auto">
-                {options.map((opt, idx) => {
-                  const selected = opt.value === value;
-                  const highlighted = idx === activeIndex;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => {
-                        onChange(opt.value);
-                        setOpen(false);
-                      }}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
-                        selected
-                          ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                          : highlighted
-                            ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
-                            : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate">{opt.label}</div>
-                        {opt.hint && (
-                          <div className="truncate text-[10.5px] text-[var(--text-muted)]">
-                            {opt.hint}
-                          </div>
-                        )}
-                      </div>
-                      {selected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>,
-          document.body,
-        )}
+      {open && pos && typeof document !== 'undefined' && createPortal(
+        <div ref={panel} style={pos}
+          className="fixed z-[9998] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-[var(--shadow-dropdown)]"
+          onKeyDown={event => {
+            if (event.key !== 'Tab' || !popup.ownsKey(event.nativeEvent)) return;
+            event.stopPropagation();
+            if (event.shiftKey && event.target === emptyActionRef.current) {
+              event.preventDefault(); trigger.current?.focus({ preventScroll: true });
+            } else popup.close(true);
+          }}
+        >
+          <div id={listId} role="listbox" aria-label={labelledBy ? undefined : ariaLabel ?? placeholder}
+            aria-labelledby={labelledBy} className="max-h-60 overflow-y-auto">
+            {options.map((opt, idx) => {
+              const selected = opt.value === value;
+              const highlighted = idx === activeIndex;
+              return (
+                <button key={opt.value} id={optionId(idx)} type="button" role="option" aria-selected={selected} tabIndex={-1}
+                  onMouseDown={event => event.preventDefault()}
+                  onMouseEnter={() => setActiveValue(opt.value)}
+                  onClick={() => choose(opt.value)}
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
+                    highlighted ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)]'
+                  } ${selected ? 'font-medium text-[var(--text-primary)]' : ''}`}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate">{opt.label}</span>
+                    {opt.hint && <span className="block truncate text-[10.5px] text-[var(--text-muted)]">{opt.hint}</span>}
+                  </span>
+                  {selected && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                </button>
+              );
+            })}
+          </div>
+          {!options.length && <div className="p-2 text-center">
+            <p role="status" className="text-[11.5px] text-[var(--text-muted)]">{placeholder}</p>
+            {emptyAction && <button ref={emptyActionRef} type="button"
+              onClick={() => { if (popup.close(true)) emptyAction.onClick(); }}
+              className="mt-2 w-full cursor-pointer rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]">
+              {emptyAction.label}
+            </button>}
+          </div>}
+        </div>, document.body,
+      )}
     </div>
   );
 }

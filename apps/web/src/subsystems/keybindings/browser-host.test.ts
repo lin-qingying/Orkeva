@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { allowRepeatedButtonClick, suppressRepeatedButtonClick } from '../../components/ui/native-activation';
 import { attachBrowserShortcuts } from './browser-host';
+import { hasFilePickerNativeActivation } from './file-picker-native-input';
 import type { EffectiveKeybinding } from './keymap';
-import { isShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
+import { isShortcutCaptureActive, setShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
 import type { WorkbenchShortcutContext } from './runtime';
 
 function binding(id: string, combo: string): EffectiveKeybinding {
@@ -13,21 +15,35 @@ const context: WorkbenchShortcutContext = {
 function setup(bindings: EffectiveKeybinding[]) {
   const doc = Object.assign(new EventTarget(), { activeElement: null as Element | null, visibilityState: 'visible' });
   const win = Object.assign(new EventTarget(), { document: doc, performance, setTimeout, clearTimeout });
+  class FixtureElement {
+    ownerDocument = doc;
+    isContentEditable = false;
+    closest() { return null; }
+    matches() { return false; }
+  }
+  class FixtureButton extends FixtureElement {}
+  class FixtureInput extends FixtureElement { constructor(public type: string) { super(); } }
+  Object.assign(doc, { defaultView: { Element: FixtureElement, HTMLButtonElement: FixtureButton, HTMLInputElement: FixtureInput } });
+  const element = (tag: 'button' | 'input' | 'other', inputType = 'text') => (tag === 'button'
+    ? new FixtureButton() : tag === 'input' ? new FixtureInput(inputType) : new FixtureElement()) as unknown as Element;
   const executed: string[] = [];
   let current = context;
   let epoch = 'one';
   const stop = attachBrowserShortcuts({
     win: win as unknown as Window, platform: 'other', tapTimeoutMs: 300,
-    snapshot: () => ({ context: current, bindings, epoch }),
+    snapshot: element => ({ context: { ...current, filePickerNativeActivation: hasFilePickerNativeActivation(element) }, bindings, epoch }),
     isEnabled: () => true, execute: item => executed.push(item.id),
   });
-  const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown') => {
-    const event = new Event(type, { cancelable: true });
+  const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown',
+    beforeDispatch?: (event: KeyboardEvent) => void, target?: Element) => {
+    const event = new Event(type, { cancelable: true }) as KeyboardEvent;
     Object.assign(event, { key, getModifierState: (name: string) => name === 'AltGraph' && flags.altGraph === true, ...flags });
+    if (target) Object.assign(event, { composedPath: () => [target, doc, win] });
+    beforeDispatch?.(event);
     win.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { doc, win, stop, send, executed, update: (patch: Partial<WorkbenchShortcutContext>) => { current = { ...current, ...patch }; }, changeScope: () => { epoch += '1'; } };
+  return { doc, win, stop, send, element, executed, update: (patch: Partial<WorkbenchShortcutContext>) => { current = { ...current, ...patch }; }, changeScope: () => { epoch += '1'; } };
 }
 afterEach(() => { vi.useRealTimers(); });
 
@@ -43,6 +59,68 @@ describe('browser shortcut adapter', () => {
     expect(executed).toEqual(['sidebar']);
     stop();
     expect(send('b', { code: 'KeyB', ctrlKey: true })).toBe(false);
+  });
+
+  it('dispatches an explicit Repeat after only the shared native-click veto, never for another cancellation', () => {
+    const { send, stop, executed } = setup([binding('edit.repeat', 'Repeat:Enter')]);
+    const down = () => send('Enter', { code: 'Enter' });
+    const up = () => send('Enter', { code: 'Enter' }, 'keyup');
+    const sharedVeto = (nativeEvent: KeyboardEvent) => {
+      expect(suppressRepeatedButtonClick({ nativeEvent, defaultPrevented: false,
+        preventDefault: () => nativeEvent.preventDefault() })).toBe(true);
+    };
+    const repeat = (before: (native: KeyboardEvent) => void) => send('Enter', { code: 'Enter', repeat: true }, 'keydown', before);
+
+    expect(down()).toBe(false);
+    expect(repeat(sharedVeto)).toBe(true);
+    expect(executed).toEqual(['edit.repeat']);
+    up();
+
+    expect(down()).toBe(false);
+    expect(repeat(event => event.preventDefault())).toBe(true);
+    expect(repeat(sharedVeto)).toBe(true); // lost the original press when the other component took ownership
+    expect(executed).toEqual(['edit.repeat']);
+    up();
+
+    expect(down()).toBe(false);
+    expect(send('Enter', { code: 'Enter', repeat: true, isComposing: true }, 'keydown', event => {
+      expect(suppressRepeatedButtonClick({ nativeEvent: event, defaultPrevented: false,
+        preventDefault: () => event.preventDefault() })).toBe(false);
+    })).toBe(false);
+    expect(repeat(sharedVeto)).toBe(true);
+    expect(executed).toEqual(['edit.repeat']);
+    stop();
+  });
+
+  it('vetoes only native repeated clicks after other component, capture and engine ownership', () => {
+    const { send, stop, executed, element, update } = setup([binding('repeat.button', 'Repeat:Mod+Enter')]);
+    const raw = element('button');
+    const key = (name: string, flags: Record<string, string | boolean | number>, target = raw,
+      type = 'keydown', prepare?: (event: KeyboardEvent) => void) => send(name, flags, type, prepare, target);
+    try {
+      expect(key('Enter', { code: 'Enter' })).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true })).toBe(true);
+      key('Enter', { code: 'Enter' }, raw, 'keyup');
+      expect(key(' ', { code: 'Space', repeat: true }, element('input', 'submit'))).toBe(true);
+      expect(key(' ', { code: 'Space' }, raw, 'keyup')).toBe(false);
+      expect(key('ArrowDown', { code: 'ArrowDown', repeat: true })).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true }, element('other'))).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true }, element('input', 'range'))).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true }, raw, 'keydown', allowRepeatedButtonClick)).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true, isComposing: true })).toBe(false);
+
+      setShortcutCaptureActive(true);
+      expect(key('Enter', { code: 'Enter', repeat: true })).toBe(false);
+      setShortcutCaptureActive(false);
+      update({ protectedInput: true });
+      expect(key('Enter', { code: 'Enter', repeat: true })).toBe(false);
+      update({ protectedInput: false });
+
+      expect(key('Enter', { code: 'Enter', ctrlKey: true })).toBe(false);
+      expect(key('Enter', { code: 'Enter', ctrlKey: true, repeat: true })).toBe(true);
+      expect(executed).toEqual(['repeat.button']);
+      key('Enter', { code: 'Enter', ctrlKey: true }, raw, 'keyup');
+    } finally { setShortcutCaptureActive(false); stop(); }
   });
 
   it('abandons sequences across focus changes, protected input, and composition', () => {
@@ -147,6 +225,26 @@ describe('browser shortcut adapter', () => {
       expect(send('Escape', { code: 'Escape', keyCode: 229 })).toBe(false);
       expect(send('Escape', { code: 'Escape' })).toBe(true);
       expect(executed).toEqual(['enter', 'confirm', 'cancel']);
+    } finally { stop(); }
+  });
+
+  it('does not consume a sequence prefix or a layout alias for a native picker editing chord', () => {
+    const bindings = [binding('refresh', 'Ctrl+A'), binding('reserved-step', 'Seq:Ctrl+K>>Ctrl+C'),
+      binding('physical', 'Ctrl+Code:KeyA'), binding('alternative', 'Ctrl+F8')]
+      .map(item => ({ ...item, scope: 'file-picker', allowWhileTyping: true, priority: item.id === 'refresh' ? 100 : 0 }));
+    const { send, stop, update, executed } = setup(bindings);
+    try {
+      update({ filePickerSessionId: 1, scopes: ['file-picker'], modal: true });
+      expect(send('a', { code: 'KeyA', ctrlKey: true })).toBe(true);
+      send('a', { code: 'KeyA', ctrlKey: true }, 'keyup');
+      update({ typing: true });
+      expect(send('a', { code: 'KeyA', ctrlKey: true })).toBe(false);
+      expect(send('k', { code: 'KeyK', ctrlKey: true })).toBe(false);
+      send('k', { code: 'KeyK', ctrlKey: true }, 'keyup');
+      expect(send('q', { code: 'KeyA', ctrlKey: true })).toBe(true);
+      send('q', { code: 'KeyA', ctrlKey: true }, 'keyup');
+      expect(send('F8', { code: 'F8', ctrlKey: true })).toBe(true);
+      expect(executed).toEqual(['refresh', 'physical', 'alternative']);
     } finally { stop(); }
   });
 

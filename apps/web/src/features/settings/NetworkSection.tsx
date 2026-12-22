@@ -1,96 +1,122 @@
-import { useEffect, useState } from 'react';
-import type { NetworkProbeResult, ProxyMode } from '@orkeva/shared';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { AppSettings, ProxyMode } from '@orkeva/shared';
 import { CheckCircle2, Globe, RefreshCw, XCircle } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
+import { useFieldControlLabels } from '../../components/ui/field-control-labels';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
+import { useLayoutStore } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
+import { createNetworkFieldDraft, integerNetworkField, textNetworkField, type NetworkFieldDraft } from './network-field-draft';
+import { createNetworkProbe, defaultNetworkProbeTarget, idleNetworkProbe, networkProbeInput, type NetworkProbeView } from './network-probe';
+
+type NetworkSettings = AppSettings['network'];
+type DraftKey = 'proxyUrl' | 'noProxy' | 'defaultTimeoutMs' | 'maxRetries';
+
+function useNetworkField<K extends DraftKey>(key: K, value: NetworkSettings[K], format: {
+  parse: (draft: string, authority: NetworkSettings[K]) => NetworkSettings[K];
+  format: (value: NetworkSettings[K]) => string;
+}, onDraftChange: RefObject<(() => void) | null>) {
+  const [draft, setDraft] = useState<NetworkFieldDraft | null>(null);
+  const [controller] = useState(() => createNetworkFieldDraft({
+    ...format,
+    readAuthority: () => useSettingsStore.getState().settings?.network[key] ?? value,
+    save: next => useSettingsStore.getState().patchSettings({ network: { [key]: next } }),
+    onDraft: next => {
+      setDraft(next);
+      onDraftChange.current?.();
+    },
+  }));
+
+  return {
+    text: draft?.text ?? format.format(value),
+    pending: draft?.phase === 'saving',
+    failed: draft?.phase === 'failed',
+    ...controller,
+  };
+}
+
+function NetworkDraftInput({ id, label, field, placeholder, min, max }: {
+  id: string; label: string; field: ReturnType<typeof useNetworkField>; placeholder?: string; min?: number; max?: number;
+}) {
+  const { t } = useI18n();
+  const { describedBy } = useFieldControlLabels();
+  const failureId = id + '-save-failed';
+  return <>
+    <Input id={id} mono
+      type={min === undefined ? 'text' : 'number'} min={min} max={max}
+      value={field.text} placeholder={placeholder}
+      aria-busy={field.pending || undefined}
+      aria-describedby={field.failed ? [describedBy, failureId].filter(Boolean).join(' ') : describedBy}
+      onChange={event => field.change(event.currentTarget.value)}
+      onBlur={() => void field.commit()}
+      onCommit={event => {
+        void field.commit('explicit');
+        event.currentTarget.blur();
+      }}
+    />
+    {field.failed && <div id={failureId} role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
+      {t('settings.network.fieldSaveFailed', { field: label })}
+    </div>}
+  </>;
+}
 
 export function NetworkSection() {
   const { t } = useI18n();
   const settings = useSettingsStore((s) => s.settings);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
 
-  const [probeTarget, setProbeTarget] = useState('https://api.openai.com');
-  const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<NetworkProbeResult | null>(null);
-  const [proxyUrlDraft, setProxyUrlDraft] = useState(settings?.network.proxyUrl ?? '');
-  const [noProxyDraft, setNoProxyDraft] = useState(settings?.network.noProxy ?? '');
-  const [timeoutDraft, setTimeoutDraft] = useState(String(settings?.network.defaultTimeoutMs ?? 60000));
-  const [retriesDraft, setRetriesDraft] = useState(String(settings?.network.maxRetries ?? 1));
+  const [probeTarget, setProbeTarget] = useState(defaultNetworkProbeTarget);
+  const target = useRef(defaultNetworkProbeTarget);
+  const onDraftChange = useRef<(() => void) | null>(null);
+  const [probeView, setProbeView] = useState<NetworkProbeView>(idleNetworkProbe);
+  const proxyUrl = useNetworkField('proxyUrl', settings?.network.proxyUrl ?? '', textNetworkField, onDraftChange);
+  const noProxy = useNetworkField('noProxy', settings?.network.noProxy ?? '', textNetworkField, onDraftChange);
+  const timeout = useNetworkField('defaultTimeoutMs', settings?.network.defaultTimeoutMs ?? 60000, integerNetworkField(5000, 300000), onDraftChange);
+  const retries = useNetworkField('maxRetries', settings?.network.maxRetries ?? 1, integerNetworkField(0, 5), onDraftChange);
+  const [probe] = useState(() => createNetworkProbe({
+    read: () => {
+      const active = useLayoutStore.getState();
+      const network = useSettingsStore.getState().settings?.network;
+      if (!network || !active.settingsOpen || active.settingsSection !== 'network') return null;
+      return networkProbeInput(target.current, {
+        ...network,
+        proxyUrl: proxyUrl.readEffectiveValue().trim(),
+        noProxy: noProxy.readEffectiveValue().trim(),
+        defaultTimeoutMs: timeout.readEffectiveValue(),
+        maxRetries: retries.readEffectiveValue(),
+      });
+    },
+    execute: async payload => (await apiClient.testNetwork(payload)).result,
+    onView: setProbeView,
+  }));
 
-  useEffect(() => {
-    if (!settings) return;
-    setProxyUrlDraft(settings.network.proxyUrl);
-    setNoProxyDraft(settings.network.noProxy);
-    setTimeoutDraft(String(settings.network.defaultTimeoutMs));
-    setRetriesDraft(String(settings.network.maxRetries));
-  }, [
-    settings?.network.proxyUrl,
-    settings?.network.noProxy,
-    settings?.network.defaultTimeoutMs,
-    settings?.network.maxRetries,
-  ]);
+  useLayoutEffect(() => {
+    const unmount = probe.mount();
+    onDraftChange.current = probe.sync;
+    // Observe semantic settings and section changes synchronously so an
+    // A→B→A transition cannot revive a pending request between React renders.
+    const disconnectSettings = useSettingsStore.subscribe(probe.sync);
+    const disconnectLayout = useLayoutStore.subscribe(probe.sync);
+    return () => {
+      disconnectSettings();
+      disconnectLayout();
+      onDraftChange.current = null;
+      unmount();
+    };
+  }, [probe]);
 
   if (!settings) return null;
   const net = settings.network;
+  const probing = probeView.phase === 'pending';
+  const probeResult = probeView.phase === 'result' ? probeView.summary : null;
 
   const patchNet = (next: Partial<typeof net>) =>
     void patchSettings({ network: next });
-
-  const commitProxyUrl = () => {
-    const trimmed = proxyUrlDraft.trim();
-    if (trimmed !== net.proxyUrl) patchNet({ proxyUrl: trimmed });
-  };
-
-  const commitNoProxy = () => {
-    const trimmed = noProxyDraft.trim();
-    if (trimmed !== net.noProxy) patchNet({ noProxy: trimmed });
-  };
-
-  const commitTimeout = () => {
-    const parsed = Number(timeoutDraft);
-    const next = Number.isFinite(parsed) ? Math.max(5000, Math.min(300000, Math.round(parsed))) : net.defaultTimeoutMs;
-    setTimeoutDraft(String(next));
-    if (next !== net.defaultTimeoutMs) patchNet({ defaultTimeoutMs: next });
-  };
-
-  const commitRetries = () => {
-    const parsed = Number(retriesDraft);
-    const next = Number.isFinite(parsed) ? Math.max(0, Math.min(5, Math.round(parsed))) : net.maxRetries;
-    setRetriesDraft(String(next));
-    if (next !== net.maxRetries) patchNet({ maxRetries: next });
-  };
-
-  const handleProbe = async () => {
-    setProbing(true);
-    try {
-      const effectiveNet = {
-        ...net,
-        proxyUrl: proxyUrlDraft.trim(),
-        noProxy: noProxyDraft.trim(),
-      };
-      const { result } = await apiClient.testNetwork({
-        targetUrl: probeTarget.trim() || 'https://api.openai.com',
-        network: effectiveNet,
-      });
-      setProbeResult(result);
-    } catch {
-      setProbeResult({
-        ok: false,
-        targetUrl: '',
-        effectiveProxy: null,
-        latencyMs: 0,
-        message: 'Probe failed',
-      });
-    } finally {
-      setProbing(false);
-    }
-  };
 
   return (
     <div className="space-y-5">
@@ -112,87 +138,41 @@ export function NetworkSection() {
         />
 
         {net.proxyMode === 'manual' && (
-          <div className="space-y-1.5 px-4 py-3">
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-              {t('settings.network.proxyUrl')}
-            </div>
-            <div className="text-[11.5px] text-[var(--text-muted)]">
-              {t('settings.network.proxyUrlDesc')}
-            </div>
-            <Input
-              mono
-              value={proxyUrlDraft}
-              onChange={(e) => setProxyUrlDraft(e.target.value)}
-              onBlur={commitProxyUrl}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-              }}
-              placeholder="http://127.0.0.1:7890"
-            />
-          </div>
+          <FieldRow layout="stacked" className="px-4 py-3"
+            label={t('settings.network.proxyUrl')}
+            description={t('settings.network.proxyUrlDesc')}
+            control={id => <NetworkDraftInput id={id} label={t('settings.network.proxyUrl')}
+              field={proxyUrl} placeholder="http://127.0.0.1:7890" />}
+          />
         )}
 
-        <div className="space-y-1.5 px-4 py-3">
-          <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-            {t('settings.network.noProxy')}
-          </div>
-          <div className="text-[11.5px] text-[var(--text-muted)]">
-            {t('settings.network.noProxyDesc')}
-          </div>
-          <Input
-            mono
-            value={noProxyDraft}
-            onChange={(e) => setNoProxyDraft(e.target.value)}
-            onBlur={commitNoProxy}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-            }}
-            placeholder="localhost,127.0.0.1,::1"
-          />
-        </div>
+        <FieldRow layout="stacked" className="px-4 py-3"
+          label={t('settings.network.noProxy')}
+          description={t('settings.network.noProxyDesc')}
+          control={id => <NetworkDraftInput id={id} label={t('settings.network.noProxy')}
+            field={noProxy} placeholder="localhost,127.0.0.1,::1" />}
+        />
       </SectionCard>
 
       <SectionCard title={t('settings.network.connectionCard')}>
         <FieldRow
           label={t('settings.network.timeout')}
           description={t('settings.network.timeoutDesc')}
-          control={
+          control={id => (
             <div className="w-28">
-              <Input
-                mono
-                type="number"
-                min={5000}
-                max={300000}
-                value={timeoutDraft}
-                onChange={(e) => setTimeoutDraft(e.target.value)}
-                onBlur={commitTimeout}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                }}
-              />
+              <NetworkDraftInput id={id} label={t('settings.network.timeout')} field={timeout} min={5000} max={300000} />
             </div>
-          }
+          )}
         />
 
         <FieldRow
           label={t('settings.network.retries')}
           description={t('settings.network.retriesDesc')}
-          control={
+          control={id => (
             <div className="w-20">
-              <Input
-                mono
-                type="number"
-                min={0}
-                max={5}
-                value={retriesDraft}
-                onChange={(e) => setRetriesDraft(e.target.value)}
-                onBlur={commitRetries}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                }}
-              />
+              <NetworkDraftInput id={id} label={t('settings.network.retries')} field={retries} min={0} max={5} />
             </div>
-          }
+          )}
         />
 
         <FieldRow
@@ -209,27 +189,35 @@ export function NetworkSection() {
 
       <SectionCard title={t('settings.network.probeCard')}>
         <div className="space-y-3 p-4">
-          <div className="flex gap-2">
-            <div className="flex-1">
-              <Input
-                mono
-                value={probeTarget}
-                onChange={(e) => setProbeTarget(e.target.value)}
-                placeholder={t('settings.network.probePlaceholder')}
-              />
-            </div>
-            <Button variant="secondary" size="sm" disabled={probing} onClick={() => void handleProbe()}>
-              {probing ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Globe className="h-3.5 w-3.5" />
-              )}
-              <span>{probing ? t('settings.network.probing') : t('settings.network.probeBtn')}</span>
-            </Button>
-          </div>
-
+          <FieldRow layout="stacked" label={t('settings.network.probeTarget')}
+            control={id => <div className="flex gap-2">
+              <div className="min-w-0 flex-1">
+                <Input id={id} mono
+                  value={probeTarget}
+                  onChange={event => {
+                    const next = event.currentTarget.value;
+                    target.current = next;
+                    setProbeTarget(next);
+                    probe.sync();
+                  }}
+                  placeholder={t('settings.network.probePlaceholder')}
+                />
+              </div>
+              <Button type="button" variant="secondary" size="sm"
+                aria-label={t('settings.network.probeBtn')}
+                aria-disabled={probing || undefined} aria-busy={probing || undefined}
+                onClick={() => void probe.run()}>
+                {probing ? (
+                  <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                ) : (
+                  <Globe aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+                <span>{probing ? t('settings.network.probing') : t('settings.network.probeBtn')}</span>
+              </Button>
+            </div>}
+          />
           {probeResult && (
-            <div
+            <div role={probeResult.ok ? 'status' : 'alert'}
               className={`rounded-lg border px-3 py-2 text-[11.5px] ${
                 probeResult.ok
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
@@ -239,21 +227,26 @@ export function NetworkSection() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   {probeResult.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                   ) : (
-                    <XCircle className="h-3.5 w-3.5 shrink-0" />
+                    <XCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span className="truncate font-mono">{probeResult.message}</span>
+                  <span className="font-medium">{probeResult.ok
+                    ? probeResult.httpStatus !== undefined ? `HTTP ${probeResult.httpStatus}` : t('settings.network.probeReachable')
+                    : t('settings.network.probeFailed')}</span>
                 </div>
-                <span className="tabular-nums shrink-0 font-mono text-[10.5px]">
+                {probeResult.latencyMs !== undefined && <span className="tabular-nums shrink-0 font-mono text-[10.5px]">
                   {probeResult.latencyMs}ms
-                </span>
+                </span>}
               </div>
-              <div className="mt-1 font-mono text-[10.5px] opacity-80">
-                {probeResult.effectiveProxy
-                  ? t('settings.network.viaProxy', { proxy: probeResult.effectiveProxy })
-                  : t('settings.network.directConn')}
-              </div>
+              {probeResult.origin && <div className="mt-1 break-all font-mono text-[10.5px] opacity-80">
+                {t('settings.network.probeResultTarget', { target: probeResult.origin })}
+              </div>}
+              {probeResult.proxyOrigin !== undefined && <div className="mt-1 break-all font-mono text-[10.5px] opacity-80">
+                {probeResult.proxyOrigin === null
+                  ? t('settings.network.directConn')
+                  : t('settings.network.viaProxy', { proxy: probeResult.proxyOrigin })}
+              </div>}
             </div>
           )}
         </div>

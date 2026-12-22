@@ -183,7 +183,8 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   const palette = page.getByPlaceholder('Search commands, projects, tasks, or nodes…');
   await palette.fill('new task');
   await expectBadge(page, 'newTask', /Ctrl.*N/i); // A discoverability surface, not a passive badge.
-  const discovered = page.getByRole('button', { name: /New task/i })
+  const discovered = page.getByRole('dialog', { name: 'Search Everywhere', exact: true })
+    .getByRole('option', { name: 'New task', exact: true })
     .filter({ has: page.locator(visibleBadge('newTask')) });
   assert.equal(await discovered.getAttribute('aria-keyshortcuts'), 'Control+N');
   await page.keyboard.press('Escape');

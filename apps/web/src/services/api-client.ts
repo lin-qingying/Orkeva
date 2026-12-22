@@ -1,6 +1,8 @@
 import { sessionFetch } from './local-session';
 import { reviewDocumentStartError } from './review-document-start-error';
-import { WorkspaceNativePickerResponseSchema } from '@orkeva/shared';
+import {
+  ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
+} from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -19,6 +21,8 @@ import type {
   ModelLimits,
   ModelModalities,
   ModelPricing,
+  ModelPricingMutationRequest,
+  ModelPricingMutationResponse,
   ModelReasoningConfig,
   NetworkProbeResult,
   NetworkSettings,
@@ -30,6 +34,7 @@ import type {
   ProviderConfig,
   ProviderPreset,
   ProviderProbeResult,
+  ProviderRateMutationRequest,
   RegenerateChatMessageRequest,
   SendChatMessageRequest,
   SetReviewDocumentInputRequest,
@@ -48,6 +53,29 @@ import type {
 } from '@orkeva/shared';
 
 export class LockedReviewEdgeConflict extends Error {}
+const apiPricingFailureReasons = [
+  'pricing_conflict', 'catalog_pricing_unavailable', 'model_pricing_not_found', 'invalid_model_pricing',
+] as const;
+type ApiPricingFailureReason = typeof apiPricingFailureReasons[number];
+
+export class ModelPricingMutationError extends Error {
+  constructor(
+    readonly reason: ApiPricingFailureReason | 'pricing_in_progress',
+    message: string,
+    readonly current?: ModelPricingMutationResponse,
+  ) {
+    super(message);
+    this.name = 'ModelPricingMutationError';
+  }
+}
+
+export class ProviderRateConflict extends Error {
+  constructor(message: string, readonly priceRate: number) {
+    super(message);
+    this.name = 'ProviderRateConflict';
+  }
+}
+
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
 
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
@@ -65,7 +93,16 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
     if (res.status === 409 && data?.code === 'locked-review-edge-changed') {
       throw new LockedReviewEdgeConflict(data.error);
     }
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    if (res.status === 409 && data?.code === 'provider_rate_conflict') {
+      const current = ProviderRateMutationResponseSchema.safeParse(data.current);
+      if (current.success) throw new ProviderRateConflict(message, current.data.priceRate);
+    }
+    if (apiPricingFailureReasons.includes(data?.code)) {
+      const current = ModelPricingMutationResponseSchema.safeParse(data.current);
+      throw new ModelPricingMutationError(data.code, message, current.success ? current.data : undefined);
+    }
+    throw new Error(message);
   }
   return data as T;
 }
@@ -312,10 +349,10 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/run`,
       { method: 'POST', body: JSON.stringify(toolConfigPatch ?? {}) },
     ),
-  sendToolInput: (taskId: string, nodeId: string, data: string) =>
+  sendToolInput: (taskId: string, nodeId: string, sessionId: string, data: string) =>
     request<{ ok: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/input`,
-      { method: 'POST', body: JSON.stringify({ data }) },
+      { method: 'POST', body: JSON.stringify({ sessionId, data }) },
     ),
   stopToolNode: (taskId: string, nodeId: string) =>
     request<{ ok: boolean; snapshot?: ToolNodeSnapshot }>(
@@ -387,11 +424,21 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateProvider: (id: string, patch: Partial<ProviderConfig>) =>
+  updateProvider: (id: string, patch: Partial<ProviderConfig>, preserveModelPricing?: true) =>
     request<{ provider: ProviderConfig }>(`/api/providers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(preserveModelPricing ? { ...patch, preserveModelPricing } : patch),
     }),
+  patchProviderRate: (id: string, input: ProviderRateMutationRequest) =>
+    request<unknown>(`/api/providers/${encodeURIComponent(id)}/price-rate`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(data => ProviderRateMutationResponseSchema.parse(data)),
+  patchModelPricing: (id: string, input: ModelPricingMutationRequest) =>
+    request<unknown>(`/api/providers/${encodeURIComponent(id)}/model-pricing`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(data => ModelPricingMutationResponseSchema.parse(data)),
   deleteProvider: (id: string) =>
     request<{ ok: boolean }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   fetchProviderModels: (id: string, override?: Partial<ProviderConfig>) =>

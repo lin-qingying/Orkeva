@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
   AppendNodeRequestSchema,
   CreateEdgeRequestSchema,
   CreateNodeRequestSchema,
   CreateTaskRequestSchema,
   EditArtifactContentRequestSchema,
+  type GraphNode,
   GuardResponseRequestSchema,
   LockedReviewEdgeUndoRequestSchema,
   ResolveDecisionRequestSchema,
@@ -32,6 +34,14 @@ import { ChatHistoryChangeError, type ChatOrchestratorService } from '../service
 import type { GraphService } from '../services/graph-service.js';
 import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import type { TaskService } from '../services/task-service.js';
+
+const TerminalInputRequestSchema = z.object({
+  sessionId: z.string().min(1).max(256).refine(id => id.trim() === id),
+  data: z.string(),
+}).strict();
+
+const isTerminalTool = (node: GraphNode | undefined): node is GraphNode =>
+  node?.type === 'tool' && node.nodeKind === 'tool' && node.toolConfig?.toolKind === 'terminal';
 
 export function createTaskRoutes(
   taskService: TaskService,
@@ -474,21 +484,31 @@ export function createTaskRoutes(
   router.post('/:taskId/nodes/:nodeId/tool/input', async (c) => {
     const taskId = c.req.param('taskId');
     const nodeId = c.req.param('nodeId');
-    const body = (await c.req.json().catch(() => ({}))) as { data?: string };
-    const terminal = graphService.getGraph(taskId)?.nodes.find((n) => n.id === nodeId);
-    if (terminal?.type !== 'tool' || terminal.nodeKind !== 'tool' || terminal.toolConfig?.toolKind !== 'terminal') {
+    const input = TerminalInputRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!deps || !input.success) return c.json({ error: 'Invalid terminal input' }, 400);
+    const graph = graphService.getGraph(taskId);
+    const node = graph?.nodes.find(candidate => candidate.id === nodeId);
+    if (graph?.taskId !== taskId || !isTerminalTool(node)) {
       return c.json({ error: 'Terminal node not found' }, 404);
     }
-    if (!deps || typeof body.data !== 'string') return c.json({ error: 'Invalid input' }, 400);
-    const graph = graphService.getGraph(taskId);
-    const node = graph?.nodes.find((n) => n.id === nodeId);
-    if (graph && node) await graphService.getNodeWorkspace(graph, node);
-    if (!graph || !node) {
-      return c.json({ error: 'Tool node not found' }, 404);
+
+    const { id: graphId, createdAt, repoPath } = graph;
+    const { forkRootId, worktreePath, worktreeApplied } = node.meta ?? {};
+    await graphService.getNodeWorkspace(graph, node);
+    // Workspace resolution may wait for Git. Retain the opening task/graph
+    // and terminal node, then let the manager validate the exact session
+    // and write in one synchronous step.
+    const liveGraph = graphService.getGraph(taskId);
+    const liveNode = liveGraph?.nodes.find(candidate => candidate.id === nodeId);
+    if (liveGraph !== graph || liveGraph.taskId !== taskId || liveGraph.id !== graphId ||
+        liveGraph.createdAt !== createdAt || liveGraph.repoPath !== repoPath || liveNode !== node ||
+        !isTerminalTool(liveNode) || liveNode.meta?.forkRootId !== forkRootId ||
+        liveNode.meta?.worktreePath !== worktreePath || liveNode.meta?.worktreeApplied !== worktreeApplied) {
+      return c.json({ ok: false });
     }
     graphService.requireWorkspace(taskId);
-    const ok = deps.terminalManager.sendInput(taskId, nodeId, body.data);
-    return c.json({ ok });
+    const { sessionId, data } = input.data;
+    return c.json({ ok: deps.terminalManager.sendInput(taskId, nodeId, sessionId, data) });
   });
 
   router.post('/:taskId/nodes/:nodeId/tool/stop', (c) => {

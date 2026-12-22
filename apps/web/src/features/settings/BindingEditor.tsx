@@ -1,3 +1,4 @@
+import { compactFieldClassName } from '../../components/ui/Input';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, Plus, X } from 'lucide-react';
 import { isKeymapJson, type KeymapBinding, type KeymapJson } from '@orkeva/shared';
@@ -15,7 +16,6 @@ import { suspendWorkbenchShortcutInput } from '../../subsystems/keybindings/reco
 import { ShortcutCaptureField } from './ShortcutCaptureField';
 import { bindingOverlaps, validCondition } from './keybinding-settings-model';
 
-export const kbInput = 'min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]';
 const MAX_STROKES = 8;
 const specialKeys = ['Enter', 'Escape', 'Tab', 'Space', 'Backspace', 'Delete'] as const;
 
@@ -93,6 +93,7 @@ export function BindingEditor({
   const [special, setSpecial] = useState<number | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [acceptingField, setAcceptingField] = useState<number | null>(null);
   const savingRequest = useRef(false);
   const [failed, setFailed] = useState(false);
 
@@ -235,6 +236,7 @@ export function BindingEditor({
           {enabled ? <ShortcutCaptureField ref={element => { captureFields.current[index] = element; }}
             label={label} value={visibleSteps[index] ?? ''} interval={interval}
             physical={physical} allowRepeat={index === 0 && !secondEnabled} showStatus
+            onAcceptAvailableChange={available => setAcceptingField(current => available ? index : current === index ? null : current)}
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
             <div aria-hidden="true" className="min-h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] opacity-50" />}
           <IconButton ref={element => { specialButtons.current[index] = element; }} size="auto"
@@ -249,7 +251,7 @@ export function BindingEditor({
             if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== specialButtons.current[index]) setSpecial(null);
           }}
           className="ml-auto mt-1 grid w-fit grid-cols-3 gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-dropdown)]">
-          {specialKeys.map(key => <button type="button" key={key}
+          {specialKeys.map(key => <Button variant="plain" type="button" key={key}
             onClick={() => {
               pendingFocus.current = index;
               change(index, key);
@@ -257,7 +259,7 @@ export function BindingEditor({
             }}
             className="cursor-pointer rounded px-2 py-1 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
             {key === 'Escape' ? 'Esc' : key}
-          </button>)}
+          </Button>)}
         </div>}
       </div>
     );
@@ -265,7 +267,7 @@ export function BindingEditor({
 
   return (
     <Dialog open onClose={dismiss} onEscape={close} ariaLabel={title} closeLabel={t('common.close')}
-      nested trapFocus returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
+      nested returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
       <div className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto px-5 py-3.5">
         <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px] outline-none">
           <span className="font-medium text-[var(--text-primary)]">{commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}</span>
@@ -310,10 +312,10 @@ export function BindingEditor({
         </section>}
         {(error || failed) && <p role="alert" className="mt-3 text-[12px] text-rose-500">{error || t('kb.saveFailed')}</p>}
         <div className="mt-3 border-t border-[var(--border-subtle)] pt-2">
-          <button type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
+          <Button variant="plain" type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
             className="inline-flex items-center gap-1.5 rounded text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
             <ChevronRight size={13} aria-hidden className={showAdvanced ? 'rotate-90' : ''} />{zh ? '高级' : 'Advanced'}{!showAdvanced && visibleSteps.length > 2 && <span className="text-[var(--text-muted)]">· +{visibleSteps.length - 2}</span>}
-          </button>
+          </Button>
           {showAdvanced && <div className="mt-3 space-y-3 text-[12px]">
             <div className="space-y-2">
               {visibleSteps.slice(2).map((_step, index) => (
@@ -330,23 +332,23 @@ export function BindingEditor({
               </Button>}
             </div>
             <label className="grid gap-1">{t('kb.combo')}
-              <input className={kbInput + ' font-mono'} value={displayExpression} maxLength={256} title={t('kb.grammar')}
+              <input className={compactFieldClassName('font-mono')} value={displayExpression} maxLength={256} title={t('kb.grammar')}
                 onChange={e => { setRaw(e.target.value); setFailed(false); }} placeholder="Hold:500:Space" />
             </label>
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={physical} onChange={e => setPhysical(e.target.checked)} />{zh ? '物理键位' : 'Physical key codes'}</label>
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
-              <label className="grid gap-1">{t('kb.scope')}<input className={kbInput} value={pickerCommand ? proposedScope : scope}
+              <label className="grid gap-1">{t('kb.scope')}<input className={compactFieldClassName()} value={pickerCommand ? proposedScope : scope}
                 readOnly={pickerCommand} title={pickerCommand ? t('kb.filePickerFixedScope') : undefined}
                 onChange={pickerCommand ? undefined : e => setScope(e.target.value)} maxLength={120} /></label>
-              <label className="grid gap-1">{t('kb.priority')}<input className={kbInput} type="number" value={priority} min="-1000" max="1000" onChange={e => setPriority(e.target.value)} /></label>
+              <label className="grid gap-1">{t('kb.priority')}<input className={compactFieldClassName()} type="number" value={priority} min="-1000" max="1000" onChange={e => setPriority(e.target.value)} /></label>
             </div>
             <label className="grid gap-1">{t('kb.when')}
-              <input className={kbInput + ' font-mono'} value={when} maxLength={512} onChange={e => setWhen(e.target.value)} placeholder="canvasFocus && !editorFocus" />
+              <input className={compactFieldClassName('font-mono')} value={when} maxLength={512} onChange={e => setWhen(e.target.value)} placeholder="canvasFocus && !editorFocus" />
             </label>
             <label className="grid gap-1">{zh ? '参数（JSON）' : 'Arguments (JSON)'}
-              <textarea className={kbInput + ' min-h-14 font-mono'} maxLength={8192} value={args} onChange={e => setArgs(e.target.value)} />
+              <textarea className={compactFieldClassName('min-h-14 font-mono')} maxLength={8192} value={args} onChange={e => setArgs(e.target.value)} />
             </label>
             <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={typing} onChange={e => setTyping(e.target.checked)} />{zh ? '编辑文本时允许' : 'Allow while typing'}</label>
@@ -362,8 +364,8 @@ export function BindingEditor({
         </Button>}
         <ActionButton label={saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
           variant="primary" data-shortcut-keep={exact.length > 0 ? "" : undefined}
-          fixedShortcut={!exact.length && !saving ? fixedBindingEditorConfirmation : undefined}
-          hintMode="always" hintVariant="compact" hintClassName="order-first hidden opacity-65 sm:inline-flex"
+          className="relative" fixedShortcut={acceptingField !== null && !exact.length && !saving ? fixedBindingEditorConfirmation : undefined}
+          hintMode="always" hintPlacement="above-end" hintVariant="compact"
           disabled={!ready || Boolean(error) || reserved || saving} onClick={() => void save()}>
           {saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
         </ActionButton>

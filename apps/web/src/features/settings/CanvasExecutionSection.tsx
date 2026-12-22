@@ -204,9 +204,7 @@ export function CanvasExecutionSection() {
                   setMaxFixDraft(String(next));
                   if (next !== g.maxAutoFixRounds) patchGuardrails({ maxAutoFixRounds: next });
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                }}
+                onCommit={event => event.currentTarget.blur()}
               />
             </div>
           }
@@ -246,12 +244,7 @@ export function CanvasExecutionSection() {
               mono
               value={newPattern}
               onChange={(e) => setNewPattern(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleAddPattern();
-                }
-              }}
+              onCommit={handleAddPattern}
               placeholder={isZh ? '新增拦截命令片段（如 git reset --hard）' : 'Add pattern (e.g. git reset --hard)'}
             />
             <Button variant="secondary" size="sm" onClick={handleAddPattern}>

@@ -1,0 +1,43 @@
+/* Only the options lane may contract/wrap. Keep the primary action and
+   attachment trigger out of its sizing calculation. */
+.orkeva-composer-controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: .375rem;
+}
+
+.orkeva-composer-options {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: .25rem;
+}
+
+.orkeva-composer-options > * {
+  max-inline-size: 100%;
+}
+
+.orkeva-composer-options > .orkeva-composer-model {
+  max-inline-size: min(180px, 100%);
+}
+
+.orkeva-composer-options > div > button {
+  max-inline-size: 100%;
+}
+
+.orkeva-composer-options > div > button > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (any-pointer: coarse) {
+  .orkeva-composer-options > div > button {
+    min-inline-size: min(32px, 100%);
+    min-block-size: 32px;
+  }
+}

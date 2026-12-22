@@ -1,6 +1,9 @@
 import { useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react';
 import { ChevronDown, ChevronRight, CircleAlert, Ellipsis, Folder, FolderOpen } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
+import { isProtectedEditorKey } from '../../components/ui/editor-composition';
+import { consumeRepeatedNativeActivation } from '../../components/ui/native-activation';
+import { isContextMenuKey } from '../../components/ui/ContextMenu';
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
 import { menuAnchor, type ShortcutMenuAnchor } from './KeybindingSettingsMenu';
@@ -18,7 +21,6 @@ export interface KeybindingTreeHandle {
 const defaultExpanded = ['workbench', 'canvas'];
 const categoryKey = (id: string) => 'group:' + id;
 const commandKey = (id: string) => 'command:' + id;
-const contextMenuKey = (event: KeyboardEvent) => event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
 
 /** The same binding wins Enter and contextual Edit even if the user searched for a secondary gesture. */
 export function primaryCommandRow(command: KeybindingTreeCommand): KeybindingTreeRow | undefined {
@@ -40,11 +42,12 @@ type Props = {
   filterKey: string;
   emphasizeMatches?: boolean;
   openMenu?: TreeMenuTarget;
+  menuId?: string;
   onMenu(target: TreeMenuTarget, anchor: ShortcutMenuAnchor): void;
   onEdit(row: KeybindingTreeRow): void;
 };
 
-export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openMenu, onMenu, onEdit }: Props) {
+export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openMenu, menuId, onMenu, onEdit }: Props) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => new Set(defaultExpanded));
   const [filtered, setFiltered] = useState<{ key: string; collapsed: Set<string> }>({ key: '', collapsed: new Set() });
@@ -92,12 +95,14 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
   };
   const keyboardMenu = (event: KeyboardEvent<HTMLElement>, target: TreeMenuTarget) => {
     event.preventDefault(); event.stopPropagation();
-    const rect = event.currentTarget.getBoundingClientRect();
-    onMenu(target, { x: rect.left + 16, y: rect.bottom + 2, focus: event.currentTarget });
+    onMenu(target, menuAnchor(event.currentTarget, false, event.nativeEvent));
   };
   const pointerMenu = (event: MouseEvent<HTMLElement>, target: TreeMenuTarget) => {
     event.preventDefault(); event.stopPropagation();
-    onMenu(target, { x: event.clientX, y: event.clientY, focus: event.currentTarget });
+    if (!event.clientX && !event.clientY) {
+      onMenu(target, menuAnchor(event.currentTarget, false, event.nativeEvent));
+    } else onMenu(target, { kind: 'pointer', x: event.clientX, y: event.clientY,
+      focus: event.currentTarget, openingEvent: event.nativeEvent });
   };
   const focusClass = (key: string) => active === key ? ' bg-[var(--bg-active)]' : '';
   const menuCommand = openMenu && 'commandId' in openMenu ? openMenu.commandId : undefined;
@@ -112,7 +117,8 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
           data-keymap-category={group.id} tabIndex={tabbable === key ? 0 : -1} ref={nodeRef(key)}
           onFocus={e => { if (e.target === e.currentTarget) setActive(key); }}
           onKeyDown={e => {
-            if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
+            if (e.target !== e.currentTarget || e.defaultPrevented || isProtectedEditorKey(e.nativeEvent) ||
+                consumeRepeatedNativeActivation(e)) return;
             if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Enter' || e.key === ' ') {
               e.preventDefault(); e.stopPropagation();
               if (e.key === 'Enter' || e.key === ' ') setGroupExpanded(group.id, !isOpen);
@@ -136,7 +142,7 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
               const primary = primaryCommandRow(command);
               const bindings = command.rows.filter(row => row.binding.combo !== '');
               const selected = childKey === active;
-              return <div key={childKey} role="treeitem" aria-level={2} aria-label={command.title}
+              return <ContextActionGroup key={childKey} role="treeitem" aria-level={2} aria-label={command.title}
                 aria-description={bindings.length === 0 ? t('settings.keybindings.unbound') : bindings.map(row => formatComboLabel(row.binding.combo, t)).join(' ' + t('kb.shortcutOr') + ' ')}
                 aria-selected={selected} data-keymap-command={command.id}
                 tabIndex={tabbable === childKey ? 0 : -1} ref={nodeRef(childKey)} onFocus={() => setActive(childKey)}
@@ -144,15 +150,16 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                 onDoubleClick={e => { if (primary?.editable && (!(e.target instanceof Element) || !e.target.closest('button'))) onEdit(primary); }}
                 onContextMenu={e => { setActive(childKey); pointerMenu(e, commandTarget); }}
                 onKeyDown={e => {
-                  if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
-                  if (contextMenuKey(e)) { keyboardMenu(e, commandTarget); return; }
+                  if (e.target !== e.currentTarget || e.defaultPrevented || isProtectedEditorKey(e.nativeEvent) ||
+                      consumeRepeatedNativeActivation(e)) return;
+                  if (isContextMenuKey(e.nativeEvent)) { keyboardMenu(e, commandTarget); return; }
                   if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); focus(key); return; }
                   if (e.key === 'Enter' && primary?.editable) {
                     e.preventDefault(); e.stopPropagation(); onEdit(primary); return;
                   }
                   move(e, childKey);
                 }}
-                className={'group ml-4 grid min-h-7 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_28px] items-center gap-1 rounded-md pl-2 text-[var(--text-primary)] outline-none hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] @min-[440px]:grid-cols-[minmax(0,3fr)_minmax(0,4fr)_32px] ' + focusClass(childKey)}>
+                className={'group ml-4 grid min-h-7 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_32px] items-center gap-1 rounded-md pl-2 text-[var(--text-primary)] outline-none hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] @min-[440px]:grid-cols-[minmax(0,3fr)_minmax(0,4fr)_32px] ' + focusClass(childKey)}>
                 <span className="flex min-w-0 items-center gap-1.5">
                   <span className="min-w-0 truncate" title={command.title}>{command.title}</span>
                   {!primary?.registered && <CircleAlert size={12} aria-label={t('kb.inactive')} className="shrink-0 text-amber-600 dark:text-amber-400" />}
@@ -167,22 +174,25 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                       (matching ? 'bg-[var(--accent-soft)]' : '');
                     return <span key={id} className="inline-flex min-w-0 max-w-full items-center gap-1">
                       {index > 0 && <span aria-hidden className="text-[10px] text-[var(--text-muted)]">{t('kb.shortcutOr')}</span>}
-                      {row.editable ? <button type="button" data-keymap-binding={id} data-keymap-match={matching || undefined} title={label}
+                      {row.editable ? <ActionButton type="button" variant="plain" data-keymap-binding={id}
+                        data-keymap-match={matching || undefined}
+                        label={t('kb.editSpecific', { command: command.title, shortcut: label })}
                         aria-label={t('kb.editSpecific', { command: command.title, shortcut: label })}
                         tabIndex={tabbable === childKey ? 0 : -1} onClick={() => onEdit(row)}
                         onContextMenu={e => pointerMenu(e, specificTarget)}
-                        onKeyDown={e => { if (contextMenuKey(e) && !e.nativeEvent.isComposing) keyboardMenu(e, specificTarget); }}
+                        onKeyDown={e => { if (isContextMenuKey(e.nativeEvent) && !e.nativeEvent.isComposing) keyboardMenu(e, specificTarget); }}
                         className={capClasses + ' cursor-pointer hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]'}>
                         <ShortcutGesturePreview value={combo} />
-                      </button> : <span className={capClasses}><ShortcutGesturePreview value={combo} /></span>}
+                      </ActionButton> : <span className={capClasses}><ShortcutGesturePreview value={combo} /></span>}
                     </span>;
                   })}
                 </span>
                 <IconButton size="xs" label={t('kb.actions') + ': ' + command.title} icon={<Ellipsis size={15} />}
-                  className={'transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ' + (selected ? 'opacity-100' : 'opacity-0 [@media(pointer:coarse)]:opacity-100')}
+                  visibility={selected ? 'always' : 'contextual'} touchTarget="comfortable"
                   tabIndex={tabbable === childKey ? 0 : -1} aria-haspopup="menu" aria-expanded={menuCommand === command.id}
-                  onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget))} />
-              </div>;
+                  aria-controls={menuCommand === command.id ? menuId : undefined}
+                  onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget, true, e.nativeEvent))} />
+              </ContextActionGroup>;
             })}
           </div>}
         </div>;

@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Project } from '@orkeva/shared';
 import { Check, Folder, Plus, Search } from 'lucide-react';
+import { stopPopupEvent } from '../../components/ui/combobox-results';
+import { useEditorComposition } from '../../components/ui/editor-composition';
 import { useI18n } from '../../subsystems/i18n';
 
 type ProjectOption = { project: Project; pathLabel?: string };
@@ -11,7 +13,8 @@ type ComposerProjectPickerProps = {
   maxHeight: number;
   onSelect(projectId: string): void;
   onCreate(): void;
-  onDismiss(): void;
+  ownsKey(event: globalThis.KeyboardEvent): boolean;
+  onTabBoundary(): void;
 };
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\\/g, '/');
@@ -45,19 +48,16 @@ export function composerProjectOptions(projects: readonly Project[], query: stri
   });
 }
 
-function isComposing(event: KeyboardEvent, compositionActive: boolean): boolean {
-  return compositionActive || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
-}
-
 export function ComposerProjectPicker({
-  id, projects, selectedId, maxHeight, onSelect, onCreate, onDismiss,
+  id, projects, selectedId, maxHeight, onSelect, onCreate, ownsKey, onTabBoundary,
 }: ComposerProjectPickerProps) {
   const { locale } = useI18n();
   const zh = locale === 'zh-CN';
   const searchLabel = zh ? '搜索项目' : 'Search projects';
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const composing = useRef(false);
+  const create = useRef<HTMLButtonElement>(null);
+  const composition = useEditorComposition();
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const options = useMemo(() => composerProjectOptions(projects, query), [projects, query]);
@@ -67,7 +67,6 @@ export function ComposerProjectPicker({
   const listId = id + '-list';
   const optionId = (projectId: string) => listId + '-' + encodeURIComponent(projectId);
 
-  useLayoutEffect(() => { search.current?.focus({ preventScroll: true }); }, []);
   useLayoutEffect(() => {
     const scrollbox = list.current;
     if (!scrollbox || !active) return;
@@ -81,16 +80,14 @@ export function ComposerProjectPicker({
   }, [active, listId]);
 
   const handleSearchKeys = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isComposing(event, composing.current)) {
-      if (event.key === 'Enter' || event.key === 'Escape') event.stopPropagation();
-      return;
-    }
-    if (event.key === 'Enter') {
+    if (!ownsKey(event.nativeEvent) || composition.isProtected(event) || event.shiftKey) return;
+    const enter = composition.plainEnterDecision(event);
+    if (enter !== 'pass') {
       event.preventDefault(); event.stopPropagation();
-      if (active) onSelect(active.project.id);
+      if (enter === 'activate' && active) onSelect(active.project.id);
       return;
     }
-    if (event.altKey || event.ctrlKey || event.metaKey || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault(); event.stopPropagation();
     if (!options.length) return;
     const index = options.findIndex(option => option.project.id === active?.project.id);
@@ -104,20 +101,29 @@ export function ComposerProjectPicker({
       style={{ maxHeight, boxShadow: 'var(--shadow-dropdown)' }}
       className="flex w-64 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
       onKeyDown={event => {
-        if (event.key !== 'Escape' || isComposing(event, composing.current)) return;
-        event.preventDefault(); event.stopPropagation(); onDismiss();
+        stopPopupEvent(event);
+        if (event.key !== 'Tab' || !ownsKey(event.nativeEvent)) return;
+        if (!event.shiftKey && event.target === search.current && create.current) {
+          event.preventDefault(); create.current.focus({ preventScroll: true });
+        } else if (event.shiftKey && event.target === create.current && search.current) {
+          event.preventDefault(); search.current.focus({ preventScroll: true });
+        } else {
+          // The portal sits after the app in DOM order. Continue native Tab from
+          // the launcher, rather than stepping through the end of document.
+          onTabBoundary();
+        }
       }}
+      onKeyUp={stopPopupEvent} onMouseDown={stopPopupEvent} onClick={stopPopupEvent}
     >
       <div className="mx-1.5 mt-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 focus-within:border-[var(--border-strong)]">
         <Search size={13} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
-        <input ref={search} type="text" aria-label={searchLabel} placeholder={searchLabel}
+        <input ref={search} data-popup-initial-focus="" type="text" aria-label={searchLabel} placeholder={searchLabel}
           role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
           aria-activedescendant={active && optionId(active.project.id)}
           autoComplete="off" spellCheck={false}
           className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]"
           value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); }}
-          onCompositionStart={() => { composing.current = true; }}
-          onCompositionEnd={() => { composing.current = false; }}
+          {...composition.bindings}
           onKeyDown={handleSearchKeys}
         />
       </div>
@@ -146,7 +152,7 @@ export function ComposerProjectPicker({
         </div>}
       </div>
       <div className="shrink-0 border-t border-[var(--border-subtle)] p-1">
-        <button type="button" onClick={onCreate}
+        <button ref={create} type="button" onClick={onCreate}
           className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]">
           <Plus size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
           {zh ? '新建项目' : 'New project'}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { exerciseToolWorkbenchInputs } from './tool-workbench-input-browser.mjs';
 
 const button = (parent, name) => parent.getByRole('button', { name, exact: true });
 
@@ -29,7 +30,7 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   const composer = page.getByPlaceholder(/Describe your goal/);
   await composer.fill('Keep the action buttons test draft');
   const addTooltip = await expectStyledTooltip(page, addItems, 'Add items');
-  const filter = page.getByRole('textbox', { name: 'Type to filter items', exact: true });
+  const filter = page.getByRole('combobox', { name: 'Type to filter items', exact: true });
   assert.equal(await filter.count(), 0, 'hover unexpectedly opened the attachment menu');
   assert.equal(await addItems.getAttribute('aria-expanded'), 'false');
   await addItems.click();
@@ -44,7 +45,7 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   await filter.waitFor({ state: 'hidden' });
   assert.equal(await addItems.getAttribute('aria-expanded'), 'false');
   assert.equal(await composer.inputValue(), 'Keep the action buttons test draft');
-  assert.equal(await composer.evaluate(element => document.activeElement === element), true);
+  assert.equal(await addItems.evaluate(element => document.activeElement === element), true);
 
   await page.keyboard.press('Control+,');
   await button(page, 'Keybindings').click();
@@ -61,7 +62,28 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   await menu.waitFor({ state: 'hidden' });
   assert.equal(await more.getAttribute('aria-expanded'), 'false');
   assert.equal(await more.evaluate(element => document.activeElement === element), true);
-  // Escape also dismisses a tooltip that reappeared on restored keyboard focus.
+  const searchBindings = page.getByRole('textbox', { name: /^Search by command, shortcut/i });
+  await searchBindings.fill('filePicker.focusLocation');
+  await page.locator('[data-keymap-command="filePicker.focusLocation"] button[data-keymap-binding]').first().click();
+  const bindingEditor = page.getByRole('dialog', { name: 'Keyboard Shortcut', exact: true });
+  const okBinding = button(bindingEditor, 'OK');
+  await okBinding.waitFor();
+  assert.equal(await okBinding.getAttribute('data-tooltip-content'), 'OK');
+  // Opening Dialog animates its containing layer. Compare the actual button
+  // layout in that layer, not a viewport snapshot mid-transform.
+  const buttonLayout = () => okBinding.evaluate(b => [b.offsetLeft, b.offsetTop, b.offsetWidth, b.offsetHeight]);
+  const idleOkBounds = await buttonLayout();
+  assert.equal(await okBinding.locator('kbd').count(), 0, 'idle recorder misleadingly advertised Enter');
+  await button(bindingEditor, 'First stroke').click();
+  await okBinding.locator('kbd').waitFor({ state: 'visible' });
+  assert.equal(await okBinding.getAttribute('data-tooltip-content'), 'OK (Enter)');
+  assert.deepEqual(await buttonLayout(), idleOkBounds, 'arming capture moved the OK pointer target');
+  assert.equal(await okBinding.locator('kbd').evaluate(k => getComputedStyle(k).pointerEvents), 'none');
+  await page.keyboard.press('Tab');
+  await okBinding.locator('kbd').waitFor({ state: 'hidden' });
+  assert.equal(await okBinding.getAttribute('data-tooltip-content'), 'OK');
+  await page.keyboard.press('Escape');
+  await bindingEditor.waitFor({ state: 'hidden' });
   await page.keyboard.press('Escape');
   await moreTooltip.waitFor({ state: 'hidden' });
 
@@ -111,18 +133,42 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   const openWorkbench = button(page, 'Open workbench').and(page.locator('[data-tooltip-content="Open workbench"]'));
   await expectStyledTooltip(page, openWorkbench, 'Open workbench');
   await openWorkbench.click();
-  const workbenchHeading = page.getByRole('heading', { name: nodeTitle, exact: true });
-  const workbench = page.locator('.orkeva-dialog-in').filter({ has: workbenchHeading });
-  await workbenchHeading.waitFor();
+  const workbench = page.getByRole('dialog', { name: nodeTitle, exact: true });
+  await workbench.waitFor();
+  assert.equal(await workbench.getAttribute('aria-modal'), 'true');
+  assert.equal(await page.locator('#root').getAttribute('inert'), '', 'SQLite workbench did not cover the canvas');
+  await page.waitForFunction(element => element.contains(document.activeElement), await workbench.elementHandle());
   const run = button(workbench, 'Run SQL');
+  const editor = workbench.getByRole('textbox', { name: 'SQL query', exact: true });
+  await editor.waitFor();
+  const pathField = workbench.getByRole('textbox', { name: 'SQLite file', exact: true });
+  await pathField.click();
+  assert.equal(await run.getAttribute('aria-keyshortcuts'), null);
+  await expectStyledTooltip(page, run, 'Run SQL');
+  await page.keyboard.down('Control');
+  try {
+    assert.equal(await run.locator('kbd').count(), 0);
+    await page.keyboard.press('Enter');
+  } finally { await page.keyboard.up('Control'); }
+  await editor.click();
   assert.equal(await run.getAttribute('aria-keyshortcuts'), 'Control+Enter Meta+Enter');
   await expectStyledTooltip(page, run, /^Run SQL .*Ctrl.*Enter/i);
-  const editor = workbench.locator('textarea');
-  assert.equal(await editor.count(), 1, 'SQLite workbench should have one query editor');
+  const atRest = await run.boundingBox();
+  for (const [key, label] of [['Control', /Ctrl.*Enter/i], ['Meta', /(?:Meta|Win|Cmd|⌘).*Enter/i]]) {
+    await page.keyboard.down(key);
+    try {
+      const cap = run.locator('kbd');
+      await cap.waitFor({ state: 'visible' });
+      assert.match((await cap.innerText()).replace(/\s+/g, ''), label);
+      assert.deepEqual(await run.boundingBox(), atRest, 'held editor keycap moved Run SQL');
+    } finally { await page.keyboard.up(key); }
+    await run.locator('kbd').waitFor({ state: 'hidden' });
+  }
   const command = 'SELECT 42 AS qa_answer;';
   const nodeRoute = nodes + '/' + node.id;
   const runRoute = nodeRoute + '/tool/run';
   const runs = () => requests.filter(request => request.route === runRoute);
+  assert.equal(runs().length, 0, 'unrelated SQLite file input ran a query');
   let composingWrites = 0;
   const countNodeChanges = request => {
     if (request.method() === 'PATCH' && new URL(request.url()).pathname === nodeRoute) composingWrites++;
@@ -134,6 +180,7 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
     await editor.press('End');
     await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
     assert.match(await editor.inputValue(), /中/u, 'Chromium composition was not active in the query editor');
+    assert.equal(await run.getAttribute('aria-keyshortcuts'), null);
     await editor.press('Control+Enter');
     await nextPaint(page);
     assert.equal(composingWrites, 0, 'composing with Ctrl+Enter began a SQL run by writing the node');
@@ -153,7 +200,54 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   await workbench.getByRole('columnheader', { name: 'qa_answer', exact: true }).waitFor();
   await workbench.getByRole('cell', { name: '42', exact: true }).waitFor();
   assert.deepEqual(runs().map(request => request.body.sql), [command], 'one Ctrl+Enter must run one query');
+
+  let laterWrites = 0;
+  const recordWrite = request => {
+    if (request.method() === 'PATCH' && new URL(request.url()).pathname === nodeRoute) laterWrites++;
+  };
+  page.on('request', recordWrite);
+  const waitRun = () => page.waitForResponse(response =>
+    new URL(response.url()).pathname === runRoute && response.request().method() === 'POST');
+  const settled = async () => page.waitForFunction(element => !element.disabled, await run.elementHandle());
+  try {
+    await settled();
+    for (const keys of ['Control+Shift+Enter', 'Meta+Shift+Enter', 'Control+Meta+Enter']) {
+      await editor.press(keys);
+      await nextPaint(page);
+      assert.equal(laterWrites, 0, keys + ' wrote the SQL node despite its advertised exact shortcut');
+      assert.equal(runs().length, 1, keys + ' ran a query despite its extra modifiers');
+    }
+    const heldQuery = 'SELECT 43 AS one_held_query;';
+    await editor.fill(heldQuery);
+    await page.keyboard.down('Control');
+    try {
+      const [response] = await Promise.all([waitRun(), page.keyboard.down('Enter')]);
+      assert(response.ok(), await response.text());
+      await workbench.getByRole('cell', { name: '43', exact: true }).waitFor();
+      await settled();
+      // A second CDP down for the still-held physical Enter has repeat=true.
+      // Wait until the first request settled so the busy button can't hide a bug.
+      await page.keyboard.down('Enter');
+      await nextPaint(page);
+      assert.equal(laterWrites, 1, 'held Enter repeated the node write after the first query settled');
+      assert.deepEqual(runs().map(request => request.body.sql), [command, heldQuery]);
+    } finally {
+      await page.keyboard.up('Enter');
+      await page.keyboard.up('Control');
+    }
+    const metaQuery = 'SELECT 44 AS meta_confirmation;';
+    await editor.fill(metaQuery);
+    const [meta] = await Promise.all([waitRun(), editor.press('Meta+Enter')]);
+    assert(meta.ok(), await meta.text());
+    await workbench.getByRole('cell', { name: '44', exact: true }).waitFor();
+    assert.equal(laterWrites, 2);
+    assert.deepEqual(runs().map(request => request.body.sql), [command, heldQuery, metaQuery]);
+  } finally { page.off('request', recordWrite); }
+
   await page.keyboard.press('Escape');
   await workbench.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#root').getAttribute('inert'), null);
+  await page.waitForFunction(element => document.activeElement === element, await openWorkbench.elementHandle());
+  await exerciseToolWorkbenchInputs(page, { url, project });
   console.log('Action buttons: actual composer + menu and draft, styled tooltips without native or AT duplicate, shortcut settings menu, canvas zoom step, and one real read-only SQLite Ctrl+Enter with Chromium composition suppression');
 }

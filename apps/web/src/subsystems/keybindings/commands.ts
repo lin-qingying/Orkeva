@@ -40,6 +40,8 @@ export interface CommandDispatchOptions {
   args?: unknown;
   signal?: AbortSignal;
   undo?: CommandUndoGroup;
+  /** Runs synchronously after current availability/lifetime checks, before execution. */
+  onAccepted?: () => void;
 }
 export interface CommandMacroOptions<C> {
   signal?: AbortSignal;
@@ -205,6 +207,8 @@ export class CommandRegistry<C = unknown> {
     }
     const recording = record ? this.recording : undefined;
     try {
+      if (dispatch.signal.aborted) return { status: 'cancelled' };
+      options.onAccepted?.();
       if (dispatch.signal.aborted) return { status: 'cancelled' };
       const value = await definition.execute(context, options.args, dispatch.signal);
       // A command that completed despite a late external cancellation can still

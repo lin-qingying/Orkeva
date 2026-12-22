@@ -26,12 +26,16 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { disambiguateActionTargets } from '../../components/ui/action-target-names';
+import { plainPopoverKey } from '../../components/ui/anchored-popover';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { Dialog, popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
+import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { MarkdownView } from '../../components/ui/MarkdownView';
+import { MenuSurface } from '../../components/ui/MenuSurface';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Switch } from '../../components/ui/Switch';
@@ -40,11 +44,14 @@ import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
+import { invokeShortcutCommand } from '../../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
+import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
+import { namedCanvasAction } from '../canvas/node-action-target';
 import {
   EDGE_MODE_META,
   EDGE_MODES,
@@ -138,6 +145,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   placement: inspectorPlacement = 'anchored', onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const modelOverrideLabel = isZh ? '节点模型覆盖' : 'Model override';
   const notify = useNotificationStore((s) => s.notify);
   const viewport = useViewport();
   const { getInternalNode } = useReactFlow();
@@ -148,6 +156,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const runs = useGraphStore((s) => s.runs);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const selectNode = useGraphStore((s) => s.selectNode);
   const reviewInputInspection = useGraphStore((s) => s.reviewInputInspection);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
@@ -159,27 +168,27 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const [tabByNode, setTabByNode] = useState<Record<string, PopoverTab>>({});
   const [inputRunByScope, setInputRunByScope] = useState<Record<string, string>>({});
   const expandedInspector = useExpandedInspectorFocus();
-  const [appendMenuOpen, setAppendMenuOpen] = useState(false);
-  const [appendMenuPos, setAppendMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
+  const [appendMenu, setAppendMenu] = useState<{
+    anchor: HTMLButtonElement;
+    event: Event;
+    initialFocus: 'first' | 'last';
+    taskId: string;
+    nodeId: string;
+    visit: number;
+  } | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [promptDraft, setPromptDraft] = useState('');
   const [showRawXml, setShowRawXml] = useState(false);
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [applyingWorktree, setApplyingWorktree] = useState(false);
   const { options: catalogModels } = useModelCatalog();
-  const appendBtnRef = useRef<HTMLButtonElement>(null);
-  const appendMenuRef = useRef<HTMLDivElement>(null);
   const budgetEditorRef = useRef<HTMLDivElement>(null);
   const editedBudgetField = useRef<HTMLInputElement | null>(null);
-  const appendPopoverId = useId();
-
-  // Reset the append menu whenever node selection changes or clears
-  useEffect(() => {
-    setAppendMenuOpen(false);
-  }, [selectedNodeId]);
+  const appendMenuId = useId();
+  const activeAppendMenu = appendMenu?.taskId === activeTaskId && appendMenu.nodeId === selectedNodeId ? appendMenu : null;
+  useEffect(() => { setAppendMenu(null); }, [activeTaskId, selectedNodeId]);
 
   const node: GraphNode | null = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -217,61 +226,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     setPromptDraft(node?.prompt ?? '');
   }, [node?.id, node?.title, node?.prompt]);
 
-  const updateAppendMenuPos = useCallback(() => {
-    const rect = appendBtnRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const menuW = 304;
-    const gap = 6;
-    const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
-    const openUp = spaceBelow < 240 && rect.top > spaceBelow;
-    const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
-    setAppendMenuPos(
-      openUp
-        ? { left, bottom: window.innerHeight - rect.top + gap }
-        : { left, top: rect.bottom + gap },
-    );
-  }, []);
-
-  // The popup is a body portal; the same trigger can move without remounting
-  // when docking or when its actual canvas changes size.
-  useLayoutEffect(() => {
-    if (appendMenuOpen) updateAppendMenuPos();
-  }, [appendMenuOpen, inspectorPlacement, canvasSize.width, canvasSize.height, updateAppendMenuPos]);
-
-  useLayoutEffect(() => {
-    if (!appendMenuOpen) return;
-    pushPopoverLayer(appendPopoverId);
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        appendBtnRef.current &&
-        !appendBtnRef.current.contains(target) &&
-        appendMenuRef.current &&
-        !appendMenuRef.current.contains(target)
-      ) {
-        setAppendMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setAppendMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', updateAppendMenuPos);
-    window.addEventListener('scroll', updateAppendMenuPos, true);
-    return () => {
-      popPopoverLayer(appendPopoverId);
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('resize', updateAppendMenuPos);
-      window.removeEventListener('scroll', updateAppendMenuPos, true);
-    };
-  }, [appendMenuOpen, appendPopoverId, updateAppendMenuPos]);
-
   const contextPreview = useMemo(() => {
     if (!graph || !node) return null;
     const strict = compileNodeContext(graph, node.id, runs);
@@ -293,6 +247,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const activeTab = tabByNode[node.id] ?? defaultTabForNode(node.type);
   const setActiveTab = (tab: PopoverTab) =>
     setTabByNode((prev) => ({ ...prev, [node.id]: tab }));
+  const incomingContextRows = activeTab === 'context' && compiledContext
+    ? graph.edges.filter(edge => edge.target === node.id).map(edge => ({
+        edge, src: graph.nodes.find(candidate => candidate.id === edge.source),
+      }))
+    : [];
+  const incomingActionTargets = disambiguateActionTargets(incomingContextRows.map(({ src }) => src?.title ?? ''), {
+    unnamed: row => isZh ? `入边 ${row}` : `Incoming connection ${row}`,
+    duplicate: (source, row) => isZh ? `${source}（入边 ${row}）` : `${source} (connection ${row})`,
+  });
 
   const nodePos = layoutPositions[node.id] ?? node.position;
   const internal = getInternalNode(node.id);
@@ -324,8 +287,16 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         { id: 'config', label: isZh ? '设置' : 'Config' },
       ];
 
+  const openAppendMenu = (anchor: HTMLButtonElement, event: Event, initialFocus: 'first' | 'last') => {
+    const current = useGraphStore.getState();
+    if (current.loadingTask || current.activeTaskId !== activeTaskId || current.selectedNodeId !== node.id) return;
+    setAppendMenu({ anchor, event, initialFocus, taskId: activeTaskId, nodeId: node.id, visit: current.getTaskVisit() });
+  };
+
   const handleAppendTyped = (nextType: NodeType) => {
-    setAppendMenuOpen(false);
+    const current = useGraphStore.getState();
+    if (!activeAppendMenu || current.loadingTask || current.activeTaskId !== activeAppendMenu.taskId ||
+        current.selectedNodeId !== activeAppendMenu.nodeId || current.getTaskVisit() !== activeAppendMenu.visit) return;
     openNodeComposer({
       mode: 'append',
       parentNodeId: node.id,
@@ -354,12 +325,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     }
   };
 
-  const flushNodeDrafts = async (): Promise<boolean> => {
+  const flushNodeDrafts = async (leaving?: { field: 'title' | 'prompt'; value: string }): Promise<boolean> => {
     const patch: { title?: string; prompt?: string } = {};
-    const nextTitle = titleDraft.trim();
-    const nextPrompt = promptDraft.trim();
-    if (!isGoal && nextTitle && nextTitle !== node.title) patch.title = nextTitle;
-    if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
+    // Blurring one field should not retry another field's rejected write.
+    // The deliberate Run action still flushes both current draft values.
+    if (!isGoal && (!leaving || leaving.field === 'title')) {
+      const nextTitle = (leaving?.value ?? titleDraft).trim();
+      if (nextTitle && nextTitle !== node.title) patch.title = nextTitle;
+    }
+    if (!leaving || leaving.field === 'prompt') {
+      const nextPrompt = (leaving?.value ?? promptDraft).trim();
+      if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
+    }
     if (Object.keys(patch).length === 0) return true;
     try {
       await apiClient.updateNode(activeTaskId, node.id, patch);
@@ -439,6 +416,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               : (isZh ? '关闭节点详情' : 'Close node details')}
             icon={<X className="h-3.5 w-3.5" />}
             ref={inFocusModal ? expandedInspector.closeButtonRef : undefined}
+            data-dialog-initial-focus={inFocusModal ? "" : undefined}
             onClick={(event) => {
               const button = event.currentTarget;
               if (inFocusModal) {
@@ -484,22 +462,45 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               </Button>
             </>
           )}
-          <button
-            ref={appendBtnRef}
-            type="button"
-            aria-expanded={appendMenuOpen}
-            onClick={() => setAppendMenuOpen((v) => !v)}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          <ActionButton
+            label={t('canvas.append')}
+            variant="plain"
+            tooltip={false}
+            touchTarget="comfortable"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(activeAppendMenu)}
+            aria-controls={activeAppendMenu ? appendMenuId : undefined}
+            onClick={(event) => {
+              if (activeAppendMenu) {
+                event.currentTarget.focus({ preventScroll: true });
+                setAppendMenu(null);
+              } else openAppendMenu(event.currentTarget, event.nativeEvent, 'first');
+            }}
+            onKeyDown={(event) => {
+              if (!plainPopoverKey(event.nativeEvent) || event.shiftKey ||
+                  (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+              event.preventDefault();
+              event.stopPropagation();
+              openAppendMenu(event.currentTarget, event.nativeEvent, event.key === 'ArrowUp' ? 'last' : 'first');
+            }}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
           >
-            <Plus className="h-3 w-3" />
+            <Plus aria-hidden="true" className="h-3 w-3" />
             <span>{t('canvas.append')}</span>
-          </button>
+          </ActionButton>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
           {!isGoal && (
             <IconButton size="auto" tone="danger" label={t('canvas.deleteNode')} icon={<Trash2 className="h-3.5 w-3.5" />}
-              onClick={() => setConfirmDeleteOpen(true)} className="rounded p-1" />
+              commandId={inFocusModal || selectedEdgeId ? undefined : DELETE_SELECTION_COMMAND_ID} scope="canvas"
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                void invokeShortcutCommand(DELETE_SELECTION_COMMAND_ID, {
+                  args: { kind: 'node', taskId: activeTaskId, nodeId: node.id } satisfies NodeDeleteRequest,
+                });
+              }}
+              className="rounded p-1" />
           )}
           {activeProject && (
             <IconButton size="auto" label={t('common.openInIde')} icon={<ExternalLink className="h-3.5 w-3.5" />}
@@ -508,51 +509,26 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           )}
         </div>
 
-        {/* 4-Family Typed Node Append Picker (Portaled to body so short Goal cards never clip it) */}
-        {appendMenuOpen &&
-          appendMenuPos &&
-          typeof document !== 'undefined' &&
-          createPortal(
-            <div
-              ref={appendMenuRef}
-              data-node-append-picker
-              style={{
-                left: appendMenuPos.left,
-                top: appendMenuPos.top,
-                bottom: appendMenuPos.bottom,
-              }}
-              className="fixed z-[9998]"
-            >
-              <div className="orkeva-pop-in w-[304px] space-y-2 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 shadow-[var(--shadow-dropdown)]">
-                {NODE_FAMILIES.map((fam) => (
-                  <div key={fam.id}>
-                    <div className="mb-1 px-1 text-[10px] font-medium text-[var(--text-muted)]">
-                      {isZh ? fam.labelZh : fam.labelEn}
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {fam.types.map((nt) => {
-                        const m = NODE_TYPE_META[nt];
-                        return (
-                          <button
-                            key={nt}
-                            type="button"
-                            onClick={() => void handleAppendTyped(nt)}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                          >
-                            <span style={{ color: m.accentHex }}>
-                              <NodeRoleIcon type={nt} className="h-3 w-3" />
-                            </span>
-                            <span>{isZh ? m.labelZh : m.labelEn}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>,
-            document.body,
-          )}
+        {activeAppendMenu && createPortal(
+          <MenuSurface id={appendMenuId} label={t('canvas.append')} anchor={activeAppendMenu.anchor}
+            returnFocus={activeAppendMenu.anchor} openingEvent={activeAppendMenu.event}
+            initialFocus={activeAppendMenu.initialFocus}
+            onDismiss={() => setAppendMenu(current => current === activeAppendMenu ? null : current)}
+            groups={NODE_FAMILIES.map(family => ({
+              id: family.id,
+              label: isZh ? family.labelZh : family.labelEn,
+              items: family.types.map(type => {
+                const meta = NODE_TYPE_META[type];
+                return {
+                  id: type,
+                  label: isZh ? meta.labelZh : meta.labelEn,
+                  icon: <span style={{ color: meta.accentHex }}><NodeRoleIcon type={type} className="h-3 w-3" /></span>,
+                  onSelect: () => handleAppendTyped(type),
+                };
+              }),
+            }))} />,
+          activeAppendMenu.anchor.ownerDocument.body,
+        )}
       </div>
 
       {/* Role-Adaptive Tabs */}
@@ -776,11 +752,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               </pre>
             ) : (
               <div className="space-y-2">
-                {graph.edges
-                  .filter((e) => e.target === node.id)
-                  .map((edge) => {
+                {incomingContextRows.map(({ edge, src }, index) => {
                     const slice = compiledContext.slices.find((s) => s.edgeId === edge.id);
-                    const src = graph.nodes.find((n) => n.id === edge.source);
                     const expanded = expandedSlices[edge.id] ?? false;
                     return (
                       <div
@@ -804,12 +777,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
                           <div className="flex shrink-0 items-center gap-1.5">
                             <Switch
+                              aria-label={t('inspector.edgeEnableSwitch') + ' · ' + (src?.title ?? edge.source)}
                               checked={edge.enabled !== false}
                               onChange={(enabled) =>
                                 void apiClient.updateEdge(activeTaskId, edge.id, { enabled })
                               }
                             />
-                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')} icon={<Trash2 className="h-3 w-3" />}
+                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')}
+                              aria-label={namedCanvasAction(t('canvas.cutEdge'), incomingActionTargets[index]!, isZh)}
+                              icon={<Trash2 className="h-3 w-3" />}
                               onClick={() => void cutEdgeWithUndo(activeTaskId, edge.id, { ...edge }, t('canvas.cutEdge'), isZh, false)
                                 .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }))}
                               className="rounded p-1" />
@@ -929,47 +905,33 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* NODE CONFIG TAB (Real per-node editing: title, prompt, model, budget, permissions) */}
         {activeTab === 'config' && (
           <div className="space-y-3.5">
-            {!isGoal && (
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {isZh ? '节点标题' : 'Node title'}
-                </label>
-                <Input
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  onBlur={(e) => {
-                    if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
-                  }}
-                />
-              </div>
-            )}
+            {!isGoal && <FieldRow layout="stacked" label={isZh ? '节点标题' : 'Node title'} control={
+              <Input value={titleDraft} onChange={event => setTitleDraft(event.target.value)}
+                onCommit={event => event.currentTarget.blur()}
+                onBlur={event => {
+                  if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) {
+                    void flushNodeDrafts({ field: 'title', value: event.currentTarget.value });
+                  }
+                }} />
+            } />}
 
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {isZh ? '节点指令 (Prompt)' : 'Node prompt'}
-              </label>
-              <Textarea
-                rows={3}
-                value={promptDraft}
-                onChange={(e) => setPromptDraft(e.target.value)}
-                onBlur={(e) => {
-                  if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
-                }}
-              />
-            </div>
+            <FieldRow layout="stacked" label={isZh ? '节点指令 (Prompt)' : 'Node prompt'} control={
+              <Textarea rows={3} value={promptDraft} onChange={event => setPromptDraft(event.target.value)}
+                onBlur={event => {
+                  if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) {
+                    void flushNodeDrafts({ field: 'prompt', value: event.currentTarget.value });
+                  }
+                }} />
+            } />
 
             {!isGoal && (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '节点模型覆盖' : 'Model override'}
+                    {modelOverrideLabel}
                   </span>
                   <ModelSelect
+                    ariaLabel={modelOverrideLabel}
                     size="xs"
                     align="right"
                     allowUnset
@@ -1103,6 +1065,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     {isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
                   </span>
                   <Switch
+                    aria-label={isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
                     checked={node.config.inheritGoal}
                     onChange={(inheritGoal) =>
                       void apiClient.updateNode(activeTaskId, node.id, { inheritGoal })
@@ -1142,37 +1105,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         onClose={() => expandedInspector.close()}
         onEscape={(event) => expandedInspector.close(event.isComposing || event.repeat ? null : event.target)}
         hideHeader
+        ariaLabel={isZh ? '节点详情' : 'Node details'}
         maxWidthClass="max-w-[820px]"
       >
         <div ref={expandedInspector.expandedRegionRef} className="h-[640px] max-h-[84vh] bg-[var(--bg-panel)]">
           {renderContent(true)}
         </div>
       </Dialog>
-
-      <ConfirmDialog
-        open={confirmDeleteOpen}
-        title={t('canvas.deleteNodeTitle')}
-        description={t('canvas.deleteNodeDesc')}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setConfirmDeleteOpen(false)}
-        onConfirm={() => {
-          setConfirmDeleteOpen(false);
-          expandedInspector.close();
-          void apiClient
-            .deleteNode(activeTaskId, node.id)
-            .then(() => {
-              selectNode(null);
-              notify(t('canvas.deleteNode'), { kind: 'info' });
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete node', {
-                kind: 'error',
-              }),
-            );
-        }}
-      />
 
       <ConfirmDialog
         open={confirmRestoreOpen}

@@ -1,3 +1,4 @@
+import './canvas-controls.css';
 import { captureBoxMoveDrag, completedBoxMoves, isCurrentBoxMoveDrag, type BoxMoveDrag } from './box-move-drag';
 import { boxedMoveNodeIds, type BoxMoveSelection } from './box-move-selection';
 import { captureEdgeHistoryVisit, recordCreatedEdgeUndo } from './cut-edge-with-undo';
@@ -25,9 +26,6 @@ import {
   GitBranch,
   LayoutGrid,
   Loader2,
-  Maximize2,
-  MessageSquare,
-  Minus,
   Play,
   Plus,
   RotateCcw,
@@ -36,8 +34,11 @@ import {
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../../components/ui/ContextMenu';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import {
+  ContextMenu, contextMenuOpening, dismissContextMenu, isContextMenuKey,
+  type ContextMenuGroup, type ContextMenuItem, type ContextMenuOpening,
+} from '../../components/ui/ContextMenu';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -46,13 +47,20 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgePopover } from '../inspector/EdgePopover';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from '../inspector/review-document-start-notice';
+import { OpenChatAction } from '../chat/OpenChatAction';
 import { CanvasWorkspace } from './CanvasWorkspace';
+import { CanvasZoomActions } from './CanvasZoomActions';
+import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
+import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
 import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
+import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
+import { canvasNodeTargetName } from './node-action-target';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from './canvas-task-visit';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
 import {
@@ -78,11 +86,9 @@ function loadSavedViewport(taskId: string | null): Viewport | null {
     if (
       Number.isFinite(parsed.x) &&
       Number.isFinite(parsed.y) &&
-      Number.isFinite(parsed.zoom) &&
-      parsed.zoom >= 0.2 &&
-      parsed.zoom <= 2
+      Number.isFinite(parsed.zoom) && parsed.zoom > 0
     ) {
-      return parsed;
+      return { ...parsed, zoom: clampCanvasZoom(parsed.zoom) };
     }
     return null;
   } catch {
@@ -105,7 +111,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
-  const { setCenter, getZoom, zoomIn, zoomOut, fitView, setViewport, screenToFlowPosition } =
+  const { setCenter, getZoom, fitView, setViewport, screenToFlowPosition } =
     useReactFlow();
 
   const flowStore = useStoreApi<SemanticFlowNode, ContextFlowEdge>();
@@ -119,7 +125,6 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const singleArrow = useRef<{ event: KeyboardEvent; nodeId: string } | null>(null);
   const [boxPreview, setBoxPreview] = useState<Record<string, Position> | null>(null);
   const openSettings = useLayoutStore((s) => s.openSettings);
-  const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const nodeInspectionRef = useRef<HTMLDivElement>(null);
@@ -293,12 +298,15 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const setPlanningPending = useGraphStore((s) => s.setPlanningPending);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
 
-  const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string }) | null>(null);
-  const [paneCreateMenu, setPaneCreateMenu] = useState<{
-    screenX: number;
-    screenY: number;
-    flowPos: { x: number; y: number };
-  } | null>(null);
+  const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string; visit: CanvasTaskVisit }) | null>(null);
+  const currentNodeMenu = useGraphStore(state => nodeMenu && isCurrentCanvasTaskVisit(nodeMenu.visit, state) ? nodeMenu : null);
+  const { pending: nodeMenuForkPending, run: forkMenuNode } = useCanvasNodeAction(currentNodeMenu?.nodeId, 'fork', isZh);
+  const [paneCreateMenu, setPaneCreateMenu] = useState<(ContextMenuOpening & {
+    flowPos: Position;
+    visit: number;
+    taskId: string;
+    graphIdentity: NodeInspectionGraphIdentity;
+  }) | null>(null);
   const [pendingDeleteNodeId, setPendingDeleteNodeId] = useState<string | null>(null);
   const [retryingPlan, setRetryingPlan] = useState(false);
 
@@ -315,15 +323,6 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     obs.observe(el);
     return () => obs.disconnect();
   }, [hasNodes]);
-
-  useEffect(() => {
-    if (!paneCreateMenu) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPaneCreateMenu(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [paneCreateMenu]);
 
   // Restore saved viewport when switching tasks
   useEffect(() => {
@@ -489,12 +488,44 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     [activeTaskId, canvasSettings?.defaultEdgePayloadMode, isZh, notify],
   );
 
-  const handleCreateStandaloneNode = (nodeType: NodeType) => {
-    if (!paneCreateMenu) return;
-    const pos = paneCreateMenu.flowPos;
-    setPaneCreateMenu(null);
-    openNodeComposer({ mode: 'standalone', position: pos, defaultType: nodeType });
+  const openPaneCreateMenu = (event: MouseEvent | KeyboardEvent) => {
+    const target = containerRef.current;
+    const current = useGraphStore.getState();
+    if (!target || !activeTaskId || current.activeTaskId !== activeTaskId || current.loadingTask || !graph ||
+        !isSameNodeInspectionGraph(current.graph, graph)) return false;
+    const opening = contextMenuOpening(event, target);
+    const rect = target.getBoundingClientRect();
+    const triggerPoint = event.type === 'keydown' ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+      : { x: opening.x, y: opening.y };
+    keyboardInspection.current = null;
+    setNodeMenu(null);
+    setPaneCreateMenu({ ...opening, ...triggerPoint, flowPos: screenToFlowPosition(triggerPoint),
+      visit: current.getTaskVisit(), taskId: activeTaskId, graphIdentity: { id: graph.id, createdAt: graph.createdAt } });
+    return true;
   };
+
+  const isCurrentPaneCreate = (opening: NonNullable<typeof paneCreateMenu>) => {
+    const current = useGraphStore.getState();
+    return current.activeTaskId === opening.taskId && current.getTaskVisit() === opening.visit && !current.loadingTask &&
+      isSameNodeInspectionGraph(current.graph, opening.graphIdentity);
+  };
+
+  const paneCreateGroups = (opening: NonNullable<typeof paneCreateMenu>): ContextMenuGroup[] => NODE_FAMILIES.map(family => ({
+    id: family.id,
+    label: isZh ? family.labelZh : family.labelEn,
+    items: family.types.map(type => {
+      const meta = NODE_TYPE_META[type];
+      return {
+        id: type,
+        label: isZh ? meta.labelZh : meta.labelEn,
+        icon: <span style={{ color: meta.accentHex }}><NodeRoleIcon type={type} className="h-3.5 w-3.5" /></span>,
+        onSelect: () => {
+          if (!isCurrentPaneCreate(opening)) return;
+          openNodeComposer({ mode: 'standalone', position: opening.flowPos, defaultType: type });
+        },
+      };
+    }),
+  }));
 
   const handleRetryPlanning = async () => {
     if (!activeTaskId || !graph?.rootGoal || retryingPlan) return;
@@ -520,8 +551,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   };
 
   const nodeContextMenuItems: ContextMenuItem[] = useMemo(() => {
-    if (!nodeMenu || !activeTaskId) return [];
-    const target = nodesById.get(nodeMenu.nodeId);
+    if (!currentNodeMenu || !activeTaskId) return [];
+    const target = nodesById.get(currentNodeMenu.nodeId);
     if (!target) return [];
     const items: ContextMenuItem[] = [];
     if (target.type !== 'goal') {
@@ -538,7 +569,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       id: 'fork',
       label: t('canvas.fork'),
       icon: <GitBranch className="h-3.5 w-3.5" />,
-      onSelect: () => void apiClient.forkNode(activeTaskId, target.id),
+      disabled: nodeMenuForkPending,
+      onSelect: () => forkMenuNode(canvasNodeTargetName(graph?.nodes, target, isZh)),
     });
     items.push({
       id: 'append',
@@ -568,7 +600,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       });
     }
     return items;
-  }, [activeTaskId, graph, isZh, nodeMenu, nodesById, openNodeComposer, t]);
+  }, [activeTaskId, currentNodeMenu, forkMenuNode, graph, isZh, nodeMenuForkPending, nodesById, openNodeComposer, t]);
 
   const isPlanning =
     graph?.status === 'planning' ||
@@ -707,7 +739,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 ? '你可以直接新建代码节点、内容实体卡、活体终端/浏览器工具，拖入图片/文件，或让右侧总控助手为你规划编排。'
                 : 'Add a node, drop files/images directly onto the canvas, or open Chat to orchestrate.'}
             </p>
-            <div className="mt-1 flex items-center gap-2">
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
               <Button
                 variant="primary"
                 size="sm"
@@ -722,14 +754,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('canvas.addNode')}</span>
               </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setAssistantOpen(true)}
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>{t('canvas.openChat')}</span>
-              </Button>
+              <OpenChatAction variant="secondary" size="sm" />
             </div>
             <NodeComposerDialog />
             <ToolWorkbenchDialog />
@@ -817,6 +842,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     <div
       ref={containerRef}
       data-canvas-workspace-surface
+      role="region" aria-label={isZh ? '画布' : 'Canvas'} tabIndex={0}
       onPointerDownCapture={(event) => {
         if (event.isPrimary) lastPointer.current = event.pointerId;
       }}
@@ -824,8 +850,16 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => void handleDropFiles(e, false)}
+      data-canvas-node-interaction=""
       onKeyDownCapture={(event) => {
         const target = event.target;
+        if (protectCanvasNodeControlKey(event.currentTarget, target, event.key)) return;
+        const openContext = isContextMenuKey(event.nativeEvent);
+        if (openContext && target === event.currentTarget && openPaneCreateMenu(event.nativeEvent)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (target instanceof HTMLElement &&
             ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
           if (hasMoveSelection && target.matches('.react-flow__node[data-id], .react-flow__nodesselection-rect')) {
@@ -848,8 +882,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
             singleArrow.current = { event: event.nativeEvent, nodeId };
           }
         }
+        const openNodeMenu = openContext;
         if (
-          !isNodeInspectionKey(event.nativeEvent) || event.defaultPrevented ||
+          (!openNodeMenu && !isNodeInspectionKey(event.nativeEvent)) || event.defaultPrevented ||
           !(target instanceof HTMLElement) || !target.matches('.react-flow__node[data-id]')
         ) return;
         const nodeId = target.dataset.id;
@@ -857,10 +892,17 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (!activeTaskId || opened.activeTaskId !== activeTaskId || opened.loadingTask || !graph ||
             !isSameNodeInspectionGraph(opened.graph, graph) || !nodeId || !nodesById.has(nodeId)) return;
 
-        // Consume only Enter on the wrapper, not the buttons and editors inside it.
+        // Consume only keys on the node wrapper, not its buttons or editors.
         event.preventDefault();
         event.stopPropagation();
         setPaneCreateMenu(null);
+        if (openNodeMenu) {
+          keyboardInspection.current = null;
+          selectNode(nodeId);
+          const visit = captureCanvasTaskVisit(opened);
+          if (visit) setNodeMenu({ ...contextMenuOpening(event.nativeEvent, target), nodeId, visit });
+          return;
+        }
         setNodeMenu(null);
         keyboardInspection.current = {
           taskId: activeTaskId, graphIdentity: { id: graph.id, createdAt: graph.createdAt },
@@ -869,7 +911,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (nodeId === selectedNodeId) nodeInspectionRef.current?.focus({ preventScroll: true });
         else selectNode(nodeId);
       }}
-      className="relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none"
+      className="@container/orkeva-canvas relative h-full w-full overflow-hidden bg-[var(--bg-canvas)] select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]"
     >
       <ReactFlow
         nodes={flowNodes}
@@ -930,7 +972,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           setPaneCreateMenu(null);
           selectNode(node.id);
         }}
-        onNodeDoubleClick={(_, node) => {
+        onNodeDoubleClick={(event, node) => {
+          // One card-level workbench opener. Inner actions keep the double-click they own.
+          if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target) ||
+              isCanvasNodeControlTarget(event.target)) return;
           const target = nodesById.get(node.id);
           if (target && (target.nodeKind === 'tool' || target.toolConfig)) {
             openToolWorkbench(target.id);
@@ -938,22 +983,15 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         }}
         onNodeContextMenu={(e, node) => {
           e.preventDefault();
+          const visit = captureCanvasTaskVisit(useGraphStore.getState());
+          if (!visit) return;
           setPaneCreateMenu(null);
           selectNode(node.id);
-          setNodeMenu({ x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, nodeId: node.id });
+          setNodeMenu({ ...contextMenuOpening(e.nativeEvent, e.currentTarget instanceof HTMLElement ? e.currentTarget : null),
+            nodeId: node.id, visit });
         }}
-        onPaneContextMenu={(e) => {
-          e.preventDefault();
-          setNodeMenu(null);
-          const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
-          const rect = containerRef.current?.getBoundingClientRect();
-          const localX = rect ? e.clientX - rect.left : e.clientX;
-          const localY = rect ? e.clientY - rect.top : e.clientY;
-          setPaneCreateMenu({
-            screenX: Math.max(12, Math.min(localX, canvasSize.width - 316)),
-            screenY: Math.max(12, Math.min(localY, canvasSize.height - 360)),
-            flowPos,
-          });
+        onPaneContextMenu={(event) => {
+          if (openPaneCreateMenu('nativeEvent' in event ? event.nativeEvent : event)) event.preventDefault();
         }}
         onPaneClick={() => {
           keyboardInspection.current = null;
@@ -968,8 +1006,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         onMoveEnd={(_, viewport) => {
           saveViewport(activeTaskId, viewport);
         }}
-        minZoom={0.25}
-        maxZoom={1.75}
+        minZoom={CANVAS_ZOOM.min}
+        maxZoom={CANVAS_ZOOM.max}
         defaultViewport={{ x: 64, y: 96, zoom: 0.9 }}
         proOptions={{ hideAttribution: true }}
         deleteKeyCode={null}
@@ -979,6 +1017,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         {canvasSettings?.showMiniMap !== false && (
           <MiniMap
             position="bottom-left"
+            className="orkeva-canvas-minimap"
             pannable
             zoomable
             maskColor="var(--minimap-mask)"
@@ -1056,14 +1095,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                     <RotateCcw className="h-3 w-3" />
                     <span>{t('canvas.retryPlanning')}</span>
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setAssistantOpen(true)}
-                  >
-                    <MessageSquare className="h-3 w-3" />
-                    <span>{t('canvas.openChat')}</span>
-                  </Button>
+                  <OpenChatAction variant="ghost" size="xs" />
                 </div>
               </div>
             </div>
@@ -1071,44 +1103,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         </div>
       )}
 
-      {/* Right-Click Blank Canvas -> 4-Family Create Node Picker */}
-      {paneCreateMenu && (
-        <div
-          style={{ left: paneCreateMenu.screenX, top: paneCreateMenu.screenY }}
-          onClick={(e) => e.stopPropagation()}
-          className="orkeva-dialog-in absolute z-40 w-[304px] space-y-2 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 shadow-[var(--shadow-dropdown)]"
-        >
-          <div className="flex items-center justify-between px-0.5">
-            <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
-              {t('canvas.createNodeHere')}
-            </span>
-          </div>
-          {NODE_FAMILIES.map((fam) => (
-            <div key={fam.id}>
-              <div className="mb-1 px-0.5 text-[10px] font-medium text-[var(--text-muted)]">
-                {isZh ? fam.labelZh : fam.labelEn}
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {fam.types.map((nt) => {
-                  const m = NODE_TYPE_META[nt];
-                  return (
-                    <button
-                      key={nt}
-                      type="button"
-                      onClick={() => void handleCreateStandaloneNode(nt)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                    >
-                      <span style={{ color: m.accentHex }}>
-                        <NodeRoleIcon type={nt} className="h-3 w-3" />
-                      </span>
-                      <span>{isZh ? m.labelZh : m.labelEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
+      {paneCreateMenu && isCurrentPaneCreate(paneCreateMenu) && (
+        <ContextMenu {...paneCreateMenu} label={t('canvas.createNodeHere')} keepOpenOnTrigger={false}
+          groups={paneCreateGroups(paneCreateMenu)}
+          onClose={() => setPaneCreateMenu(current => dismissContextMenu(current, paneCreateMenu))} />
       )}
 
       {hasMoveSelection && (
@@ -1117,10 +1115,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         </div>
       )}
 
-      {/* Canvas Controls */}
-      <div className="absolute right-3.5 bottom-3.5 z-20 flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]">
-        <button
-          type="button"
+      <div className="orkeva-canvas-controls absolute right-3.5 bottom-3.5 z-20 flex flex-wrap items-center justify-end gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]">
+        <ActionButton label={t('canvas.addNode')} variant="ghost" size="xs" touchTarget="comfortable"
           onClick={() => {
             const maxX = graph.nodes.reduce(
               (acc, n) => Math.max(acc, (layoutPositions[n.id] ?? n.position).x),
@@ -1131,72 +1127,47 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
               position: { x: maxX + 340, y: 220 },
               defaultType: 'code',
             });
-          }}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
-        >
-          <Plus className="h-3.5 w-3.5 text-[var(--accent)]" />
+          }}>
+          <Plus className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
           <span>{t('canvas.addNode')}</span>
-        </button>
+        </ActionButton>
 
-        <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="plain" shortcutDisabled={!graph?.nodes.length}
-          onClick={() => void handleAutoLayout()}
-          hintClassName="absolute right-0 bottom-full z-30 mb-1"
-          className="relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <LayoutGrid className="h-3.5 w-3.5" />
+        <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="ghost" size="xs"
+          touchTarget="comfortable" shortcutDisabled={!graph?.nodes.length}
+          onClick={() => void handleAutoLayout()} hintPlacement="above-end" className="relative">
+          <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t('canvas.layout')}</span>
         </ActionButton>
 
-        <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <button
-          type="button"
-          onClick={() => setFollowActive(!followActive)}
-          className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] transition ${
-            followActive
-              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-              : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-          }`}
-        >
-          <Crosshair className="h-3.5 w-3.5" />
+        <ActionButton label={t('canvas.follow')} aria-pressed={followActive} variant="ghost" size="xs"
+          touchTarget="comfortable" onClick={() => setFollowActive(!followActive)}
+          className="aria-pressed:bg-[var(--bg-active)] aria-pressed:text-[var(--text-primary)]">
+          <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t('canvas.follow')}</span>
-        </button>
+        </ActionButton>
 
-        <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
+        <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <IconButton
-          size="xs"
-          label={t('canvas.zoomOut')}
-          icon={<Minus className="h-3.5 w-3.5" />}
-          onClick={() => void zoomOut({ duration: 180 })}
-        />
-        <IconButton
-          size="xs"
-          label={t('canvas.zoomIn')}
-          icon={<Plus className="h-3.5 w-3.5" />}
-          onClick={() => void zoomIn({ duration: 180 })}
-        />
-        <IconButton
-          size="xs"
-          label={t('canvas.fitView')}
-          icon={<Maximize2 className="h-3.5 w-3.5" />}
-          onClick={() => void fitView({ padding: 0.2, duration: 280 })}
-        />
+        <CanvasZoomActions />
       </div>
 
       <EdgePopover canvasSize={canvasSize} />
       <NodeComposerDialog />
       <ToolWorkbenchDialog />
 
-      {nodeMenu && (
+      {currentNodeMenu && nodeContextMenuItems.length > 0 && (
         <ContextMenu
-          x={nodeMenu.x}
-          y={nodeMenu.y}
-          openingEvent={nodeMenu.openingEvent}
+          x={currentNodeMenu.x}
+          y={currentNodeMenu.y}
+          openingEvent={currentNodeMenu.openingEvent}
+          returnFocus={currentNodeMenu.returnFocus}
+          label={t('kb.actions') + ': ' + nodesById.get(currentNodeMenu.nodeId)?.title}
           items={nodeContextMenuItems}
-          onClose={() => setNodeMenu((current) => dismissContextMenu(current, nodeMenu))}
+          onClose={() => setNodeMenu((current) => dismissContextMenu(current, currentNodeMenu))}
         />
       )}
 

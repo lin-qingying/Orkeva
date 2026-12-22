@@ -1,10 +1,17 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { ProviderConfigSchema, ProviderEndpointsSchema, ProviderKeyAccountSchema } from '@orkeva/shared';
+import {
+  ModelPricingMutationRequestSchema,
+  ProviderConfigSchema,
+  ProviderEndpointsSchema,
+  ProviderKeyAccountSchema,
+  ProviderRateMutationRequestSchema,
+} from '@orkeva/shared';
 import { PROVIDER_PRESETS } from '../infrastructure/providers/presets.js';
 import {
   ProviderCredentialSourceError,
   ProviderCustomHeaderSourceError,
+  ProviderModelIdentityConflict,
   type LocalProviderStore,
   type ProviderUpdate,
 } from '../infrastructure/providers/provider-store.js';
@@ -19,6 +26,10 @@ const providerUpdate = ProviderConfigSchema.partial().extend({
   keys: z.array(keyDraft).optional(),
 });
 
+// Existing clients can still replace models as before. The General editor
+// explicitly gives current per-model prices their own durable owner.
+const providerConfigurationUpdate = providerUpdate.extend({ preserveModelPricing: z.literal(true).optional() });
+
 export function createProviderRoutes(providerStore: LocalProviderStore) {
   const router = new Hono();
 
@@ -28,6 +39,9 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
     }
     if (err instanceof ProviderCustomHeaderSourceError) {
       return c.json({ error: err.message, code: 'PROVIDER_CUSTOM_HEADER_SOURCE_REQUIRED' }, 409);
+    }
+    if (err instanceof ProviderModelIdentityConflict) {
+      return c.json({ error: err.message, code: 'provider_model_identity_conflict' }, 409);
     }
     throw err;
   });
@@ -55,13 +69,46 @@ export function createProviderRoutes(providerStore: LocalProviderStore) {
 
   router.patch('/:id', async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const parsed = providerUpdate.safeParse(body);
+    const parsed = providerConfigurationUpdate.safeParse(body);
     if (!parsed.success) {
       return c.json({ error: 'Invalid provider update', issues: parsed.error.issues }, 400);
     }
-    const provider = providerStore.patch(c.req.param('id'), parsed.data);
+    const { preserveModelPricing, ...patch } = parsed.data;
+    const provider = providerStore.patch(c.req.param('id'), patch, preserveModelPricing);
     if (!provider) return c.json({ error: 'Provider not found' }, 404);
     return c.json({ provider });
+  });
+
+  router.patch('/:id/price-rate', async (c) => {
+    const parsed = ProviderRateMutationRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ code: 'invalid_provider_rate', error: 'Invalid provider rate request.' }, 400);
+    const result = providerStore.patchProviderRate(c.req.param('id'), parsed.data);
+    switch (result.kind) {
+      case 'updated': return c.json({ priceRate: result.priceRate });
+      case 'not_found': return c.json({ code: 'provider_not_found', error: 'Provider not found.' }, 404);
+      case 'conflict': return c.json({
+        code: 'provider_rate_conflict',
+        error: 'The saved provider rate changed. Review the latest rate before retrying.',
+        current: { priceRate: result.priceRate },
+      }, 409);
+    }
+  });
+
+  router.patch('/:id/model-pricing', async (c) => {
+    const parsed = ModelPricingMutationRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ code: 'invalid_model_pricing', error: 'Invalid model pricing request.' }, 400);
+    const updated = providerStore.patchModelPricing(c.req.param('id'), parsed.data);
+    switch (updated.kind) {
+      case 'updated': return c.json(updated.result);
+      case 'not_found': return c.json({ code: 'model_pricing_not_found', error: 'Provider or model not found.' }, 404);
+      case 'pricing_conflict': return c.json({
+        code: 'pricing_conflict', error: 'The saved model pricing changed. Reopen the editor to review the latest rates.',
+        current: updated.current,
+      }, 409);
+      case 'catalog_pricing_unavailable': return c.json({
+        code: 'catalog_pricing_unavailable', error: 'No synced catalog pricing is available for this model.',
+      }, 422);
+    }
   });
 
   router.delete('/:id', (c) => {

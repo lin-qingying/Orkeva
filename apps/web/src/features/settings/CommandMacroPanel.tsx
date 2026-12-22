@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react';
 import { KeymapMacroSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapBinding, type KeymapMacro } from '@orkeva/shared';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { useI18n } from '../../subsystems/i18n';
 import { invokeShortcutCommand, shortcutCommands } from '../../subsystems/keybindings/runtime';
-import { kbInput } from './BindingEditor';
+import { compactFieldClassName } from '../../components/ui/Input';
 import { validCondition } from './keybinding-settings-model';
 
 /** Only approved command IDs/arguments enter a macro. Recording survives closing Settings,
@@ -53,22 +54,24 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
     } catch { setNotice(zh ? '执行失败。' : 'Execution failed.'); }
     finally { if (abort.current === controller) { abort.current = null; setActive(null); } }
   };
+  const runLabel = zh ? '运行已保存的宏' : 'Run saved macro';
   const content = <div className="space-y-2 text-xs">
     {!embedded && <p className="text-[var(--text-muted)]">{zh ? '只录入允许记录的命令，不录入按键或聊天内容。开始后可关闭设置，执行操作，再回来停止并保存。' : 'Only commands that opt in are recorded, not keys or chat text. Start, close Settings, perform actions, then return to stop and save.'}</p>}
     <div className="flex flex-wrap items-center gap-2">
-      <select className={kbInput} aria-label={t('kb.macro')} value={id} onChange={e => load(macros.find(m => m.id === e.target.value))}>
+      <select className={compactFieldClassName()} aria-label={t('kb.macro')} value={id} onChange={e => load(macros.find(m => m.id === e.target.value))}>
         <option value="">{zh ? '新命令宏' : 'New macro'}</option>{macros.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
       </select>
       <Button size="xs" aria-pressed={recording} onClick={toggle}>{recording ? (zh ? '停止录制' : 'Stop recording') : (zh ? '录制命令' : 'Record commands')}</Button>
     </div>
-    <label className="grid gap-1">{zh ? '宏名称' : 'Macro name'}<input className={kbInput} value={name} maxLength={120} onChange={e => setName(e.target.value)} /></label>
+    <label className="grid gap-1">{zh ? '宏名称' : 'Macro name'}<input className={compactFieldClassName()} value={name} maxLength={120} onChange={e => setName(e.target.value)} /></label>
     <label className="grid gap-1">{zh ? '有序命令步骤（JSON）' : 'Ordered command steps (JSON)'}
-      <textarea className={kbInput + ' min-h-20 font-mono'} value={steps} maxLength={65536} onChange={e => setSteps(e.target.value)}
+      <textarea className={compactFieldClassName('min-h-20 font-mono')} value={steps} maxLength={65536} onChange={e => setSteps(e.target.value)}
         placeholder={'[{"id":"toggleSidebar"}]'} /></label>
     <div className="flex flex-wrap gap-2"><Button size="xs" disabled={!name.trim() || recording} onClick={() => void saveDraft()}>{t('common.save')}</Button>
       {id && macros.some(m => m.id === id) && <>
         <Button size="xs" onClick={() => bind({ id: 'macro-key.' + id, commandId: RUN_KEYMAP_MACRO_COMMAND_ID, combo: '', scope: 'global', args: { id } })}>{zh ? '绑定快捷键' : 'Assign shortcut'}</Button>
-        <Button size="xs" disabled={Boolean(active) || recording} onClick={() => { const macro = macros.find(m => m.id === id); if (macro) void run(macro); }}>{zh ? '运行已保存的宏' : 'Run saved macro'}</Button>
+        <ActionButton size="xs" label={runLabel} disabled={Boolean(active) || recording}
+          onClick={() => { const macro = macros.find(m => m.id === id); if (macro) void run(macro); }}>{runLabel}</ActionButton>
       </>}
       {active && <Button size="xs" onClick={() => abort.current?.abort()}>{t('common.cancel')}</Button>}
     </div>

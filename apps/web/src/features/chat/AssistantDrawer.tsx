@@ -25,7 +25,7 @@ export function AssistantDrawer() {
           <IconButton size="xs" label={assistantDocked ? t('assistant.float') : t('assistant.dock')}
             icon={assistantDocked ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
             onClick={() => setAssistantDocked(!assistantDocked)} />
-          <IconButton size="xs" label={t('common.close')} icon={<X className="h-3.5 w-3.5" />}
+          <IconButton size="xs" commandId="toggleAssistant" hintPlacement="before" label={t('common.close')} icon={<X className="h-3.5 w-3.5" />}
             onClick={() => setAssistantOpen(false)} />
         </div>
       </div>

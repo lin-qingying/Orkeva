@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { CircleDot, Keyboard } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
@@ -12,6 +13,8 @@ export interface ShortcutCaptureFieldProps {
   value: string;
   onCapture(value: string): void;
   onAccept?(): void;
+  /** Whether bare Enter can currently reach onAccept on this recording field. */
+  onAcceptAvailableChange?(available: boolean): void;
   onCancel?(): void;
   onPause?(): void;
   /** Used by filters that mount only in response to their explicit record action. */
@@ -48,6 +51,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
       session.current();
       session.current = null;
       setShortcutCaptureActive(false);
+      current.current.onAcceptAvailableChange?.(false);
     }, []);
     const pause = useCallback(() => {
       if (!session.current) return;
@@ -83,6 +87,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
       };
       setShortcutCaptureActive(true);
       setActive(true);
+      current.current.onAcceptAvailableChange?.(true);
     }, [pause]);
 
     useLayoutEffect(() => {
@@ -103,11 +108,13 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
     const status = t(state === 'preview' ? 'kb.capturePreview' : state === 'listening' ? 'kb.captureListening' : 'kb.captureIdle');
     const StatusIcon = active ? CircleDot : Keyboard;
     return <>
-      <button ref={updateRef} type="button" aria-label={props.label}
+      <Button ref={updateRef} variant="plain" type="button" aria-label={props.label}
         aria-describedby={props.showStatus ? statusId : undefined}
         aria-keyshortcuts={active ? undefined : 'Enter Space'}
         data-shortcut-capture={active ? 'active' : 'idle'} data-capture-state={state}
         onClick={activate} onBlur={pause}
+        onCompositionStart={() => { if (session.current) current.current.onAcceptAvailableChange?.(false); }}
+        onCompositionEnd={() => { if (session.current) current.current.onAcceptAvailableChange?.(true); }}
         className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-left text-[12px] outline-none transition-colors ${active ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]'} ${props.className ?? ''}`}>
         <span className="min-w-0 shrink overflow-hidden">
           {display ? <ShortcutGesturePreview value={display} /> :
@@ -118,7 +125,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
           <StatusIcon size={12} className={active ? 'text-[var(--accent)]' : undefined} />
           <span className="sr-only @min-[9rem]/capture:not-sr-only">{status}</span>
         </span>}
-      </button>
+      </Button>
       {props.showStatus && <span id={statusId} role="status" className="sr-only">
         {status}{display ? ': ' + formatComboLabel(display, t) : ''}
       </span>}

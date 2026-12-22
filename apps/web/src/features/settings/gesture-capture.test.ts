@@ -207,6 +207,20 @@ describe('automatic isolated cycles', () => {
     stop();
   });
 
+  it('ignores a held key from an earlier action, then records independent physical press/release cycles', () => {
+    const { host, step, accept, stop } = setupCycles(true);
+    expect(key(host, 'keydown', 'Enter', { code: 'Enter', repeat: true, timeStamp: 0 }).defaultPrevented).toBe(true);
+    key(host, 'keyup', 'Enter', { code: 'Enter', timeStamp: 20 });
+    expect(key(host, 'keydown', 'q', { code: 'KeyA', repeat: true, timeStamp: 30 }).defaultPrevented).toBe(true);
+    key(host, 'keyup', 'q', { code: 'KeyA', timeStamp: 40 });
+    expect(step).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    press(host, 'q', 60, { code: 'KeyA' });
+    press(host, 'a', 110, { code: 'KeyA' });
+    expect(step.mock.calls).toEqual([['Code:KeyA'], ['Tap:2:Code:KeyA']]);
+    stop();
+  });
+
   it('does not replace the draft after one bare modifier and Enter can still confirm it', () => {
     const { host, step, accept, stop } = setupCycles();
     press(host, 'Shift', 0, { code: 'ShiftLeft', shiftKey: true });

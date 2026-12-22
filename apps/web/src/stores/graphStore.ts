@@ -4,6 +4,7 @@ import type {
   ChatToolStep,
   EdgePayloadMode,
   Graph,
+  GraphNode,
   NodeType,
   Position,
   Project,
@@ -12,8 +13,11 @@ import type {
   WsServerEvent,
 } from '@orkeva/shared';
 import { retainedBoxMoveSelection, type BoxMoveSelection } from '../features/canvas/box-move-selection';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from '../features/canvas/canvas-task-visit';
 import { createDragPositionNotice } from '../features/canvas/drag-position-notice';
 import { computeElkLayout } from '../features/canvas/layout';
+import { reconcileArtifactGraphNode } from '../features/canvas/nodes/artifact-save-acknowledgement';
+import { reconcileDecisionGraphNode } from '../features/canvas/nodes/canvas-decision-choice';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
 import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
@@ -99,6 +103,7 @@ interface GraphWorkspaceState {
   redoStack: CanvasUndoEntry[];
   nodeComposerRequest: NodeComposerRequest | null;
   activeToolWorkbenchNodeId: string | null;
+  toolWorkbenchOpening: number;
 
   // Ephemeral visual animations
   pulsingEdges: Record<string, EdgePulseVisual>;
@@ -108,9 +113,13 @@ interface GraphWorkspaceState {
   // Actions
   setWsConnected: (connected: boolean) => void;
   openTask: (taskId: string) => Promise<void>;
-  syncActiveTaskSilently: () => Promise<void>;
+  syncActiveTaskSilently: () => Promise<Graph | null | undefined>;
   clearActiveTask: () => void;
   applyEvent: (event: WsServerEvent) => void;
+  /** Publish confirmed, narrowly reconciled node fields without reopening the graph or resurrecting a node. */
+  reconcileCanvasNodeAcknowledgement: (
+    origin: CanvasTaskVisit, nodeId: string, reconcile: (node: GraphNode) => GraphNode | null,
+  ) => boolean;
   selectNode: (nodeId: string | null) => void;
   selectEdge: (edgeId: string | null) => void;
   beginBoxMoveSelection: () => BoxMoveSelection | null;
@@ -129,7 +138,9 @@ interface GraphWorkspaceState {
   replaceMessages: (messages: ChatMessage[], revision?: number) => void;
   syncChatHistory: () => Promise<void>;
   setForceCanvasTask: (taskId: string | null) => void;
-  pushUndoEntry: (entry: CanvasUndoEntry) => void;
+  /** Async producers supply the visit captured before their request. */
+  pushUndoEntry: (entry: CanvasUndoEntry, origin?: CanvasTaskVisit) => void;
+  canMoveCanvasHistory: (action: 'undo' | 'redo') => boolean;
   undoCanvas: () => Promise<string | null>;
   redoCanvas: () => Promise<string | null>;
   openNodeComposer: (req: NodeComposerRequest) => void;
@@ -155,34 +166,60 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   let taskVisit = 0;
   let loadedVisit = -1;
   let detailOrder = 0;
-  const pendingGuardedEdgeHistory = new Set<CanvasUndoEntry>();
-  const moveGuardedEdgeEntry = async (entry: CanvasUndoEntry, action: 'undo' | 'redo') => {
-    if (pendingGuardedEdgeHistory.has(entry)) return null;
-    const visit = taskVisit;
+  const historyOrigins = new WeakMap<CanvasUndoEntry, CanvasTaskVisit>();
+  let pendingHistory: { origin: CanvasTaskVisit } | null = null;
+  const historyEntryIsCurrent = (entry: CanvasUndoEntry, state: GraphWorkspaceState) => {
+    const origin = historyOrigins.get(entry);
+    return origin !== undefined && isCurrentCanvasTaskVisit(origin, state);
+  };
+  const historyIsPending = (state: GraphWorkspaceState) =>
+    pendingHistory !== null && isCurrentCanvasTaskVisit(pendingHistory.origin, state);
+  const moveCanvasHistory = async (action: 'undo' | 'redo') => {
+    const current = get();
+    const origin = captureCanvasTaskVisit(current);
+    if (!origin || historyIsPending(current)) return null;
     const from = action === 'undo' ? 'undoStack' : 'redoStack';
-    const discard = () => {
-      if (taskVisit !== visit) return;
-      set((state) => ({ [from]: state[from].filter((item) => item !== entry) }));
-    };
-    pendingGuardedEdgeHistory.add(entry);
+    const to = action === 'undo' ? 'redoStack' : 'undoStack';
+    const currentEntries = (entries: CanvasUndoEntry[]) => entries.filter(entry => historyEntryIsCurrent(entry, current));
+    const undoStack = currentEntries(current.undoStack);
+    const redoStack = currentEntries(current.redoStack);
+    if (undoStack.length !== current.undoStack.length || redoStack.length !== current.redoStack.length) {
+      set({ undoStack, redoStack });
+    }
+    const entry = (action === 'undo' ? undoStack : redoStack).at(-1);
+    const before = get();
+    if (!entry || !isCurrentCanvasTaskVisit(origin, before) || before[from].at(-1) !== entry ||
+        historyIsPending(before)) return null;
+
+    // While a mutation runs, don't start another Undo/Redo from the same stack.
+    // A different live visit is not blocked by an old unresolved promise.
+    const running = { origin };
+    pendingHistory = running;
+    const discard = () => set(state =>
+      isCurrentCanvasTaskVisit(origin, state) && state[from].includes(entry)
+        ? { [from]: state[from].filter(item => item !== entry) }
+        : state
+    );
     try {
       await entry[action]();
-      if (taskVisit !== visit || get()[from].at(-1) !== entry) {
-        discard();
-        return null;
-      }
-      set((state) => action === 'undo' ? {
-        undoStack: state.undoStack.slice(0, -1), redoStack: [...state.redoStack.slice(-29), entry],
-      } : {
-        redoStack: state.redoStack.slice(0, -1), undoStack: [...state.undoStack.slice(-29), entry],
+      let committed = false;
+      set(state => {
+        if (!isCurrentCanvasTaskVisit(origin, state)) return state;
+        if (state[from].at(-1) !== entry) {
+          // A newer mutation started a new branch. Retire only the old result
+          // from its original side, without disturbing the newer history.
+          return state[from].includes(entry) ? { [from]: state[from].filter(item => item !== entry) } : state;
+        }
+        committed = true;
+        return { [from]: state[from].slice(0, -1), [to]: [...state[to].slice(-29), entry] };
       });
-      return entry.label;
+      return committed && isCurrentCanvasTaskVisit(origin, get()) ? entry.label : null;
     } catch (error) {
-      if (error instanceof LockedReviewEdgeConflict) discard();
-      if (taskVisit !== visit) return null;
+      if (entry.edgeHistoryMode && error instanceof LockedReviewEdgeConflict) discard();
+      if (!isCurrentCanvasTaskVisit(origin, get())) return null;
       throw error;
     } finally {
-      pendingGuardedEdgeHistory.delete(entry);
+      if (pendingHistory === running) pendingHistory = null;
     }
   };
   // Local ordering for an already loaded workspace, not service timestamps.
@@ -284,6 +321,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     redoStack: [],
     nodeComposerRequest: null,
     activeToolWorkbenchNodeId: null,
+    toolWorkbenchOpening: 0,
 
     pulsingEdges: {},
     staleEdges: {},
@@ -308,40 +346,31 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     setForceCanvasTask: (forceCanvasTaskId) => set({ forceCanvasTaskId }),
     openNodeComposer: (nodeComposerRequest) => set({ nodeComposerRequest }),
     closeNodeComposer: () => set({ nodeComposerRequest: null }),
-    openToolWorkbench: (activeToolWorkbenchNodeId) => set({ activeToolWorkbenchNodeId }),
+    openToolWorkbench: (activeToolWorkbenchNodeId) => set(state =>
+      state.activeToolWorkbenchNodeId === activeToolWorkbenchNodeId ? state : {
+        activeToolWorkbenchNodeId, toolWorkbenchOpening: state.toolWorkbenchOpening + 1,
+      }),
     closeToolWorkbench: () => set({ activeToolWorkbenchNodeId: null }),
 
-    pushUndoEntry: (entry) =>
-      set((s) => ({
-        undoStack: [...s.undoStack.slice(-29), entry],
-        redoStack: [],
-      })),
-
-    undoCanvas: async () => {
-      const { undoStack } = get();
-      if (undoStack.length === 0) return null;
-      const entry = undoStack[undoStack.length - 1]!;
-      if (entry.edgeHistoryMode) return moveGuardedEdgeEntry(entry, 'undo');
-      await entry.undo();
-      set((s) => ({
-        undoStack: s.undoStack.slice(0, -1),
-        redoStack: [...s.redoStack.slice(-29), entry],
-      }));
-      return entry.label;
+    pushUndoEntry: (entry, expectedOrigin) => {
+      const origin = expectedOrigin ?? captureCanvasTaskVisit(get());
+      if (!origin) return;
+      // Each placement is a distinct stack slot, even if a caller reuses a definition.
+      const stamped = { ...entry };
+      set(state => {
+        if (!isCurrentCanvasTaskVisit(origin, state)) return state;
+        historyOrigins.set(stamped, { ...origin });
+        return { undoStack: [...state.undoStack.slice(-29), stamped], redoStack: [] };
+      });
     },
 
-    redoCanvas: async () => {
-      const { redoStack } = get();
-      if (redoStack.length === 0) return null;
-      const entry = redoStack[redoStack.length - 1]!;
-      if (entry.edgeHistoryMode) return moveGuardedEdgeEntry(entry, 'redo');
-      await entry.redo();
-      set((s) => ({
-        redoStack: s.redoStack.slice(0, -1),
-        undoStack: [...s.undoStack.slice(-29), entry],
-      }));
-      return entry.label;
+    canMoveCanvasHistory: (action) => {
+      const state = get();
+      return !historyIsPending(state) &&
+        state[action === 'undo' ? 'undoStack' : 'redoStack'].some(entry => historyEntryIsCurrent(entry, state));
     },
+    undoCanvas: () => moveCanvasHistory('undo'),
+    redoCanvas: () => moveCanvasHistory('redo'),
 
     clearActiveTask: () => {
       taskVisit++;
@@ -517,13 +546,34 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           ...(take('drafts') ? { streamingMessages: {} } : {}),
         });
 
-        if (taskVisit === visit && !state.loadingTask) loadedVisit = visit;
+        if (taskVisit !== visit || get().activeTaskId !== taskId) return;
+        if (!get().loadingTask) loadedVisit = visit;
         if (topologyChanged && detail.graph && detail.graph.nodes.length > 0) {
           void get().runAutoLayout(false);
         }
+        return detail.graph;
       } catch {
         // silent reconnect sync
       }
+    },
+
+    reconcileCanvasNodeAcknowledgement: (origin, nodeId, reconcile) => {
+      let accepted = false;
+      set(state => {
+        if (!state.graph || !isCurrentCanvasTaskVisit(origin, state)) return state;
+        const index = state.graph.nodes.findIndex(node => node.id === nodeId);
+        const current = state.graph.nodes[index];
+        if (!current) return state;
+        const next = reconcile(current);
+        if (!next || next.id !== nodeId) return state;
+        accepted = true;
+        if (next === current) return state;
+        latest.graph = ++detailOrder;
+        const nodes = state.graph.nodes.slice();
+        nodes[index] = next;
+        return { graph: { ...state.graph, nodes } };
+      });
+      return accepted;
     },
 
     selectNode: (nodeId) =>
@@ -798,8 +848,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
             if (event.upsertNodes) {
               for (const incoming of event.upsertNodes) {
                 const idx = baseGraph.nodes.findIndex((n) => n.id === incoming.id);
-                if (idx >= 0) baseGraph.nodes[idx] = incoming;
-                else {
+                if (idx >= 0) {
+                  const current = baseGraph.nodes[idx]!;
+                  baseGraph.nodes[idx] = reconcileDecisionGraphNode(current, reconcileArtifactGraphNode(current, incoming));
+                } else {
                   baseGraph.nodes.push(incoming);
                   topologyChanged = true;
                   newestNodeId = incoming.id;

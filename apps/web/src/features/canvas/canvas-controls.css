@@ -1,0 +1,21 @@
+/* Absolute controls belong to the available canvas pane, not the viewport.
+   Flex wrapping also covers the narrower pane produced by a docked inspector. */
+.orkeva-canvas-controls {
+  max-inline-size: calc(100% - 1.125rem);
+}
+
+@container orkeva-canvas (max-width: 280px) {
+  .orkeva-canvas-controls {
+    inset-inline: .5625rem;
+    inset-block-end: .5625rem;
+    max-inline-size: none;
+  }
+
+  .orkeva-canvas-minimap {
+    inline-size: min(145px, calc(100% - 1.125rem));
+    block-size: 74px;
+    margin: .5625rem;
+    /* Leave a strip above the wrapped controls rather than overlapping buttons. */
+    inset-block-end: 7rem;
+  }
+}

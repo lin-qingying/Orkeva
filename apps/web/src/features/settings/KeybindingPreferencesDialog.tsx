@@ -1,3 +1,4 @@
+import { EditorForm } from '../../components/ui/EditorForm';
 import { useState } from 'react';
 import { type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
 import { Button } from '../../components/ui/Button';
@@ -23,7 +24,7 @@ const control = 'h-8 rounded-lg border border-[var(--border-default)] bg-[var(--
 export function KeybindingPreferencesDialog(props: Props) {
   const { t } = useI18n();
   const title = t(props.view === 'profile' ? 'kb.disclosure' : 'kb.options');
-  return <Dialog open nested trapFocus ariaLabel={title} closeLabel={t('common.close')} onClose={props.close} title={title}
+  return <Dialog open nested ariaLabel={title} closeLabel={t('common.close')} onClose={props.close} title={title}
     maxWidthClass="max-w-[420px]">
     <PreferencesContent {...props} />
   </Dialog>;
@@ -57,7 +58,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
             {KEYBINDING_PRESETS.map(p => <option key={p.id} value={p.id}>{t(p.labelKey)}</option>)}
           </select>
         </label>
-        <form className="space-y-3" onSubmit={e => {
+        <EditorForm className="space-y-3" onSubmit={e => {
           e.preventDefault();
           const title = profileName.trim();
           if (!title || profiles.some(profile => profile.name === title)) { setError(t('kb.enterName')); return; }
@@ -71,8 +72,8 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
             <Button variant="ghost" onClick={close}>{t('common.close')}</Button>
             <Button type="submit" variant="primary" disabled={pending || !profileName.trim()}>{t('common.create')}</Button>
           </div>
-        </form>
-      </> : <form className="space-y-3" onSubmit={e => {
+        </EditorForm>
+      </> : <EditorForm className="space-y-3" onSubmit={e => {
         e.preventDefault(); const n = Number(delay);
         if (!delay || !Number.isInteger(n) || n < 150 || n > 1500) return;
         if (n === interval) { close(); return; }
@@ -87,7 +88,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
           <Button variant="ghost" onClick={close}>{t('common.cancel')}</Button>
           <Button type="submit" variant="primary" disabled={pending}>{t('common.save')}</Button>
         </div>
-      </form>}
+      </EditorForm>}
       {error && <p role="alert" className="text-[11px] text-rose-500 dark:text-rose-300">{error}</p>}
   </div>;
 }

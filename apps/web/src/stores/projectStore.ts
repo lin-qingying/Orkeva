@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { CreateProjectRequest, Project, UpdateProjectRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
+import { readProjectUpdateAcknowledgement, sameProjectRecord } from './project-update-acknowledgement';
 
 interface ProjectState {
   projects: Project[];
@@ -11,7 +12,12 @@ interface ProjectState {
   deleteProject: (id: string) => Promise<void>;
 }
 
-export const useProjectStore = create<ProjectState>((set) => ({
+// updatedAt is server authority. Request order only resolves same-tick
+// acknowledgements already observed in this client.
+const projectUpdateOrder = new WeakMap<Project, number>();
+let nextProjectUpdate = 0;
+
+export const useProjectStore = create<ProjectState>((set, get) => ({
   projects: [],
   loading: false,
 
@@ -36,11 +42,27 @@ export const useProjectStore = create<ProjectState>((set) => ({
   },
 
   updateProject: async (id, patch) => {
-    const { project } = await apiClient.updateProject(id, patch);
-    set((s) => ({
-      projects: s.projects.map((p) => (p.id === id ? project : p)),
-    }));
-    return project;
+    const opening = get().projects.find(project => project.id === id);
+    if (!opening) return null;
+    const order = ++nextProjectUpdate;
+    const response = await apiClient.updateProject(id, patch);
+    const received = readProjectUpdateAcknowledgement(response, opening, patch);
+    if (!received) throw new Error('Project update was not confirmed.');
+    let authoritative: Project | null = null;
+    set(state => {
+      const live = state.projects.find(project => project.id === id);
+      if (!live || !sameProjectRecord(opening, live)) return state;
+      if (received.updatedAt < live.updatedAt ||
+          (received.updatedAt === live.updatedAt && (projectUpdateOrder.get(live) ?? 0) > order)) {
+        authoritative = live;
+        return state;
+      }
+      const replacement = { ...received, taskCount: live.taskCount ?? received.taskCount };
+      projectUpdateOrder.set(replacement, order);
+      authoritative = replacement;
+      return { projects: state.projects.map(project => project === live ? replacement : project) };
+    });
+    return authoritative;
   },
 
   deleteProject: async (id) => {

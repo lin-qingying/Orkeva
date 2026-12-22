@@ -15,7 +15,6 @@ import { resolveWorkspacePath } from './path-guard.js';
 import { isOrdinaryReadQuery, readBoundedPreview } from './sqlite-read-preview.js';
 
 interface TerminalSession {
-  key: string;
   sessionId: string;
   taskId: string;
   nodeId: string;
@@ -84,7 +83,7 @@ export class TerminalSessionManager {
   constructor(private readonly eventBus: EventBusPort) {}
 
   private sessionKey(taskId: string, nodeId: string): string {
-    return `${taskId}:${nodeId}`;
+    return JSON.stringify([taskId, nodeId]);
   }
 
   public start(params: {
@@ -121,9 +120,8 @@ export class TerminalSessionManager {
     // Prevent uncaught EPIPE crashes when writing to an exiting process
     child.stdin.on('error', () => {});
 
-    const sessionId = `term_${params.nodeId}_${crypto.randomUUID().slice(0, 8)}`;
+    const sessionId = `term_${crypto.randomUUID()}`;
     const session: TerminalSession = {
-      key,
       sessionId,
       taskId: params.taskId,
       nodeId: params.nodeId,
@@ -231,9 +229,12 @@ export class TerminalSessionManager {
     return snap;
   }
 
-  public sendInput(taskId: string, nodeId: string, data: string): boolean {
+  public sendInput(taskId: string, nodeId: string, sessionId: string, data: string): boolean {
     const s = this.sessions.get(this.sessionKey(taskId, nodeId));
-    if (!s || s.status !== 'running' || !s.child.stdin.writable) return false;
+    // Do not await or re-resolve the task/node between checking the live
+    // identity and writing. A restart must never inherit a stale input.
+    if (!sessionId || !s || s.sessionId !== sessionId || s.status !== 'running' ||
+        s.stoppedByUser || !s.child.stdin.writable) return false;
     const eol = process.platform === 'win32' ? '\r\n' : '\n';
     try {
       s.child.stdin.write(data.endsWith('\n') ? data : `${data}${eol}`);
@@ -261,9 +262,8 @@ export class TerminalSessionManager {
   }
 
   public stopByTask(taskId: string): void {
-    const prefix = `${taskId}:`;
-    for (const [key, s] of Array.from(this.sessions.entries())) {
-      if (key.startsWith(prefix)) {
+    for (const [key, s] of this.sessions) {
+      if (s.taskId === taskId) {
         this.stop(s.taskId, s.nodeId);
         this.sessions.delete(key);
       }

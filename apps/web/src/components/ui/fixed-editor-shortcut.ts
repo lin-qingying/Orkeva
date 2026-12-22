@@ -1,18 +1,35 @@
+import { isProtectedEditorKey } from './editor-composition';
+
 const confirmationKey = 'Enter';
 const commandModifiers = [['Control', 'ctrlKey'], ['Meta', 'metaKey']] as const;
 
-type EditorKey = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'keyCode' | 'getModifierState'>;
+type EditorKey = Pick<KeyboardEvent,
+  'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'keyCode' | 'getModifierState'>;
 
 /** A local editor gesture only; never resolves through or alters the workbench keymap. */
 export interface FixedEditorShortcut {
   readonly combo: string;
   readonly ariaKeyshortcuts?: string;
+  /** Exact modifier indexes currently held on the owning editor, not global keys. */
+  readonly matched?: readonly number[];
 }
 
-/** These two editor actions accept the same fixed Ctrl/Command confirmation; not a keymap binding. */
+export function fixedConfirmationModifier(event: Pick<EditorKey, 'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey'>): 'Ctrl' | 'Meta' | undefined {
+  if (event.altKey || event.shiftKey || event.ctrlKey === event.metaKey) return undefined;
+  return event.ctrlKey ? 'Ctrl' : 'Meta';
+}
+
+/**
+ * The same exact Ctrl+Enter or Meta+Enter that we advertise. Continued physical
+ * repeats belong to the shortcut, but must not run (or inject a native newline).
+ */
+export function fixedEditorConfirmationDecision(event: EditorKey): 'pass' | 'repeat' | 'activate' {
+  if (isProtectedEditorKey(event) || event.key !== confirmationKey || !fixedConfirmationModifier(event)) return 'pass';
+  return event.repeat ? 'repeat' : 'activate';
+}
+
 export function matchesFixedEditorConfirmation(event: EditorKey): boolean {
-  return !event.isComposing && event.keyCode !== 229 && !event.getModifierState('AltGraph') &&
-    event.key === confirmationKey && commandModifiers.some(([, flag]) => event[flag]);
+  return fixedEditorConfirmationDecision(event) === 'activate';
 }
 
 export const fixedEditorConfirmation = {
