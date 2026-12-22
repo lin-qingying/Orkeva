@@ -77,4 +77,25 @@ describe('provider editor model actions', () => {
     action(html, '移除 API 密钥 2');
     expect(buttonTags(html).join('')).not.toContain('synthetic-private-');
   });
+
+  it('associates visible native provider labels, and distinguishes credential fields without row identifiers', () => {
+    const en = render('en-US');
+    for (const expected of ['Display name', 'OpenAI Chat Completions URL', 'Weight']) {
+      const id = [...en.matchAll(/<label\b[^>]* for="([^"]+)"[^>]*>([^<]+)<\/label>/g)]
+        .find(([, , label]) => label === expected)?.[1];
+      expect(id, expected).toBeDefined();
+      expect(buttonTags(en).some(tag => tag.includes(`id="${id}"`))).toBe(false);
+      expect(en.match(/<input\b[^>]*>/g)?.some(tag => tag.includes(`id="${id}"`))).toBe(true);
+    }
+    for (const ordinal of [1, 2]) {
+      expect(en).toContain(`aria-label="API key ${ordinal} label"`);
+      expect(en).toContain(`aria-label="API key ${ordinal} value"`);
+      expect(en).toContain(`aria-label="API key ${ordinal} weight"`);
+    }
+    const zh = render('zh-CN');
+    expect(zh).toMatch(/<label[^>]+for="[^"]+"[^>]*>显示名称<\/label>/);
+    expect(zh).toContain('aria-label="API 密钥 2 备注"');
+    expect(zh).toContain('aria-label="API 密钥 2 值"');
+    expect(zh).toContain('aria-label="API 密钥 2 权重"');
+  });
 });

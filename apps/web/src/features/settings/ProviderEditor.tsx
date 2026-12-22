@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import type {
   AuthHeaderStrategy,
   KeyRoutingStrategy,
@@ -40,6 +40,7 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { ModelBrowserDialog } from './ModelBrowserDialog';
 import { ModelConfigDialog } from './ModelConfigDialog';
 import { ProviderChatStreamingSetting } from './ProviderChatStreamingSetting';
+import { boundedProviderInt, equalProviderDraft, hasInvalidProviderNumbers, isCompleteProviderNumber, prepareProviderDraft, rebaseProviderDraft } from './provider-editor-draft';
 
 interface ProviderEditorProps {
   provider: ProviderConfig;
@@ -63,6 +64,19 @@ function formatCompactContext(tokens?: number): string | null {
   return String(tokens);
 }
 
+// A response can finish before React paints another input event. Advance the
+// live draft in the event handler so completion reads the actual newest edit.
+function useTrackedState<T>(initial: T | (() => T)) {
+  const [value, setValue] = useState(initial);
+  const live = useRef(value);
+  const set = useCallback((update: SetStateAction<T>) => {
+    const next = typeof update === 'function' ? (update as (previous: T) => T)(live.current) : update;
+    live.current = next;
+    setValue(next);
+  }, []);
+  return [value, set, live] as const;
+}
+
 export function ProviderEditor({
   provider,
   preset,
@@ -71,31 +85,26 @@ export function ProviderEditor({
   onSaved,
 }: ProviderEditorProps) {
   const { t, locale } = useI18n();
+  const fieldGroup = useId();
   const createProvider = useProviderStore((s) => s.createProvider);
   const updateProvider = useProviderStore((s) => s.updateProvider);
   const fetchModels = useProviderStore((s) => s.fetchModels);
   const setHasUnsavedSettingsDraft = useLayoutStore((s) => s.setHasUnsavedSettingsDraft);
   const notify = useNotificationStore((s) => s.notify);
 
-  const [draft, setDraft] = useState<ProviderConfig>(() => structuredClone(provider));
-  const initialJsonRef = useRef(JSON.stringify(provider));
-  const [timeoutInput, setTimeoutInput] = useState(String(provider.timeoutMs));
-  const [concurrencyInput, setConcurrencyInput] = useState(String(provider.maxConcurrency));
-  const [retriesInput, setRetriesInput] = useState(String(provider.maxRetries));
-  const [weightInputs, setWeightInputs] = useState<Record<string, string>>({});
+  const [draft, setDraft, liveDraft] = useTrackedState(() => structuredClone(provider));
+  const [savedProvider, setSavedProvider, liveSavedProvider] = useTrackedState<ProviderConfig | null>(() => isNew ? null : provider);
+  const [timeoutInput, setTimeoutInput, liveTimeout] = useTrackedState(String(provider.timeoutMs));
+  const [concurrencyInput, setConcurrencyInput, liveConcurrency] = useTrackedState(String(provider.maxConcurrency));
+  const [retriesInput, setRetriesInput, liveRetries] = useTrackedState(String(provider.maxRetries));
+  const [weightInputs, setWeightInputs, liveWeights] = useTrackedState<Record<string, string>>({});
 
-  useEffect(() => {
-    const dirty = isNew || JSON.stringify(draft) !== initialJsonRef.current;
-    setHasUnsavedSettingsDraft(dirty);
-  }, [draft, isNew, setHasUnsavedSettingsDraft]);
-
-  useEffect(() => {
-    return () => setHasUnsavedSettingsDraft(false);
-  }, [setHasUnsavedSettingsDraft]);
   const [saving, setSaving] = useState(false);
+  const lifetime = useRef<symbol | null>(null);
+  const inFlightSave = useRef<symbol | null>(null);
   const [fetching, setFetching] = useState(false);
   const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
-  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserOpen, setBrowserOpen, liveBrowserOpen] = useTrackedState(false);
   const [discoveredCatalog, setDiscoveredCatalog] = useState<ProviderModelEntry[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [moreEndpointsOpen, setMoreEndpointsOpen] = useState(false);
@@ -104,12 +113,37 @@ export function ProviderEditor({
   const manualModelDraft = useRef('');
   const manualLookup = useRef(false);
   const [lookingUpManualModel, setLookingUpManualModel] = useState(false);
-  const [editingModel, setEditingModel] = useState<ProviderModelEntry | null>(null);
-  const [newHeaderKey, setNewHeaderKey] = useState('');
-  const [newHeaderVal, setNewHeaderVal] = useState('');
+  const [editingModel, setEditingModel, liveEditingModel] = useTrackedState<ProviderModelEntry | null>(null);
+  const [newHeaderKey, setNewHeaderKey, liveHeaderKey] = useTrackedState('');
+  const [newHeaderVal, setNewHeaderVal, liveHeaderValue] = useTrackedState('');
   const [confirmDiscardBack, setConfirmDiscardBack] = useState(false);
 
-  const isDirty = isNew || JSON.stringify(draft) !== initialJsonRef.current;
+  const creating = savedProvider === null;
+  const auxiliaryDraft = manualModelId.trim() || newHeaderKey.trim() || newHeaderVal.trim();
+  const isDirty = !savedProvider || !equalProviderDraft(draft, savedProvider) ||
+    timeoutInput !== String(savedProvider.timeoutMs) || concurrencyInput !== String(savedProvider.maxConcurrency) ||
+    retriesInput !== String(savedProvider.maxRetries) || Object.keys(weightInputs).length > 0 || Boolean(auxiliaryDraft);
+
+  useLayoutEffect(() => {
+    lifetime.current = Symbol('provider editor');
+    return () => {
+      lifetime.current = null;
+      inFlightSave.current = null;
+      setHasUnsavedSettingsDraft(false);
+    };
+  }, [setHasUnsavedSettingsDraft]);
+
+  useLayoutEffect(() => {
+    setHasUnsavedSettingsDraft(isDirty);
+  }, [isDirty, setHasUnsavedSettingsDraft]);
+
+  const readDraft = () => ({
+    draft: liveDraft.current,
+    raw: {
+      timeoutInput: liveTimeout.current, concurrencyInput: liveConcurrency.current,
+      retriesInput: liveRetries.current, weightInputs: liveWeights.current,
+    },
+  });
 
   const requestBack = () => {
     if (isDirty) {
@@ -139,6 +173,12 @@ export function ProviderEditor({
 
   const removeKey = (id: string) => {
     setDraft((d) => ({ ...d, keys: d.keys.filter((k) => k.id !== id) }));
+    setWeightInputs(current => {
+      if (!Object.hasOwn(current, id)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   };
 
   const handleApplyRegion = (regionId: string) => {
@@ -147,51 +187,72 @@ export function ProviderEditor({
     setDraft((d) => ({ ...d, endpoints: { ...region.endpoints } }));
   };
 
-  const handleSave = async () => {
-    if (!draft.name.trim()) return;
-    // Merge any uncommitted numeric inputs so clicking Save right after editing never uses stale state
-    const parsedTimeout = Number(timeoutInput);
-    const parsedConcurrency = Number(concurrencyInput);
-    const parsedRetries = Number(retriesInput);
-    const mergedDraft: ProviderConfig = {
-      ...draft,
-      timeoutMs: Number.isFinite(parsedTimeout)
-        ? Math.max(5000, Math.min(300000, Math.round(parsedTimeout)))
-        : draft.timeoutMs,
-      maxConcurrency: Number.isFinite(parsedConcurrency)
-        ? Math.max(1, Math.min(64, Math.round(parsedConcurrency)))
-        : draft.maxConcurrency,
-      maxRetries: Number.isFinite(parsedRetries)
-        ? Math.max(0, Math.min(5, Math.round(parsedRetries)))
-        : draft.maxRetries,
-      keys: draft.keys.map((k) => {
-        const rawW = weightInputs[k.id];
-        if (rawW === undefined) return k;
-        const parsedW = Number(rawW);
-        return Number.isFinite(parsedW)
-          ? { ...k, weight: Math.max(1, Math.min(100, Math.round(parsedW))) }
-          : k;
-      }),
-    };
-
+  const handleSave = async (trigger: HTMLButtonElement) => {
+    const owner = lifetime.current;
+    if (!owner || inFlightSave.current) return;
+    const submitted = readDraft();
+    if (!submitted.draft.name.trim()) return;
+    if (hasInvalidProviderNumbers(submitted.draft, submitted.raw)) {
+      const editor = trigger.closest('section');
+      const findInvalid = () => editor?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+      const invalid = findInvalid();
+      if (invalid) invalid.focus();
+      else {
+        setAdvancedOpen(true);
+        const doc = trigger.ownerDocument;
+        doc.defaultView?.requestAnimationFrame(() => {
+          if (lifetime.current === owner && (doc.activeElement === trigger || doc.activeElement === doc.body)) findInvalid()?.focus();
+        });
+      }
+      notify(locale === 'zh-CN' ? '请填写完整的数字后再保存。' : 'Enter a complete number before saving.', { kind: 'error' });
+      return;
+    }
+    const baseline = liveSavedProvider.current;
+    const merged = prepareProviderDraft(submitted.draft, submitted.raw);
+    const request = Symbol('provider save');
+    inFlightSave.current = request;
     setSaving(true);
     try {
-      const saved = isNew
-        ? await createProvider(mergedDraft)
-        : await updateProvider(mergedDraft.id, mergedDraft);
-      initialJsonRef.current = JSON.stringify(saved);
-      setHasUnsavedSettingsDraft(false);
-      setDraft(structuredClone(saved));
-      setTimeoutInput(String(saved.timeoutMs));
-      setConcurrencyInput(String(saved.maxConcurrency));
-      setRetriesInput(String(saved.maxRetries));
-      setWeightInputs({});
-      notify(t('settings.saved'), { kind: 'success' });
-      onSaved(saved);
+      // Existing rates belong to Model Pricing, not this editor's opening snapshot.
+      const configuration: Partial<ProviderConfig> = { ...merged };
+      delete configuration.priceRate;
+      const modelsChanged = !equalProviderDraft(merged.models, baseline?.models);
+      if (!modelsChanged) delete configuration.models;
+      const saved = baseline
+        ? await updateProvider(baseline.id, configuration, modelsChanged ? true : undefined)
+        : await createProvider(merged);
+      if (lifetime.current !== owner || inFlightSave.current !== request) return;
+      const latest = readDraft();
+      const hasUnsubmittedWork = !equalProviderDraft(submitted, latest) || liveEditingModel.current !== null ||
+        liveBrowserOpen.current || Boolean(manualModelDraft.current.trim() || liveHeaderKey.current.trim() || liveHeaderValue.current.trim());
+      if (!hasUnsubmittedWork) {
+        setHasUnsavedSettingsDraft(false);
+        notify(t('settings.saved'), { kind: 'success' });
+        onSaved(saved);
+        return;
+      }
+
+      // The response becomes the new saved baseline (and ID after the first
+      // create). Keep newer edits, but do not retain a submitted secret that
+      // the acknowledgement deliberately returned redacted.
+      setSavedProvider(saved);
+      setDraft(rebaseProviderDraft(merged, prepareProviderDraft(latest.draft, latest.raw), saved));
+      if (latest.raw.timeoutInput === submitted.raw.timeoutInput) setTimeoutInput(String(saved.timeoutMs));
+      if (latest.raw.concurrencyInput === submitted.raw.concurrencyInput) setConcurrencyInput(String(saved.maxConcurrency));
+      if (latest.raw.retriesInput === submitted.raw.retriesInput) setRetriesInput(String(saved.maxRetries));
+      setWeightInputs(Object.fromEntries(Object.entries(latest.raw.weightInputs)
+        .filter(([id, raw]) => raw !== submitted.raw.weightInputs[id])));
+      notify(locale === 'zh-CN' ? '先前的更改已保存，新的编辑仍保留在此处。'
+        : 'Earlier changes were saved. Your newer edits are still here.', { kind: 'success' });
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Save failed', { kind: 'error' });
+      if (lifetime.current === owner && inFlightSave.current === request) {
+        notify(err instanceof Error ? err.message : 'Save failed', { kind: 'error' });
+      }
     } finally {
-      setSaving(false);
+      if (lifetime.current === owner && inFlightSave.current === request) {
+        inFlightSave.current = null;
+        setSaving(false);
+      }
     }
   };
 
@@ -358,21 +419,24 @@ export function ProviderEditor({
   const isZh = locale === 'zh-CN';
   const presetNote = locale === 'zh-CN' ? preset?.noteZh || preset?.note : preset?.note;
 
+  const numericFields = [
+    { key: 'timeoutMs', label: t('provider.editor.timeout'), value: timeoutInput, set: setTimeoutInput, min: 5000, max: 300000 },
+    { key: 'maxConcurrency', label: t('provider.editor.concurrency'), value: concurrencyInput, set: setConcurrencyInput, min: 1, max: 64 },
+    { key: 'maxRetries', label: t('provider.editor.retries'), value: retriesInput, set: setRetriesInput, min: 0, max: 5 },
+  ] as const;
+
   const form = (
     <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto px-3 py-5 sm:px-6">
       {/* 1. Endpoints */}
       <div className="space-y-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {t('provider.editor.displayName')}
-            </label>
-            <Input
+          <FieldRow layout="stacked" label={t('provider.editor.displayName')} control={id =>
+            <Input id={id}
               value={draft.name}
               onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
               placeholder={t('provider.editor.displayNamePlaceholder')}
             />
-          </div>
+          } />
           <FieldRow layout="stacked" label={t('provider.editor.primaryProtocol')} control={
             <Select
               value={draft.primaryProtocol}
@@ -403,23 +467,15 @@ export function ProviderEditor({
           </div>
         )}
 
-        <div>
-          <label className="mb-1 block text-[11.5px] font-medium text-[var(--text-secondary)]">
-            {PROTOCOL_OPTIONS.find((o) => o.value === draft.primaryProtocol)?.label} URL
-          </label>
-          <Input
-            mono
-            value={draft.endpoints[draft.primaryProtocol]}
-            onChange={(e) =>
-              setDraft((d) => ({
-                ...d,
-                endpoints: { ...d.endpoints, [d.primaryProtocol]: e.target.value },
-              }))
-            }
-            placeholder="https://api.example.com/v1"
-          />
-          <p className="mt-1 text-[11px] text-[var(--text-muted)]">{t('provider.editor.urlHint')}</p>
-        </div>
+        <FieldRow layout="stacked"
+          label={`${PROTOCOL_OPTIONS.find(o => o.value === draft.primaryProtocol)?.label ?? draft.primaryProtocol} URL`}
+          description={t('provider.editor.urlHint')} control={id =>
+            <Input id={id} mono
+              value={draft.endpoints[draft.primaryProtocol]}
+              onChange={e => setDraft(d => ({ ...d, endpoints: { ...d.endpoints, [d.primaryProtocol]: e.target.value } }))}
+              placeholder="https://api.example.com/v1"
+            />
+          } />
 
         <div>
           <button
@@ -434,20 +490,13 @@ export function ProviderEditor({
           {moreEndpointsOpen && (
             <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {PROTOCOL_OPTIONS.filter((o) => o.value !== draft.primaryProtocol).map((o) => (
-                <div key={o.value}>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">{o.label}</label>
-                  <Input
-                    mono
+                <FieldRow key={o.value} layout="stacked" label={`${o.label} URL`} control={id =>
+                  <Input id={id} mono
                     value={draft.endpoints[o.value]}
-                    onChange={(e) =>
-                      setDraft((d) => ({
-                        ...d,
-                        endpoints: { ...d.endpoints, [o.value]: e.target.value },
-                      }))
-                    }
+                    onChange={e => setDraft(d => ({ ...d, endpoints: { ...d.endpoints, [o.value]: e.target.value } }))}
                     placeholder={t('provider.editor.optionalEndpoint')}
                   />
-                </div>
+                } />
               ))}
             </div>
           )}
@@ -505,6 +554,7 @@ export function ProviderEditor({
               >
                 <div className="w-28">
                   <Input
+                    aria-label={isZh ? `API 密钥 ${index + 1} 备注` : `API key ${index + 1} label`}
                     value={k.label}
                     onChange={(e) => updateKey(k.id, { label: e.target.value })}
                     placeholder={t('provider.editor.keyLabel')}
@@ -514,17 +564,21 @@ export function ProviderEditor({
                   <Input
                     mono
                     type="password"
+                    aria-label={isZh ? `API 密钥 ${index + 1} 值` : `API key ${index + 1} value`}
                     value={k.apiKey}
                     onChange={(e) => updateKey(k.id, { apiKey: e.target.value })}
                     placeholder="sk-..."
                   />
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] text-[var(--text-muted)]">
+                  <label htmlFor={`${fieldGroup}-weight-${index}`} className="text-[10.5px] text-[var(--text-muted)]">
                     {t('provider.editor.keyWeight')}
-                  </span>
+                  </label>
                   <div className="w-14">
                     <Input
+                      id={`${fieldGroup}-weight-${index}`}
+                      aria-label={isZh ? `API 密钥 ${index + 1} 权重` : `API key ${index + 1} weight`}
+                      aria-invalid={!isCompleteProviderNumber(weightInputs[k.id] ?? String(k.weight)) || undefined}
                       mono
                       type="number"
                       min={1}
@@ -533,14 +587,11 @@ export function ProviderEditor({
                       onChange={(e) =>
                         setWeightInputs((prev) => ({ ...prev, [k.id]: e.target.value }))
                       }
-                      onBlur={() => {
-                        const raw = weightInputs[k.id];
-                        if (raw === undefined) return;
-                        const parsed = Number(raw);
-                        const next = Number.isFinite(parsed)
-                          ? Math.max(1, Math.min(100, Math.round(parsed)))
-                          : k.weight;
-                        setWeightInputs((prev) => {
+                      onBlur={event => {
+                        const raw = liveWeights.current[k.id];
+                        if (raw === undefined || event.currentTarget.validity.badInput || !isCompleteProviderNumber(raw)) return;
+                        const next = boundedProviderInt(raw, k.weight, 1, 100);
+                        setWeightInputs(prev => {
                           const copy = { ...prev };
                           delete copy[k.id];
                           return copy;
@@ -617,6 +668,7 @@ export function ProviderEditor({
           <div className="relative">
             <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
             <Input
+              aria-label={t('provider.editor.searchModels')}
               value={modelSearch}
               onChange={(e) => setModelSearch(e.target.value)}
               placeholder={t('provider.editor.searchModels')}
@@ -798,83 +850,31 @@ export function ProviderEditor({
             </div>
 
             {draft.proxyMode === 'custom' && (
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {t('provider.editor.customProxyUrl')}
-                </label>
-                <Input
-                  mono
+              <FieldRow layout="stacked" label={t('provider.editor.customProxyUrl')} control={id =>
+                <Input id={id} mono
                   value={draft.proxyUrl}
-                  onChange={(e) => setDraft((d) => ({ ...d, proxyUrl: e.target.value }))}
+                  onChange={e => setDraft(d => ({ ...d, proxyUrl: e.target.value }))}
                   placeholder="http://127.0.0.1:7890"
                 />
-              </div>
+              } />
             )}
 
             <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {t('provider.editor.timeout')}
-                </label>
-                <Input
-                  mono
-                  type="number"
-                  min={5000}
-                  max={300000}
-                  value={timeoutInput}
-                  onChange={(e) => setTimeoutInput(e.target.value)}
-                  onBlur={() => {
-                    const parsed = Number(timeoutInput);
-                    const next = Number.isFinite(parsed)
-                      ? Math.max(5000, Math.min(300000, Math.round(parsed)))
-                      : draft.timeoutMs;
-                    setTimeoutInput(String(next));
-                    setDraft((d) => ({ ...d, timeoutMs: next }));
-                  }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {t('provider.editor.concurrency')}
-                </label>
-                <Input
-                  mono
-                  type="number"
-                  min={1}
-                  max={64}
-                  value={concurrencyInput}
-                  onChange={(e) => setConcurrencyInput(e.target.value)}
-                  onBlur={() => {
-                    const parsed = Number(concurrencyInput);
-                    const next = Number.isFinite(parsed)
-                      ? Math.max(1, Math.min(64, Math.round(parsed)))
-                      : draft.maxConcurrency;
-                    setConcurrencyInput(String(next));
-                    setDraft((d) => ({ ...d, maxConcurrency: next }));
-                  }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {t('provider.editor.retries')}
-                </label>
-                <Input
-                  mono
-                  type="number"
-                  min={0}
-                  max={5}
-                  value={retriesInput}
-                  onChange={(e) => setRetriesInput(e.target.value)}
-                  onBlur={() => {
-                    const parsed = Number(retriesInput);
-                    const next = Number.isFinite(parsed)
-                      ? Math.max(0, Math.min(5, Math.round(parsed)))
-                      : draft.maxRetries;
-                    setRetriesInput(String(next));
-                    setDraft((d) => ({ ...d, maxRetries: next }));
-                  }}
-                />
-              </div>
+              {numericFields.map(field => (
+                <FieldRow key={field.key} layout="stacked" label={field.label} control={id =>
+                  <Input id={id} mono type="number" min={field.min} max={field.max} value={field.value}
+                    aria-invalid={!isCompleteProviderNumber(field.value) || undefined}
+                    onChange={e => field.set(e.target.value)}
+                    onBlur={event => {
+                      const raw = event.currentTarget.value;
+                      if (event.currentTarget.validity.badInput || !isCompleteProviderNumber(raw)) return;
+                      const next = boundedProviderInt(raw, liveDraft.current[field.key], field.min, field.max);
+                      field.set(String(next));
+                      setDraft(d => ({ ...d, [field.key]: next }));
+                    }}
+                  />
+                } />
+              ))}
             </div>
 
             <ProviderChatStreamingSetting
@@ -883,23 +883,17 @@ export function ProviderEditor({
               onChange={(streamEnabled) => setDraft((d) => ({ ...d, streamEnabled }))}
             />
 
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {t('provider.editor.extraBody')}
-              </label>
-              <Textarea
-                mono
-                rows={2}
-                value={draft.extraBody}
-                onChange={(e) => setDraft((d) => ({ ...d, extraBody: e.target.value }))}
+            <FieldRow layout="stacked" label={t('provider.editor.extraBody')} control={id =>
+              <Textarea id={id} mono rows={2} value={draft.extraBody}
+                onChange={e => setDraft(d => ({ ...d, extraBody: e.target.value }))}
                 placeholder='{"reasoning": {"effort": "high"}}'
               />
-            </div>
+            } />
 
-            <div>
-              <label className="mb-1.5 block text-[11px] text-[var(--text-muted)]">
+            <div role="group" aria-labelledby={`${fieldGroup}-headers`}>
+              <div id={`${fieldGroup}-headers`} className="mb-1.5 text-[11px] text-[var(--text-muted)]">
                 {t('provider.editor.customHeaders')}
-              </label>
+              </div>
               <div className="space-y-1.5">
                 {Object.entries(draft.customHeaders).map(([hk, hv]) => (
                   <div
@@ -922,12 +916,14 @@ export function ProviderEditor({
                 <div className="flex gap-2">
                   <Input
                     mono
+                    aria-label={t('provider.editor.headerKey')}
                     value={newHeaderKey}
                     onChange={(e) => setNewHeaderKey(e.target.value)}
                     placeholder={t('provider.editor.headerKey')}
                   />
                   <Input
                     mono
+                    aria-label={t('provider.editor.headerValue')}
                     value={newHeaderVal}
                     onChange={(e) => setNewHeaderVal(e.target.value)}
                     placeholder={t('provider.editor.headerValue')}
@@ -969,7 +965,7 @@ export function ProviderEditor({
             className="rounded-lg p-1.5" />
           <div className="min-w-0">
             <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
-              {isNew ? t('provider.editor.newTitle') : draft.name}
+              {creating ? t('provider.editor.newTitle') : draft.name}
             </h3>
             {presetNote && (
               <p className="truncate text-[11.5px] text-[var(--text-muted)]">{presetNote}</p>
@@ -984,8 +980,11 @@ export function ProviderEditor({
           <Button
             variant="primary"
             size="sm"
-            disabled={saving || !draft.name.trim()}
-            onClick={() => void handleSave()}
+            disabled={!draft.name.trim()}
+            aria-disabled={saving || undefined}
+            aria-busy={saving || undefined}
+            className="aria-disabled:cursor-wait aria-disabled:opacity-55"
+            onClick={event => void handleSave(event.currentTarget)}
           >
             {saving ? t('common.saving') : t('provider.editor.saveBtn')}
           </Button>

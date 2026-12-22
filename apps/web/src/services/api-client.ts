@@ -1,6 +1,8 @@
 import { sessionFetch } from './local-session';
 import { reviewDocumentStartError } from './review-document-start-error';
-import { ModelPricingMutationResponseSchema, WorkspaceNativePickerResponseSchema } from '@orkeva/shared';
+import {
+  ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
+} from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -32,6 +34,7 @@ import type {
   ProviderConfig,
   ProviderPreset,
   ProviderProbeResult,
+  ProviderRateMutationRequest,
   RegenerateChatMessageRequest,
   SendChatMessageRequest,
   SetReviewDocumentInputRequest,
@@ -66,6 +69,13 @@ export class ModelPricingMutationError extends Error {
   }
 }
 
+export class ProviderRateConflict extends Error {
+  constructor(message: string, readonly priceRate: number) {
+    super(message);
+    this.name = 'ProviderRateConflict';
+  }
+}
+
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
 
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
@@ -84,6 +94,10 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
       throw new LockedReviewEdgeConflict(data.error);
     }
     const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    if (res.status === 409 && data?.code === 'provider_rate_conflict') {
+      const current = ProviderRateMutationResponseSchema.safeParse(data.current);
+      if (current.success) throw new ProviderRateConflict(message, current.data.priceRate);
+    }
     if (apiPricingFailureReasons.includes(data?.code)) {
       const current = ModelPricingMutationResponseSchema.safeParse(data.current);
       throw new ModelPricingMutationError(data.code, message, current.success ? current.data : undefined);
@@ -410,11 +424,16 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateProvider: (id: string, patch: Partial<ProviderConfig>) =>
+  updateProvider: (id: string, patch: Partial<ProviderConfig>, preserveModelPricing?: true) =>
     request<{ provider: ProviderConfig }>(`/api/providers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(preserveModelPricing ? { ...patch, preserveModelPricing } : patch),
     }),
+  patchProviderRate: (id: string, input: ProviderRateMutationRequest) =>
+    request<unknown>(`/api/providers/${encodeURIComponent(id)}/price-rate`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(data => ProviderRateMutationResponseSchema.parse(data)),
   patchModelPricing: (id: string, input: ModelPricingMutationRequest) =>
     request<unknown>(`/api/providers/${encodeURIComponent(id)}/model-pricing`, {
       method: 'PATCH',

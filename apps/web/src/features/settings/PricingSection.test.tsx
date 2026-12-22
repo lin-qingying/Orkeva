@@ -12,6 +12,7 @@ vi.mock('../../stores/providerStore', () => ({
     providers: fixture.providers,
     catalogStatus: null,
     syncingCatalog: false,
+    providerRateIssues: new Map(),
   }),
 }));
 vi.mock('../../subsystems/i18n', async importActual => {

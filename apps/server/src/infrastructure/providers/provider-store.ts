@@ -18,6 +18,7 @@ import {
   type ProviderKeyAccount,
   type ProviderModelEntry,
   type ProviderProbeResult,
+  type ProviderRateMutationRequest,
   type WireProtocol,
 } from '@orkeva/shared';
 import type { ModelsCatalogService } from '../catalog/models-dev.js';
@@ -51,6 +52,30 @@ export class ProviderCustomHeaderSourceError extends Error {
   constructor() {
     super('Remove the saved custom headers or enter different values before using a new provider address. Your saved configuration was not changed.');
   }
+}
+
+export class ProviderModelIdentityConflict extends Error {
+  constructor() {
+    super('Model IDs must identify a single saved model before changing provider configuration.');
+  }
+}
+
+/** Existing model prices belong to the current scoped Pricing record. The
+ * editor still owns model membership, metadata, and initial facts for new IDs. */
+function withCurrentModelPricing(current: ProviderModelEntry[], submitted: ProviderModelEntry[]): ProviderModelEntry[] {
+  const known = new Map<string, ProviderModelEntry>();
+  const ambiguous = new Set<string>();
+  const seen = new Set<string>();
+  for (const model of current) {
+    if (known.has(model.id)) ambiguous.add(model.id);
+    else known.set(model.id, model);
+  }
+  return submitted.map(model => {
+    if (seen.has(model.id) || ambiguous.has(model.id)) throw new ProviderModelIdentityConflict();
+    seen.add(model.id);
+    const saved = known.get(model.id);
+    return saved ? { ...model, pricing: saved.pricing } : model;
+  });
 }
 
 function httpsOrHttpOrigin(endpoint: string): string | undefined {
@@ -167,6 +192,10 @@ type PricingMutationResult =
   | { kind: 'pricing_conflict'; current?: ModelPricingMutationResponse }
   | { kind: 'not_found' | 'catalog_pricing_unavailable' };
 
+type RateMutationResult =
+  | { kind: 'updated' | 'conflict'; priceRate: number }
+  | { kind: 'not_found' };
+
 export class LocalProviderStore {
   private readonly filePath: string;
   private providers: ProviderConfig[];
@@ -201,9 +230,23 @@ export class LocalProviderStore {
     return this.toPublic(normalized);
   }
 
-  public patch(id: string, patch: ProviderUpdate): ProviderConfig | null {
+  public patch(id: string, patch: ProviderUpdate, preserveModelPricing = false): ProviderConfig | null {
     const current = this.getRaw(id);
-    return current ? this.savePrepared(prepareProvider(applyProviderUpdate(current, patch), current)) : null;
+    if (!current) return null;
+    const next = preserveModelPricing && patch.models
+      ? { ...patch, models: withCurrentModelPricing(current.models, patch.models) }
+      : patch;
+    return this.savePrepared(prepareProvider(applyProviderUpdate(current, next), current));
+  }
+
+  /** Compare the last observed rate without replacing prices, keys, or other provider settings. */
+  public patchProviderRate(id: string, { expected, value }: ProviderRateMutationRequest): RateMutationResult {
+    const index = this.providers.findIndex(provider => provider.id === id);
+    if (index < 0) return { kind: 'not_found' };
+    const provider = this.providers[index]!;
+    if (provider.priceRate !== expected) return { kind: 'conflict', priceRate: provider.priceRate };
+    if (provider.priceRate !== value) this.replaceProviderAtomically(index, { ...provider, priceRate: value });
+    return { kind: 'updated', priceRate: value };
   }
 
   /** Validate/commit a single model's pricing from the owning persisted provider.
@@ -250,21 +293,25 @@ export class LocalProviderStore {
     if (!sameModelPricing(current, next)) {
       const models = provider.models.slice();
       models[modelIndex] = { ...model, pricing: next };
-      const providers = this.providers.slice();
-      providers[providerIndex] = { ...provider, models };
-      // Publish in-memory state only after replacing the durable file. An
-      // earlier write failure cannot truncate credential-bearing settings.
-      const tempDir = fs.mkdtempSync(path.join(this.dataDir, '.provider-pricing-'));
-      try {
-        const pending = path.join(tempDir, 'providers.json');
-        this.saveRaw(providers, pending);
-        fs.renameSync(pending, this.filePath);
-        this.providers = providers;
-      } finally {
-        try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best effort */ }
-      }
+      this.replaceProviderAtomically(providerIndex, { ...provider, models });
     }
     return { kind: 'updated', result: { modelId: model.id, pricing: next } };
+  }
+
+  private replaceProviderAtomically(index: number, provider: ProviderConfig): void {
+    const providers = this.providers.slice();
+    providers[index] = provider;
+    // Publish only after a durable-file replacement. A failed write cannot
+    // truncate the existing credential-bearing settings or alter live state.
+    const tempDir = fs.mkdtempSync(path.join(this.dataDir, '.provider-update-'));
+    try {
+      const pending = path.join(tempDir, 'providers.json');
+      this.saveRaw(providers, pending);
+      fs.renameSync(pending, this.filePath);
+      this.providers = providers;
+    } finally {
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
   }
 
   public delete(id: string): boolean {

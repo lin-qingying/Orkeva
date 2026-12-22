@@ -143,6 +143,8 @@ export const ProviderModelEntrySchema = z.object({
 });
 export type ProviderModelEntry = z.infer<typeof ProviderModelEntrySchema>;
 
+export const ProviderPriceRateSchema = z.number().finite().positive().max(1000);
+
 export const ProviderConfigSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -161,7 +163,7 @@ export const ProviderConfigSchema = z.object({
   maxConcurrency: z.number().int().min(1).max(64).default(4),
   maxRetries: z.number().int().min(0).max(5).default(2),
   streamEnabled: z.boolean().default(true),
-  priceRate: z.number().positive().max(1000).default(1),
+  priceRate: ProviderPriceRateSchema.default(1),
   models: z.array(ProviderModelEntrySchema).default([]),
   lastFetchedAt: z.number().optional(),
   lastError: z.string().optional(),

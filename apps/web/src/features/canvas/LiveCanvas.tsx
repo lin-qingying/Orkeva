@@ -26,9 +26,6 @@ import {
   GitBranch,
   LayoutGrid,
   Loader2,
-  Maximize2,
-  MessageSquare,
-  Minus,
   Play,
   Plus,
   RotateCcw,
@@ -41,7 +38,7 @@ import {
   ContextMenu, contextMenuOpening, dismissContextMenu, isContextMenuKey,
   type ContextMenuGroup, type ContextMenuItem, type ContextMenuOpening,
 } from '../../components/ui/ContextMenu';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -50,7 +47,10 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgePopover } from '../inspector/EdgePopover';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from '../inspector/review-document-start-notice';
+import { OpenChatAction } from '../chat/OpenChatAction';
 import { CanvasWorkspace } from './CanvasWorkspace';
+import { CanvasZoomActions } from './CanvasZoomActions';
+import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
 import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
@@ -82,11 +82,9 @@ function loadSavedViewport(taskId: string | null): Viewport | null {
     if (
       Number.isFinite(parsed.x) &&
       Number.isFinite(parsed.y) &&
-      Number.isFinite(parsed.zoom) &&
-      parsed.zoom >= 0.2 &&
-      parsed.zoom <= 2
+      Number.isFinite(parsed.zoom) && parsed.zoom > 0
     ) {
-      return parsed;
+      return { ...parsed, zoom: clampCanvasZoom(parsed.zoom) };
     }
     return null;
   } catch {
@@ -109,7 +107,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
-  const { setCenter, getZoom, zoomIn, zoomOut, fitView, setViewport, screenToFlowPosition } =
+  const { setCenter, getZoom, fitView, setViewport, screenToFlowPosition } =
     useReactFlow();
 
   const flowStore = useStoreApi<SemanticFlowNode, ContextFlowEdge>();
@@ -123,8 +121,6 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const singleArrow = useRef<{ event: KeyboardEvent; nodeId: string } | null>(null);
   const [boxPreview, setBoxPreview] = useState<Record<string, Position> | null>(null);
   const openSettings = useLayoutStore((s) => s.openSettings);
-  const assistantOpen = useLayoutStore((s) => s.assistantOpen);
-  const setAssistantOpen = useLayoutStore((s) => s.setAssistantOpen);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const nodeInspectionRef = useRef<HTMLDivElement>(null);
@@ -751,11 +747,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('canvas.addNode')}</span>
               </Button>
-              <ActionButton commandId="toggleAssistant" label={t('canvas.openChat')} hintPlacement="below-end"
-                variant="secondary" size="sm" disabled={assistantOpen} onClick={() => setAssistantOpen(true)}>
-                <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t('canvas.openChat')}</span>
-              </ActionButton>
+              <OpenChatAction variant="secondary" size="sm" />
             </div>
             <NodeComposerDialog />
             <ToolWorkbenchDialog />
@@ -998,8 +990,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         onMoveEnd={(_, viewport) => {
           saveViewport(activeTaskId, viewport);
         }}
-        minZoom={0.25}
-        maxZoom={1.75}
+        minZoom={CANVAS_ZOOM.min}
+        maxZoom={CANVAS_ZOOM.max}
         defaultViewport={{ x: 64, y: 96, zoom: 0.9 }}
         proOptions={{ hideAttribution: true }}
         deleteKeyCode={null}
@@ -1087,14 +1079,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                     <RotateCcw className="h-3 w-3" />
                     <span>{t('canvas.retryPlanning')}</span>
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setAssistantOpen(true)}
-                  >
-                    <MessageSquare className="h-3 w-3" />
-                    <span>{t('canvas.openChat')}</span>
-                  </Button>
+                  <OpenChatAction variant="ghost" size="xs" />
                 </div>
               </div>
             </div>
@@ -1151,14 +1136,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
         <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <div className="flex shrink-0 items-center gap-1">
-          <IconButton size="xs" touchTarget="comfortable" label={t('canvas.zoomOut')}
-            icon={<Minus className="h-3.5 w-3.5" />} onClick={() => void zoomOut({ duration: 180 })} />
-          <IconButton size="xs" touchTarget="comfortable" label={t('canvas.zoomIn')}
-            icon={<Plus className="h-3.5 w-3.5" />} onClick={() => void zoomIn({ duration: 180 })} />
-          <IconButton size="xs" touchTarget="comfortable" label={t('canvas.fitView')}
-            icon={<Maximize2 className="h-3.5 w-3.5" />} onClick={() => void fitView({ padding: 0.2, duration: 280 })} />
-        </div>
+        <CanvasZoomActions />
       </div>
 
       <EdgePopover canvasSize={canvasSize} />

@@ -9,6 +9,7 @@ import { ModelPricingMutationError } from '../../services/api-client';
 import { useProviderStore } from '../../stores/providerStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { ProviderPriceRate } from './ProviderPriceRate';
 import { createPriceCells, editablePriceFields, preparePricingDraft, rebasePriceCells, type EditablePriceField, type PriceCells } from './pricing-draft';
 
 type InlinePriceDraft = {
@@ -31,7 +32,6 @@ export function PricingSection() {
   const catalogStatus = useProviderStore(s => s.catalogStatus);
   const syncing = useProviderStore(s => s.syncingCatalog);
   const syncCatalog = useProviderStore(s => s.syncCatalog);
-  const updateProvider = useProviderStore(s => s.updateProvider);
   const patchModelPricing = useProviderStore(s => s.patchModelPricing);
 
   const headingIds = useId();
@@ -41,8 +41,6 @@ export function PricingSection() {
     return () => { mounted.current = false; };
   }, []);
 
-  const [rateDrafts, setRateDrafts] = useState<Record<string, NumericDraft>>({});
-  const ratePending = useRef(new Set<string>());
   const [editingCell, setEditingCell] = useState<InlinePriceDraft | null>(null);
   const liveEditor = useRef<InlinePriceDraft | null>(null);
   const rowPending = useRef(new Set<string>());
@@ -191,31 +189,6 @@ export function PricingSection() {
     }
   };
 
-  const commitRate = async (provider: ProviderConfig, native: HTMLInputElement) => {
-    const draft = rateDrafts[provider.id];
-    if (!draft || ratePending.current.has(provider.id)) return;
-    const rate = Number(draft.text);
-    if (native.validity.badInput || draft.badInput || !draft.text.trim() || !Number.isFinite(rate) || rate <= 0 || rate > 1000) {
-      notify(isZh ? '请输入大于 0 且不超过 1000 的倍率。' : 'Enter a rate greater than 0 and no more than 1000.', { kind: 'error' });
-      return;
-    }
-    const clearIfUnchanged = () => setRateDrafts(current => {
-      if (current[provider.id] !== draft) return current;
-      const next = { ...current };
-      delete next[provider.id];
-      return next;
-    });
-    if (rate === provider.priceRate) return clearIfUnchanged();
-    ratePending.current.add(provider.id);
-    try {
-      await updateProvider(provider.id, { priceRate: rate });
-      if (mounted.current) clearIfUnchanged();
-    } catch {
-      if (mounted.current) notify(isZh ? '更新倍率失败。' : 'Could not update this provider rate.', { kind: 'error' });
-    } finally {
-      ratePending.current.delete(provider.id);
-    }
-  };
 
   return (
     <div className="space-y-5">
@@ -255,21 +228,7 @@ export function PricingSection() {
         const rateId = `${tableId}-rate`;
         return (
           <SectionCard key={provider.id} title={provider.name} action={
-            <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
-              <label htmlFor={rateId}>{isZh ? '供应商费率倍率' : 'Price rate'}</label>
-              <div className="w-20">
-                <Input id={rateId} mono type="number" step="any" min={0} max={1000}
-                  value={rateDrafts[provider.id]?.text ?? String(provider.priceRate)}
-                  onChange={event => {
-                    const next = { text: event.target.value, badInput: event.target.validity.badInput };
-                    setRateDrafts(current => ({ ...current, [provider.id]: next }));
-                  }}
-                  onBlur={event => void commitRate(provider, event.currentTarget)}
-                  onCommit={event => event.currentTarget.blur()}
-                />
-              </div>
-              <span aria-hidden className="font-mono text-[11px] text-[var(--text-muted)]">×</span>
-            </div>
+            <ProviderPriceRate id={rateId} providerId={provider.id} confirmedRate={provider.priceRate} />
           }>
             {provider.models.length === 0 ? (
               <div className="px-4 py-5 text-[12px] text-[var(--text-muted)]">

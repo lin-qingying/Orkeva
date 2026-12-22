@@ -155,3 +155,126 @@ describe('durable per-model pricing without a browser-provided model array', () 
     expect(fs.readdirSync(dir).sort()).toEqual(['cache', 'providers.json']);
   });
 });
+
+const patchRate = (body: unknown, providerId = here) => app.request(apiBase + '/' + providerId + '/price-rate', {
+  method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+});
+
+describe('provider rate compare-and-set with persisted independent model pricing', () => {
+  it('commits and reverts only the owning rate without changing newer model prices or any credentials', async () => {
+    const rate = await patchRate({ expected: 1, value: 2 });
+    expect(rate.status).toBe(200);
+    expect(await rate.json()).toEqual({ priceRate: 2 });
+    expect((await patch(change(b, 2, 77))).status).toBe(200);
+    const current = store.getRaw(here)!;
+    const otherProvider = store.getRaw(elsewhere);
+    const revert = await patchRate({ expected: 2, value: 1 });
+    expect(revert.status).toBe(200);
+    expect(await revert.json()).toEqual({ priceRate: 1 });
+    const disk = new LocalProviderStore(dir, () => settings.network, catalog);
+    expect(disk.getRaw(here)).toEqual({ ...current, priceRate: 1 });
+    expect(disk.getRaw(here)?.keys[0]?.apiKey).toBe(secretFixture);
+    expect(disk.getRaw(here)?.models.find(model => model.id === b)?.pricing?.input).toBe(77);
+    expect(disk.getRaw(elsewhere)).toEqual(otherProvider);
+  });
+
+  it('rejects a second writer on the same starting rate without altering persisted data; returns only that rate', async () => {
+    expect((await patchRate({ expected: 1, value: 53 })).status).toBe(200);
+    const before = file();
+    const conflict = await patchRate({ expected: 1, value: 67 });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({
+      code: 'provider_rate_conflict',
+      error: 'The saved provider rate changed. Review the latest rate before retrying.',
+      current: { priceRate: 53 },
+    });
+    expect(file()).toBe(before);
+    expect(store.getRaw(here)?.priceRate).toBe(53);
+    expect((await patchRate({ expected: 1, value: 67 }, elsewhere)).status).toBe(200);
+    expect(store.getRaw(elsewhere)?.priceRate).toBe(67);
+    expect((await patchRate({ expected: 53, value: 67 })).status).toBe(200);
+  });
+
+  it('skips durable writes for a matching no-op, and rejects invalid and unknown targets without changing bytes', async () => {
+    const rename = vi.spyOn(fs, 'renameSync');
+    const before = file();
+    const unchanged = await patchRate({ expected: 1, value: 1 });
+    expect(unchanged.status).toBe(200);
+    expect(await unchanged.json()).toEqual({ priceRate: 1 });
+    for (const bad of [
+      { value: 3 }, { expected: 1, value: 0 }, { expected: -1, value: 2 }, { expected: 1, value: Infinity },
+      { expected: 1, value: 1000.01 }, { expected: '1', value: 2 }, { expected: 1, value: 2, models: [] },
+    ]) {
+      const result = await patchRate(bad);
+      expect(result.status).toBe(400);
+      expect(await result.json()).toMatchObject({ code: 'invalid_provider_rate' });
+    }
+    const missingProvider = await patchRate({ expected: 1, value: 2 }, 'missing-provider');
+    expect(missingProvider.status).toBe(404);
+    expect(await missingProvider.json()).toMatchObject({ code: 'provider_not_found' });
+    expect(rename).not.toHaveBeenCalled();
+    expect(file()).toBe(before);
+  });
+
+  it('reuses durable rollback when the atomic write fails', () => {
+    const before = file();
+    vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw new Error('Fixture rejects file replacement'); });
+    expect(() => store.patchProviderRate(here, { expected: 1, value: 2 })).toThrow('Fixture rejects file replacement');
+    expect(file()).toBe(before);
+    expect(store.getRaw(here)?.priceRate).toBe(1);
+    expect(fs.readdirSync(dir).sort()).toEqual(['cache', 'providers.json']);
+  });
+});
+
+const patchConfiguration = (body: unknown, providerId = here) => app.request(apiBase + '/' + providerId, {
+  method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+});
+
+describe('General provider metadata edits retain independent model prices', () => {
+  it('preserves the latest identity-owned price (including absent) while applying picked, alias, add and remove', async () => {
+    const old = store.getRaw(here)!;
+    expect((await patchRate({ expected: 1, value: 6 })).status).toBe(200);
+    expect((await patch(change(a, 2, 13))).status).toBe(200);
+    // This existing price was deliberately cleared elsewhere after General opened.
+    const stillSaved = store.getRaw(here)!;
+    store.patch(here, { models: stillSaved.models.map(model => model.id === b ? { ...model, pricing: undefined } : model) });
+    const updated = await patchConfiguration({
+      name: 'A genuine General edit', preserveModelPricing: true,
+      models: [
+        { ...old.models[0], picked: false, displayName: 'Only name and picked change' },
+        { ...old.models[1], picked: true },
+        { id: 'fresh/model', displayName: 'A new model', pricing: catalogPrice },
+      ],
+    });
+    expect(updated.status).toBe(200);
+    const disk = new LocalProviderStore(dir, () => settings.network, catalog).getRaw(here)!;
+    expect(disk.priceRate).toBe(6);
+    expect(disk.name).toBe('A genuine General edit');
+    expect(disk.models.map(model => model.id)).toEqual([a, b, 'fresh/model']);
+    expect(disk.models[0]).toMatchObject({ picked: false, displayName: 'Only name and picked change', pricing: { ...manualPrice, input: 13 } });
+    expect(disk.models[1]?.pricing).toBeUndefined();
+    expect(disk.models[2]?.pricing).toEqual(catalogPrice);
+    expect(disk.keys[0]?.apiKey).toBe(secretFixture);
+    expect(file()).not.toContain('preserveModelPricing');
+  });
+
+  it('leaves default legacy whole-array price updates compatible while rejecting opted-in duplicate IDs', async () => {
+    const before = file();
+    const duplicate = await patchConfiguration({
+      preserveModelPricing: true,
+      models: [{ id: a, pricing: catalogPrice }, { id: a, pricing: manualPrice }],
+    });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ code: 'provider_model_identity_conflict' });
+    expect(file()).toBe(before);
+    const legacy = await patchConfiguration({ models: [{ id: a, pricing: catalogPrice }] });
+    expect(legacy.status).toBe(200);
+    expect(store.getRaw(here)?.models[0]?.pricing).toEqual(catalogPrice);
+    // If a legacy import saved duplicate identities, this opt-in cannot choose
+    // an arbitrary old price. Explicitly removing those models remains possible.
+    expect((await patchConfiguration({ models: [{ id: a, pricing: catalogPrice }, { id: a, pricing: manualPrice }] })).status).toBe(200);
+    expect((await patchConfiguration({ preserveModelPricing: true, models: [{ id: a }] })).status).toBe(409);
+    expect((await patchConfiguration({ preserveModelPricing: true, models: [] })).status).toBe(200);
+    expect(store.getRaw(here)?.models).toEqual([]);
+  });
+});
