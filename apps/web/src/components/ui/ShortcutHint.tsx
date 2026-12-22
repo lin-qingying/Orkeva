@@ -1,46 +1,68 @@
 import { Fragment, useMemo, type ReactNode } from 'react';
 import { useI18n } from '../../subsystems/i18n';
-import { selectShortcutBindings } from '../../subsystems/keybindings/candidate-selection';
+import { isDefinitelySystemReserved, selectShortcutBindings } from '../../subsystems/keybindings/candidate-selection';
+import { compileWhen } from '../../subsystems/keybindings/context';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcut-definitions';
-import { parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
+import { isGestureModifier, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
-import { formatComboPart, getComboSeparator } from '../../subsystems/keybindings/registry';
-import { getHeldShortcutProgress, useHeldShortcutKeys } from '../../subsystems/keybindings/reveal';
+import { formatComboPart, getComboSeparator, isMacPlatform } from '../../subsystems/keybindings/registry';
+import { getHeldShortcutMatch, useHeldShortcutKeys } from '../../subsystems/keybindings/reveal';
 import {
-  currentWorkbenchShortcutContext, preferredShortcutBindings, shortcutCommands, useEffectiveShortcutBindings,
+  currentWorkbenchShortcutContext, shortcutCommands, useEffectiveShortcutBindings,
 } from '../../subsystems/keybindings/runtime';
 import { Kbd, type KbdVariant } from './Kbd';
-import { Tooltip } from './Tooltip';
+import { describeShortcutTrigger } from './shortcut-trigger-props';
 
-export function useShortcutLabels(scope?: string): (commandId: string) => string | undefined {
+function useCommandBindings(commandId: string, scope: string | undefined, platform: 'mac' | 'other') {
   const bindings = useEffectiveShortcutBindings();
-  const preferred = useMemo(() => preferredShortcutBindings(bindings, scope), [bindings, scope]);
-  const { t } = useI18n();
-  return commandId => {
-    const binding = preferred.get(commandId);
-    return binding ? formatComboLabel(binding.combo, t) : undefined;
-  };
+  return useMemo(() => bindings.filter(binding =>
+    binding.commandId === commandId && (!scope || binding.scope === scope) && displayableBinding(binding, platform))
+    .sort((a, b) => Number(b.id === commandId) - Number(a.id === commandId) || b.sourceRank - a.sourceRank),
+  [bindings, commandId, platform, scope]);
 }
 
-export function useShortcutTitles(scope?: string): (commandId: string, label: string) => string {
-  const labelFor = useShortcutLabels(scope);
-  return (commandId, label) => {
-    const key = labelFor(commandId);
-    return key ? label + ' (' + key + ')' : label;
-  };
+function displayableBinding(binding: EffectiveKeybinding | undefined, platform: 'mac' | 'other') {
+  if (!binding || isDefinitelySystemReserved(binding.combo, platform)) return undefined;
+  const gesture = parseGestureExpression(binding.combo);
+  if (!gesture) return undefined;
+  if (binding.scope === FILE_PICKER_SCOPE) {
+    if (!isFilePickerShortcut(binding.commandId)) return undefined;
+    // The picker reserves bare Tab/Shift+Tab for native focus traversal, not
+    // command dispatch, even if old/imported settings list it as an assignment.
+    const steps = gesture.kind === 'tap' ? [[gesture.token]] : gesture.kind === 'sequence'
+      ? gesture.steps.map(step => step.tokens) : [gesture.chord.tokens];
+    if (steps.some(tokens => tokens.some(token => token === 'Tab' || token === 'Code:Tab') &&
+        !tokens.some(token => isGestureModifier(token) && !/Shift/.test(token)))) return undefined;
+  } else if (isFilePickerShortcut(binding.commandId)) {
+    return undefined;
+  }
+  return binding;
 }
 
-export function ShortcutTooltip({ commandId, scope, content, children }: {
-  commandId: string; scope?: string; content: string; children: ReactNode;
-}) {
-  const title = useShortcutTitles(scope);
-  return <Tooltip content={title(commandId, content)}>{children}</Tooltip>;
+/** ARIA's shortcut syntax describes one logical chord; do not imply a sequence, side, phase, or position. */
+export function shortcutAriaKeyshortcuts(combo: string, platform: 'mac' | 'other'): string | undefined {
+  const gesture = parseGestureExpression(combo);
+  if (gesture?.kind !== 'down') return undefined;
+  const mods = new Set<string>();
+  let base: string | undefined;
+  for (const token of gesture.chord.tokens) {
+    if (isGestureModifier(token)) {
+      const name = token === 'Mod' ? platform === 'mac' ? 'Meta' : 'Control' :
+        token === 'Ctrl' ? 'Control' : token;
+      if (!['Alt', 'Control', 'Meta', 'Shift'].includes(name) || mods.has(name)) return undefined;
+      mods.add(name);
+    } else {
+      if (base !== undefined || /^(?:Code:|Mouse:|Numpad)/.test(token)) return undefined;
+      base = token === 'GreaterThan' ? '>' : token;
+    }
+  }
+  return base ? [...mods, base].join('+') : undefined;
 }
 
 /** Raw shortcut presentation for palettes, sequence hints and non-editor keycap labels. */
-export function ShortcutKeycap({ combo, className, variant, progress = -1 }: {
-  combo: string; className?: string; variant?: KbdVariant; progress?: number;
+export function ShortcutKeycap({ combo, className, variant, matched }: {
+  combo: string; className?: string; variant?: KbdVariant; matched?: readonly number[];
 }) {
   const { t } = useI18n();
   const expression = parseGestureExpression(combo);
@@ -49,57 +71,108 @@ export function ShortcutKeycap({ combo, className, variant, progress = -1 }: {
   const separator = getComboSeparator();
   return <Kbd className={className} variant={variant}>
     {!parts ? formatComboLabel(combo, t) : parts.map((part, i) => <Fragment key={part}>
-      {i > 0 && separator && <span className={progress > 0 ? 'opacity-50' : ''}>{separator}</span>}
-      <span className={progress > 0 ? i < progress ? 'font-semibold' : 'opacity-50' : ''}>
+      {i > 0 && separator && <span className={matched ? 'opacity-50' : ''}>{separator}</span>}
+      <span className={matched ? matched.includes(i) ? 'font-semibold' : 'opacity-50' : ''}>
         {formatComboPart(part)}
       </span>
     </Fragment>)}
   </Kbd>;
 }
 
-interface ShortcutHintProps {
-  commandId: string;
-  scope?: string;
-  className?: string;
-  variant?: KbdVariant;
-  mode?: 'held' | 'always';
-}
+type BadgeStyle = { className?: string; variant?: KbdVariant };
+type BadgeProps = BadgeStyle & { reserve: EffectiveKeybinding };
 
-type BadgeProps = Pick<ShortcutHintProps, 'className' | 'variant'> & { binding: EffectiveKeybinding };
-
-function ShortcutBadge({ binding, className = '', variant, progress, visible }: BadgeProps & { progress: number; visible: boolean }) {
+function ShortcutBadge({
+  reserve, active, className = '', variant, matched, visible,
+}: BadgeProps & { active?: EffectiveKeybinding; matched?: readonly number[]; visible: boolean }) {
+  const binding = active ?? reserve;
+  const alternate = binding.combo !== reserve.combo;
   return <span
     aria-hidden="true"
     data-shortcut-command={binding.commandId}
     data-shortcut-scope={binding.scope}
     data-shortcut-visible={visible ? 'true' : 'false'}
+    data-shortcut-binding={binding.id}
     className={'pointer-events-none inline-flex items-center transition-opacity duration-150 ease-out motion-reduce:transition-none ' +
       (visible ? 'opacity-100 ' : 'opacity-0 ') + className}
-  ><ShortcutKeycap combo={binding.combo} variant={variant} progress={progress} /></span>;
+  >
+    <span className="relative inline-flex">
+      <ShortcutKeycap combo={reserve.combo} variant={variant} className={alternate ? 'invisible' : undefined}
+        matched={alternate ? undefined : matched} />
+      {alternate && <ShortcutKeycap combo={binding.combo} variant={variant} className="absolute right-0 top-0" matched={matched} />}
+    </span>
+  </span>;
 }
 
-function HeldShortcutBadge(props: BadgeProps) {
+function HeldShortcutBadge({ alternatives, ...props }: BadgeProps & { alternatives: readonly EffectiveKeybinding[] }) {
   const held = useHeldShortcutKeys();
-  const progress = getHeldShortcutProgress(props.binding.combo, held);
-  let visible = false;
-  if (progress > 0) {
+  if (held.length) {
     const context = currentWorkbenchShortcutContext();
-    // Mirror the workbench's exclusive filter: an extension cannot borrow
-    // the picker scope even if it installs a matching binding.
-    if (!context.values.filePickerOpen || props.binding.scope === FILE_PICKER_SCOPE && isFilePickerShortcut(props.binding.commandId)) {
-      visible = selectShortcutBindings([props.binding], context,
-        binding => shortcutCommands.isEnabled(binding.commandId, context, binding.args)).active.length > 0;
+    if (context) {
+      const owned = context.values.filePickerOpen
+        ? alternatives.filter(binding => binding.scope === FILE_PICKER_SCOPE && isFilePickerShortcut(binding.commandId))
+        : alternatives;
+      for (const binding of selectShortcutBindings(owned, context,
+        candidate => shortcutCommands.isEnabled(candidate.commandId, context, candidate.args)).active) {
+        const matched = getHeldShortcutMatch(binding.combo, held);
+        if (matched) return <ShortcutBadge {...props} active={binding} matched={matched} visible />;
+      }
     }
   }
-  return <ShortcutBadge {...props} progress={visible ? progress : -1} visible={visible} />;
+  return <ShortcutBadge {...props} visible={false} />;
 }
 
-/** Passive by default: use a stable or absolute slot and expose shortcut text via a shared tooltip. */
-export function ShortcutHint({ commandId, scope, mode = 'held', className, variant }: ShortcutHintProps) {
-  const bindings = useEffectiveShortcutBindings();
-  const binding = useMemo(() => preferredShortcutBindings(bindings, scope).get(commandId), [bindings, commandId, scope]);
-  if (!binding) return null;
-  return mode === 'always'
-    ? <ShortcutBadge binding={binding} className={className} variant={variant} progress={-1} visible />
-    : <HeldShortcutBadge binding={binding} className={className} variant={variant} />;
+function describedBinding(alternatives: readonly EffectiveKeybinding[], discover: boolean) {
+  const preferred = alternatives[0];
+  if (!preferred || discover) return preferred;
+  const context = currentWorkbenchShortcutContext();
+  const inContext = context ? alternatives.filter(binding => context.scopes.includes(binding.scope)) : [];
+  // An unfocused control advertises the configured binding for its own scope.
+  // When the scope is known, don't advertise a false condition or disabled command.
+  if (!context || !inContext.length) return preferred;
+  return inContext.find(binding => {
+    if (shortcutCommands.get(binding.commandId) &&
+        !shortcutCommands.isEnabled(binding.commandId, context, binding.args)) return false;
+    try { return !binding.when || compileWhen(binding.when).test(context.values); }
+    catch { return false; }
+  });
+}
+
+type TriggerProps = ReturnType<typeof describeShortcutTrigger>;
+interface ShortcutAffordanceProps extends BadgeStyle {
+  commandId: string;
+  scope?: string;
+  mode?: 'held' | 'always';
+  label: string;
+  disabled?: boolean;
+  tooltip?: boolean;
+  /** Preserve a native title that communicates other data, e.g. the full path of a row. */
+  title?: string;
+  description?: string;
+  children: (slots: { triggerProps: TriggerProps; hint: ReactNode }) => ReactNode;
+}
+
+/**
+ * One command binding supplies a control's native title, accessible metadata
+ * and optional visual hint. This component adds no DOM or layout wrapper.
+ */
+export function ShortcutAffordance({
+  commandId, scope, label, disabled, tooltip = true, title, description, children, mode, className, variant,
+}: ShortcutAffordanceProps) {
+  const platform = isMacPlatform() ? 'mac' : 'other';
+  const alternatives = useCommandBindings(commandId, scope, platform);
+  const { t } = useI18n();
+  const discover = mode === 'always';
+  const reserve = disabled ? undefined : alternatives[0];
+  const binding = reserve ? describedBinding(alternatives, discover) : undefined;
+  const shortcutLabel = binding ? formatComboLabel(binding.combo, t) : undefined;
+  const aria = binding ? shortcutAriaKeyshortcuts(binding.combo, platform) : undefined;
+  const triggerProps = describeShortcutTrigger(label, shortcutLabel, aria, description, {
+    title, tooltip, shortcutCaption: t('kb.shortcutColumn'),
+  });
+  const hint = reserve ? discover
+    ? <ShortcutBadge reserve={reserve} className={className} variant={variant} visible />
+    : <HeldShortcutBadge reserve={reserve} alternatives={alternatives} className={className} variant={variant} />
+    : null;
+  return children({ triggerProps, hint });
 }

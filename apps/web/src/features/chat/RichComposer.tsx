@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { ModelSelect } from '../../components/ui/ModelSelect';
+import { useFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
 import { Tooltip } from '../../components/ui/Tooltip';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -338,6 +339,8 @@ export function RichComposer({
   // Portal-positioned dropdowns (zero CSS transform conflict!)
   const projectMenuId = useId();
   const projectPickerLabel = isZh ? '选择项目' : 'Select project';
+  const browseProjectFilesLabel = isZh ? '浏览项目文件…' : 'Browse project files…';
+  const browseProjectConfirmation = useFixedEditorConfirmation(browseProjectFilesLabel);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [projectMenuPos, setProjectMenuPos] = useState<AnchorPos | null>(null);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -896,7 +899,7 @@ export function RichComposer({
 
   const handlePickerKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && activeProject) {
+    if (activeProject && browseProjectConfirmation.matches(e.nativeEvent)) {
       e.preventDefault();
       openProjectFileBrowser();
     } else if (e.key === 'Escape') {
@@ -1011,10 +1014,10 @@ export function RichComposer({
             )}
           </div>
           <div className="border-t border-[var(--border-subtle)] p-1.5">
-            <button type="button" onClick={() => openProjectFileBrowser()} aria-keyshortcuts="Control+Enter Meta+Enter"
+            <button type="button" onClick={() => openProjectFileBrowser()} {...browseProjectConfirmation.triggerProps}
               className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)]">
               <FolderOpen size={14} aria-hidden />
-              {isZh ? '浏览项目文件…' : 'Browse project files…'}
+              {browseProjectFilesLabel}
             </button>
           </div>
         </div>

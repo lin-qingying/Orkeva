@@ -80,29 +80,50 @@ export function comboMatchesHeldTokens(
   return getRevealProgress(combo, heldTokens) === combo.split('+').length;
 }
 
-/** Compare actual held keys to the first canonical stroke, not raw modifier text. */
-export function getHeldShortcutProgress(combo: string, keys: readonly ShortcutEventKey[]): number {
-  if (keys.length === 0) return -1;
+/**
+ * Physical keys that match the first stroke, represented by canonical token indices.
+ * Modifiers form an unordered subset until a base key is held. At that point all
+ * modifiers must be present and base keys must follow the canonical prefix order.
+ */
+export function getHeldShortcutMatch(combo: string, keys: readonly ShortcutEventKey[]): readonly number[] | null {
+  if (!keys.length) return null;
   const gesture = parseGestureExpression(combo);
-  if (!gesture) return -1;
+  if (!gesture) return null;
   const tokens = gesture.kind === 'tap' ? [gesture.token]
     : gesture.kind === 'sequence' ? gesture.steps[0]!.tokens : gesture.chord.tokens;
-  if (keys.length > tokens.length) return -1;
+  if (keys.length > tokens.length) return null;
 
-  const prefix = tokens.slice(0, keys.length);
-  const expectedModifiers = prefix.filter(isGestureModifier);
-  const expectedBase = prefix.filter(token => !isGestureModifier(token));
+  const modifiers: number[] = [];
+  const base: number[] = [];
+  tokens.forEach((token, index) => (isGestureModifier(token) ? modifiers : base).push(index));
   const heldModifiers = keys.filter(key => key.modifier !== null);
   const heldBase = keys.filter(key => key.modifier === null);
-  if (expectedModifiers.length !== heldModifiers.length ||
-      expectedBase.length !== heldBase.length ||
-      !expectedBase.every((token, i) => heldBase[i]!.aliases.has(token))) return -1;
+  if (heldModifiers.length > modifiers.length || heldBase.length > base.length ||
+      heldBase.length > 0 && heldModifiers.length !== modifiers.length ||
+      !heldBase.every((key, index) => key.aliases.has(tokens[base[index]!]!))) return null;
 
-  // Modifier order is irrelevant, but one physical key cannot fulfill two tokens.
-  const match = (index: number, used: number): boolean => index === heldModifiers.length ||
-    heldModifiers.some((key, i) => !(used & 1 << i) &&
-      key.aliases.has(expectedModifiers[index]!) && match(index + 1, used | 1 << i));
-  return match(0, 0) ? keys.length : -1;
+  // When one key is both a generic and side-specific modifier, highlight the
+  // most specific available token. If necessary, backtrack so no key is reused.
+  const specificity = (index: number) => /^(?:Code:|Left|Right)/.test(tokens[index]!) ? 1 : 0;
+  modifiers.sort((a, b) => specificity(b) - specificity(a));
+  const matched = base.slice(0, heldBase.length);
+  function assign(keyIndex: number, used: number): boolean {
+    if (keyIndex === heldModifiers.length) return true;
+    const key = heldModifiers[keyIndex]!;
+    for (const index of modifiers) {
+      const bit = 1 << index;
+      if (used & bit || !key.aliases.has(tokens[index]!)) continue;
+      matched.push(index);
+      if (assign(keyIndex + 1, used | bit)) return true;
+      matched.pop();
+    }
+    return false;
+  }
+  return assign(0, 0) ? matched.sort((a, b) => a - b) : null;
+}
+
+export function getHeldShortcutProgress(combo: string, keys: readonly ShortcutEventKey[]): number {
+  return getHeldShortcutMatch(combo, keys)?.length ?? -1;
 }
 
 type Listener = () => void;

@@ -21,6 +21,7 @@ import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
+import { useFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -34,6 +35,8 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 export function ToolWorkbenchDialog() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const runSqlLabel = isZh ? '执行 SQL' : 'Run SQL';
+  const runSqlConfirmation = useFixedEditorConfirmation(runSqlLabel);
   const notify = useNotificationStore((s) => s.notify);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
@@ -483,9 +486,9 @@ export function ToolWorkbenchDialog() {
             placeholder={isZh ? 'SQLite 文件路径（留空默认打开当前工作台库）' : 'SQLite path (empty = workspace db)'}
           />
         </div>
-        <Button variant="primary" size="sm" disabled={running} onClick={() => void persistAndRun({ dbPath, sql })}>
+        <Button variant="primary" size="sm" disabled={running} {...(running ? {} : runSqlConfirmation.triggerProps)} onClick={() => void persistAndRun({ dbPath, sql })}>
           <Play className="h-3.5 w-3.5" />
-          <span>{isZh ? '执行 SQL' : 'Run SQL'}</span>
+          <span>{runSqlLabel}</span>
         </Button>
       </div>
 
@@ -524,9 +527,9 @@ export function ToolWorkbenchDialog() {
             value={sql}
             onChange={(e) => setSql(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              if (runSqlConfirmation.matches(e.nativeEvent)) {
                 e.preventDefault();
-                void persistAndRun({ dbPath, sql });
+                if (!running) void persistAndRun({ dbPath, sql });
               }
             }}
           />
@@ -564,7 +567,7 @@ export function ToolWorkbenchDialog() {
               </table>
             ) : (
               <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
-                {isZh ? '点击「执行 SQL」或左侧表名查看结果（Ctrl+Enter）' : 'Run SQL or click a table on the left'}
+                {isZh ? '点击「执行 SQL」或左侧表名查看结果' : 'Run SQL or click a table on the left'}
               </div>
             )}
           </div>

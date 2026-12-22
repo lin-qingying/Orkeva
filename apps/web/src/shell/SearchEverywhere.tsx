@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
   FileDiff,
   FolderGit2,
@@ -15,7 +15,7 @@ import {
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { Dialog } from '../components/ui/Dialog';
-import { ShortcutHint, useShortcutLabels } from '../components/ui/ShortcutHint';
+import { ShortcutAffordance } from '../components/ui/ShortcutHint';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -36,7 +36,6 @@ interface SearchItem extends SearchableItem {
 
 export function SearchEverywhere() {
   const { t, locale } = useI18n();
-  const shortcutLabel = useShortcutLabels();
   const shortcutCommands = useShortcutCommands();
   const savedMacros = useSettingsStore(s => s.settings?.keymap?.macros);
 
@@ -81,6 +80,7 @@ export function SearchEverywhere() {
         id: 'act-new-project',
         group: cmdGroup,
         label: t('sidebar.newProject'),
+        shortcutCommand: 'newProject',
         icon: FolderPlus,
         action: () => dispatch('newProject'),
       },
@@ -115,6 +115,7 @@ export function SearchEverywhere() {
         id: 'act-changes',
         group: cmdGroup,
         label: t('changes.title'),
+        shortcutCommand: 'showChanges',
         icon: FileDiff,
         action: () => dispatch('showChanges'),
       });
@@ -123,6 +124,7 @@ export function SearchEverywhere() {
           id: 'act-stop',
           group: cmdGroup,
           label: t('titlebar.stop'),
+          shortcutCommand: 'stopGraph',
           icon: Square,
           action: () => dispatch('stopGraph'),
         });
@@ -287,14 +289,14 @@ export function SearchEverywhere() {
           filtered.map((item, idx) => {
             const Icon = item.icon;
             const active = idx === activeIndex;
-            return (
+            const render = (triggerProps?: ComponentProps<'button'>, hint?: ReactNode) => (
               <button
                 key={item.id}
+                {...triggerProps}
                 ref={(el) => {
                   itemRefs.current[idx] = el;
                 }}
                 type="button"
-                aria-description={item.shortcutCommand ? shortcutLabel(item.shortcutCommand) : undefined}
                 onMouseEnter={() => setActiveIndex(idx)}
                 onClick={() => executeItem(item)}
                 className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
@@ -319,11 +321,17 @@ export function SearchEverywhere() {
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {item.shortcutCommand && <ShortcutHint commandId={item.shortcutCommand} mode="always" />}
+                  {hint}
                   <span className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>
                 </div>
               </button>
             );
+            return item.shortcutCommand ? (
+              <ShortcutAffordance key={item.id} commandId={item.shortcutCommand}
+                label={item.label} mode="always" tooltip={false}>
+                {({ triggerProps, hint }) => render(triggerProps, hint)}
+              </ShortcutAffordance>
+            ) : render();
           })
         )}
       </div>
