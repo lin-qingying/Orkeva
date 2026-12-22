@@ -25,9 +25,12 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   };
   const open = async () => { await add.click(); await at(0); };
   const go = async index => {
+    await key('F2');
+    await focus(location);
     await location.fill(visits[index].dir);
-    await location.press('Enter');
+    await key('Enter');
     await at(index);
+    await focus(list);
   };
   const dismissForm = async () => {
     await key('Escape');
@@ -37,8 +40,18 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
 
   await dismissForm(); // Registration dialog opened by the preceding race/selection test.
   await open();
-  await focus(location);
-  await list.focus();
+  await focus(list);
+  await key('Shift+Tab');
+  assert(await dialog.evaluate(node => node.contains(document.activeElement)), 'Shift+Tab escaped the picker');
+  assert(!(await list.evaluate(node => node === document.activeElement)), 'Shift+Tab did not move focus');
+  await key('Tab');
+  await focus(list);
+  await key('Enter');
+  await at(1);
+  await focus(list);
+  await key('Backspace');
+  await at(0);
+  await focus(list);
   await key('/');
   await focus(filter);
   await key('F2');
@@ -77,14 +90,14 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   } finally { await cdp.detach(); }
 
   await go(1);
-  await list.focus();
+  await focus(list);
   await key('Alt+Shift+ArrowLeft');
   await at(0);
   await key('Alt+Shift+ArrowRight');
   await at(1);
   await key('Alt+ArrowUp');
   await at(0);
-  await list.focus();
+  await focus(list);
   await key('End');
   const last = await list.getAttribute('aria-activedescendant');
   await key('ArrowUp');
@@ -94,7 +107,7 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   await key('Home');
   await key('Enter');
   await at(1);
-  await list.focus();
+  await focus(list);
   await key('Backspace');
   await at(0);
 
@@ -105,14 +118,18 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   assert(requests.some(r => r.route === '/api/workspace/picker' && r.body.refresh === true), 'F8 did not issue a guarded refresh');
 
   await go(1);
-  await location.focus();
+  await key('F2');
+  await focus(location);
   await key('Control+Enter');
   await projectPath.waitFor();
   assert.equal(await projectPath.inputValue(), visits[1].dir);
   assert.equal(projectWrites(), 0, 'keyboard confirm created a project before form submission');
   await dismissForm();
   await open();
-  await location.press('End');
+  await focus(list);
+  await key('F2');
+  await focus(location);
+  await key('End');
   await key('x');
   const beforeDirty = browseCount();
   await key('Control+Enter');
@@ -122,6 +139,7 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   assert.equal(browseCount(), beforeDirty, 'Control+Enter became a native submit for an edited address');
   await key('Escape');
   await at(0); // First Escape restores the edited address without closing the picker.
+  await focus(list);
   await key('Escape');
   await dialog.waitFor({ state: 'hidden' });
   await focus(add);
@@ -161,7 +179,7 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   assert.match(await dialog.getByRole('button', { name: 'Cancel', exact: true }).getAttribute('title'), /F9/);
   assert.equal(await dialog.getByRole('button', { name: 'Refresh location', exact: true }).getAttribute('title'), 'Refresh location');
   await go(1);
-  await list.focus();
+  await focus(list);
   const beforeOld = browseCount();
   await key('Alt+ArrowUp');
   await key('F8');
@@ -173,7 +191,8 @@ export async function exerciseWorkspacePickerShortcuts(page, { visits, requests 
   await key('Control+b');
   await at(0);
   assert(await add.isVisible(), 'picker shortcut leaked into Toggle sidebar');
-  await location.focus();
+  await key('F2');
+  await focus(location);
   await key('Control+Shift+F9');
   await dialog.waitFor({ state: 'hidden' });
   await focus(add);

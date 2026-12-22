@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDiff,
   FolderGit2,
@@ -15,7 +15,7 @@ import {
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { Dialog } from '../components/ui/Dialog';
-import { ShortcutAffordance } from '../components/ui/ShortcutHint';
+import { ActionButton } from '../components/ui/ActionButton';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
@@ -289,10 +289,16 @@ export function SearchEverywhere() {
           filtered.map((item, idx) => {
             const Icon = item.icon;
             const active = idx === activeIndex;
-            const render = (triggerProps?: ComponentProps<'button'>, hint?: ReactNode) => (
-              <button
+            return (
+              <ActionButton
                 key={item.id}
-                {...triggerProps}
+                commandId={item.shortcutCommand}
+                label={item.label}
+                variant="plain"
+                hintMode="always"
+                tooltip={false}
+                trailing={<span className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>}
+                trailingClassName="flex shrink-0 items-center gap-2"
                 ref={(el) => {
                   itemRefs.current[idx] = el;
                 }}
@@ -320,18 +326,8 @@ export function SearchEverywhere() {
                     )}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {hint}
-                  <span className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>
-                </div>
-              </button>
+              </ActionButton>
             );
-            return item.shortcutCommand ? (
-              <ShortcutAffordance key={item.id} commandId={item.shortcutCommand}
-                label={item.label} mode="always" tooltip={false}>
-                {({ triggerProps, hint }) => render(triggerProps, hint)}
-              </ShortcutAffordance>
-            ) : render();
           })
         )}
       </div>

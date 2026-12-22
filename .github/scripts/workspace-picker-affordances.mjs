@@ -27,21 +27,94 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
       row: index => list.getByRole('option', { name: path.basename(visits[index].visible), exact: true }),
     };
   };
+  const focused = async (element) => {
+    await page.waitForFunction(node => node === document.activeElement, await element.elementHandle());
+  };
+  const neutral = async (dialog, list) => {
+    await focused(list);
+    assert(await dialog.evaluate(node => {
+      const focused = document.activeElement;
+      return node.contains(focused) && !focused?.closest('input, textarea, select, [contenteditable], [role="textbox"]');
+    }), 'opening the picker entered a text editor');
+  };
+  const noPanelRing = async dialog => {
+    const outline = await dialog.evaluate(node => {
+      const css = getComputedStyle(node);
+      return { style: css.outlineStyle, width: parseFloat(css.outlineWidth), color: css.outlineColor };
+    });
+    assert(outline.style === 'none' || outline.style === 'hidden' || !outline.width ||
+      outline.color === 'transparent' || /rgba\([^)]*, 0\)$/.test(outline.color),
+    'pointer opening followed by lone Shift drew a browser ring around the whole dialog: ' + JSON.stringify(outline));
+  };
+  const goIsIcon = async ui => {
+    assert.equal(await ui.go.getAttribute('aria-label'), ui.text.go);
+    assert.equal(await ui.go.getAttribute('type'), 'submit');
+    const icon = ui.go.locator('svg');
+    assert(await icon.isVisible());
+    assert(await icon.evaluate(node => Boolean(node.closest('[aria-hidden="true"]'))));
+    assert.equal((await ui.go.innerText()).trim(), '', 'Go displays text instead of only an icon');
+  };
+  const goTooltip = async ui => {
+    const heading = ui.dialog.getByRole('heading', { name: ui.text.picker, exact: true });
+    const tooltip = page.getByRole('tooltip').filter({ hasText: new RegExp('^' + ui.text.go + '$') });
+    await heading.hover();
+    assert.equal(await ui.go.getAttribute('title'), ui.text.go);
+    await ui.go.hover();
+    await tooltip.waitFor();
+    const tooltipId = await tooltip.getAttribute('id');
+    assert(tooltipId && (await ui.go.getAttribute('aria-describedby'))?.split(/\s+/).includes(tooltipId));
+    assert.equal(await ui.go.getAttribute('title'), null, 'native and styled tooltips were both active');
+    await heading.hover();
+    await tooltip.waitFor({ state: 'hidden' });
+    assert.equal(await ui.go.getAttribute('title'), ui.text.go);
+  };
+  const clickPanelBorder = async ui => {
+    const point = await ui.dialog.evaluate(panel => {
+      const rect = panel.getBoundingClientRect();
+      const css = getComputedStyle(panel);
+      const middleX = Math.round(rect.left + rect.width / 2);
+      const middleY = Math.round(rect.top + rect.height / 2);
+      const ratios = [0.05, 0.25, 0.5, 0.75, 0.92];
+      const candidates = ratios.flatMap(ratio => [
+        { x: rect.left + parseFloat(css.borderLeftWidth) * ratio, y: middleY },
+        { x: rect.right - parseFloat(css.borderRightWidth) * ratio, y: middleY },
+        { x: middleX, y: rect.top + parseFloat(css.borderTopWidth) * ratio },
+        { x: middleX, y: rect.bottom - parseFloat(css.borderBottomWidth) * ratio },
+      ]);
+      const hit = candidates.find(({ x, y }) => document.elementFromPoint(x, y) === panel);
+      if (hit) document.addEventListener('pointerdown', event => { panel.dataset.qaBorderHit = String(event.target === panel); },
+        { capture: true, once: true });
+      return hit;
+    });
+    assert(point, 'test pointer could not locate an actual pane border hit');
+    await page.mouse.click(point.x, point.y);
+    assert.equal(await ui.dialog.getAttribute('data-qa-border-hit'), 'true', 'pointer click did not target the actual pane');
+    await ui.dialog.evaluate(panel => { delete panel.dataset.qaBorderHit; });
+  };
   const open = async (locale = 'en-US') => {
     const ui = controls(locale);
     await ui.add.click();
+    await ui.dialog.waitFor();
+    await neutral(ui.dialog, ui.list); // Do not wait for a completed listing to check initial focus.
     await ui.row(0).waitFor();
     assert.equal(await ui.address.inputValue(), visits[0].dir);
+    await neutral(ui.dialog, ui.list);
+    await goIsIcon(ui);
     return ui;
   };
-  const goChild = async ui => {
+  const goChild = async (ui, method = 'click') => {
     const previous = browse().length;
+    if (method === 'Enter') await page.keyboard.press('F2');
+    else await ui.address.click();
+    await focused(ui.address);
     await ui.address.fill(visits[1].dir);
-    await ui.go.click();
+    if (method === 'Enter') await page.keyboard.press('Enter');
+    else await ui.go.click();
     await ui.row(1).waitFor();
+    await neutral(ui.dialog, ui.list);
     assert.equal(await ui.address.inputValue(), visits[1].dir);
     assert.deepEqual(browse().slice(previous).map(request => request.body.path), [visits[1].dir],
-      'the real Go button must enter exactly one child directory');
+      method + ' must submit exactly one browse into the child directory');
   };
   const keys = async (held, verify) => {
     for (const key of held) await page.keyboard.down(key);
@@ -83,7 +156,9 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   const narrow = async (ui, modifier, expectedTitle, expectedKeys) => {
     await page.setViewportSize({ width: 392, height: 692 });
     try {
-      await ui.list.focus();
+      await neutral(ui.dialog, ui.list);
+      await goIsIcon(ui);
+      await goTooltip(ui);
       await expectQuiet(ui.dialog, 'shortcut visible at rest in ' + ui.text.picker);
       await enabledAndInactive(ui, expectedTitle, expectedKeys);
       const box = async () => Promise.all([ui.back, ui.forward, ui.go, ui.confirm].map(control => control.boundingBox()));
@@ -116,10 +191,32 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   await palette.waitFor({ state: 'hidden' });
 
   let ui = await open();
+  await expectQuiet(ui.dialog, 'pointer opening made a hint visible before any key was held');
+  assert(await ui.back.isDisabled() && await ui.forward.isDisabled());
+  await keys(['Control'], async () => {
+    await expectBadge(ui.dialog, 'filePicker.confirm', /Ctrl.*Enter/i);
+    await expectQuiet(page, 'a global hint leaked behind the newly opened picker', 'newTask');
+  });
+  await keys(['Shift'], async () => {
+    await expectQuiet(ui.dialog, 'Back was advertised before visiting another folder', backId);
+    await expectQuiet(ui.dialog, 'Forward was advertised with no history', forwardId);
+    await noPanelRing(ui.dialog);
+  });
+  await page.keyboard.press('F2');
+  await focused(ui.address);
+  await ui.dialog.getByRole('heading', { name: ui.text.picker, exact: true }).click();
+  await neutral(ui.dialog, ui.list);
+  await keys(['Shift'], () => noPanelRing(ui.dialog));
+  await keys(['Control'], () => expectBadge(ui.dialog, 'filePicker.confirm', /Ctrl.*Enter/i));
+  await page.keyboard.press('F2');
+  await focused(ui.address);
+  await clickPanelBorder(ui);
+  await neutral(ui.dialog, ui.list);
+  await keys(['Shift'], () => noPanelRing(ui.dialog));
+
   await goChild(ui);
   await expectQuiet(ui.dialog, 'shortcut visible by default after Go');
   await enabledAndInactive(ui, backPattern);
-  await ui.list.focus();
   for (const modifiers of [['Shift'], ['Alt'], ['Alt', 'Shift'], ['Shift', 'Alt']]) {
     await keys(modifiers, async () => {
       await expectBadge(ui.dialog, backId, backPattern);
@@ -132,7 +229,14 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   }
   await narrow(ui, 'Shift', backPattern);
   await keys(['Shift', 'x'], () => expectQuiet(ui.dialog, 'an unrelated key did not narrow the held suggestions'));
-  await ui.address.focus();
+  await ui.cancel.click();
+  await ui.dialog.waitFor({ state: 'hidden' });
+  await focused(ui.add);
+  ui = await open();
+  await goChild(ui, 'Enter');
+  await keys(['Shift'], () => expectBadge(ui.dialog, backId, backPattern));
+  await page.keyboard.press('F2');
+  await focused(ui.address);
   await keys(['Shift', 'Alt'], () => expectQuiet(ui.dialog, 'editable focus revealed keyboard hints'));
   const cdp = await page.context().newCDPSession(page);
   try {
@@ -141,10 +245,14 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
     assert.match(await ui.address.inputValue(), /中/u);
     await keys(['Shift', 'Alt'], () => expectQuiet(ui.dialog, 'IME composition revealed keyboard hints'));
     await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-    await ui.address.fill(visits[1].dir);
+    await ui.address.fill(visits[1].dir + ' invalid');
   } finally { await cdp.detach(); }
 
-  await ui.list.focus();
+  // Cancel is remapped in the preceding live keymap smoke. Its first press
+  // restores the edited address and returns to neutral browsing.
+  await page.keyboard.press('Control+Shift+F9');
+  await neutral(ui.dialog, ui.list);
+  assert.equal(await ui.address.inputValue(), visits[1].dir);
   await keys(['Control'], async () => {
     await expectBadge(ui.dialog, 'filePicker.confirm', /Ctrl.*Enter/i);
     await expectQuiet(page, 'a global hint leaked behind the picker', 'newTask');
@@ -152,18 +260,22 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   await ui.confirm.click();
   const form = page.getByRole('dialog', { name: 'Add local project', exact: true });
   await form.getByLabel('Directory path', { exact: true }).waitFor();
-  await button(form, 'Choose folder…').click();
+  const reopen = button(form, 'Choose folder…');
+  await reopen.click();
+  await ui.dialog.waitFor();
+  await neutral(ui.dialog, ui.list);
   await ui.row(1).waitFor();
-  await ui.list.focus();
   await keys(['Control'], async () => {
     await expectBadge(ui.dialog, 'filePicker.confirm', /Ctrl.*Enter/i);
     await expectQuiet(form, 'a hint leaked into the covered registration form');
     await expectQuiet(page, 'a global hint leaked behind the nested picker', 'newTask');
   });
   await ui.cancel.click();
+  await ui.dialog.waitFor({ state: 'hidden' });
+  await focused(reopen);
   await button(form, 'Cancel').click();
   await form.waitFor({ state: 'hidden' });
-  await ui.add.focus();
+  await focused(ui.add);
   await keys(['Control'], () => expectBadge(page, 'newTask', /Ctrl.*N/i));
 
   const search = page.getByRole('textbox', { name: /^Search by command, shortcut/i });
@@ -217,7 +329,6 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   await reload('en-US');
   ui = await open();
   await goChild(ui);
-  await ui.list.focus();
   assert(!(await ui.back.isDisabled()), 'removing a shortcut disabled the pointer action');
   assert.equal(await ui.back.getAttribute('title'), 'Back');
   assert(!(await ui.back.getAttribute('aria-keyshortcuts')), 'unbound Back still advertises an accessible key');
@@ -247,8 +358,9 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   const fileList = filePicker.getByRole('listbox', { name: 'Folders and files', exact: true });
   const fileConfirm = button(filePicker, 'Select file');
   const packageFile = fileList.getByRole('option', { name: 'package.json', exact: true });
+  await filePicker.waitFor();
+  await neutral(filePicker, fileList);
   await packageFile.waitFor();
-  await fileList.focus();
   await keys(['Control'], async () => {
     await expectBadge(button(filePicker, 'Cancel'), 'filePicker.cancel', /Ctrl.*F9/i);
     assert(await fileConfirm.isDisabled());
@@ -262,5 +374,44 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   assert.equal(await draft.inputValue(), 'Keep this picker QA draft ');
   assert(requests.some(r => r.route === '/api/workspace/picker' && r.body.action === 'select'
     && r.body.mode === 'file' && r.body.projectId === projects[0].id));
-  console.log('Picker affordances: real Go + held Back, modifier orders, inactive Forward, editable/IME and modal isolation, persisted rebind/unbind, fixed 392px English/Chinese controls, and real @ project-file confirmation');
+
+  // The headless runner cannot approve the operating-system folder grant. Give
+  // only that boundary a genuine Chromium OPFS handle; the directory iterator,
+  // keyboard, File object and attachment still come from the production code.
+  const byteName = 'granted-picker-qa.txt';
+  await page.evaluate(async name => {
+    const dir = await navigator.storage.getDirectory();
+    const file = await dir.getFileHandle(name, { create: true });
+    const writer = await file.createWritable();
+    await writer.write('Local synthetic fixture bytes');
+    await writer.close();
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'showDirectoryPicker');
+    window.__restorePickerGrantForTest = () => {
+      if (originalDescriptor) Object.defineProperty(window, 'showDirectoryPicker', originalDescriptor);
+      else delete window.showDirectoryPicker;
+      delete window.__restorePickerGrantForTest;
+    };
+    Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, value: async () => dir });
+  }, byteName);
+  try {
+    const hostPickerTraffic = requests.filter(r => r.route === '/api/workspace/picker' || r.route === '/api/workspace/native-picker').length;
+    await button(page, 'Add items').click();
+    await page.getByText('Add file', { exact: true }).click();
+    await button(page.getByRole('dialog', { name: 'Select file', exact: true }), 'Choose a folder to browse').click();
+    const granted = page.getByRole('dialog', { name: 'Select files', exact: true });
+    const grantedList = granted.getByRole('listbox', { name: 'Folders and files', exact: true });
+    await granted.waitFor();
+    await neutral(granted, grantedList);
+    await grantedList.getByRole('option', { name: byteName, exact: true }).click();
+    await keys(['Control'], () => expectBadge(granted, 'filePicker.confirm', /Ctrl.*Enter/i));
+    await page.keyboard.press('Control+Enter');
+    await granted.waitFor({ state: 'hidden' });
+    await button(page, byteName).waitFor();
+    assert.equal(requests.filter(r => r.route === '/api/workspace/picker' || r.route === '/api/workspace/native-picker').length,
+      hostPickerTraffic, 'a browser-granted file escaped to a host picker');
+    assert.equal(await draft.inputValue(), 'Keep this picker QA draft ');
+  } finally {
+    await page.evaluate(() => window.__restorePickerGrantForTest?.());
+  }
+  console.log('Picker affordances: neutral opening/reselection, no pane ring, localized Go hover/click/Enter, held Back, editable/IME/modal safety, keymap persistence, 392px en/zh, real @ project-file and browser-granted bytes (OPFS grant substitute)');
 }

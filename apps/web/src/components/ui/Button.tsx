@@ -1,12 +1,12 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ComponentPropsWithRef, ReactNode } from 'react';
 
-interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+export interface ButtonProps extends ComponentPropsWithRef<'button'> {
+  variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'plain';
   size?: 'xs' | 'sm' | 'md';
   children: ReactNode;
 }
 
-const VARIANT_CLASS: Record<NonNullable<ButtonProps['variant']>, string> = {
+const VARIANT_CLASS: Record<Exclude<NonNullable<ButtonProps['variant']>, 'plain'>, string> = {
   primary:
     'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:bg-[var(--btn-primary-hover)] font-medium',
   secondary:
@@ -33,7 +33,7 @@ export function Button({
   return (
     <button
       type="button"
-      className={`inline-flex shrink-0 cursor-pointer items-center justify-center transition-all duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`}
+      className={variant === 'plain' ? className : `inline-flex shrink-0 cursor-pointer items-center justify-center transition-all duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`}
       {...props}
     >
       {children}
