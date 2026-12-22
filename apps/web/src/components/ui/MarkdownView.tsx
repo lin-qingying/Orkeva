@@ -205,14 +205,19 @@ function renderInline(text: string): ReactNode[] {
   return nodes;
 }
 
-function CodeBlock({ lang, content, number, replyNumber }: { lang: string; content: string; number: number; replyNumber?: number }) {
+function CodeBlock({ lang, content, number, replyNumber, artifactTarget }: {
+  lang: string; content: string; number: number; replyNumber?: number; artifactTarget?: string;
+}) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const [copied, setCopied] = useState(false);
   const label = isZh ? (copied ? '已复制' : '复制') : (copied ? 'Copied' : 'Copy');
+  const source = replyNumber !== undefined
+    ? (isZh ? `第 ${replyNumber} 条回复` : `reply ${replyNumber}`)
+    : artifactTarget;
   const target = isZh
-    ? (replyNumber === undefined ? '' : `第 ${replyNumber} 条回复中的`) + `第 ${number} 个代码块`
-    : ` code block ${number}` + (replyNumber === undefined ? '' : ` in reply ${replyNumber}`);
+    ? (source ? `${source}中的` : '') + `第 ${number} 个代码块`
+    : ` code block ${number}` + (source ? ` in ${source}` : '');
 
   const handleCopy = () => {
     void platformBridge.copyText(content).then((ok) => {
@@ -247,11 +252,14 @@ function CodeBlock({ lang, content, number, replyNumber }: { lang: string; conte
 export function MarkdownView({
   content,
   replyNumber,
+  artifactTarget,
   className = 'text-[12.5px] leading-[1.65] text-[var(--text-primary)]',
 }: {
   content: string;
-  /** Visible reply ordinal for code-copy actions in a conversation; other views use the block number. */
+  /** Visible reply ordinal for code-copy actions in a conversation. */
   replyNumber?: number;
+  /** Visible canvas card target for code-copy actions; never its path or internal ID. */
+  artifactTarget?: string;
   className?: string;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
@@ -262,7 +270,8 @@ export function MarkdownView({
       {blocks.map((block, idx) => {
         switch (block.kind) {
           case 'code':
-            return <CodeBlock key={idx} lang={block.lang} content={block.content} number={++codeNumber} replyNumber={replyNumber} />;
+            return <CodeBlock key={idx} lang={block.lang} content={block.content} number={++codeNumber}
+              replyNumber={replyNumber} artifactTarget={artifactTarget} />;
           case 'heading':
             return (
               <div

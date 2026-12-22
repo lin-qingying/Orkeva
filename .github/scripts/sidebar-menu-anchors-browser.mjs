@@ -146,24 +146,43 @@ export async function exerciseSidebarMenuAnchors(browser, { url, projectRoot }) 
 
     for (const [row, more, menu] of [[projectRow, projectMore, projectMenu], [taskRow, taskMore, taskMenu]]) {
       await arrange(await row.elementHandle());
-      const requested = await row.evaluate(element => {
-        const box = element.getBoundingClientRect();
-        return { x: box.left + box.width * 0.34, y: box.top + box.height / 2 };
-      });
-      await row.evaluate(row => {
+      await paint(page);
+      const rowEl = await row.elementHandle();
+      const paneEl = await scrollbox.elementHandle();
+      const readiness = await page.evaluate(([element, pane]) => {
+        const box = element.getBoundingClientRect(), clip = pane.getBoundingClientRect();
+        const position = { x: Math.floor(box.width * 0.34), y: Math.floor(box.height / 2) };
+        const x = box.left + position.x, y = box.top + position.y;
+        return { position, x, y, scroll: pane.scrollTop,
+          hit: element.contains(document.elementFromPoint(x, y)),
+          within: y >= clip.top && y < clip.bottom && x >= clip.left && x < clip.right,
+          viewport: { width: innerWidth, height: innerHeight } };
+      }, [rowEl, paneEl]);
+      assert(readiness.hit && readiness.within, 'settled arranged row is not actually actionable: ' + JSON.stringify(readiness));
+      await page.evaluate(([row, pane]) => {
         window.__sidebarQAPointer = null;
         window.addEventListener('contextmenu', event => {
-          window.__sidebarQAPointer = { x: event.clientX, y: event.clientY, trusted: event.isTrusted, within: row.contains(event.target) };
+          window.__sidebarQAPointer = { x: event.clientX, y: event.clientY, trusted: event.isTrusted,
+            within: row.contains(event.target), scroll: pane.scrollTop, button: event.button, target: event.target?.tagName };
         }, { capture: true, once: true });
-      });
-      await page.mouse.click(requested.x, requested.y, { button: 'right' });
-      await menu.waitFor();
-      await settled(menu);
+      }, [rowEl, paneEl]);
+      await row.click({ button: 'right', position: readiness.position });
       const event = await page.evaluate(() => window.__sidebarQAPointer);
+      const evidence = JSON.stringify({ readiness, event });
+      assert(event?.trusted && event.within && event.button === 2, 'native contextmenu missed the exact arranged row: ' + evidence);
+      assert.equal(event.scroll, readiness.scroll, 'right-click implicitly scrolled the previously arranged row: ' + evidence);
+      assert(Math.abs(event.x - readiness.x) <= 2 && Math.abs(event.y - readiness.y) <= 2,
+        'native point does not match the fixed visible row coordinate: ' + evidence);
+      try { await menu.waitFor(); } catch (error) {
+        throw new Error('trusted, correctly located right-click did not open its menu: ' + evidence, { cause: error });
+      }
+      await settled(menu);
       const bounds = await menu.boundingBox();
-      assert(event?.trusted && event.within && bounds);
-      assert(Math.abs(bounds.x - Math.max(8, Math.min(event.x, 870 - bounds.width - 8))) <= 1);
-      assert(Math.abs(bounds.y - Math.max(8, Math.min(event.y, 470 - bounds.height - 8))) <= 1);
+      assert(bounds);
+      assert(Math.abs(bounds.x - Math.max(8, Math.min(event.x, readiness.viewport.width - bounds.width - 8))) <= 1);
+      assert(Math.abs(bounds.y - Math.max(8, Math.min(event.y, readiness.viewport.height - bounds.height - 8))) <= 1);
+      await rowEl.dispose();
+      await paneEl.dispose();
       assert.equal(await more.getAttribute('aria-expanded'), 'false', 'right-click falsely reported the ellipsis as expanded');
       assert.equal(await more.getAttribute('aria-controls'), null);
       await page.keyboard.press('Escape');

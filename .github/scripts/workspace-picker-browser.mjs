@@ -12,6 +12,7 @@ import { exerciseComponentAccessibility } from './component-accessibility-browse
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
+import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
@@ -307,6 +308,11 @@ try {
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
     await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
+    await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest });
+    await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
+    await exerciseArtifactRevisions(browser, { url, projectRoot: latest });
+    await exerciseArtifactEditorOwnership(browser, { url, projectRoot: latest });
+    await exerciseArtifactCanvasActionFeedback(browser, { url, projectRoot: latest });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });

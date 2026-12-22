@@ -47,6 +47,7 @@ import { useNotificationStore } from '../../../subsystems/notifications/notifica
 import { captureReviewStartAttempt, isCurrentStartVisit, rerunWithReviewInputFeedback } from '../../inspector/review-document-start-notice';
 import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import { formatDuration } from '../theme';
+import { useCanvasNodeAction } from './use-canvas-node-action';
 
 export type NodeHighlightState =
   | 'normal'
@@ -217,6 +218,7 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
   const notify = useNotificationStore((s) => s.notify);
   const target = useCanvasNodeActionTarget(node, isZh);
   const name = (action: string) => namedCanvasAction(action, target, isZh);
+  const fork = useCanvasNodeAction(node.id, 'fork', isZh);
 
   if (!activeTaskId) return null;
 
@@ -241,11 +243,12 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
       <IconButton
         size="xs" touchTarget="comfortable"
         label={t('canvas.fork')} aria-label={name(t('canvas.fork'))}
+        aria-disabled={fork.pending || undefined}
+        aria-busy={fork.pending || undefined}
         icon={<GitBranch className="h-3 w-3" />}
         onClick={(e) => {
           e.stopPropagation();
-          void apiClient.forkNode(activeTaskId, node.id);
-          notify(`${t('canvas.fork')} · ${node.title}`);
+          fork.run(target);
         }}
       />
       <IconButton

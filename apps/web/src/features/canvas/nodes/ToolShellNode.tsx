@@ -24,6 +24,7 @@ import {
   OmniHandles,
   type NodeHighlightState,
 } from './NodePrimitives';
+import { useCanvasNodeAction } from './use-canvas-node-action';
 
 interface Props {
   node: GraphNode;
@@ -64,7 +65,8 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const kind: ToolNodeKind = cfg?.toolKind ?? 'terminal';
   const meta = TOOL_META[kind];
   const Icon = meta.icon;
-  const isRunning = snap?.status === 'running';
+  const stop = useCanvasNodeAction(node.id, 'stop', isZh);
+  const showStop = snap?.status === 'running' || stop.pending;
 
   const handleRun = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -76,8 +78,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
   const handleStop = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
-    void apiClient.stopToolNode(activeTaskId, node.id);
+    stop.run(target);
   };
 
   const handleOpenPortInBrowser = (e: React.MouseEvent, port: number) => {
@@ -147,25 +148,18 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
         <div role="group" aria-label={name(isZh ? '工具操作' : 'Tool actions')}
           className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          {isRunning ? (
-            <IconButton
-              size="xs"
-              tone="danger"
-              disabled={!activeTaskId}
-              label={stopLabel} aria-label={name(stopLabel)}
-              icon={<Square className="h-2.5 w-2.5 fill-current" />}
-              onClick={handleStop}
-            />
-          ) : (
-            <IconButton
-              size="xs"
-              tone="accent"
-              disabled={!activeTaskId}
-              label={runLabel} aria-label={name(runLabel)}
-              icon={<Play className="h-2.5 w-2.5 fill-current" />}
-              onClick={handleRun}
-            />
-          )}
+          {/* Keep the focused native control as a stop becomes runnable again. */}
+          <IconButton
+            size="xs"
+            tone={showStop ? 'danger' : 'accent'}
+            disabled={!activeTaskId}
+            aria-busy={stop.pending || undefined}
+            aria-disabled={stop.pending || undefined}
+            label={showStop ? stopLabel : runLabel}
+            aria-label={name(showStop ? stopLabel : runLabel)}
+            icon={showStop ? <Square className="h-2.5 w-2.5 fill-current" /> : <Play className="h-2.5 w-2.5 fill-current" />}
+            onClick={showStop ? handleStop : handleRun}
+          />
           <IconButton
             size="xs"
             label={workbenchLabel}

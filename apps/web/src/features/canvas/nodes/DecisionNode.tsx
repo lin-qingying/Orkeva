@@ -7,6 +7,7 @@ import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
+import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import {
   getNodeFrameClasses,
   NodeStatusIndicator,
@@ -28,6 +29,9 @@ interface Props {
 export function DecisionNode({ node, highlightState, isShaking }: Props) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const target = useCanvasNodeActionTarget(node, isZh);
+  const customLabel = namedCanvasAction(isZh ? '自定义决定' : 'Custom decision', target, isZh);
+  const submitLabel = isZh ? '提交决定' : 'Submit decision';
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const notify = useNotificationStore((s) => s.notify);
 
@@ -130,6 +134,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
 
         {(ds?.allowCustom ?? true) && (
           <EditorForm
+            aria-label={customLabel}
             className="flex gap-1.5 pt-0.5"
             onSubmit={(e) => {
               e.preventDefault();
@@ -138,6 +143,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
           >
             <input
               type="text"
+              aria-label={customLabel}
               value={customInput}
               onChange={(e) => setCustomInput(e.target.value)}
               placeholder={isZh ? '或输入你的自定义决定…' : 'Or type a custom decision…'}
@@ -148,7 +154,8 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
               size="sm"
               variant="primary"
               disabled={!customInput.trim() || submitting}
-              label={isZh ? '提交决定' : 'Submit decision'}
+              label={submitLabel}
+              aria-label={namedCanvasAction(submitLabel, target, isZh)}
               icon={<Send className="h-3 w-3" />}
             />
           </EditorForm>

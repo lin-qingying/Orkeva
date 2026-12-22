@@ -57,6 +57,9 @@ import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './C
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
+import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
+import { canvasNodeTargetName } from './node-action-target';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from './canvas-task-visit';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
 import {
@@ -294,7 +297,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const setPlanningPending = useGraphStore((s) => s.setPlanningPending);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
 
-  const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string }) | null>(null);
+  const [nodeMenu, setNodeMenu] = useState<(ContextMenuOpening & { nodeId: string; visit: CanvasTaskVisit }) | null>(null);
+  const currentNodeMenu = useGraphStore(state => nodeMenu && isCurrentCanvasTaskVisit(nodeMenu.visit, state) ? nodeMenu : null);
+  const { pending: nodeMenuForkPending, run: forkMenuNode } = useCanvasNodeAction(currentNodeMenu?.nodeId, 'fork', isZh);
   const [paneCreateMenu, setPaneCreateMenu] = useState<(ContextMenuOpening & {
     flowPos: Position;
     visit: number;
@@ -545,8 +550,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   };
 
   const nodeContextMenuItems: ContextMenuItem[] = useMemo(() => {
-    if (!nodeMenu || !activeTaskId) return [];
-    const target = nodesById.get(nodeMenu.nodeId);
+    if (!currentNodeMenu || !activeTaskId) return [];
+    const target = nodesById.get(currentNodeMenu.nodeId);
     if (!target) return [];
     const items: ContextMenuItem[] = [];
     if (target.type !== 'goal') {
@@ -563,7 +568,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       id: 'fork',
       label: t('canvas.fork'),
       icon: <GitBranch className="h-3.5 w-3.5" />,
-      onSelect: () => void apiClient.forkNode(activeTaskId, target.id),
+      disabled: nodeMenuForkPending,
+      onSelect: () => forkMenuNode(canvasNodeTargetName(graph?.nodes, target, isZh)),
     });
     items.push({
       id: 'append',
@@ -593,7 +599,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       });
     }
     return items;
-  }, [activeTaskId, graph, isZh, nodeMenu, nodesById, openNodeComposer, t]);
+  }, [activeTaskId, currentNodeMenu, forkMenuNode, graph, isZh, nodeMenuForkPending, nodesById, openNodeComposer, t]);
 
   const isPlanning =
     graph?.status === 'planning' ||
@@ -890,7 +896,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         if (openNodeMenu) {
           keyboardInspection.current = null;
           selectNode(nodeId);
-          setNodeMenu({ ...contextMenuOpening(event.nativeEvent, target), nodeId });
+          const visit = captureCanvasTaskVisit(opened);
+          if (visit) setNodeMenu({ ...contextMenuOpening(event.nativeEvent, target), nodeId, visit });
           return;
         }
         setNodeMenu(null);
@@ -970,9 +977,12 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         }}
         onNodeContextMenu={(e, node) => {
           e.preventDefault();
+          const visit = captureCanvasTaskVisit(useGraphStore.getState());
+          if (!visit) return;
           setPaneCreateMenu(null);
           selectNode(node.id);
-          setNodeMenu({ ...contextMenuOpening(e.nativeEvent, e.currentTarget instanceof HTMLElement ? e.currentTarget : null), nodeId: node.id });
+          setNodeMenu({ ...contextMenuOpening(e.nativeEvent, e.currentTarget instanceof HTMLElement ? e.currentTarget : null),
+            nodeId: node.id, visit });
         }}
         onPaneContextMenu={(event) => {
           if (openPaneCreateMenu('nativeEvent' in event ? event.nativeEvent : event)) event.preventDefault();
@@ -1143,15 +1153,15 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       <NodeComposerDialog />
       <ToolWorkbenchDialog />
 
-      {nodeMenu && nodeContextMenuItems.length > 0 && (
+      {currentNodeMenu && nodeContextMenuItems.length > 0 && (
         <ContextMenu
-          x={nodeMenu.x}
-          y={nodeMenu.y}
-          openingEvent={nodeMenu.openingEvent}
-          returnFocus={nodeMenu.returnFocus}
-          label={t('kb.actions') + ': ' + nodesById.get(nodeMenu.nodeId)?.title}
+          x={currentNodeMenu.x}
+          y={currentNodeMenu.y}
+          openingEvent={currentNodeMenu.openingEvent}
+          returnFocus={currentNodeMenu.returnFocus}
+          label={t('kb.actions') + ': ' + nodesById.get(currentNodeMenu.nodeId)?.title}
           items={nodeContextMenuItems}
-          onClose={() => setNodeMenu((current) => dismissContextMenu(current, nodeMenu))}
+          onClose={() => setNodeMenu((current) => dismissContextMenu(current, currentNodeMenu))}
         />
       )}
 
