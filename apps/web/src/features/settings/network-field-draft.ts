@@ -76,5 +76,10 @@ export function createNetworkFieldDraft<T>({
     set(accepted ? null : { phase: 'failed', text });
   }
 
-  return { change, commit };
+  const readEffectiveValue = () => {
+    const authority = readAuthority();
+    return draft ? parse(draft.text, authority) : authority;
+  };
+
+  return { change, commit, readEffectiveValue };
 }

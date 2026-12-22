@@ -40,33 +40,6 @@ export function workbenchLeaseKey(opening: ToolWorkbenchOpening, kind: 'fix' | '
   return JSON.stringify([opening.visit.taskId, opening.visit.graphId, opening.visit.graphCreatedAt, opening.nodeId, kind, sessionId]);
 }
 
-/** Only lease identifiers are shared; authored input stays local to its opening. */
-export function createWorkbenchLeases() {
-  const inFlight = new Map<string, symbol>();
-  const listeners = new Set<() => void>();
-  const publish = () => { for (const listener of [...listeners]) listener(); };
-  return {
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => { listeners.delete(listener); };
-    },
-    busy(key: string) {
-      return inFlight.has(key);
-    },
-    begin(key: string): (() => void) | null {
-      if (inFlight.has(key)) return null;
-      const token = Symbol();
-      inFlight.set(key, token);
-      publish();
-      return () => {
-        if (inFlight.get(key) !== token) return;
-        inFlight.delete(key);
-        publish();
-      };
-    },
-  };
-}
-
 export function acceptedTerminalInput(response: unknown): boolean {
   return !!response && typeof response === 'object' && 'ok' in response && response.ok === true;
 }

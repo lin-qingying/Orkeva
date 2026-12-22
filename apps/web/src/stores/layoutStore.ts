@@ -73,6 +73,7 @@ interface LayoutState extends PersistedLayout {
   pendingSettingsNav: PendingSettingsNavigation | null;
   searchEverywhereOpen: boolean;
   projectSettingsId: string | null;
+  projectSettingsOpening: number;
   changesDrawerOpen: boolean;
   filePreview: { projectId: string; path: string; content?: string } | null;
 
@@ -112,6 +113,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
   pendingSettingsNav: null,
   searchEverywhereOpen: false,
   projectSettingsId: null,
+  projectSettingsOpening: 0,
   changesDrawerOpen: false,
   filePreview: null,
 
@@ -243,7 +245,10 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     if (open) registration.start({ returnFocus: trigger });
     else registration.dismiss();
   },
-  openProjectSettings: (projectSettingsId) => set({ projectSettingsId }),
+  openProjectSettings: (projectSettingsId) => set(state =>
+    state.projectSettingsId === projectSettingsId ? state : {
+      projectSettingsId, projectSettingsOpening: state.projectSettingsOpening + 1,
+    }),
   closeProjectSettings: () => set({ projectSettingsId: null }),
   setChangesDrawerOpen: (changesDrawerOpen) => set({ changesDrawerOpen }),
   setFilePreview: (filePreview) => set({ filePreview }),

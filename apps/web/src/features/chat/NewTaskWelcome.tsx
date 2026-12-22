@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ToolNodeKind } from '@orkeva/shared';
 import {
   Compass,
@@ -7,10 +7,12 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
+import { useTrackedState } from '../../components/ui/use-tracked-state';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
-import { useLayoutStore } from '../../stores/layoutStore';
+import { useLayoutStore, type MainRoute } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -18,6 +20,11 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
 import { spawnToolNodeOnTask } from './spawnToolNode';
+
+type BlankCanvasOpening = Readonly<{
+  route: Extract<MainRoute, { kind: 'new_task' }>;
+  projectId: string;
+}>;
 
 export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string | null }) {
   const { locale } = useI18n();
@@ -31,15 +38,29 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const selectNode = useGraphStore((s) => s.selectNode);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const setRoute = useLayoutStore((s) => s.setRoute);
+  const route = useLayoutStore(s => s.route);
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId ?? null);
+  const [selectedProjectId, setSelectedProjectId, liveProjectId] = useTrackedState<string | null>(initialProjectId);
+  const [pendingBlank, setPendingBlank, blankAttempt] = useTrackedState<BlankCanvasOpening | null>(null);
+  const mounted = useRef(false);
   const [registrationOwner] = useState(() => Symbol('new-task-composer'));
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
   const submittingRef = useRef(false);
 
-  useEffect(() => {
-    setSelectedProjectId(initialProjectId ?? null);
-  }, [initialProjectId]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const abandonBlankOpening = () => {
+    if (!blankAttempt.current) return;
+    setPendingBlank(null);
+  };
+
+  const selectProject = (id: string | null) => {
+    if (id !== liveProjectId.current) abandonBlankOpening();
+    setSelectedProjectId(id);
+  };
 
   useEffect(() => () => {
     useProjectRegistrationStore.getState().dismissScope(registrationOwner);
@@ -55,23 +76,42 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
     return false;
   };
 
+  const blankBusy = pendingBlank !== null && pendingBlank.route === route && pendingBlank.projectId === effectiveProjectId;
+  const openCanvasLabel = isZh ? '打开活图画布' : 'Open canvas';
+
   const handleOpenBlankCanvas = async () => {
-    if (!ensureProject()) return;
+    const openingRoute = useLayoutStore.getState().route;
+    const projectId = liveProjectId.current;
+    if (!mounted.current || openingRoute.kind !== 'new_task') return;
+    if (!projectId) {
+      notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error' });
+      return;
+    }
+    if (blankAttempt.current?.route === openingRoute && blankAttempt.current.projectId === projectId) return;
+    const attempt: BlankCanvasOpening = { route: openingRoute, projectId };
+    setPendingBlank(attempt);
+    // The store may keep the newly created task, but only its original live welcome owns navigation.
+    const ownsWelcome = () => mounted.current && blankAttempt.current === attempt &&
+      useLayoutStore.getState().route === openingRoute && liveProjectId.current === projectId;
     try {
-      const task = await createTask({
-        projectId: effectiveProjectId,
-        title: isZh ? '自由画布' : 'Blank canvas',
-      });
+      const task = await createTask({ projectId, title: isZh ? '自由画布' : 'Blank canvas' });
+      if (!ownsWelcome()) return;
+      if (!task?.id?.trim() || task.projectId !== projectId) throw new Error('Unexpected canvas task acknowledgement');
       setForceCanvasTask(task.id);
       setRoute({ kind: 'task', taskId: task.id });
       await openTask(task.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to open canvas', { kind: 'error' });
+    } catch {
+      if (ownsWelcome()) {
+        notify(isZh ? '无法打开活图画布' : 'Could not open canvas', { kind: 'error', announce: true });
+      }
+    } finally {
+      if (mounted.current && blankAttempt.current === attempt) setPendingBlank(null);
     }
   };
 
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
     if (!ensureProject()) return;
+    abandonBlankOpening();
     try {
       const task = await createTask({
         projectId: effectiveProjectId,
@@ -90,6 +130,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
 
   const handleSubmit = async (payload: ComposerSubmitPayload) => {
     if (submittingRef.current || !ensureProject()) return;
+    abandonBlankOpening();
     submittingRef.current = true;
     setSendingMessage(true);
     try {
@@ -175,11 +216,11 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
         <RichComposer
           size="hero"
           projectId={effectiveProjectId}
-          onProjectChange={setSelectedProjectId}
+          onProjectChange={selectProject}
           onAddProject={(trigger) => {
             useProjectRegistrationStore.getState().start({
               returnFocus: trigger,
-              scope: { owner: registrationOwner, onCreated: project => setSelectedProjectId(project.id) },
+              scope: { owner: registrationOwner, onCreated: project => selectProject(project.id) },
             });
           }}
           showProjectSelector
@@ -261,14 +302,13 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
             <span>{isZh ? '启动服务与预览' : 'Run & preview'}</span>
           </button>
 
-          <button
-            type="button"
+          <ActionButton label={openCanvasLabel} tooltip={false} variant="plain" size="xs"
+            aria-busy={blankBusy || undefined} aria-disabled={blankBusy || undefined}
             onClick={() => void handleOpenBlankCanvas()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <Workflow className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '打开活图画布' : 'Open canvas'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] aria-disabled:opacity-60">
+            <Workflow aria-hidden="true" className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span>{openCanvasLabel}</span>
+          </ActionButton>
         </div>
       </div>
     </div>

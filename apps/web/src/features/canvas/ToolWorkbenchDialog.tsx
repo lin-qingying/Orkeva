@@ -16,6 +16,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
+import { createActionLeases } from '../../components/ui/action-leases';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { Button } from '../../components/ui/Button';
@@ -31,11 +32,11 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { namedCanvasAction, useCanvasNodeActionTarget } from './node-action-target';
 import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
 import {
-  acceptedTerminalInput, confirmedFixNode, createWorkbenchLeases, currentToolWorkbenchNode, runningTerminalSession,
+  acceptedTerminalInput, confirmedFixNode, currentToolWorkbenchNode, runningTerminalSession,
   sameWorkbenchRuntime, settleTerminalInputDraft, workbenchLeaseKey, type TerminalInputDraft, type ToolWorkbenchOpening,
 } from './tool-workbench-session';
 
-const workbenchLeases = createWorkbenchLeases();
+const workbenchLeases = createActionLeases();
 const noPendingWorkbenchAction = () => false;
 
 function useWorkbenchBusy(key: string) {

@@ -1,8 +1,9 @@
 import { GraphSchema, NodeSchema } from '@orkeva/shared';
 import { describe, expect, it, vi } from 'vitest';
+import { createActionLeases } from '../../components/ui/action-leases';
 import { useGraphStore } from '../../stores/graphStore';
 import {
-  acceptedTerminalInput, confirmedFixNode, createWorkbenchLeases, currentToolWorkbenchNode, runningTerminalSession,
+  acceptedTerminalInput, confirmedFixNode, currentToolWorkbenchNode, runningTerminalSession,
   sameWorkbenchRuntime, settleTerminalInputDraft, workbenchLeaseKey, type ToolWorkbenchOpening,
 } from './tool-workbench-session';
 
@@ -81,7 +82,7 @@ describe('tool workbench opening and terminal transport', () => {
     expect(sameWorkbenchRuntime(opening, terminal, 'session-a')).toBe(true);
     expect(sameWorkbenchRuntime(opening, terminal, 'retired-process')).toBe(false);
     expect(sameWorkbenchRuntime(opening, undefined, 'session-a')).toBe(false);
-    const leases = createWorkbenchLeases();
+    const leases = createActionLeases();
     const change = vi.fn();
     const unsubscribe = leases.subscribe(change);
     const release = leases.begin(key)!;

@@ -15,6 +15,10 @@ import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } f
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
+import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
+import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
+import { exerciseNetworkProbeOwnership } from './network-probe-ownership-browser.mjs';
+import { exerciseConversationDisclosure } from './conversation-disclosure-browser.mjs';
 import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './decision-visit-browser.mjs';
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
 import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactHttpAcknowledgement, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
@@ -329,6 +333,12 @@ try {
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });
     await exerciseNetworkFieldOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
+    await exerciseNetworkProbeOwnership(browser, { url });
+    await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
+    await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
+    await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
+    await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
+    await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
