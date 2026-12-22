@@ -37,6 +37,7 @@ import {
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../../components/ui/ContextMenu';
+import { ShortcutAffordance } from '../../components/ui/ShortcutHint';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -1139,14 +1140,21 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
         <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
-        <button
-          type="button"
-          onClick={() => void handleAutoLayout()}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <LayoutGrid className="h-3.5 w-3.5" />
-          <span>{t('canvas.layout')}</span>
-        </button>
+        <ShortcutAffordance commandId="autoLayout" label={t('canvas.layout')} disabled={!graph?.nodes.length}
+          className="absolute right-0 bottom-full z-30 mb-1">
+          {({ triggerProps, hint }) => (
+            <button
+              {...triggerProps}
+              type="button"
+              onClick={() => void handleAutoLayout()}
+              className="relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>{t('canvas.layout')}</span>
+              {hint}
+            </button>
+          )}
+        </ShortcutAffordance>
 
         <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 

@@ -22,7 +22,7 @@ vi.mock('../../subsystems/keybindings/runtime', async importOriginal => ({
     values: {}, scopes: ['file-picker'], typing: false, modal: true, preview: false,
     protectedInput: false, filePickerSessionId: 1, via: 'shortcut',
   }),
-  shortcutCommands: { isEnabled: () => true },
+  shortcutCommands: { get: () => ({}), isEnabled: () => true },
 }));
 vi.mock('../../subsystems/keybindings/reveal', async importOriginal => ({
   ...await importOriginal<typeof import('../../subsystems/keybindings/reveal')>(),
@@ -116,36 +116,52 @@ describe('workspace path picker dialog', () => {
     expect(html).toMatch(/<button type="button"[^>]+disabled=""[^>]*>Select folder<\/button>/);
   });
 
-  it('uses scoped shared reveal hints and current tooltips, without permanent or removed keys', () => {
+  it('uses the scoped affordance for both cancel controls and the location field, not for unavailable commands', () => {
     i18n.locale = 'en-US';
     const draw = () => renderToStaticMarkup(<WorkspacePathPicker open mode="directory" requestPicker={vi.fn()}
       onSelect={vi.fn()} onClose={vi.fn()} />);
     hints.combos = new Map([
-      ['filePicker.confirm', 'Mod+Enter'], ['filePicker.cancel', 'Escape'],
-      ['filePicker.focusLocation', 'F2'], ['filePicker.refresh', 'F8'],
+      ['filePicker.confirm', 'Mod+Enter'], ['filePicker.cancel', 'Escape'], ['filePicker.focusLocation', 'F2'],
+      ['filePicker.refresh', 'F8'], ['filePicker.back', 'Shift+Alt+ArrowLeft'], ['filePicker.forward', 'Shift+Alt+ArrowRight'],
+      ['filePicker.up', 'Alt+ArrowUp'], ['filePicker.focusFilter', '/'], ['filePicker.activate', 'Enter'],
     ]);
-    const before = draw();
-    expect(before).toMatch(/title="Select folder \(Ctrl\+Enter\)"/);
-    expect(before).toContain('title="Location (F2)"');
-    expect(before).toContain('title="Refresh location (F8)"');
-    expect(before).toContain('data-shortcut-visible="false"');
-    expect(before).not.toContain('data-shortcut-visible="true"');
+    try {
+      const before = draw();
+      expect(before).toContain('title="Location (F2)" aria-keyshortcuts="F2"');
+      expect(before).toMatch(/aria-label="Close" title="Close \([^)]+\)" aria-keyshortcuts="Escape"/);
+      expect(before).toMatch(/aria-label="Cancel" title="Cancel \([^)]+\)" aria-keyshortcuts="Escape"/);
+      expect(before.match(/data-shortcut-command="filePicker.cancel"/g)).toHaveLength(2);
+      expect(before).toContain('data-shortcut-scope="file-picker"');
+      expect(before).toContain('data-shortcut-visible="false"');
+      expect(before).not.toContain('data-shortcut-visible="true"');
+      for (const label of ['Select folder', 'Refresh location', 'Back', 'Forward', 'Up']) {
+        expect(before).toContain('title="' + label + '"');
+      }
+      for (const command of ['confirm', 'back', 'forward', 'up', 'refresh', 'focusFilter', 'activate']) {
+        expect(before).not.toContain('data-shortcut-command="filePicker.' + command + '"');
+      }
+      expect(before).not.toContain('Ctrl+Enter');
+      expect(before).not.toContain('F8');
 
-    hints.combos = new Map([['filePicker.confirm', 'Mod+Shift+Y'], ['filePicker.focusLocation', 'F6']]);
-    const after = draw();
-    expect(after).toContain('title="Select folder (Ctrl+Shift+Y)"');
-    expect(after).toContain('title="Location (F6)"');
-    expect(after).toContain('title="Refresh location"');
-    expect(after).toContain('title="Cancel"');
-    expect(after).not.toContain('Ctrl+Enter');
-    expect(after).not.toContain('title="Location (F2)"');
-    expect(after).not.toContain('F8');
-    expect(after).not.toContain('data-shortcut-visible="true"');
-    hints.held = [shortcutKeyFromEvent({ key: 'F6', code: 'F6', location: 0 }, false)];
-    expect(draw()).toContain('data-shortcut-visible="true"');
-    hints.held = [];
-    expect(draw()).not.toContain('data-shortcut-visible="true"');
-    hints.combos = new Map();
+      hints.combos = new Map([['filePicker.cancel', 'F4'], ['filePicker.focusLocation', 'F6']]);
+      const after = draw();
+      expect(after).toContain('title="Close (F4)" aria-keyshortcuts="F4"');
+      expect(after).toContain('title="Cancel (F4)" aria-keyshortcuts="F4"');
+      expect(after).toContain('title="Location (F6)" aria-keyshortcuts="F6"');
+      expect(after).not.toContain('title="Location (F2)"');
+      expect(after).not.toContain('data-shortcut-visible="true"');
+      hints.held = [shortcutKeyFromEvent({ key: 'F6', code: 'F6', location: 0 }, false)];
+      expect(draw()).toMatch(/data-shortcut-command="filePicker.focusLocation"[^>]*data-shortcut-visible="true"/);
+      hints.held = [];
+      expect(draw()).not.toContain('data-shortcut-visible="true"');
+
+      hints.combos.delete('filePicker.cancel');
+      expect(draw()).toContain('aria-label="Cancel" title="Cancel"');
+      expect(draw()).not.toContain('data-shortcut-command="filePicker.cancel"');
+    } finally {
+      hints.held = [];
+      hints.combos = new Map();
+    }
   });
 
   it('uses its file mode and localizes the Chinese dialog, search and confirmation', () => {

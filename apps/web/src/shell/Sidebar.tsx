@@ -31,9 +31,8 @@ import {
   type ContextMenuOpening,
 } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
-import { ShortcutHint, ShortcutTooltip, useShortcutTitles } from '../components/ui/ShortcutHint';
+import { ShortcutAffordance } from '../components/ui/ShortcutHint';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
-import { Tooltip } from '../components/ui/Tooltip';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -78,7 +77,6 @@ type MenuState =
 
 export function Sidebar() {
   const { t } = useI18n();
-  const shortcutTitle = useShortcutTitles('global');
   const notify = useNotificationStore((s) => s.notify);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -374,44 +372,58 @@ export function Sidebar() {
           </span>
         </div>
 
-        <ShortcutTooltip commandId="toggleSidebar" scope="global" content={t('sidebar.collapse')}>
-          <button
-            type="button"
-            onClick={() => void invokeShortcutCommand('toggleSidebar')}
-            aria-label={t('sidebar.collapse')}
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <PanelLeftClose className="h-4 w-4" />
-          </button>
-        </ShortcutTooltip>
+        <ShortcutAffordance commandId="toggleSidebar" label={t('sidebar.collapse')}
+          className="absolute right-full top-1/2 z-20 mr-1 -translate-y-1/2">
+          {({ triggerProps, hint }) => (
+            <button
+              {...triggerProps}
+              type="button"
+              onClick={() => void invokeShortcutCommand('toggleSidebar')}
+              aria-label={t('sidebar.collapse')}
+              className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+              {hint}
+            </button>
+          )}
+        </ShortcutAffordance>
       </div>
 
       {/* Primary Actions */}
       <div className="space-y-1 px-2.5 pb-3.5">
-        <button
-          type="button"
-          onClick={() => handleNewTask()}
-          title={shortcutTitle('newTask', t('sidebar.newTask'))}
-          className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
-            isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
-          }`}
-        >
-          <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
-          <span className="truncate">{t('sidebar.newTask')}</span>
-          <ShortcutHint commandId="newTask" className="ml-auto" />
-        </button>
+        <ShortcutAffordance commandId="newTask" label={t('sidebar.newTask')} className="ml-auto">
+          {({ triggerProps, hint }) => (
+            <button
+              {...triggerProps}
+              type="button"
+              onClick={() => handleNewTask()}
+              className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
+                isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
+              }`}
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+              <span className="truncate">{t('sidebar.newTask')}</span>
+              {hint}
+            </button>
+          )}
+        </ShortcutAffordance>
 
-        <button
-          type="button"
-          onClick={() => void invokeShortcutCommand('searchEverywhere')}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span className="flex items-center gap-2">
-            <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{t('sidebar.search')}</span>
-          </span>
-          <ShortcutHint commandId="searchEverywhere" />
-        </button>
+        <ShortcutAffordance commandId="searchEverywhere" label={t('sidebar.search')}>
+          {({ triggerProps, hint }) => (
+            <button
+              {...triggerProps}
+              type="button"
+              onClick={() => void invokeShortcutCommand('searchEverywhere')}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-2">
+                <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>{t('sidebar.search')}</span>
+              </span>
+              {hint}
+            </button>
+          )}
+        </ShortcutAffordance>
       </div>
 
       {/* Scrollable Navigation */}
@@ -433,16 +445,23 @@ export function Sidebar() {
               )}
             </button>
 
-            <Tooltip content={t('sidebar.newProject')}>
-              <button
-                type="button"
-                onClick={(event) => setNewProjectOpen(true, event.currentTarget)}
-                aria-label={t('sidebar.newProject')}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover/header:opacity-100"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
+            <ShortcutAffordance commandId="newProject" label={t('sidebar.newProject')}
+              className="absolute right-full top-1/2 z-20 mr-1 -translate-y-1/2">
+              {({ triggerProps, hint }) => (
+                <div className="relative inline-flex items-center">
+                  <button
+                    {...triggerProps}
+                    type="button"
+                    onClick={(event) => setNewProjectOpen(true, event.currentTarget)}
+                    aria-label={t('sidebar.newProject')}
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover/header:opacity-100"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                  </button>
+                  {hint}
+                </div>
+              )}
+            </ShortcutAffordance>
           </div>
 
           {projectsExpanded && (
@@ -587,27 +606,34 @@ export function Sidebar() {
 
       {/* Calm Utility Footer */}
       <div className="border-t border-[var(--border-subtle)] p-2.5">
-        <button
-          type="button"
-          onClick={() => void invokeShortcutCommand('openSettings')}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span className="flex items-center gap-2">
-            <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{t('sidebar.settings')}</span>
-          </span>
-          <span className="flex items-center gap-1.5">
-            {!wsConnected && (
-              <span
-                role="status"
-                aria-label={t('sidebar.disconnected')}
-                title={t('sidebar.disconnected')}
-                className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"
-              />
-            )}
-            <ShortcutHint commandId="openSettings" />
-          </span>
-        </button>
+        <ShortcutAffordance commandId="openSettings" label={t('sidebar.settings')}
+          description={wsConnected ? undefined : t('sidebar.disconnected')}>
+          {({ triggerProps, hint }) => (
+            <button
+              {...triggerProps}
+              type="button"
+              onClick={() => void invokeShortcutCommand('openSettings')}
+              aria-label={t('sidebar.settings')}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <span className="flex items-center gap-2">
+                <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>{t('sidebar.settings')}</span>
+              </span>
+              <span className="flex items-center gap-1.5">
+                {!wsConnected && (
+                  <span
+                    role="status"
+                    aria-label={t('sidebar.disconnected')}
+                    title={t('sidebar.disconnected')}
+                    className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500"
+                  />
+                )}
+                {hint}
+              </span>
+            </button>
+          )}
+        </ShortcutAffordance>
       </div>
 
       {menuState && (

@@ -3,7 +3,7 @@ import {
   canonicalizeHeld,
   comboMatchesHeldTokens,
   getRevealProgress,
-  getHeldShortcutKeys, getHeldShortcutProgress, startHeldKeyTracking,
+  getHeldShortcutKeys, getHeldShortcutMatch, getHeldShortcutProgress, startHeldKeyTracking,
   hasBaseKey,
   heldKeyToken,
   isHintCaptureBlocked,
@@ -119,6 +119,33 @@ describe('held physical key hint matching', () => {
     const meta = physical('Meta', 'MetaLeft', true);
     expect(getHeldShortcutProgress('Mod+Enter', [meta])).toBe(1);
     expect(getHeldShortcutProgress('Ctrl+Enter', [meta])).toBe(-1);
+  });
+
+  it('reveals and emphasizes either modifier subset independently of press order', () => {
+    const combo = 'Alt+Shift+ArrowLeft';
+    const alt = physical('Alt', 'AltLeft');
+    const shift = physical('Shift', 'ShiftLeft');
+    const arrow = physical('ArrowLeft', 'ArrowLeft');
+    expect(getHeldShortcutMatch(combo, [shift])).toEqual([0]);
+    expect(getHeldShortcutMatch(combo, [alt])).toEqual([1]);
+    expect(getHeldShortcutMatch(combo, [shift, alt])).toEqual([0, 1]);
+    expect(getHeldShortcutMatch(combo, [alt, shift])).toEqual([0, 1]);
+    expect(getHeldShortcutMatch(combo, [shift, alt, arrow])).toEqual([0, 1, 2]);
+    expect(getHeldShortcutMatch(combo, [alt, arrow])).toBeNull();
+    expect(getHeldShortcutMatch(combo, [arrow])).toBeNull();
+    expect(getHeldShortcutMatch(combo, [physical('Control', 'ControlLeft'), alt])).toBeNull();
+  });
+
+  it('prefers a physical or side-specific highlight without allowing one key to fill multiple modifiers', () => {
+    const rightCtrl = physical('Control', 'ControlRight');
+    const leftCtrl = physical('Control', 'ControlLeft');
+    const combo = 'Ctrl+RightCtrl+Enter';
+    expect(getHeldShortcutMatch(combo, [rightCtrl])).toEqual([1]);
+    expect(getHeldShortcutMatch(combo, [rightCtrl, leftCtrl])).toEqual([0, 1]);
+    expect(getHeldShortcutMatch(combo, [leftCtrl, physical('Enter', 'Enter')])).toBeNull();
+    expect(getHeldShortcutMatch('Alt+Shift+ArrowLeft', [physical('Alt', 'AltRight'), physical('Shift', 'ShiftRight')]))
+      .toEqual([0, 1]);
+    expect(getHeldShortcutMatch('Alt+Code:ShiftRight+ArrowLeft', [physical('Shift', 'ShiftLeft')])).toBeNull();
   });
 
   it('distinguishes physical positions, numpad, extra keys and repeats from ordinary prefixes', () => {

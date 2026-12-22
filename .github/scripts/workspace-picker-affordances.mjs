@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+
+const labels = {
+  'en-US': { add: 'Add local project', picker: 'Select folder', location: 'Location', list: 'Folders', back: 'Back', forward: 'Forward', go: 'Go', cancel: 'Cancel', attach: 'Add items' },
+  'zh-CN': { add: '添加本地项目', picker: '选择文件夹', location: '位置', list: '文件夹', back: '后退', forward: '前进', go: '前往', cancel: '取消', attach: '添加素材或工具' },
+};
+const backId = 'filePicker.back';
+const forwardId = 'filePicker.forward';
+const backPattern = /(?=.*Shift)(?=.*Alt)(?=.*(?:Left|←))/i;
+const remappedPattern = /Ctrl.*F9/i;
+const visibleBadge = id => '[data-shortcut-command="' + id + '"][data-shortcut-visible="true"]';
+
+export async function exerciseWorkspacePickerAffordances(page, { url, visits, requests }) {
+  const roomy = page.viewportSize();
+  const nextPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const browse = () => requests.filter(request => request.route === '/api/workspace/picker' && request.body.action === 'browse');
+  const button = (parent, name) => parent.getByRole('button', { name, exact: true });
+  const controls = (locale = 'en-US') => {
+    const text = labels[locale];
+    const dialog = page.getByRole('dialog', { name: text.picker, exact: true });
+    const list = dialog.getByRole('listbox', { name: text.list, exact: true });
+    return {
+      text, dialog, list, add: button(page, text.add), back: button(dialog, text.back), forward: button(dialog, text.forward),
+      go: button(dialog, text.go), confirm: button(dialog, text.picker), cancel: button(dialog, text.cancel),
+      address: dialog.getByRole('textbox', { name: text.location, exact: true }),
+      row: index => list.getByRole('option', { name: path.basename(visits[index].visible), exact: true }),
+    };
+  };
+  const open = async (locale = 'en-US') => {
+    const ui = controls(locale);
+    await ui.add.click();
+    await ui.row(0).waitFor();
+    assert.equal(await ui.address.inputValue(), visits[0].dir);
+    return ui;
+  };
+  const goChild = async ui => {
+    const previous = browse().length;
+    await ui.address.fill(visits[1].dir);
+    await ui.go.click();
+    await ui.row(1).waitFor();
+    assert.equal(await ui.address.inputValue(), visits[1].dir);
+    assert.deepEqual(browse().slice(previous).map(request => request.body.path), [visits[1].dir],
+      'the real Go button must enter exactly one child directory');
+  };
+  const keys = async (held, verify) => {
+    for (const key of held) await page.keyboard.down(key);
+    try { await verify(); }
+    finally { for (const key of [...held].reverse()) await page.keyboard.up(key); }
+    await nextPaint();
+  };
+  const isPainted = (element) => {
+    if (!element?.getClientRects().length) return false;
+    for (let node = element; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) < 0.5) return false;
+    }
+    return true;
+  };
+  const expectBadge = async (parent, id, text) => {
+    const badge = parent.locator(visibleBadge(id));
+    const element = await badge.elementHandle();
+    await page.waitForFunction(isPainted, element);
+    assert.match((await badge.textContent()) ?? '', text, id + ' displayed the wrong key');
+  };
+  const expectQuiet = async (parent, detail, id) => {
+    await nextPaint();
+    const selector = id ? visibleBadge(id) : '[data-shortcut-visible="true"]';
+    assert.equal(await parent.locator(selector).count(), 0, detail);
+    const candidates = await parent.locator(id ? '[data-shortcut-command="' + id + '"]' : '[data-shortcut-command]').elementHandles();
+    assert(!(await Promise.all(candidates.map(element => page.evaluate(isPainted, element)))).some(Boolean), detail + ' (painted)');
+  };
+  const enabledAndInactive = async (ui, expectedTitle, expectedKeys = ['Alt', 'Shift', 'ArrowLeft']) => {
+    assert(!(await ui.back.isDisabled()), 'Back must be enabled after one navigation');
+    assert(await ui.forward.isDisabled(), 'Forward must be disabled before history is traversed backward');
+    assert.match((await ui.back.getAttribute('title')) ?? '', expectedTitle);
+    assert.deepEqual(((await ui.back.getAttribute('aria-keyshortcuts')) ?? '').split('+').sort(),
+      [...expectedKeys].sort(), 'Back exposes the wrong accessible shortcut');
+    const forwardTitle = (await ui.forward.getAttribute('title')) ?? ui.text.forward;
+    assert.equal(forwardTitle, ui.text.forward, 'disabled Forward advertises a shortcut in its title');
+    assert(!(await ui.forward.getAttribute('aria-keyshortcuts')), 'disabled Forward advertises an accessible key');
+  };
+  const narrow = async (ui, modifier, expectedTitle, expectedKeys) => {
+    await page.setViewportSize({ width: 392, height: 692 });
+    try {
+      await ui.list.focus();
+      await expectQuiet(ui.dialog, 'shortcut visible at rest in ' + ui.text.picker);
+      await enabledAndInactive(ui, expectedTitle, expectedKeys);
+      const box = async () => Promise.all([ui.back, ui.forward, ui.go, ui.confirm].map(control => control.boundingBox()));
+      const before = await box();
+      assert(before.every(rect => rect && rect.x >= 0 && rect.x + rect.width <= 392 && rect.y + rect.height <= 692));
+      await keys([modifier], async () => {
+        await expectBadge(ui.dialog, backId, expectedTitle);
+        const badge = ui.dialog.locator(visibleBadge(backId));
+        const painted = await badge.boundingBox();
+        assert(painted && painted.x >= 0 && painted.x + painted.width <= 392 && painted.y >= 0);
+        assert(await badge.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'narrow Back badge clipped its key text');
+        await expectQuiet(ui.dialog, 'disabled Forward revealed at narrow width', forwardId);
+        assert.deepEqual(await box(), before, 'held shortcut badges shifted controls at 392px');
+      });
+      await expectQuiet(ui.dialog, 'narrow badge remained visible after release');
+      assert(await ui.dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'narrow picker overflowed horizontally');
+    } finally { await page.setViewportSize(roomy); }
+  };
+
+  await controls().add.focus();
+  await keys(['Control'], () => expectBadge(page, 'newTask', /Ctrl.*N/i));
+  await button(page, 'Search Everywhere').click();
+  const palette = page.getByPlaceholder('Search commands, projects, tasks, or nodes…');
+  await palette.fill('new task');
+  await expectBadge(page, 'newTask', /Ctrl.*N/i); // A discoverability surface, not a passive badge.
+  const discovered = page.getByRole('button', { name: /New task/i })
+    .filter({ has: page.locator(visibleBadge('newTask')) });
+  assert.equal(await discovered.getAttribute('aria-keyshortcuts'), 'Control+N');
+  await page.keyboard.press('Escape');
+  await palette.waitFor({ state: 'hidden' });
+
+  let ui = await open();
+  await goChild(ui);
+  await expectQuiet(ui.dialog, 'shortcut visible by default after Go');
+  await enabledAndInactive(ui, backPattern);
+  await ui.list.focus();
+  for (const modifiers of [['Shift'], ['Alt'], ['Alt', 'Shift'], ['Shift', 'Alt']]) {
+    await keys(modifiers, async () => {
+      await expectBadge(ui.dialog, backId, backPattern);
+      const emphasized = await ui.dialog.locator(visibleBadge(backId) + ' kbd span').evaluateAll(spans =>
+        spans.filter(span => Number(getComputedStyle(span).fontWeight) >= 600).map(span => span.textContent?.trim()));
+      assert.deepEqual([...emphasized].sort(), [...modifiers].sort(), 'visually emphasized keys did not match held modifiers');
+      await expectQuiet(ui.dialog, 'disabled Forward was revealed', forwardId);
+    });
+    await expectQuiet(ui.dialog, 'releasing ' + modifiers.join('+') + ' kept a shortcut visible');
+  }
+  await narrow(ui, 'Shift', backPattern);
+  await keys(['Shift', 'x'], () => expectQuiet(ui.dialog, 'an unrelated key did not narrow the held suggestions'));
+  await ui.address.focus();
+  await keys(['Shift', 'Alt'], () => expectQuiet(ui.dialog, 'editable focus revealed keyboard hints'));
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await ui.address.press('End');
+    await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
+    assert.match(await ui.address.inputValue(), /中/u);
+    await keys(['Shift', 'Alt'], () => expectQuiet(ui.dialog, 'IME composition revealed keyboard hints'));
+    await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+    await ui.address.fill(visits[1].dir);
+  } finally { await cdp.detach(); }
+
+  await ui.list.focus();
+  await keys(['Control'], async () => {
+    await expectBadge(ui.dialog, 'filePicker.confirm', /Ctrl.*Enter/i);
+    await expectQuiet(page, 'a global hint leaked behind the picker', 'newTask');
+  });
+  await ui.confirm.click();
+  const form = page.getByRole('dialog', { name: 'Add local project', exact: true });
+  await form.getByLabel('Directory path', { exact: true }).waitFor();
+  await button(form, 'Choose folder…').click();
+  await ui.row(1).waitFor();
+  await ui.list.focus();
+  await keys(['Control'], async () => {
+    await expectBadge(ui.dialog, 'filePicker.confirm', /Ctrl.*Enter/i);
+    await expectQuiet(form, 'a hint leaked into the covered registration form');
+    await expectQuiet(page, 'a global hint leaked behind the nested picker', 'newTask');
+  });
+  await ui.cancel.click();
+  await button(form, 'Cancel').click();
+  await form.waitFor({ state: 'hidden' });
+  await ui.add.focus();
+  await keys(['Control'], () => expectBadge(page, 'newTask', /Ctrl.*N/i));
+
+  const search = page.getByRole('textbox', { name: /^Search by command, shortcut/i });
+  const settings = button(page, 'Keybindings');
+  const edit = page.getByRole('dialog', { name: 'Keyboard Shortcut', exact: true });
+  const binding = page.locator('[data-keymap-command="filePicker.back"] button[data-keymap-binding]').first();
+  const settingsWrite = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/settings'
+    && response.request().method() === 'PATCH' && response.ok());
+  const enterSettings = async () => {
+    await page.keyboard.press('Control+,');
+    await settings.click();
+    await search.fill(backId);
+  };
+  await enterSettings();
+  await binding.click();
+  await button(edit, 'First stroke').click();
+  await edit.locator('[data-shortcut-capture=active]').waitFor();
+  await page.keyboard.press('Control+F9');
+  const [rebind] = await Promise.all([settingsWrite(), edit.getByRole('button', { name: /^(OK|Keep both)$/ }).click()]);
+  const { settings: persisted } = await rebind.json();
+  assert(persisted.keymap.user.some(patch => patch.op === 'bind' && patch.binding.commandId === backId && /^(?:Mod|Ctrl)\+F9$/i.test(patch.binding.combo)));
+
+  const reload = async (locale, persistLocale = false) => {
+    if (persistLocale) {
+      const response = await page.request.patch(url + '/api/settings', { data: { locale } });
+      assert(response.ok(), await response.text());
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await button(page, labels[locale].attach).waitFor();
+  };
+  await reload('zh-CN', true);
+  ui = await open('zh-CN');
+  await goChild(ui);
+  await narrow(ui, 'Control', remappedPattern, ['Control', 'F9']);
+  assert.doesNotMatch((await ui.back.getAttribute('title')) ?? '', /Alt|Left/);
+  await keys(['Alt', 'Shift'], () => expectQuiet(ui.dialog, 'old Back chord still displayed after rebind', backId));
+  await page.keyboard.press('Alt+Shift+ArrowLeft');
+  await nextPaint();
+  assert.equal(await ui.address.inputValue(), visits[1].dir);
+  await page.keyboard.press('Control+F9');
+  await ui.row(0).waitFor();
+  assert.equal(await ui.address.inputValue(), visits[0].dir);
+  await ui.cancel.click();
+
+  await reload('en-US', true);
+  await enterSettings();
+  await binding.click({ button: 'right' });
+  const [unbind] = await Promise.all([settingsWrite(), page.getByRole('menuitem', { name: 'Unbind', exact: true }).click()]);
+  const { settings: removed } = await unbind.json();
+  assert(removed.keymap.user.some(patch => patch.op === 'disable' && patch.id === backId));
+  await reload('en-US');
+  ui = await open();
+  await goChild(ui);
+  await ui.list.focus();
+  assert(!(await ui.back.isDisabled()), 'removing a shortcut disabled the pointer action');
+  assert.equal(await ui.back.getAttribute('title'), 'Back');
+  assert(!(await ui.back.getAttribute('aria-keyshortcuts')), 'unbound Back still advertises an accessible key');
+  await keys(['Control'], () => expectQuiet(ui.dialog, 'unbound Back was still rendered', backId));
+  const beforeUnbound = browse().length;
+  await page.keyboard.press('Control+F9');
+  await nextPaint();
+  assert.equal(browse().length, beforeUnbound);
+  assert.equal(await ui.address.inputValue(), visits[1].dir);
+  await ui.back.click();
+  await ui.row(0).waitFor();
+  await ui.cancel.click();
+  await ui.dialog.waitFor({ state: 'hidden' });
+
+  // The bootstrapped local worktree project needs no new project or OS dialog.
+  const { projects } = await (await page.request.get(url + '/api/projects')).json();
+  assert.equal(projects.length, 1);
+  const projectMenu = page.getByRole('dialog', { name: 'Select project', exact: true });
+  await button(page, 'Select project').click();
+  await projectMenu.getByRole('option').filter({ has: page.getByText(projects[0].name, { exact: true }) }).click();
+  const draft = page.getByPlaceholder(/Describe your goal/);
+  await draft.fill('Keep this picker QA draft ');
+  await draft.press('End');
+  await draft.press('@');
+  await page.getByPlaceholder('Search repository files…', { exact: true }).press('Control+Enter');
+  const filePicker = page.getByRole('dialog', { name: 'Select file', exact: true });
+  const fileList = filePicker.getByRole('listbox', { name: 'Folders and files', exact: true });
+  const fileConfirm = button(filePicker, 'Select file');
+  const packageFile = fileList.getByRole('option', { name: 'package.json', exact: true });
+  await packageFile.waitFor();
+  await fileList.focus();
+  await keys(['Control'], async () => {
+    await expectBadge(filePicker, 'filePicker.cancel', /Ctrl.*F9/i);
+    assert(await fileConfirm.isDisabled());
+    await expectQuiet(filePicker, 'unselected file advertised Confirm', 'filePicker.confirm');
+  });
+  await packageFile.click();
+  await keys(['Control'], () => expectBadge(filePicker, 'filePicker.confirm', /Ctrl.*Enter/i));
+  await page.keyboard.press('Control+Enter');
+  await filePicker.waitFor({ state: 'hidden' });
+  await button(page, 'package.json').waitFor();
+  assert.equal(await draft.inputValue(), 'Keep this picker QA draft ');
+  assert(requests.some(r => r.route === '/api/workspace/picker' && r.body.action === 'select'
+    && r.body.mode === 'file' && r.body.projectId === projects[0].id));
+  console.log('Picker affordances: real Go + held Back, modifier orders, inactive Forward, editable/IME and modal isolation, persisted rebind/unbind, fixed 392px English/Chinese controls, and real @ project-file confirmation');
+}

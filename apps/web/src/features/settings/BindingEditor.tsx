@@ -1,9 +1,9 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, ChevronRight, CornerDownLeft, Plus, X } from 'lucide-react';
+import { AlertTriangle, ChevronRight, Plus, X } from 'lucide-react';
 import { isKeymapJson, type KeymapBinding, type KeymapJson } from '@orkeva/shared';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
-import { Kbd } from '../../components/ui/Kbd';
+import { ShortcutKeycap } from '../../components/ui/ShortcutHint';
 import { useI18n } from '../../subsystems/i18n';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcut-definitions';
 import { canonicalGestureExpression, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
@@ -362,7 +362,7 @@ export function BindingEditor({
           {zh ? '替换已有绑定' : 'Replace existing'}
         </Button>}
         <Button variant="primary" data-shortcut-keep={exact.length > 0 ? "" : undefined} disabled={!ready || Boolean(error) || reserved || saving} onClick={() => void save()}>
-          {!saving && !exact.length && <span aria-hidden="true" className="hidden opacity-65 sm:inline-flex"><Kbd><CornerDownLeft size={9} /></Kbd></span>}
+          {!saving && !exact.length && <span aria-hidden="true" className="hidden opacity-65 sm:inline-flex"><ShortcutKeycap combo="Enter" variant="compact" /></span>}
           {saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
         </Button>
       </footer>

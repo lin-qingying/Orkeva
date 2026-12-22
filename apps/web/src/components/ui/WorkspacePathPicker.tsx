@@ -9,7 +9,7 @@ import { FILE_PICKER_SCOPE } from '../../subsystems/keybindings/file-picker-shor
 import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 import { Button } from './Button';
 import { Dialog, type DialogLayer } from './Dialog';
-import { ShortcutHint, useShortcutTitles } from './ShortcutHint';
+import { ShortcutAffordance } from './ShortcutHint';
 
 type Mode = 'directory' | 'file';
 type Sort = 'name-asc' | 'name-desc';
@@ -56,9 +56,16 @@ const errorKeys: Record<ErrorReason, TranslationKey> = {
 const locationKeys = {
   home: 'workspacePicker.home', root: 'workspacePicker.root', drive: 'workspacePicker.drive', project: 'workspacePicker.project',
 } as const;
-// Revealed keys overlay the controls; they must not shrink the address or move buttons.
-const fieldHintClass = 'absolute right-1 z-20 hidden max-w-[min(8rem,100%)] overflow-hidden whitespace-nowrap @min-[535px]:inline-flex';
-const actionHintClass = 'absolute right-0 bottom-full z-20 mb-1 max-w-full overflow-hidden whitespace-nowrap';
+// Floating keycaps never take space from controls. Keep simultaneous history
+// hints on different sides; the upper-folder hint sits inside the toolbar line.
+const pickerHintClass = 'absolute z-30 max-w-[min(12rem,calc(100cqw-3rem))] overflow-hidden whitespace-nowrap';
+const aboveStart = pickerHintClass + ' bottom-full left-0 mb-0.5';
+const belowStart = pickerHintClass + ' left-0 top-full mt-0.5';
+const aboveEnd = pickerHintClass + ' bottom-full right-0 mb-0.5';
+const beforeControl = pickerHintClass + ' right-full top-1/2 mr-0.5 -translate-y-1/2';
+const afterControl = pickerHintClass + ' left-full top-1/2 ml-0.5 -translate-y-1/2';
+const fieldHintClass = 'absolute left-0 z-30 max-w-[min(12rem,calc(100cqw-8rem))] overflow-hidden whitespace-nowrap';
+const rowHintClass = pickerHintClass + ' right-4 top-1/2 -translate-y-1/2';
 
 export function mergeWorkspacePickerPage(previous: Listing, page: Listing): Listing {
   if (previous.path !== page.path) return page;
@@ -137,7 +144,6 @@ function WorkspacePathPickerSession({
 }: WorkspacePathPickerProps) {
   const { t } = useI18n();
   const id = useId();
-  const shortcutTitle = useShortcutTitles(FILE_PICKER_SCOPE);
   const title = t(multiple ? (mode === 'directory' ? 'workspacePicker.selectFolders' : 'workspacePicker.selectFiles')
     : (mode === 'directory' ? 'workspacePicker.selectFolder' : 'workspacePicker.selectFile'));
   const TitleIcon = mode === 'directory' ? FolderOpen : File;
@@ -148,6 +154,7 @@ function WorkspacePathPickerSession({
   const [history, setHistory] = useState<History>({ paths: [], index: -1 });
   const [address, setAddress] = useState(initialPath ?? '');
   const [highlight, setHighlight] = useState<string | null>(null);
+  const [listHasFocus, setListHasFocus] = useState(false);
   const [many, setMany] = useState<ListingEntry[]>([]);
   const [choosing, setChoosing] = useState(false);
   const [limitExceeded, setLimitExceeded] = useState(false);
@@ -185,6 +192,7 @@ function WorkspacePathPickerSession({
   const addressUnresolved = Boolean(listing && address !== listing.path);
   const locationReady = workspacePickerLocationReady(listing?.path, address, busy, Boolean(view.error));
   const previousListing = Boolean(listing && !navigationLoading && (addressUnresolved || view.error));
+  const escapeRestoresAddress = Boolean(listing && !choosing && (addressUnresolved || navigationLoading || view.error));
   const searchAvailable = Boolean(listing && !navigationLoading && !addressUnresolved && !view.error);
   const canConfirm = locationReady && !choosing;
   const entries = navigationLoading ? [] : listing?.entries ?? [];
@@ -494,7 +502,7 @@ function WorkspacePathPickerSession({
   const goLabel = t('workspacePicker.go');
   const locationLabel = t('workspacePicker.location');
   const filterLabel = t('workspacePicker.filter');
-  const openRowTitle = shortcutTitle('filePicker.activate', goLabel);
+  const activateLabel = t('keybinding.filePicker.activate');
 
   return <Dialog open onClose={close} delegateEscape layerRef={dialogLayer} hideHeader ariaLabel={title} trapFocus nested={nested}
     returnFocus={returnFocus} maxWidthClass="max-w-[820px]">
@@ -504,54 +512,60 @@ function WorkspacePathPickerSession({
           <TitleIcon size={17} aria-hidden />
         </div>
         <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">{title}</h2>
-        <PickerIcon label={t('common.close')} tooltip={shortcutTitle('filePicker.cancel', t('common.close'))} onClick={close}><X size={17} /></PickerIcon>
+        <PickerIcon commandId="filePicker.cancel" shortcutDisabled={escapeRestoresAddress} hintClassName={beforeControl}
+          label={t('common.close')} onClick={close}><X size={17} /></PickerIcon>
       </header>
       {sourceNotice && <div className="shrink-0 px-4 pb-2 @min-[620px]:px-5">{sourceNotice}</div>}
 
       <div className="flex shrink-0 items-center gap-1.5 px-3 pb-3 @min-[620px]:gap-2 @min-[620px]:px-5">
         <div className="flex shrink-0 items-center gap-0.5">
-          <PickerIcon label={t('workspacePicker.back')} tooltip={shortcutTitle('filePicker.back', t('workspacePicker.back'))} disabled={history.index <= 0 || choosing} onClick={() => stepHistory(-1)}><ArrowLeft size={15} /></PickerIcon>
-          <PickerIcon label={t('workspacePicker.forward')} tooltip={shortcutTitle('filePicker.forward', t('workspacePicker.forward'))} disabled={history.index >= history.paths.length - 1 || choosing} onClick={() => stepHistory(1)}><ArrowRight size={15} /></PickerIcon>
-          <PickerIcon label={t('workspacePicker.up')} tooltip={shortcutTitle('filePicker.up', t('workspacePicker.up'))} disabled={!listing?.parentPath || choosing}
+          <PickerIcon commandId="filePicker.back" hintClassName={aboveStart} label={t('workspacePicker.back')} disabled={history.index <= 0 || choosing} onClick={() => stepHistory(-1)}><ArrowLeft size={15} /></PickerIcon>
+          <PickerIcon commandId="filePicker.forward" hintClassName={belowStart} label={t('workspacePicker.forward')} disabled={history.index >= history.paths.length - 1 || choosing} onClick={() => stepHistory(1)}><ArrowRight size={15} /></PickerIcon>
+          <PickerIcon commandId="filePicker.up" hintClassName={afterControl} label={t('workspacePicker.up')} disabled={!listing?.parentPath || choosing}
             onClick={() => { if (listing?.parentPath) navigate(listing.parentPath, true); }}><ArrowUp size={15} /></PickerIcon>
         </div>
         <form className="flex h-9 min-w-0 flex-1 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-1.5 focus-within:border-[var(--accent)] focus-within:ring-1 focus-within:ring-[var(--accent-soft)]" onSubmit={go}>
           <FolderOpen size={14} aria-hidden className="ml-0.5 shrink-0 text-[var(--accent)]" />
           <div className="relative min-w-0 flex-1">
-            <input ref={addressInput} aria-label={locationLabel} data-dialog-initial-focus
-              title={shortcutTitle('filePicker.focusLocation', locationLabel)} spellCheck={false} autoComplete="off"
-              maxLength={4096} value={address} disabled={choosing} placeholder={t('workspacePicker.pathPlaceholder')}
-              aria-invalid={(Boolean(addressError) && request.path === address) || undefined}
-              aria-describedby={addressError ? id + '-location-error' : undefined}
-              onCompositionStart={() => { addressComposing.current = true; }}
-              onCompositionEnd={() => { addressComposing.current = false; }}
-              onKeyDown={event => {
-                if (event.key !== 'Enter' && event.nativeEvent.keyCode !== 229) return;
-                if (addressComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
-                  composingEnter.current = true;
-                  event.stopPropagation();
-                  window.setTimeout(() => { composingEnter.current = false; }, 0);
-                } else {
-                  // Modified Enter belongs to configurable picker commands, not native form submit.
-                  composingEnter.current = false;
-                  modifiedAddressEnter.current = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
-                  if (modifiedAddressEnter.current) window.setTimeout(() => { modifiedAddressEnter.current = false; }, 0);
-                }
-              }}
-              onChange={event => {
-                addressRevision.current += 1;
-                setAddress(event.target.value);
-                setHighlight(null);
-                setChooseError(undefined);
-              }}
-              className="w-full bg-transparent px-1.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
-            <ShortcutHint commandId="filePicker.focusLocation" scope={FILE_PICKER_SCOPE} className={fieldHintClass + ' bottom-full mb-1'} />
+            <ShortcutAffordance commandId="filePicker.focusLocation" scope={FILE_PICKER_SCOPE} label={locationLabel}
+              disabled={choosing} className={fieldHintClass + ' bottom-full mb-0.5'} variant="compact">
+              {({ triggerProps, hint }) => <>
+                <input ref={addressInput} aria-label={locationLabel} data-dialog-initial-focus
+                  {...triggerProps} spellCheck={false} autoComplete="off"
+                  maxLength={4096} value={address} disabled={choosing} placeholder={t('workspacePicker.pathPlaceholder')}
+                  aria-invalid={(Boolean(addressError) && request.path === address) || undefined}
+                  aria-describedby={addressError ? id + '-location-error' : undefined}
+                  onCompositionStart={() => { addressComposing.current = true; }}
+                  onCompositionEnd={() => { addressComposing.current = false; }}
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter' && event.nativeEvent.keyCode !== 229) return;
+                    if (addressComposing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+                      composingEnter.current = true;
+                      event.stopPropagation();
+                      window.setTimeout(() => { composingEnter.current = false; }, 0);
+                    } else {
+                      // Modified Enter belongs to configurable picker commands, not native form submit.
+                      composingEnter.current = false;
+                      modifiedAddressEnter.current = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+                      if (modifiedAddressEnter.current) window.setTimeout(() => { modifiedAddressEnter.current = false; }, 0);
+                    }
+                  }}
+                  onChange={event => {
+                    addressRevision.current += 1;
+                    setAddress(event.target.value);
+                    setHighlight(null);
+                    setChooseError(undefined);
+                  }}
+                  className="w-full bg-transparent px-1.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+                {hint}
+              </>}
+            </ShortcutAffordance>
           </div>
           <Button type="submit" size="xs" variant="ghost" disabled={!address.trim() || choosing || busy && request.path === address}>
             {goLabel}
           </Button>
         </form>
-        <PickerIcon label={t('workspacePicker.refresh')} tooltip={shortcutTitle('filePicker.refresh', t('workspacePicker.refresh'))} disabled={choosing || busy || !searchAvailable}
+        <PickerIcon commandId="filePicker.refresh" hintClassName={aboveEnd} label={t('workspacePicker.refresh')} disabled={choosing || busy || !searchAvailable}
           onClick={() => browseCurrent({ refresh: true })}><RefreshCw size={15} /></PickerIcon>
       </div>
 
@@ -578,11 +592,16 @@ function WorkspacePathPickerSession({
               {busy ? <LoaderCircle size={13} aria-hidden className="shrink-0 animate-spin text-[var(--accent)]" />
                 : <Search size={13} aria-hidden className="shrink-0 text-[var(--text-muted)]" />}
               <div className="relative min-w-0 flex-1">
-                <input ref={filterInput} aria-label={filterLabel}
-                  title={shortcutTitle('filePicker.focusFilter', filterLabel)} placeholder={filterLabel} type="text"
-                  value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })} disabled={!searchAvailable || choosing}
-                  autoComplete="off" className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
-                <ShortcutHint commandId="filePicker.focusFilter" scope={FILE_PICKER_SCOPE} className={fieldHintClass + ' top-full mt-1'} />
+                <ShortcutAffordance commandId="filePicker.focusFilter" scope={FILE_PICKER_SCOPE} label={filterLabel}
+                  disabled={!listHasFocus || !searchAvailable || choosing} className={fieldHintClass + ' top-full mt-0.5'} variant="compact">
+                  {({ triggerProps, hint }) => <>
+                    <input ref={filterInput} aria-label={filterLabel} {...triggerProps} placeholder={filterLabel} type="text"
+                      value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })}
+                      disabled={!searchAvailable || choosing} autoComplete="off"
+                      className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+                    {hint}
+                  </>}
+                </ShortcutAffordance>
               </div>
               {request.query && <button type="button" aria-label={t('workspacePicker.clearFilter')} disabled={!searchAvailable || choosing}
                 onClick={() => browseCurrent({ query: '' })} className="cursor-pointer rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"><X size={12} /></button>}
@@ -604,7 +623,12 @@ function WorkspacePathPickerSession({
             <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-muted)]" title={listing.path}>
               {t('workspacePicker.previousFolder', { name: basename(listing.path) })}
             </span>
-            <Button size="xs" variant="ghost" onClick={restoreAddress}>{t('workspacePicker.returnToFolder')}</Button>
+            <ShortcutAffordance commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} label={t('workspacePicker.returnToFolder')}
+              disabled={!escapeRestoresAddress} className={aboveEnd} variant="compact">
+              {({ triggerProps, hint }) => <Button size="xs" variant="ghost" className="relative" {...triggerProps} onClick={restoreAddress}>
+                {t('workspacePicker.returnToFolder')}{hint}
+              </Button>}
+            </ShortcutAffordance>
           </div>}
           <div ref={scroller} className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <div data-picker-table-header className="sticky top-0 z-10 grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-muted)] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px]">
@@ -617,57 +641,64 @@ function WorkspacePathPickerSession({
               <span className="hidden @min-[515px]:block">{t('workspacePicker.kind')}</span>
               <span aria-hidden />
             </div>
-            <div ref={list} role="listbox" tabIndex={0} aria-busy={busy || choosing}
-              aria-label={t(mode === 'directory' ? 'workspacePicker.folders' : 'workspacePicker.entries')}
-              aria-multiselectable={multiple || undefined} aria-activedescendant={activeOptionId}
-              className="group/list min-h-10 px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-soft)]">
-              {entries.map((entry, index) => {
-                const active = entry.path === highlight;
-                const selected = multiple ? selectedPaths.has(entry.path) : active && entry.kind === 'file';
-                const eligible = entry.kind === mode;
-                const { Icon, color, ext } = entryAppearance(entry);
-                const kind = entry.kind === 'directory' ? t('workspacePicker.folder') :
-                  ext ? t('workspacePicker.extension', { ext: ext.toUpperCase() }) : t('workspacePicker.file');
-                return <div key={entry.path} id={id + '-entry-' + index} role="option" aria-selected={multiple && !eligible ? undefined : selected}
-                  aria-description={kind} aria-disabled={!canConfirm || undefined} title={entry.path}
-                  onClick={event => {
-                    if (!canConfirm) return;
-                    list.current?.focus({ preventScroll: true });
-                    const modified = event.ctrlKey || event.metaKey || event.shiftKey;
-                    if (entry.kind === 'directory' && !(multiple && eligible && modified)) {
-                      if (event.detail < 2) activate(entry);
-                      return;
-                    }
-                    selectEntry(entry, event.shiftKey ? (event.ctrlKey || event.metaKey ? 'add-range' : 'range') :
-                      event.ctrlKey || event.metaKey ? 'toggle' : 'replace');
-                  }}
-                  onDoubleClick={() => {
-                    if (!multiple && entry.kind === 'file') activate(entry);
-                  }}
-                  className={'relative grid min-h-[34px] min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_14px] items-center gap-2 rounded-md px-1.5 text-[12.5px] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px] ' +
-                    (selected ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]' : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]') +
-                    (active ? ' ring-1 ring-inset ring-transparent group-focus-visible/list:ring-[var(--accent)]' : '') +
-                    (!canConfirm ? ' cursor-default opacity-55' : '')}>
-                  <span className="flex min-w-0 items-center gap-2">
-                    {multiple && <span aria-hidden className={'grid size-4 shrink-0 place-items-center rounded border ' +
-                      (eligible ? (selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]' :
-                        'border-[var(--border-strong)] bg-[var(--bg-input)]') : 'invisible border-transparent')}
-                      onClick={event => {
-                        if (!eligible) return;
-                        event.stopPropagation();
-                        list.current?.focus({ preventScroll: true });
-                        selectEntry(entry, event.shiftKey ? 'add-range' : 'toggle');
-                      }}>{selected && <Check size={12} />}</span>}
-                    <Icon size={16} aria-hidden className={'shrink-0 ' + color + (entry.hidden ? ' opacity-65' : '')} />
-                    <span className={'min-w-0 truncate ' + (selected ? 'font-medium' : '')}>{entry.name}</span>
-                  </span>
-                  <span aria-hidden className="hidden min-w-0 truncate text-[11px] text-[var(--text-muted)] @min-[515px]:block">{kind}</span>
-                  <span aria-hidden className="text-[var(--text-muted)]" title={entry.kind === 'directory' ? openRowTitle : undefined}>
-                    {entry.kind === 'directory' && <ChevronRight size={13} />}
-                  </span>
-                </div>;
-              })}
-            </div>
+            <ShortcutAffordance commandId="filePicker.activate" scope={FILE_PICKER_SCOPE} label={activateLabel}
+              disabled={!listHasFocus || !canConfirm || !entries.length} className={rowHintClass} variant="compact" tooltip={false}>
+              {({ triggerProps, hint }) => <div ref={list} role="listbox" tabIndex={0} aria-busy={busy || choosing} {...triggerProps}
+                aria-label={t(mode === 'directory' ? 'workspacePicker.folders' : 'workspacePicker.entries')}
+                aria-multiselectable={multiple || undefined} aria-activedescendant={activeOptionId}
+                onFocus={event => { if (event.target === event.currentTarget) setListHasFocus(true); }}
+                onBlur={event => { if (event.target === event.currentTarget) setListHasFocus(false); }}
+                className="group/list min-h-10 px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-soft)]">
+                {entries.map((entry, index) => {
+                  const active = entry.path === highlight;
+                  const selected = multiple ? selectedPaths.has(entry.path) : active && entry.kind === 'file';
+                  const eligible = entry.kind === mode;
+                  const { Icon, color, ext } = entryAppearance(entry);
+                  const kind = entry.kind === 'directory' ? t('workspacePicker.folder') :
+                    ext ? t('workspacePicker.extension', { ext: ext.toUpperCase() }) : t('workspacePicker.file');
+                  return <div key={entry.path} id={id + '-entry-' + index} role="option" aria-selected={multiple && !eligible ? undefined : selected}
+                    aria-description={kind} aria-disabled={!canConfirm || undefined} title={entry.path}
+                    onClick={event => {
+                      if (!canConfirm) return;
+                      list.current?.focus({ preventScroll: true });
+                      const modified = event.ctrlKey || event.metaKey || event.shiftKey;
+                      if (entry.kind === 'directory' && !(multiple && eligible && modified)) {
+                        if (event.detail < 2) activate(entry);
+                        return;
+                      }
+                      selectEntry(entry, event.shiftKey ? (event.ctrlKey || event.metaKey ? 'add-range' : 'range') :
+                        event.ctrlKey || event.metaKey ? 'toggle' : 'replace');
+                    }}
+                    onDoubleClick={() => {
+                      if (!multiple && entry.kind === 'file') activate(entry);
+                    }}
+                    className={'relative grid min-h-[34px] min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_14px] items-center gap-2 rounded-md px-1.5 text-[12.5px] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px] ' +
+                      (selected ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]' : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]') +
+                      (active ? ' ring-1 ring-inset ring-transparent group-focus-visible/list:ring-[var(--accent)]' : '') +
+                      (!canConfirm ? ' cursor-default opacity-55' : '')}>
+                    <span className="flex min-w-0 items-center gap-2">
+                      {multiple && <span aria-hidden className={'grid size-4 shrink-0 place-items-center rounded border ' +
+                        (eligible ? (selected ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]' :
+                          'border-[var(--border-strong)] bg-[var(--bg-input)]') : 'invisible border-transparent')}
+                        onClick={event => {
+                          if (!eligible) return;
+                          event.stopPropagation();
+                          list.current?.focus({ preventScroll: true });
+                          selectEntry(entry, event.shiftKey ? 'add-range' : 'toggle');
+                        }}>{selected && <Check size={12} />}</span>}
+                      <Icon size={16} aria-hidden className={'shrink-0 ' + color + (entry.hidden ? ' opacity-65' : '')} />
+                      <span className={'min-w-0 truncate ' + (selected ? 'font-medium' : '')}>{entry.name}</span>
+                    </span>
+                    <span aria-hidden className="hidden min-w-0 truncate text-[11px] text-[var(--text-muted)] @min-[515px]:block">{kind}</span>
+                    <span aria-hidden className="text-[var(--text-muted)]">
+                      {entry.kind === 'directory' && <ChevronRight size={13} />}
+                    </span>
+                    {/* Activate targets the active list row, not every hovered path. */}
+                    {index === Math.max(0, activeIndex) && hint}
+                  </div>;
+                })}
+              </div>}
+            </ShortcutAffordance>
             {status && <div role="status" aria-live="polite" title={navigationLoading ? request.path : undefined}
               className={'flex items-center gap-2 px-3 text-[12px] text-[var(--text-muted)] ' +
                 (navigationLoading ? 'min-h-24 justify-center' : 'pb-4')}>
@@ -702,28 +733,37 @@ function WorkspacePathPickerSession({
           </span>}
           {multiple && many.length > 0 && <PickerIcon label={t('workspacePicker.clearSelection')} disabled={choosing} onClick={() => { setMany([]); rangeAnchor.current = undefined; setLimitExceeded(false); }}><X size={13} /></PickerIcon>}
         </div>
-        <Button size="md" variant="ghost" className="relative" aria-label={cancelLabel}
-          title={shortcutTitle('filePicker.cancel', cancelLabel)} onClick={close}>
-          {cancelLabel}<ShortcutHint commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} className={actionHintClass} />
-        </Button>
-        <Button size="md" variant="primary" className="relative" aria-label={title} title={shortcutTitle('filePicker.confirm', title)}
-          aria-describedby={detail ? id + '-selection' : undefined} disabled={choosing || !paths.length}
-          onClick={() => void choose(paths)}>
-          {choosing && <LoaderCircle size={13} aria-hidden className="animate-spin" />}{title}
-          <ShortcutHint commandId="filePicker.confirm" scope={FILE_PICKER_SCOPE} className={actionHintClass} />
-        </Button>
+        <ShortcutAffordance commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} label={cancelLabel}
+          disabled={escapeRestoresAddress} className={beforeControl} variant="compact">
+          {({ triggerProps, hint }) => <Button size="md" variant="ghost" className="relative" aria-label={cancelLabel} {...triggerProps} onClick={close}>
+            {cancelLabel}{hint}
+          </Button>}
+        </ShortcutAffordance>
+        <ShortcutAffordance commandId="filePicker.confirm" scope={FILE_PICKER_SCOPE} label={title}
+          disabled={choosing || !paths.length} className={aboveEnd} variant="compact">
+          {({ triggerProps, hint }) => <Button size="md" variant="primary" className="relative" aria-label={title} {...triggerProps}
+            aria-describedby={detail ? id + '-selection' : undefined} disabled={choosing || !paths.length} onClick={() => void choose(paths)}>
+            {choosing && <LoaderCircle size={13} aria-hidden className="animate-spin" />}{title}{hint}
+          </Button>}
+        </ShortcutAffordance>
       </footer>
     </div>
   </Dialog>;
 }
 
-function PickerIcon({ label, children, onClick, disabled, pressed, tooltip }: {
-  label: string; children: ReactNode; onClick(): void; disabled?: boolean; pressed?: boolean; tooltip?: string;
+function PickerIcon({ label, children, onClick, disabled, pressed, commandId, hintClassName, shortcutDisabled }: {
+  label: string; children: ReactNode; onClick(): void; disabled?: boolean; pressed?: boolean;
+  commandId?: FilePickerShortcut; hintClassName?: string; shortcutDisabled?: boolean;
 }) {
-  return <button type="button" aria-label={label} title={tooltip ?? label} onClick={onClick} disabled={disabled}
-    aria-pressed={pressed} className={'inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] ' +
-      'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-35 ' +
-      (pressed ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : '')}>
-    {children}
-  </button>;
+  const button = (triggerProps: { title?: string; 'aria-description'?: string; 'aria-keyshortcuts'?: string }, hint?: ReactNode) =>
+    <button type="button" aria-label={label} title={label} {...triggerProps} onClick={onClick} disabled={disabled}
+      aria-pressed={pressed} className={'relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] ' +
+        'hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-35 ' +
+        (pressed ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : '')}>
+      {children}{hint}
+    </button>;
+  return commandId ? <ShortcutAffordance commandId={commandId} scope={FILE_PICKER_SCOPE} label={label}
+    disabled={disabled || shortcutDisabled} className={hintClassName} variant="compact">
+    {({ triggerProps, hint }) => button(triggerProps, hint)}
+  </ShortcutAffordance> : button({});
 }

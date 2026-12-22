@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
+import { exerciseWorkspacePickerAffordances } from './workspace-picker-affordances.mjs';
 import { exerciseWorkspacePickerShortcuts } from './workspace-picker-shortcuts.mjs';
 
 const [checkout = '.', reportFile = 'workspace-picker-results.json', policy = 'gate'] = process.argv.slice(2);
@@ -30,9 +31,17 @@ function canonical(value) {
 }
 
 async function fixtures() {
-  await Promise.all([mkdir(home), mkdir(data)]);
-  // Persist settings before startup so the first click is also the first browse request.
-  await writeFile(path.join(data, 'settings.json'), JSON.stringify({ filePickerProvider: 'orkeva', locale: 'en-US' }));
+  const cache = path.join(data, 'cache');
+  await Promise.all([mkdir(home), mkdir(cache, { recursive: true })]);
+  // This filesystem/browser smoke needs no external catalog or connected providers.
+  // Seed the application's supported fresh cache before the real server boots.
+  await Promise.all([
+    writeFile(path.join(cache, 'models-catalog.json'), JSON.stringify({ syncedAt: Date.now(), providerCount: 0, models: [] })),
+    writeFile(path.join(data, 'settings.json'), JSON.stringify({
+      filePickerProvider: 'orkeva', locale: 'en-US',
+      network: { proxyMode: 'manual', proxyUrl: 'http://127.0.0.1:1', noProxy: '127.0.0.1' },
+    })),
+  ]);
   let current = canonical(home);
   const visits = [];
   for (let i = 0; i <= folderCount; i++) {
@@ -136,6 +145,10 @@ try {
     if (request.method() === 'POST') requests.push({ route: new URL(request.url()).pathname, body: request.postDataJSON() });
   });
   const { url, serverStartupMs } = await startServer();
+  await page.context().route('**/*', route => new URL(route.request().url()).origin === url
+    ? route.continue() : route.abort('blockedbyclient'));
+  await page.context().routeWebSocket('**/*', socket => new URL(socket.url()).origin === url.replace(/^http:/, 'ws:')
+    ? socket.connectToServer() : socket.close());
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   const add = page.getByRole('button', { name: 'Add local project', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Select folder', exact: true });
@@ -187,7 +200,7 @@ try {
   const oldReady = Promise.withResolvers();
   const releaseOld = Promise.withResolvers();
   const oldDone = Promise.withResolvers();
-  await page.route('**' + pickerRoute, async route => {
+  await page.route(url + pickerRoute, async route => {
     const body = route.request().postDataJSON();
     if (body?.action !== 'browse' || body.path !== canonical(old)) return route.continue();
     try {
@@ -230,6 +243,7 @@ try {
   assert.deepEqual(pageErrors, []);
   if (policy === 'gate') {
     await exerciseWorkspacePickerShortcuts(page, { visits, requests });
+    await exerciseWorkspacePickerAffordances(page, { url, visits, requests });
 
     // System host paths and browser-backed file inputs are different. Native
     // Windows paths are asserted separately by the headed Windows acceptance.

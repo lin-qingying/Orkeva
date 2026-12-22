@@ -19,7 +19,7 @@ import {
 import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands } from '../../subsystems/keybindings/runtime';
 import { BindingCaptureButton } from './BindingCaptureButton';
 import { BindingEditor } from './BindingEditor';
-import { ShortcutKeycaps } from './ShortcutCaptureField';
+import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import { CommandMacroPanel } from './CommandMacroPanel';
 import { ShortcutDiagnostics } from './ShortcutDiagnostics';
 import { menuAnchor, ShortcutIconButton, ShortcutSettingsMenu, type ShortcutMenuAnchor, type ShortcutMenuItem } from './KeybindingSettingsMenu';
@@ -416,7 +416,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       <div className="max-h-[70dvh] divide-y divide-[var(--border-subtle)] overflow-auto px-5">
         {details.map(row => <div className="space-y-2 py-4" key={row.binding.id}>
           {(row.binding.combo || row.maskedCombo) && <div className="flex items-center gap-2">
-            <ShortcutKeycaps value={row.binding.combo || row.maskedCombo!} className={row.binding.combo ? '' : 'opacity-60'} />
+            <ShortcutGesturePreview value={row.binding.combo || row.maskedCombo!} className={row.binding.combo ? '' : 'opacity-60'} />
             {!row.binding.combo && <span className="text-[11px] text-[var(--text-muted)]">{t('settings.keybindings.unbound')}</span>}
           </div>}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[12px]">

@@ -10,8 +10,7 @@ import {
   Square,
   Workflow,
 } from 'lucide-react';
-import { Tooltip } from '../components/ui/Tooltip';
-import { ShortcutTooltip } from '../components/ui/ShortcutHint';
+import { ShortcutAffordance } from '../components/ui/ShortcutHint';
 import { formatCostUsd, formatTokens } from '../features/canvas/theme';
 import { captureReviewStartAttempt, reportReviewDocumentStartError } from '../features/inspector/review-document-start-notice';
 import { apiClient } from '../services/api-client';
@@ -95,6 +94,10 @@ export function TitleBar() {
   const isBlocked = route.kind === 'task' && graph?.taskId === route.taskId && graph.status === 'blocked';
   const isPlanning = graph?.status === 'planning';
   const costLabel = formatCostUsd(taskTelemetry.totalCostUsd);
+  const changesLabel = isZh ? '变更与快照' : 'Changes';
+  const changesSummary = taskTelemetry.files > 0
+    ? `+${taskTelemetry.insertions} −${taskTelemetry.deletions} · ${taskTelemetry.files} ${isZh ? '个文件' : 'files'}`
+    : undefined;
 
   const hasGraphNodes = Boolean(graph && graph.nodes.length > 0);
   const inCanvasView = Boolean(
@@ -106,16 +109,21 @@ export function TitleBar() {
       {/* Left: Sidebar Toggle + Breadcrumb */}
       <div className="flex min-w-0 items-center gap-2">
         {!sidebarOpen && (
-          <ShortcutTooltip commandId="toggleSidebar" scope="global" content={t('sidebar.expand')}>
-            <button
-              type="button"
-              onClick={() => void invokeShortcutCommand('toggleSidebar')}
-              aria-label={t('sidebar.expand')}
-              className="cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <PanelLeftOpen className="h-4 w-4" />
-            </button>
-          </ShortcutTooltip>
+          <ShortcutAffordance commandId="toggleSidebar" label={t('sidebar.expand')}
+            className="absolute left-0 top-full z-30 mt-1">
+            {({ triggerProps, hint }) => (
+              <button
+                {...triggerProps}
+                type="button"
+                onClick={() => void invokeShortcutCommand('toggleSidebar')}
+                aria-label={t('sidebar.expand')}
+                className="relative cursor-pointer rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+                {hint}
+              </button>
+            )}
+          </ShortcutAffordance>
         )}
 
         <div className="flex min-w-0 items-center gap-1.5 text-[12.5px]">
@@ -182,24 +190,28 @@ export function TitleBar() {
         )}
 
         {route.kind === 'task' && (taskTelemetry.files > 0 || activeProject) && (
-          <button
-            type="button"
-            onClick={() => void invokeShortcutCommand('showChanges')}
-            className="tabular-nums flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
-          >
-            <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            {taskTelemetry.files > 0 ? (
-              <>
-                <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
-                <span className="text-rose-500 dark:text-rose-400">-{taskTelemetry.deletions}</span>
-                <span className="text-[var(--text-muted)]">· {taskTelemetry.files}f</span>
-              </>
-            ) : (
-              <span className="font-sans text-[var(--text-secondary)]">
-                {isZh ? '变更与快照' : 'Changes'}
-              </span>
+          <ShortcutAffordance commandId="showChanges" label={changesLabel} disabled={!graph}
+            description={changesSummary} className="absolute right-0 top-full z-30 mt-1">
+            {({ triggerProps, hint }) => (
+              <button
+                {...triggerProps}
+                type="button"
+                aria-label={changesLabel}
+                onClick={() => void invokeShortcutCommand('showChanges')}
+                className="tabular-nums relative flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-elevated)]"
+              >
+                <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                {taskTelemetry.files > 0 ? (
+                  <>
+                    <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
+                    <span className="text-rose-500 dark:text-rose-400">-{taskTelemetry.deletions}</span>
+                    <span className="text-[var(--text-muted)]">· {taskTelemetry.files}f</span>
+                  </>
+                ) : <span className="font-sans text-[var(--text-secondary)]">{changesLabel}</span>}
+                {hint}
+              </button>
             )}
-          </button>
+          </ShortcutAffordance>
         )}
 
         {route.kind === 'task' &&
@@ -247,22 +259,27 @@ export function TitleBar() {
                 <span>{isRunning ? t('titlebar.pause') : t('titlebar.resume')}</span>
               </button>
             )}
-            <Tooltip content={t('titlebar.stop')}>
-              <button
-                type="button"
-                onClick={() =>
-                  void apiClient
-                    .stopGraph(activeTask.id)
-                    .catch((err) =>
-                      notify(err instanceof Error ? err.message : 'Stop failed', { kind: 'error' }),
-                    )
-                }
-                aria-label={t('titlebar.stop')}
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-500 transition hover:bg-rose-500/15"
-              >
-                <Square className="h-3 w-3 fill-current" />
-              </button>
-            </Tooltip>
+            <ShortcutAffordance commandId="stopGraph" label={t('titlebar.stop')}
+              className="absolute right-0 top-full z-30 mt-1">
+              {({ triggerProps, hint }) => (
+                <button
+                  {...triggerProps}
+                  type="button"
+                  onClick={() =>
+                    void apiClient
+                      .stopGraph(activeTask.id)
+                      .catch((err) =>
+                        notify(err instanceof Error ? err.message : 'Stop failed', { kind: 'error' }),
+                      )
+                  }
+                  aria-label={t('titlebar.stop')}
+                  className="relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-500 transition hover:bg-rose-500/15"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  {hint}
+                </button>
+              )}
+            </ShortcutAffordance>
           </div>
         )}
 
@@ -289,20 +306,25 @@ export function TitleBar() {
         )}
 
         {route.kind === 'task' && inCanvasView && (
-          <ShortcutTooltip commandId="toggleAssistant" scope="global" content={t('titlebar.assistant')}>
-            <button
-              type="button"
-              onClick={() => void invokeShortcutCommand('toggleAssistant')}
-              aria-label={t('titlebar.assistant')}
-              className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
-                assistantOpen
-                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <PanelRight className="h-4 w-4" strokeWidth={1.75} />
-            </button>
-          </ShortcutTooltip>
+          <ShortcutAffordance commandId="toggleAssistant" label={t('titlebar.assistant')}
+            className="absolute right-0 top-full z-30 mt-1">
+            {({ triggerProps, hint }) => (
+              <button
+                {...triggerProps}
+                type="button"
+                onClick={() => void invokeShortcutCommand('toggleAssistant')}
+                aria-label={t('titlebar.assistant')}
+                className={`relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
+                  assistantOpen
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <PanelRight className="h-4 w-4" strokeWidth={1.75} />
+                {hint}
+              </button>
+            )}
+          </ShortcutAffordance>
         )}
       </div>
     </header>

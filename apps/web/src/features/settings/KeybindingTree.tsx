@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, CircleAlert, Ellipsis, Folder, FolderOpen } 
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
 import { menuAnchor, ShortcutIconButton, type ShortcutMenuAnchor } from './KeybindingSettingsMenu';
-import { ShortcutKeycaps } from './ShortcutCaptureField';
+import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import type { KeybindingTreeGroup, KeybindingTreeRow } from './keybinding-tree';
 
 export type KeybindingTreeCommand = KeybindingTreeGroup<KeybindingTreeRow>['commands'][number];
@@ -172,8 +172,8 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                         onContextMenu={e => pointerMenu(e, specificTarget)}
                         onKeyDown={e => { if (contextMenuKey(e) && !e.nativeEvent.isComposing) keyboardMenu(e, specificTarget); }}
                         className={capClasses + ' cursor-pointer hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]'}>
-                        <ShortcutKeycaps value={combo} />
-                      </button> : <span className={capClasses}><ShortcutKeycaps value={combo} /></span>}
+                        <ShortcutGesturePreview value={combo} />
+                      </button> : <span className={capClasses}><ShortcutGesturePreview value={combo} /></span>}
                     </span>;
                   })}
                 </span>
