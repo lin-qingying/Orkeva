@@ -356,6 +356,33 @@ describe('shared shortcut presentation', () => {
     expect(violations).toEqual([]);
   });
 
+  it('keeps shortcut settings, the idle recorder and the shared switch on shared button activation', () => {
+    const files = [
+      'components/ui/Switch.tsx',
+      'features/settings/BindingEditor.tsx',
+      'features/settings/ShortcutCaptureField.tsx',
+      'features/settings/ShortcutDiagnostics.tsx',
+      'features/settings/KeybindingsSection.tsx',
+      'features/settings/KeybindingTree.tsx',
+    ];
+    const raw: string[] = [];
+    for (const name of files) {
+      const ast = ts.createSourceFile(name, readFileSync(resolve(sourceRoot, name), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+      const check = (node: ts.Node) => {
+        if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(ast) === 'button') {
+          raw.push(name + ':' + (ast.getLineAndCharacterOfPosition(node.getStart(ast)).line + 1));
+        }
+        ts.forEachChild(node, check);
+      };
+      check(ast);
+    }
+    // Treeitems aren't native buttons: their explicit action guard leaves
+    // Arrow navigation independent of the browser's native click policy.
+    expect(raw).toEqual([]);
+    const tree = readFileSync(resolve(sourceRoot, 'features/settings/KeybindingTree.tsx'), 'utf8');
+    expect(tree.match(/consumeRepeatedNativeActivation\(e\)/g)).toHaveLength(2);
+  });
+
   it('keeps production action, icon and shortcut composition in shared components', () => {
     const violations: string[] = [];
     for (const path of sourceFiles()) {

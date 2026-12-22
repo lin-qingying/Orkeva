@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronsDown, ChevronsUp, Download, Ellipsis, Info, Layers, Pencil, Plus, RotateCcw, Search, Settings2, Upload, X } from 'lucide-react';
 import { KeymapSettingsSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, type AppSettingsPatch, type KeymapBinding, type KeymapPatch, type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
@@ -38,6 +38,9 @@ const knownSources = {
 } as const;
 type Sheet = 'profile' | 'options' | 'macro' | 'diagnostics' | 'reset' | TreeMenuTarget;
 type Menu = { type: 'profile' | 'tools' | TreeMenuTarget; anchor: ShortcutMenuAnchor };
+const menuIdentity = (type: Menu['type']) => typeof type === 'string' ? type
+  : 'rowId' in type ? 'binding:' + type.rowId : 'command:' + type.commandId;
+
 type Filter = 'all' | 'modified' | 'unbound';
 const editableSource = { default: 0, platform: 0, preset: 0, plugin: 0, legacy: 0, unbound: 0, user: 1, profile: 2, workspace: 3, temporary: 4 };
 const layerKeys = { user: 'kb.layerUser', profile: 'kb.layerProfile', workspace: 'kb.layerWorkspace' } as const;
@@ -99,6 +102,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const [gestureQuery, setGestureQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [menu, setMenu] = useState<Menu | null>(null);
+  const menuId = useId();
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [editor, setEditor] = useState<KeymapBinding | null>(null);
   const [message, setMessage] = useState('');
@@ -283,10 +287,17 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     if (fromDetails) setSheet(null); else rememberLauncher();
     setEditor(alternative ? { ...row.binding, id: 'binding.' + crypto.randomUUID(), combo: '', platformCombos: undefined } : { ...row.binding });
   };
-  const openMenu = (type: Menu['type'], anchor: ShortcutMenuAnchor) => setMenu({ type, anchor });
   const dismissMenu = (restoreFocus?: boolean) => {
     if (restoreFocus) restoreVisibleMenuTrigger(menu?.anchor.focus, search.current);
     setMenu(null);
+  };
+  const openMenu = (type: Menu['type'], anchor: ShortcutMenuAnchor) => {
+    if (menu && menuIdentity(type) === menuIdentity(menu.type) && anchor.focus === menu.anchor.focus &&
+        anchor.kind === 'trigger' && menu.anchor.kind === 'trigger' && anchor.openingEvent?.type === 'click') {
+      dismissMenu(true);
+      return;
+    }
+    setMenu({ type, anchor });
   };
   const unbindRule = (id: string) => {
     if (canReplace(id)) void apply(current => removeKeybinding(current, id, inheritedIds));
@@ -354,8 +365,8 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   return <div className="@container flex h-full min-h-0 flex-col gap-2 text-[var(--text-primary)]">
     <div className="flex shrink-0 items-center gap-2">
       <ActionButton variant="plain" label={t('kb.schemeLabel', { name: schemeAccessible })} aria-label={t('kb.schemeLabel', { name: schemeAccessible })}
-        aria-haspopup="menu" aria-expanded={menu?.type === 'profile'}
-        onClick={e => menu?.type === 'profile' ? dismissMenu(true) : openMenu('profile', menuAnchor(e.currentTarget, false, e.nativeEvent))}
+        aria-haspopup="menu" aria-expanded={menu?.type === 'profile'} aria-controls={menu?.type === 'profile' ? menuId : undefined}
+        onClick={e => openMenu('profile', menuAnchor(e.currentTarget, false, e.nativeEvent))}
         className="flex h-8 min-w-0 max-w-[58%] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]">
         <Layers size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
         <span className="truncate">{schemeLabel}</span>
@@ -364,7 +375,8 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         {t('kb.basedOn', { preset: inheritedScheme })}
       </span>}
       <IconButton label={t('kb.more')} icon={<Ellipsis size={18} />} className="ml-auto" aria-haspopup="menu" aria-expanded={menu?.type === 'tools'}
-        onClick={e => menu?.type === 'tools' ? dismissMenu(true) : openMenu('tools', menuAnchor(e.currentTarget, true, e.nativeEvent))} />
+        aria-controls={menu?.type === 'tools' ? menuId : undefined}
+        onClick={e => openMenu('tools', menuAnchor(e.currentTarget, true, e.nativeEvent))} />
     </div>
     <div className="flex shrink-0 items-center gap-1.5" role="toolbar" aria-label={t('kb.toolbar')}>
       <IconButton label={t('kb.expandCategories')} icon={<ChevronsDown size={15} />} disabled={!visible.length} onClick={() => tree.current?.expandAll(true)} />
@@ -384,17 +396,19 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     </div>
     {(shownLayer || filter !== 'all') && <div className="flex shrink-0 items-center justify-end gap-2 px-1 text-[11px] text-[var(--text-muted)]">
       {shownLayer && <span className="truncate">{t('kb.editIn', { layer: layer === 'workspace' && workspaceName ? workspaceName : t(layerKeys[layer]) })}</span>}
-      {filter !== 'all' && <button type="button" onClick={() => setFilter('all')}
+      {filter !== 'all' && <ActionButton type="button" variant="plain" label={t('kb.clearFilter')}
+        aria-label={t('kb.clearFilter') + ': ' + t(filter === 'modified' ? 'kb.filterModified' : 'kb.filterUnbound')}
+        onClick={() => setFilter('all')}
         className="flex items-center gap-1 rounded-md bg-[var(--bg-active)] px-1.5 py-0.5 hover:text-[var(--text-primary)]">
-        {t(filter === 'modified' ? 'kb.filterModified' : 'kb.filterUnbound')}<X size={11} aria-label={t('kb.clearFilter')} />
-      </button>}
+        {t(filter === 'modified' ? 'kb.filterModified' : 'kb.filterUnbound')}<X size={11} aria-hidden="true" />
+      </ActionButton>}
     </div>}
-    <KeybindingTree ref={tree} groups={visible} filterKey={filterKey} emphasizeMatches={Boolean(gestureQuery)}
+    <KeybindingTree ref={tree} groups={visible} filterKey={filterKey} emphasizeMatches={Boolean(gestureQuery)} menuId={menuId}
       openMenu={menu?.type && typeof menu.type === 'object' ? menu.type : undefined} onMenu={openMenu} onEdit={openEditor} />
     {message && <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
       <span>{message}</span><IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setMessage('')} />
     </div>}
-    {menu && <ShortcutSettingsMenu key={typeof menu.type === 'object' ? ('rowId' in menu.type ? menu.type.rowId : menu.type.commandId) : menu.type} anchor={menu.anchor} fallbackFocus={search.current}
+    {menu && <ShortcutSettingsMenu key={menuIdentity(menu.type)} id={menuId} anchor={menu.anchor} fallbackFocus={search.current}
       label={t(menu.type === 'profile' ? 'kb.profile' : menu.type === 'tools' ? 'kb.more' : 'kb.actions')} items={menuItems()} onDismiss={dismissMenu} />}
     {editor && <BindingEditor key={editor.id} initial={editor} siblings={effective} interval={interval} onSave={saveRule}
       onClose={closeEditor} commandLabel={bindingLabel(editor)} commandGroup={bindingGroup(editor)}

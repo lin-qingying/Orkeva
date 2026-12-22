@@ -24,14 +24,20 @@ export function consumeRepeatedNativeActivation(event: NativeActivationEvent): b
 // cancellation and the marker never survives beyond the one native event.
 const suppressedButtonClicks = new WeakSet<KeyboardEvent>();
 
+const allowedButtonRepeats = new WeakSet<KeyboardEvent>();
+
+function isRepeatedActivation(event: KeyboardEvent): boolean {
+  return event.type === 'keydown' && event.cancelable && event.repeat &&
+    (event.key === 'Enter' || event.key === ' ') && !isProtectedEditorKey(event);
+}
+
 export function suppressRepeatedButtonClick(event: {
   nativeEvent: KeyboardEvent;
   defaultPrevented: boolean;
   preventDefault(): void;
 }): boolean {
   const key = event.nativeEvent;
-  if (event.defaultPrevented || key.defaultPrevented || key.type !== 'keydown' || !key.cancelable || !key.repeat ||
-      (key.key !== 'Enter' && key.key !== ' ') || isProtectedEditorKey(key)) return false;
+  if (event.defaultPrevented || key.defaultPrevented || !isRepeatedActivation(key)) return false;
   event.preventDefault();
   if (!key.defaultPrevented) return false;
   suppressedButtonClicks.add(key);
@@ -40,6 +46,24 @@ export function suppressRepeatedButtonClick(event: {
 
 export function takeSuppressedButtonClick(event: KeyboardEvent): boolean {
   return suppressedButtonClicks.delete(event);
+}
+
+/** The opt-in follows this one event, not markup that could alter app-wide behavior. */
+export function allowRepeatedButtonClick(event: KeyboardEvent): void {
+  if (isRepeatedActivation(event)) allowedButtonRepeats.add(event);
+}
+
+const nativeButtonInputTypes = new Set(['button', 'submit', 'reset', 'image']);
+
+/** Fallback for real native controls that don't render the shared Button. */
+export function suppressRawRepeatedButtonClick(event: KeyboardEvent, target: Element | null): boolean {
+  if (allowedButtonRepeats.delete(event) || event.defaultPrevented || !isRepeatedActivation(event)) return false;
+  const win = target?.ownerDocument?.defaultView;
+  if (!win || !(target instanceof win.HTMLButtonElement ||
+      target instanceof win.HTMLInputElement && nativeButtonInputTypes.has(target.type))) return false;
+  if (target.isContentEditable || target.matches(':disabled')) return false;
+  event.preventDefault();
+  return event.defaultPrevented;
 }
 
 interface OwnedEscapeEvent {

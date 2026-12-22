@@ -1,3 +1,4 @@
+import { Button } from './Button';
 import { useFieldControlLabels } from './field-control-labels';
 
 interface SwitchProps {
@@ -17,7 +18,8 @@ export function Switch({
 }: SwitchProps) {
   const field = useFieldControlLabels();
   return (
-    <button
+    <Button
+      variant="plain"
       type="button"
       role="switch"
       aria-checked={checked}
@@ -31,11 +33,11 @@ export function Switch({
       }}
       className="relative inline-flex h-[20px] w-[36px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
     >
-      <span
+      <span aria-hidden="true"
         className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.28)] transition-transform duration-150 ${
           checked ? 'translate-x-[16px]' : 'translate-x-0'
         }`}
       />
-    </button>
+    </Button>
   );
 }

@@ -1,6 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from 'react';
 import { isProtectedEditorKey } from './editor-composition';
-import { consumeRepeatedNativeActivation, suppressRepeatedButtonClick } from './native-activation';
+import { allowRepeatedButtonClick, consumeRepeatedNativeActivation, suppressRepeatedButtonClick } from './native-activation';
 
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'plain' | 'navigation';
@@ -55,7 +55,8 @@ export function Button({
         if (!allowRepeatedActivation && opensPopup && !isProtectedEditorKey(event.nativeEvent) &&
             consumeRepeatedNativeActivation(event)) return;
         onKeyDown?.(event);
-        if (!allowRepeatedActivation && !opensPopup) suppressRepeatedButtonClick(event);
+        if (allowRepeatedActivation) allowRepeatedButtonClick(event.nativeEvent);
+        else if (!opensPopup) suppressRepeatedButtonClick(event);
       }}
     >
       {children}

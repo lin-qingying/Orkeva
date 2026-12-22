@@ -68,7 +68,12 @@ describe('desktop shortcut dialog presentation', () => {
     expect(footer).toBeGreaterThan(second);
     expect(saveButton?.[0]).not.toContain('<kbd');
     expect(saveButton?.[0]).not.toContain('aria-keyshortcuts');
-    const firstStatus = /<button type="button" aria-label="First stroke" aria-describedby="([^"]+)" aria-keyshortcuts="Enter Space" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
+    const firstButton = /<button\b[^>]*aria-label="First stroke"[^>]*>/.exec(html)?.[0];
+    const firstStatus = /aria-describedby="([^"]+)"/.exec(firstButton ?? '');
+    expect(firstButton).toContain('type="button"');
+    expect(firstButton).toContain('aria-keyshortcuts="Enter Space"');
+    expect(firstButton).toContain('data-shortcut-capture="idle"');
+    expect(firstButton).toContain('data-capture-state="idle"');
     expect(firstStatus?.[1]).toBeDefined();
     expect(html).toContain(`id="${firstStatus?.[1]}" role="status" class="sr-only">Click to record: Backspace`);
     expect(html).toContain('tabindex="-1" data-dialog-initial-focus="true"');

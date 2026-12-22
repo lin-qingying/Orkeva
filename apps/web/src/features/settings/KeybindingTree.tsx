@@ -1,6 +1,8 @@
 import { useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react';
 import { ChevronDown, ChevronRight, CircleAlert, Ellipsis, Folder, FolderOpen } from 'lucide-react';
-import { ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
+import { isProtectedEditorKey } from '../../components/ui/editor-composition';
+import { consumeRepeatedNativeActivation } from '../../components/ui/native-activation';
 import { isContextMenuKey } from '../../components/ui/ContextMenu';
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
@@ -40,11 +42,12 @@ type Props = {
   filterKey: string;
   emphasizeMatches?: boolean;
   openMenu?: TreeMenuTarget;
+  menuId?: string;
   onMenu(target: TreeMenuTarget, anchor: ShortcutMenuAnchor): void;
   onEdit(row: KeybindingTreeRow): void;
 };
 
-export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openMenu, onMenu, onEdit }: Props) {
+export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openMenu, menuId, onMenu, onEdit }: Props) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(() => new Set(defaultExpanded));
   const [filtered, setFiltered] = useState<{ key: string; collapsed: Set<string> }>({ key: '', collapsed: new Set() });
@@ -114,7 +117,8 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
           data-keymap-category={group.id} tabIndex={tabbable === key ? 0 : -1} ref={nodeRef(key)}
           onFocus={e => { if (e.target === e.currentTarget) setActive(key); }}
           onKeyDown={e => {
-            if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
+            if (e.target !== e.currentTarget || e.defaultPrevented || isProtectedEditorKey(e.nativeEvent) ||
+                consumeRepeatedNativeActivation(e)) return;
             if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'Enter' || e.key === ' ') {
               e.preventDefault(); e.stopPropagation();
               if (e.key === 'Enter' || e.key === ' ') setGroupExpanded(group.id, !isOpen);
@@ -146,7 +150,8 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                 onDoubleClick={e => { if (primary?.editable && (!(e.target instanceof Element) || !e.target.closest('button'))) onEdit(primary); }}
                 onContextMenu={e => { setActive(childKey); pointerMenu(e, commandTarget); }}
                 onKeyDown={e => {
-                  if (e.target !== e.currentTarget || e.nativeEvent.isComposing) return;
+                  if (e.target !== e.currentTarget || e.defaultPrevented || isProtectedEditorKey(e.nativeEvent) ||
+                      consumeRepeatedNativeActivation(e)) return;
                   if (isContextMenuKey(e.nativeEvent)) { keyboardMenu(e, commandTarget); return; }
                   if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); focus(key); return; }
                   if (e.key === 'Enter' && primary?.editable) {
@@ -169,20 +174,23 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                       (matching ? 'bg-[var(--accent-soft)]' : '');
                     return <span key={id} className="inline-flex min-w-0 max-w-full items-center gap-1">
                       {index > 0 && <span aria-hidden className="text-[10px] text-[var(--text-muted)]">{t('kb.shortcutOr')}</span>}
-                      {row.editable ? <button type="button" data-keymap-binding={id} data-keymap-match={matching || undefined} title={label}
+                      {row.editable ? <ActionButton type="button" variant="plain" data-keymap-binding={id}
+                        data-keymap-match={matching || undefined}
+                        label={t('kb.editSpecific', { command: command.title, shortcut: label })}
                         aria-label={t('kb.editSpecific', { command: command.title, shortcut: label })}
                         tabIndex={tabbable === childKey ? 0 : -1} onClick={() => onEdit(row)}
                         onContextMenu={e => pointerMenu(e, specificTarget)}
                         onKeyDown={e => { if (isContextMenuKey(e.nativeEvent) && !e.nativeEvent.isComposing) keyboardMenu(e, specificTarget); }}
                         className={capClasses + ' cursor-pointer hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]'}>
                         <ShortcutGesturePreview value={combo} />
-                      </button> : <span className={capClasses}><ShortcutGesturePreview value={combo} /></span>}
+                      </ActionButton> : <span className={capClasses}><ShortcutGesturePreview value={combo} /></span>}
                     </span>;
                   })}
                 </span>
                 <IconButton size="xs" label={t('kb.actions') + ': ' + command.title} icon={<Ellipsis size={15} />}
                   visibility={selected ? 'always' : 'contextual'} touchTarget="comfortable"
                   tabIndex={tabbable === childKey ? 0 : -1} aria-haspopup="menu" aria-expanded={menuCommand === command.id}
+                  aria-controls={menuCommand === command.id ? menuId : undefined}
                   onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget, true, e.nativeEvent))} />
               </ContextActionGroup>;
             })}

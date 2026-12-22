@@ -251,7 +251,7 @@ export function BindingEditor({
             if (!event.currentTarget.contains(event.relatedTarget) && event.relatedTarget !== specialButtons.current[index]) setSpecial(null);
           }}
           className="ml-auto mt-1 grid w-fit grid-cols-3 gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-dropdown)]">
-          {specialKeys.map(key => <button type="button" key={key}
+          {specialKeys.map(key => <Button variant="plain" type="button" key={key}
             onClick={() => {
               pendingFocus.current = index;
               change(index, key);
@@ -259,7 +259,7 @@ export function BindingEditor({
             }}
             className="cursor-pointer rounded px-2 py-1 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
             {key === 'Escape' ? 'Esc' : key}
-          </button>)}
+          </Button>)}
         </div>}
       </div>
     );
@@ -312,10 +312,10 @@ export function BindingEditor({
         </section>}
         {(error || failed) && <p role="alert" className="mt-3 text-[12px] text-rose-500">{error || t('kb.saveFailed')}</p>}
         <div className="mt-3 border-t border-[var(--border-subtle)] pt-2">
-          <button type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
+          <Button variant="plain" type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
             className="inline-flex items-center gap-1.5 rounded text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
             <ChevronRight size={13} aria-hidden className={showAdvanced ? 'rotate-90' : ''} />{zh ? '高级' : 'Advanced'}{!showAdvanced && visibleSteps.length > 2 && <span className="text-[var(--text-muted)]">· +{visibleSteps.length - 2}</span>}
-          </button>
+          </Button>
           {showAdvanced && <div className="mt-3 space-y-3 text-[12px]">
             <div className="space-y-2">
               {visibleSteps.slice(2).map((_step, index) => (

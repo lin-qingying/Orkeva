@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { KeyboardEvent as ReactKeyEvent } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Button } from './Button';
+import { suppressRawRepeatedButtonClick } from './native-activation';
 
 function repeatKey(key: string, options: Partial<KeyboardEvent> = {}) {
   const nativeEvent = Object.assign(new Event('keydown', { cancelable: true }), {
@@ -43,6 +44,13 @@ describe('Button native activation wiring', () => {
     const allowed = repeatKey('Enter');
     optIn.props.onKeyDown(allowed);
     expect(allowed.defaultPrevented).toBe(false);
+    class FixtureNativeButton {
+      ownerDocument = { defaultView: { HTMLButtonElement: FixtureNativeButton } };
+      matches() { return false; }
+    }
+    const target = new FixtureNativeButton() as unknown as Element;
+    expect(suppressRawRepeatedButtonClick(allowed.nativeEvent, target)).toBe(false);
+    expect(suppressRawRepeatedButtonClick(repeatKey('Enter').nativeEvent, target)).toBe(true);
     expect(consumer).toHaveBeenCalledExactlyOnceWith(allowed);
     expect(renderToStaticMarkup(optIn)).not.toMatch(/allowRepeatedActivation/i);
   });

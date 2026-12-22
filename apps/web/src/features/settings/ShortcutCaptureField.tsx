@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { CircleDot, Keyboard } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
@@ -107,7 +108,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
     const status = t(state === 'preview' ? 'kb.capturePreview' : state === 'listening' ? 'kb.captureListening' : 'kb.captureIdle');
     const StatusIcon = active ? CircleDot : Keyboard;
     return <>
-      <button ref={updateRef} type="button" aria-label={props.label}
+      <Button ref={updateRef} variant="plain" type="button" aria-label={props.label}
         aria-describedby={props.showStatus ? statusId : undefined}
         aria-keyshortcuts={active ? undefined : 'Enter Space'}
         data-shortcut-capture={active ? 'active' : 'idle'} data-capture-state={state}
@@ -124,7 +125,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
           <StatusIcon size={12} className={active ? 'text-[var(--accent)]' : undefined} />
           <span className="sr-only @min-[9rem]/capture:not-sr-only">{status}</span>
         </span>}
-      </button>
+      </Button>
       {props.showStatus && <span id={statusId} role="status" className="sr-only">
         {status}{display ? ': ' + formatComboLabel(display, t) : ''}
       </span>}

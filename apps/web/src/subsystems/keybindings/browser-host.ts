@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { takeSuppressedButtonClick } from '../../components/ui/native-activation';
+import { suppressRawRepeatedButtonClick, takeSuppressedButtonClick } from '../../components/ui/native-activation';
 import { selectShortcutBindings } from './candidate-selection';
 import { areShortcutDiagnosticsEnabled, publishShortcutDiagnostics } from './diagnostics';
 import { gestureConflictKind } from './gesture-expression';
@@ -87,7 +87,7 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
     preventedMouse = undefined;
   };
 
-  function process(event: Event | undefined, shortcut?: ShortcutInputEvent) {
+  function process(event: KeyboardEvent | MouseEvent | undefined, shortcut?: ShortcutInputEvent) {
     if (isShortcutCaptureActive() || isWorkbenchShortcutInputSuspended() || composing || doc.visibilityState === 'hidden') { reset(); return; }
     const started = now();
     const focus = shortcutFocusedElement(event, doc);
@@ -117,6 +117,12 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
       preventedMouse = result.consumed ? { button: shortcut.button, until: now() + 750 } : undefined;
     }
     executeResult(result, frame, active);
+    // An unwrapped native button may otherwise repeat its browser click.
+    // Only veto the default after the engine and the owning UI have had
+    // their chance, never stopping propagation or redispatching input.
+    if (event && shortcut?.kind === 'key' && 'repeat' in event && event.repeat) {
+      suppressRawRepeatedButtonClick(event, focus);
+    }
     if (trace) {
       const selected = active.find(binding => binding.id === result.matched.at(-1));
       publishShortcutDiagnostics({

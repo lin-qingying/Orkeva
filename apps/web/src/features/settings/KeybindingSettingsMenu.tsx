@@ -20,8 +20,8 @@ export function menuAnchor(focus: HTMLElement, alignEnd = true, openingEvent?: E
   return { kind: 'trigger', focus, alignEnd, openingEvent };
 }
 
-export function ShortcutSettingsMenu({ anchor, fallbackFocus, label, items, onDismiss }: {
-  anchor: ShortcutMenuAnchor; fallbackFocus?: HTMLElement | null;
+export function ShortcutSettingsMenu({ id, anchor, fallbackFocus, label, items, onDismiss }: {
+  id?: string; anchor: ShortcutMenuAnchor; fallbackFocus?: HTMLElement | null;
   label: string; items: ShortcutMenuItem[]; onDismiss: () => void;
 }) {
   if (typeof document === 'undefined') return null;
@@ -29,7 +29,7 @@ export function ShortcutSettingsMenu({ anchor, fallbackFocus, label, items, onDi
     ? { anchor: anchor.focus, alignEnd: anchor.alignEnd }
     : { x: anchor.x, y: anchor.y, dismissOnScroll: true };
   return createPortal(
-    <MenuSurface {...placement} openingEvent={anchor.openingEvent}
+    <MenuSurface {...placement} id={id} openingEvent={anchor.openingEvent}
       returnFocus={anchor.focus} returnFocusFallback={fallbackFocus} label={label}
       reserveIconSpace items={items.map(({ selected, separator, action, ...item }) =>
         ({ ...item, checked: selected, separatorBefore: separator, onSelect: action }))} onDismiss={onDismiss} />,

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { consumeOwnedEscape, consumeRepeatedNativeActivation, suppressRepeatedButtonClick, takeSuppressedButtonClick } from './native-activation';
+import {
+  allowRepeatedButtonClick, consumeOwnedEscape, consumeRepeatedNativeActivation, suppressRawRepeatedButtonClick,
+  suppressRepeatedButtonClick, takeSuppressedButtonClick,
+} from './native-activation';
 
 describe('native popup activation', () => {
   it.each(['Enter', ' '])('blocks the next repeat of %j but leaves the first native press', key => {
@@ -50,6 +53,45 @@ describe('ordinary native button activation', () => {
     prior.nativeEvent.preventDefault();
     expect(suppressRepeatedButtonClick(prior)).toBe(false);
     expect(takeSuppressedButtonClick(prior.nativeEvent)).toBe(false);
+  });
+});
+
+describe('unwrapped native button fallback', () => {
+  const ownerDocument = { defaultView: null as object | null };
+  class FixtureElement {
+    ownerDocument = ownerDocument;
+    isContentEditable = false;
+    role = 'button';
+    matches() { return false; }
+  }
+  class FixtureButton extends FixtureElement {}
+  class FixtureInput extends FixtureElement { constructor(public type: string) { super(); } }
+  ownerDocument.defaultView = { HTMLButtonElement: FixtureButton, HTMLInputElement: FixtureInput };
+  const nativeTarget = (element: FixtureElement) => element as unknown as Element;
+
+  it.each([new FixtureButton(), ...['button', 'submit', 'reset', 'image'].map(type => new FixtureInput(type))])(
+    'vetoes only default repeated clicks on actual native button controls', target => {
+      const repeated = buttonKey().nativeEvent;
+      expect(suppressRawRepeatedButtonClick(repeated, nativeTarget(target))).toBe(true);
+      expect(repeated.defaultPrevented).toBe(true);
+      expect(repeated.cancelBubble).toBe(false);
+      expect(takeSuppressedButtonClick(repeated)).toBe(false); // this fallback already ran after dispatch
+      expect(suppressRawRepeatedButtonClick(buttonKey({ repeat: false }).nativeEvent, nativeTarget(target))).toBe(false);
+      expect(suppressRawRepeatedButtonClick(buttonKey({ key: ' ' }, 'keyup').nativeEvent, nativeTarget(target))).toBe(false);
+    },
+  );
+
+  it('leaves text, ranges, checkbox/radio, role-only descendants, disabled controls and opt-ins alone', () => {
+    for (const target of [new FixtureElement(), ...['text', 'range', 'number', 'checkbox', 'radio', 'file'].map(type => new FixtureInput(type)),
+      Object.assign(new FixtureButton(), { matches: () => true }), Object.assign(new FixtureButton(), { isContentEditable: true })]) {
+      expect(suppressRawRepeatedButtonClick(buttonKey({ key: ' ' }).nativeEvent, nativeTarget(target))).toBe(false);
+    }
+    const target = nativeTarget(new FixtureButton());
+    const optedIn = buttonKey().nativeEvent;
+    allowRepeatedButtonClick(optedIn);
+    expect(suppressRawRepeatedButtonClick(optedIn, target)).toBe(false);
+    expect(optedIn.defaultPrevented).toBe(false);
+    expect(suppressRawRepeatedButtonClick(buttonKey().nativeEvent, target)).toBe(true);
   });
 });
 

@@ -15,6 +15,7 @@ import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-brows
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
+import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
@@ -299,6 +300,8 @@ try {
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     await exerciseKeybindingMenuAnchors(browser, { url });
+    await exerciseKeybindingNativeActivation(browser, { url });
+    await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });
     assert.deepEqual(pageErrors, []);
 

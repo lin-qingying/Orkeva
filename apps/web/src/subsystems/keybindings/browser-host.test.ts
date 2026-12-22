@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { suppressRepeatedButtonClick } from '../../components/ui/native-activation';
+import { allowRepeatedButtonClick, suppressRepeatedButtonClick } from '../../components/ui/native-activation';
 import { attachBrowserShortcuts } from './browser-host';
 import { hasFilePickerNativeActivation } from './file-picker-native-input';
 import type { EffectiveKeybinding } from './keymap';
-import { isShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
+import { isShortcutCaptureActive, setShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
 import type { WorkbenchShortcutContext } from './runtime';
 
 function binding(id: string, combo: string): EffectiveKeybinding {
@@ -15,6 +15,17 @@ const context: WorkbenchShortcutContext = {
 function setup(bindings: EffectiveKeybinding[]) {
   const doc = Object.assign(new EventTarget(), { activeElement: null as Element | null, visibilityState: 'visible' });
   const win = Object.assign(new EventTarget(), { document: doc, performance, setTimeout, clearTimeout });
+  class FixtureElement {
+    ownerDocument = doc;
+    isContentEditable = false;
+    closest() { return null; }
+    matches() { return false; }
+  }
+  class FixtureButton extends FixtureElement {}
+  class FixtureInput extends FixtureElement { constructor(public type: string) { super(); } }
+  Object.assign(doc, { defaultView: { Element: FixtureElement, HTMLButtonElement: FixtureButton, HTMLInputElement: FixtureInput } });
+  const element = (tag: 'button' | 'input' | 'other', inputType = 'text') => (tag === 'button'
+    ? new FixtureButton() : tag === 'input' ? new FixtureInput(inputType) : new FixtureElement()) as unknown as Element;
   const executed: string[] = [];
   let current = context;
   let epoch = 'one';
@@ -24,14 +35,15 @@ function setup(bindings: EffectiveKeybinding[]) {
     isEnabled: () => true, execute: item => executed.push(item.id),
   });
   const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown',
-    beforeDispatch?: (event: KeyboardEvent) => void) => {
+    beforeDispatch?: (event: KeyboardEvent) => void, target?: Element) => {
     const event = new Event(type, { cancelable: true }) as KeyboardEvent;
     Object.assign(event, { key, getModifierState: (name: string) => name === 'AltGraph' && flags.altGraph === true, ...flags });
+    if (target) Object.assign(event, { composedPath: () => [target, doc, win] });
     beforeDispatch?.(event);
     win.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  return { doc, win, stop, send, executed, update: (patch: Partial<WorkbenchShortcutContext>) => { current = { ...current, ...patch }; }, changeScope: () => { epoch += '1'; } };
+  return { doc, win, stop, send, element, executed, update: (patch: Partial<WorkbenchShortcutContext>) => { current = { ...current, ...patch }; }, changeScope: () => { epoch += '1'; } };
 }
 afterEach(() => { vi.useRealTimers(); });
 
@@ -78,6 +90,37 @@ describe('browser shortcut adapter', () => {
     expect(repeat(sharedVeto)).toBe(true);
     expect(executed).toEqual(['edit.repeat']);
     stop();
+  });
+
+  it('vetoes only native repeated clicks after other component, capture and engine ownership', () => {
+    const { send, stop, executed, element, update } = setup([binding('repeat.button', 'Repeat:Mod+Enter')]);
+    const raw = element('button');
+    const key = (name: string, flags: Record<string, string | boolean | number>, target = raw,
+      type = 'keydown', prepare?: (event: KeyboardEvent) => void) => send(name, flags, type, prepare, target);
+    try {
+      expect(key('Enter', { code: 'Enter' })).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true })).toBe(true);
+      key('Enter', { code: 'Enter' }, raw, 'keyup');
+      expect(key(' ', { code: 'Space', repeat: true }, element('input', 'submit'))).toBe(true);
+      expect(key(' ', { code: 'Space' }, raw, 'keyup')).toBe(false);
+      expect(key('ArrowDown', { code: 'ArrowDown', repeat: true })).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true }, element('other'))).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true }, element('input', 'range'))).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true }, raw, 'keydown', allowRepeatedButtonClick)).toBe(false);
+      expect(key('Enter', { code: 'Enter', repeat: true, isComposing: true })).toBe(false);
+
+      setShortcutCaptureActive(true);
+      expect(key('Enter', { code: 'Enter', repeat: true })).toBe(false);
+      setShortcutCaptureActive(false);
+      update({ protectedInput: true });
+      expect(key('Enter', { code: 'Enter', repeat: true })).toBe(false);
+      update({ protectedInput: false });
+
+      expect(key('Enter', { code: 'Enter', ctrlKey: true })).toBe(false);
+      expect(key('Enter', { code: 'Enter', ctrlKey: true, repeat: true })).toBe(true);
+      expect(executed).toEqual(['repeat.button']);
+      key('Enter', { code: 'Enter', ctrlKey: true }, raw, 'keyup');
+    } finally { setShortcutCaptureActive(false); stop(); }
   });
 
   it('abandons sequences across focus changes, protected input, and composition', () => {
