@@ -66,8 +66,47 @@ const modifierFromCode = (code: string | undefined) => {
   return match ? { modifier: (match[1] === 'Control' ? 'Ctrl' : match[1]) as Modifier, side: match[2] } : null;
 };
 
-function withPlatformPrimary(aliases: Set<string>, modifier: Modifier | null, mac: boolean) {
-  if (modifier === (mac ? 'Meta' : 'Ctrl')) aliases.add('Mod');
+const platformPrimary = (mac: boolean): Modifier => mac ? 'Meta' : 'Ctrl';
+
+function withPlatformPrimary(aliases: Set<string>, modifier: Modifier, mac: boolean) {
+  if (modifier === platformPrimary(mac)) aliases.add('Mod');
+}
+
+function addModifierAliases(aliases: Set<string>, modifier: Modifier, side: string | null | undefined, mac: boolean) {
+  aliases.add(modifier);
+  if (side) aliases.add(side + modifier);
+  withPlatformPrimary(aliases, modifier, mac);
+}
+
+function codeIdentity(code: string, aliases: Set<string>, mac: boolean) {
+  const token = gestureToken(`Code:${code}`);
+  if (token) aliases.add(token);
+  const physical = modifierFromCode(code);
+  if (physical) addModifierAliases(aliases, physical.modifier, physical.side, mac);
+  // The named keypad position is stable even if NumLock/layout change the
+  // event's logical character. Other printable physical keys promise no such alias.
+  const numpad = code.startsWith('Numpad') ? gestureToken(code) : null;
+  if (numpad) aliases.add(numpad);
+  return { physical, family: physical?.modifier ?? numpad ?? token };
+}
+
+export interface ShortcutTokenCoverage {
+  /** Necessary shared bucket for comparing ranked candidates, not a match. */
+  readonly family: string;
+  /** Aliases guaranteed on each event satisfying this token. This is directional. */
+  readonly aliases: ReadonlySet<string>;
+}
+
+/** Project the stable key-event identity, without guessing the keyboard layout. */
+export function shortcutTokenCoverage(token: string, mac: boolean): ShortcutTokenCoverage {
+  const aliases = new Set([token]);
+  if (token.startsWith('Code:')) {
+    const { family } = codeIdentity(token.slice(5), aliases, mac);
+    return { family: family ?? token, aliases };
+  }
+  const family = token === 'Mod' ? platformPrimary(mac) : token.replace(/^(Left|Right)(Ctrl|Shift|Alt|Meta)$/, '$2');
+  if (logicalModifiers.has(family)) addModifierAliases(aliases, family as Modifier, undefined, mac);
+  return { family, aliases };
 }
 
 type KeyboardIdentity = Pick<Extract<InputEvent, { kind: 'key' }>, 'key' | 'code' | 'location'>;
@@ -81,25 +120,15 @@ export function shortcutKeyEventId(event: KeyboardIdentity): string {
 export function shortcutKeyFromEvent(event: KeyboardIdentity, mac: boolean): ShortcutEventKey {
   const aliases = new Set<string>();
   const key = gestureToken(event.key);
-  const physical = modifierFromCode(event.code);
-  const modifier = physical?.modifier ?? (key && logicalModifiers.has(key) ? key as Modifier : null);
   if (key) aliases.add(key);
-  if (event.code) {
-    const token = gestureToken(`Code:${event.code}`);
-    if (token) aliases.add(token);
-    // Numpad physical key remains distinct even if its logical character is shared.
-    if (event.code.startsWith('Numpad')) {
-      const numpad = gestureToken(event.code);
-      if (numpad) aliases.add(numpad);
-    }
-  } else if (event.location === 3 && key && /^(Enter|[0-9])$/.test(key)) {
+  const physical = event.code ? codeIdentity(event.code, aliases, mac).physical : null;
+  const modifier = physical?.modifier ?? (key && logicalModifiers.has(key) ? key as Modifier : null);
+  if (!event.code && event.location === 3 && key && /^(Enter|[0-9])$/.test(key)) {
     aliases.add(`Numpad${key}`);
   }
-  if (modifier) {
-    aliases.add(modifier);
-    const side = physical?.side ?? (event.location === 1 ? 'Left' : event.location === 2 ? 'Right' : null);
-    if (side) aliases.add(side + modifier);
-    withPlatformPrimary(aliases, modifier, mac);
+  if (modifier && !physical) {
+    const side = event.location === 1 ? 'Left' : event.location === 2 ? 'Right' : null;
+    addModifierAliases(aliases, modifier, side, mac);
   }
   return { aliases, modifier };
 }

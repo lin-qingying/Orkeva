@@ -13,7 +13,9 @@ import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
-import { exerciseSearchEverywhere } from './search-everywhere-browser.mjs';
+import { exerciseSearchEverywhere, exerciseShortSearchEverywhere } from './search-everywhere-browser.mjs';
+import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
+import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
@@ -285,9 +287,12 @@ try {
     await exerciseNativeEditorForms(page, { url });
     await exerciseSettingsTransactions(browser, { url });
     await exerciseSearchEverywhere(browser, { url });
+    await exerciseShortSearchEverywhere(browser, { url });
     await exerciseCanvasEditing(browser, { url });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
     await exerciseShortcutAlternatePaint(browser, { url });
+    await exerciseNumpadShortcutDecision(browser, { url });
+    await exerciseTitleBarHitTargets(browser, { url });
     assert.deepEqual(pageErrors, []);
 
     // Absolute budgets only. Baseline comparisons are diagnostic, not a noisy relative gate.

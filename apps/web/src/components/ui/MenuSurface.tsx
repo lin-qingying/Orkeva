@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
-import { consumeRepeatedNativeActivation } from './native-activation';
+import { consumeOwnedEscape, consumeRepeatedNativeActivation } from './native-activation';
 import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, useDialogOwnedPortal } from './Dialog';
 
 export interface MenuSurfaceItem {
@@ -133,9 +133,7 @@ export function MenuSurface({
     const escape = (event: KeyboardEvent) => {
       if (!ownsFocus() || !isTopPopoverLayer(id) || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
           event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      dismiss(true);
+      if (consumeOwnedEscape(event)) dismiss(true);
     };
     const resize = () => { if (anchor) position(); else dismiss(true); };
     const scroll = (event: Event) => {

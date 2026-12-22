@@ -2,13 +2,13 @@ import { isDefinitelySystemReserved, selectShortcutBindings } from './candidate-
 import { filePickerNativeGesture } from './file-picker-native-input';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from './file-picker-shortcut-definitions';
 import { parseGestureExpression } from './gesture-expression';
-import type { ShortcutEventKey } from './input-engine';
+import { shortcutTokenCoverage, type ShortcutEventKey, type ShortcutTokenCoverage } from './input-engine';
 import { getHeldShortcutMatch } from './reveal';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
 
 type Platform = 'mac' | 'other';
-type GestureShape = { family: string; steps: readonly (readonly string[])[] };
+type GestureShape = { family: string; steps: readonly (readonly { token: string; coverage: ShortcutTokenCoverage }[])[] };
 type DisplayIndex = ReadonlyMap<string, readonly EffectiveKeybinding[]>;
 export type ShortcutPresentation = {
   configured: DisplayIndex;
@@ -24,19 +24,10 @@ function shape(combo: string, platform: Platform, initialMatches?: readonly numb
   if (!parsed) return undefined;
   const steps = (parsed.kind === 'sequence' ? parsed.steps.map(step => step.tokens) :
     parsed.kind === 'tap' ? [[parsed.token]] : [parsed.chord.tokens])
-    .map((step, index) => (index === 0 && initialMatches ? step.filter((_, i) => !initialMatches.includes(i)) : step).map(token => token === 'Mod' ? platform === 'mac' ? 'Meta' : 'Ctrl' : token));
-  const base = (token: string) => token
-    .replace(/^Code:(Control|Shift|Alt|Meta)(Left|Right)$/, (_, key: string) => key === 'Control' ? 'Ctrl' : key)
-    .replace(/^(Left|Right)(Ctrl|Shift|Alt|Meta)$/, '$2');
+    .map((step, index) => step.flatMap((token, i) => index === 0 && initialMatches?.includes(i)
+      ? [] : [{ token, coverage: shortcutTokenCoverage(token, platform === 'mac') }]));
   const phase = parsed.kind === 'tap' ? 'tap:' + parsed.count : parsed.kind === 'hold' ? 'hold:' + parsed.ms : parsed.kind;
-  return { family: phase + ':' + JSON.stringify(steps.map(step => step.map(base).sort())), steps };
-}
-
-function implies(narrow: string, broad: string) {
-  if (narrow === broad) return true;
-  const [, key, side] = /^Code:(Control|Shift|Alt|Meta)(Left|Right)$/.exec(narrow) ?? [];
-  const named = key && side ? side + (key === 'Control' ? 'Ctrl' : key) : narrow;
-  return named === broad || /^(Left|Right)(Ctrl|Shift|Alt|Meta)$/.test(named) && named.replace(/^(Left|Right)/, '') === broad;
+  return { family: phase + ':' + JSON.stringify(steps.map(step => step.map(({ coverage }) => coverage.family).sort())), steps };
 }
 
 function fullyCovered(broad: GestureShape, narrow: GestureShape) {
@@ -45,7 +36,7 @@ function fullyCovered(broad: GestureShape, narrow: GestureShape) {
     function assign(index: number, used: number): boolean {
       return index === step.length || other.some((token, j) => {
         const bit = 1 << j;
-        return !(used & bit) && implies(step[index]!, token) && assign(index + 1, used | bit);
+        return !(used & bit) && step[index]!.coverage.aliases.has(token.token) && assign(index + 1, used | bit);
       });
     }
     return assign(0, 0);

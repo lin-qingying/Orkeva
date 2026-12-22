@@ -16,3 +16,19 @@ export function consumeRepeatedNativeActivation(event: NativeActivationEvent): b
   event.stopPropagation();
   return true;
 }
+
+interface OwnedEscapeEvent {
+  repeat: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+  stopImmediatePropagation?(): void;
+}
+
+/** Only the current Escape owner calls this, after checking composition and
+ * modifiers. Keep repeats in that layer without advancing a second stage. */
+export function consumeOwnedEscape(event: OwnedEscapeEvent): boolean {
+  event.preventDefault();
+  if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+  else event.stopPropagation();
+  return !event.repeat;
+}

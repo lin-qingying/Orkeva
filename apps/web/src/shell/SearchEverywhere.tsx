@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Dialog, type DialogLayer } from '../components/ui/Dialog';
 import { useEditorComposition } from '../components/ui/editor-composition';
+import { consumeOwnedEscape } from '../components/ui/native-activation';
 import { useComboboxResults } from '../components/ui/combobox-results';
 import { ActionButton } from '../components/ui/ActionButton';
 import { useGraphStore } from '../stores/graphStore';
@@ -235,6 +236,27 @@ export function SearchEverywhere() {
   const filtered = useMemo(() => filterSearchItems(allItems, query), [allItems, query]);
 
   const results = useComboboxResults(filtered, open, item => item.id);
+  const resultsScroll = useRef<HTMLDivElement>(null);
+  const activeOptionId = useRef<string | undefined>(undefined);
+  activeOptionId.current = results.activeOptionId;
+
+  // A resize can clip the existing active option even when the query and
+  // active descendant haven't changed. Reveal it by scrolling only the list.
+  useLayoutEffect(() => {
+    const scroll = resultsScroll.current;
+    if (!open || !scroll || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const row = activeOptionId.current && scroll.ownerDocument.getElementById(activeOptionId.current);
+      if (!row || !scroll.contains(row)) return;
+      const view = scroll.getBoundingClientRect();
+      const option = row.getBoundingClientRect();
+      if (option.top < view.top) scroll.scrollTop += option.top - view.top;
+      else if (option.bottom > view.bottom) scroll.scrollTop += option.bottom - view.bottom;
+    });
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [open]);
+
   useLayoutEffect(() => { activated.current = false; }, [open]);
 
   const close = () => {
@@ -252,9 +274,7 @@ export function SearchEverywhere() {
     if (!layer.current?.isTopmost() || event.defaultPrevented || composition.isProtected(event) ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
+      if (consumeOwnedEscape(event)) close();
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -281,87 +301,90 @@ export function SearchEverywhere() {
       ariaLabel={t('keybinding.searchEverywhere')}
       maxWidthClass="max-w-[520px]"
     >
-      <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
-        <Search aria-hidden="true" className="h-4 w-4 text-[var(--text-muted)]" />
-        <input
-          ref={input}
-          type="text"
-          role="combobox"
-          data-dialog-initial-focus
-          aria-label={t('cmd.placeholder')}
-          aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls={results.listId}
-          aria-activedescendant={results.activeOptionId}
-          value={query}
-          onChange={(event) => { results.reset(); setQuery(event.target.value); }}
-          onKeyDown={handleInputKeyDown}
-          {...composition.bindings}
-          placeholder={t('cmd.placeholder')}
-          className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
-        />
-      </div>
-
-      <div className="max-h-[360px] overflow-y-auto p-1.5">
-        <div ref={results.listRef} id={results.listId} role="listbox" aria-label={locale === 'zh-CN' ? '搜索结果' : 'Search results'}>
-          {filtered.map((item) => {
-            const Icon = item.icon;
-            const selected = item.id === results.active?.id;
-            const option = results.optionId(item);
-            const group = option + '-group';
-            const details = option + '-details';
-            return (
-              <ActionButton
-                key={item.id}
-                id={option}
-                role="option"
-                aria-selected={selected}
-                aria-label={item.label}
-                aria-describedby={item.sublabel ? group + ' ' + details : group}
-                tabIndex={-1}
-                commandId={item.shortcutCommand}
-                label={item.label}
-                variant="plain"
-                hintMode="always"
-                tooltip={false}
-                trailing={<span id={group} className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>}
-                trailingClassName="flex shrink-0 items-center gap-2"
-                type="button"
-                onPointerMove={(event) => {
-                  if (event.pointerType !== 'touch' && layer.current?.isTopmost()) results.highlight(item);
-                }}
-                onMouseDown={(event) => { if (event.button === 0) event.preventDefault(); }}
-                onClick={() => executeItem(item)}
-                className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
-                  selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Icon aria-hidden="true"
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
-                    }`}
-                  />
-                  <div className="min-w-0">
-                    <div className="truncate text-[12.5px] text-[var(--text-primary)]">
-                      {item.label}
-                    </div>
-                    {item.sublabel && (
-                      <div id={details} className="truncate text-[11px] text-[var(--text-muted)]">
-                        {item.sublabel}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </ActionButton>
-            );
-          })}
+      {/* Fit inside the centered Dialog's 1rem gutters and two 1px border edges. */}
+      <div className="flex min-h-0 max-h-[calc(100dvh-2rem-2px)] flex-col">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
+          <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+          <input
+            ref={input}
+            type="text"
+            role="combobox"
+            data-dialog-initial-focus
+            aria-label={t('cmd.placeholder')}
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={results.listId}
+            aria-activedescendant={results.activeOptionId}
+            value={query}
+            onChange={(event) => { results.reset(); setQuery(event.target.value); }}
+            onKeyDown={handleInputKeyDown}
+            {...composition.bindings}
+            placeholder={t('cmd.placeholder')}
+            className="w-full min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
+          />
         </div>
-        {!filtered.length && (
-          <div role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
-            {t('cmd.noResults')}
+
+        <div ref={resultsScroll} className="min-h-0 max-h-[360px] overflow-y-auto overscroll-contain p-1.5">
+          <div ref={results.listRef} id={results.listId} role="listbox" aria-label={locale === 'zh-CN' ? '搜索结果' : 'Search results'}>
+            {filtered.map((item) => {
+              const Icon = item.icon;
+              const selected = item.id === results.active?.id;
+              const option = results.optionId(item);
+              const group = option + '-group';
+              const details = option + '-details';
+              return (
+                <ActionButton
+                  key={item.id}
+                  id={option}
+                  role="option"
+                  aria-selected={selected}
+                  aria-label={item.label}
+                  aria-describedby={item.sublabel ? group + ' ' + details : group}
+                  tabIndex={-1}
+                  commandId={item.shortcutCommand}
+                  label={item.label}
+                  variant="plain"
+                  hintMode="always"
+                  tooltip={false}
+                  trailing={<span id={group} className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>}
+                  trailingClassName="flex shrink-0 items-center gap-2"
+                  type="button"
+                  onPointerMove={(event) => {
+                    if (event.pointerType !== 'touch' && layer.current?.isTopmost()) results.highlight(item);
+                  }}
+                  onMouseDown={(event) => { if (event.button === 0) event.preventDefault(); }}
+                  onClick={() => executeItem(item)}
+                  className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition ${
+                    selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Icon aria-hidden="true"
+                      className={`h-3.5 w-3.5 shrink-0 ${
+                        selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)]'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-[12.5px] text-[var(--text-primary)]">
+                        {item.label}
+                      </div>
+                      {item.sublabel && (
+                        <div id={details} className="truncate text-[11px] text-[var(--text-muted)]">
+                          {item.sublabel}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </ActionButton>
+              );
+            })}
           </div>
-        )}
+          {!filtered.length && (
+            <div role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+              {t('cmd.noResults')}
+            </div>
+          )}
+        </div>
       </div>
     </Dialog>
   );

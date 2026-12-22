@@ -29,6 +29,33 @@ const boundBadge = (control, binding) => control.locator(
 const paint = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const chord = expected => new RegExp('(?=.*Alt)(?=.*Shift)(?=.*' + expected + ')', 'i');
 
+// The picker can already accept input before its dialog animation ends.
+// Sample actual viewport geometry only after motion on the action's ancestor
+// chain settles; do not skip clipping checks or soften the pixel assertion.
+const settleActionGeometry = control => control.evaluate(async element => {
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const geometry = new Set(['transform', 'transformOrigin', 'translate', 'scale', 'rotate',
+    'left', 'right', 'top', 'bottom', 'width', 'height', 'margin', 'padding']);
+  const affectsGeometry = animation => {
+    const effect = animation.effect;
+    return effect && Number.isFinite(effect.getComputedTiming().endTime)
+      && (animation.pending || animation.playState === 'running')
+      && effect.getKeyframes().some(keyframe => Object.keys(keyframe).some(key => geometry.has(key)));
+  };
+  await frame();
+  for (;;) {
+    const pending = [];
+    for (let node = element; node; node = node.parentElement) {
+      pending.push(...node.getAnimations().filter(affectsGeometry));
+    }
+    if (!pending.length) return;
+    // A style change may cancel an animation; sample the new geometry after
+    // the replacement motion instead of failing on the stale promise.
+    await Promise.allSettled(pending.map(animation => animation.finished));
+    await frame();
+  }
+});
+
 async function checkPainted(badge, expected, { caption, wrapped }) {
   const keycap = badge.locator('kbd:visible');
   await keycap.waitFor({ state: 'visible' });
@@ -116,7 +143,7 @@ export async function exerciseShortcutAlternatePaint(browser, { url }) {
     const checkWidth = async (width, selected, primary, label, held = ['Alt'], wrapped = false) => {
       const primaryCombo = await width.getAttribute('aria-keyshortcuts');
       assert.equal(primaryCombo, primary);
-      await paint(page);
+      await settleActionGeometry(width);
       const layout = () => width.evaluate(el => [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight]);
       const initialLayout = await layout();
       const initial = await width.boundingBox();
@@ -125,6 +152,7 @@ export async function exerciseShortcutAlternatePaint(browser, { url }) {
       assert.equal(await badge.count(), 0);
       for (const key of held) await page.keyboard.down(key);
       try {
+        await settleActionGeometry(width);
         const measured = await checkPainted(badge, label, { caption: selected, wrapped });
         assert.deepEqual(await layout(), initialLayout, 'alternate changed the action layout');
         const current = await width.boundingBox();

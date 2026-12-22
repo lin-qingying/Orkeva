@@ -21,6 +21,21 @@ async function addItems(page, cdp, draft, text) {
   const file = 'Add file';
   const chooser = page.getByRole('dialog', { name: 'Select file', exact: true });
   const sidebar = page.locator('#workbench-sidebar');
+  // Observe the browser event before the popup adds its owning capture
+  // listener; production is allowed to stop the Escape from propagating.
+  await page.evaluate(queryName => {
+    window.__orkevaPopupEscapeRepeat = null;
+    window.addEventListener('keydown', function capture(event) {
+      if (event.key !== 'Escape' || !event.repeat) return;
+      window.removeEventListener('keydown', capture, true);
+      window.__orkevaPopupEscapeRepeat = {
+        key: event.key,
+        repeat: event.repeat,
+        trusted: event.isTrusted,
+        originalTarget: event.target === document.activeElement && event.target.getAttribute('aria-label') === queryName,
+      };
+    }, true);
+  }, queryName);
 
   await launch.click();
   assert.equal(await launch.getAttribute('aria-haspopup'), 'dialog');
@@ -66,8 +81,20 @@ async function addItems(page, cdp, draft, text) {
   assert.equal(await chooser.count(), 0, 'IME confirmation triggered attachment selection');
   assert(await popup.isVisible());
   await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
-  await page.keyboard.press('Escape');
-  assert.equal(await input.inputValue(), '');
+  await input.fill('file');
+  await page.keyboard.down('Escape');
+  try {
+    assert.equal(await input.inputValue(), '');
+    assert(await popup.isVisible(), 'the original Escape skipped the query-clearing state');
+    await focused(page, input);
+    await page.keyboard.down('Escape');
+    await paint(page);
+    assert.deepEqual(await page.evaluate(() => window.__orkevaPopupEscapeRepeat), {
+      key: 'Escape', repeat: true, trusted: true, originalTarget: true,
+    });
+    assert(await popup.isVisible(), 'auto-repeating the same held Escape closed the cleared popup');
+    await focused(page, input);
+  } finally { await page.keyboard.up('Escape'); }
   await page.keyboard.press('Escape');
   await popup.waitFor({ state: 'hidden' });
   await focused(page, launch);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { selectShortcutBindings } from './candidate-selection';
-import { createInputEngine, shortcutKeyFromEvent, type InputEvent } from './input-engine';
+import { createInputEngine, shortcutKeyFromEvent, shortcutTokenCoverage, type InputEvent } from './input-engine';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
 import { projectHeldShortcutBindings, shortcutPresentationIndex, viableShortcutBindings } from './shortcut-presentation';
@@ -60,6 +60,67 @@ describe('dispatch-faithful shortcut presentation', () => {
     }
     const ordered = viableShortcutBindings({context, bindings:[{...generic,priority:900},specific]},enabled);
     expect(ordered.map(binding=>binding.id)).toEqual(['either']);
+  });
+
+  it.each([
+    ['NumpadEnter', 'Enter'],
+    ['Numpad1', 'End'], // NumLock switches the logical key without changing the code.
+    ['NumpadAdd', '+'],
+    ['NumpadDecimal', 'Delete'],
+  ])('uses the engine code aliases for guaranteed keypad coverage (%s, logical %s)', (code, key) => {
+    const winner = global('toggleSidebar', 'Ctrl+' + code, 500);
+    const shadow = global('openSettings', 'Ctrl+Code:' + code, 5);
+    const alternative = global('openSettings.alt', 'Alt+J', 1, {commandId: 'openSettings'});
+    const frame = {context, bindings: [shadow, winner, alternative]};
+    const display = shortcutPresentationIndex(frame, enabled);
+    expect(display.active.get('toggleSidebar')).toEqual([winner]);
+    expect(display.active.get('openSettings')).toEqual([alternative]);
+    expect(display.discovery.get('openSettings')).toEqual([alternative]);
+    expect(display.configured.get('openSettings')).toEqual([shadow, alternative]); // Catalog/settings keep configured rules.
+    const control = shortcutKeyFromEvent({key: 'Control', code: 'ControlLeft'}, false);
+    const numpadEvent: InputEvent = {kind: 'key', phase: 'down', at: 1, key, code, location: 3, ctrlKey: true};
+    const numpad = shortcutKeyFromEvent(numpadEvent, false);
+    const invariant = shortcutTokenCoverage('Code:' + code, false);
+    expect(invariant.aliases.has(code)).toBe(true);
+    expect([...invariant.aliases].every(alias => numpad.aliases.has(alias))).toBe(true);
+    expect(projectHeldShortcutBindings(display.ranked, [control], 'other').has('openSettings')).toBe(false);
+    expect(actual(frame.bindings, [numpadEvent])).toEqual([winner.id]);
+    expect(actual(frame.bindings, [{kind: 'key', phase: 'down', at: 1, key: 'j', code: 'KeyJ', altKey: true}])).toEqual([alternative.id]);
+
+    const withoutWinner = shortcutPresentationIndex(frame, binding => binding !== winner);
+    expect(withoutWinner.active.get('openSettings')).toEqual([shadow, alternative]);
+    expect(projectHeldShortcutBindings(withoutWinner.ranked, [control], 'other').get('openSettings')?.[0]?.binding).toBe(shadow);
+  });
+
+  it('keeps distinct main Enter and logical keypad fallback viable when the physical binding ranks first', () => {
+    const named = global('name', 'Ctrl+NumpadEnter', 40);
+    const physical = global('specific', 'Ctrl+Code:NumpadEnter', 500);
+    const main = global('return', 'Ctrl+Code:Enter', 20);
+    const bindings = [named, physical, main];
+    expect(viableShortcutBindings({context, bindings}, enabled)).toEqual([physical, named, main]);
+    const inp = (code: string | undefined, location: number): InputEvent =>
+      ({kind: 'key', phase: 'down', at: 1, key: 'Enter', code, location, ctrlKey: true});
+    expect(actual(bindings, [inp('NumpadEnter', 3)])).toEqual([physical.id]);
+    expect(actual(bindings, [inp(undefined, 3)])).toEqual([named.id]);
+    expect(actual(bindings, [inp('Enter', 0)])).toEqual([main.id]);
+  });
+
+  it('only hides guaranteed code aliases, including physical-side modifiers, not layout-specific matches', () => {
+    const left = global('left', 'LeftCtrl+K', 500);
+    const physicalLeft = global('code-left', 'Code:ControlLeft+K', 100);
+    const right = global('code-right', 'Code:ControlRight+K', 50);
+    const logicalA = global('logical', 'Ctrl+A', 90);
+    const physicalA = global('code', 'Ctrl+Code:KeyA', 80);
+    const bindings = [right, left, physicalLeft, physicalA, logicalA];
+    const ranked = viableShortcutBindings({context, bindings}, enabled);
+    expect(ranked).toEqual([left, logicalA, physicalA, right]);
+    const condition = (key: string) =>
+      ({kind: 'key', phase: 'down', at: 1, key, code: 'KeyA', ctrlKey: true}) as const;
+    expect(actual(bindings, [condition('a')])).toEqual([logicalA.id]);
+    expect(actual(bindings, [condition('q')])).toEqual([physicalA.id]);
+    const ctrl = shortcutKeyFromEvent({key: 'Control', code: 'ControlRight'}, false);
+    expect(projectHeldShortcutBindings(ranked, [ctrl], 'other').get('code')?.[0]?.binding).toBe(physicalA);
+    expect(projectHeldShortcutBindings(ranked, [ctrl], 'other').has('left')).toBe(false);
   });
 
   it('preserves ambiguous layout, different phases and intentionally shared sequence prefixes', () => {

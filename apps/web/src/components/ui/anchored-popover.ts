@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react';
 import { isTopPopoverLayer, popPopoverLayer, pushPopoverLayer, useDialogOwnedPortal } from './dialog-layer';
 
 import { isProtectedEditorKey } from './editor-composition';
+import { consumeOwnedEscape } from './native-activation';
 
 const noPosition = () => {};
 
@@ -69,9 +70,7 @@ export function useAnchoredPopover({
     const blur = () => close();
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.shiftKey || !ownsKey(event)) return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      if (latest.current.onEscape?.() !== true) close(true);
+      if (consumeOwnedEscape(event) && latest.current.onEscape?.() !== true) close(true);
     };
     const beginInput = (event: CompositionEvent) => { if (owns(event.target)) composing.current = event.target; };
     const endInput = (event: CompositionEvent) => { if (composing.current === event.target) composing.current = null; };

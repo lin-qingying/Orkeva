@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
 import { IconButton } from './ActionButton';
+import { consumeOwnedEscape } from './native-activation';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 
 import {
@@ -222,9 +223,7 @@ export function Dialog({
         // Recording a shortcut owns Escape (cancel recording), not dialog closing.
         const current = handlers.current;
         if (isShortcutCaptureActive() || current.delegateEscape) return;
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (e.repeat) return;
+        if (!consumeOwnedEscape(e)) return;
         if (current.onEscape) current.onEscape(e);
         else current.onClose();
       }
