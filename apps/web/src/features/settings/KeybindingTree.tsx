@@ -1,8 +1,9 @@
 import { useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react';
 import { ChevronDown, ChevronRight, CircleAlert, Ellipsis, Folder, FolderOpen } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
-import { menuAnchor, ShortcutIconButton, type ShortcutMenuAnchor } from './KeybindingSettingsMenu';
+import { menuAnchor, type ShortcutMenuAnchor } from './KeybindingSettingsMenu';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import type { KeybindingTreeGroup, KeybindingTreeRow } from './keybinding-tree';
 
@@ -177,10 +178,10 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                     </span>;
                   })}
                 </span>
-                <ShortcutIconButton label={t('kb.actions') + ': ' + command.title}
-                  className={'size-6! transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ' + (selected ? 'opacity-100' : 'opacity-0 [@media(pointer:coarse)]:opacity-100')}
+                <IconButton size="xs" label={t('kb.actions') + ': ' + command.title} icon={<Ellipsis size={15} />}
+                  className={'transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ' + (selected ? 'opacity-100' : 'opacity-0 [@media(pointer:coarse)]:opacity-100')}
                   tabIndex={tabbable === childKey ? 0 : -1} aria-haspopup="menu" aria-expanded={menuCommand === command.id}
-                  onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget))}><Ellipsis size={15} /></ShortcutIconButton>
+                  onClick={e => onMenu(commandTarget, menuAnchor(e.currentTarget))} />
               </div>;
             })}
           </div>}

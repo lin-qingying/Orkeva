@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RotateCcw, X } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { apiClient } from '../../services/api-client';
@@ -122,13 +123,14 @@ export function ChangesDrawer() {
                 <span>{t('common.openInIde')}</span>
               </Button>
             )}
-            <button
-              type="button"
+            <IconButton
+              size="sm"
+              commandId="closeOverlay"
+              scope="canvas"
+              label={t('common.close')}
+              icon={<X className="h-4 w-4" />}
               onClick={() => setOpen(false)}
-              className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            />
           </div>
         </div>
 

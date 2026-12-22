@@ -26,6 +26,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog, popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
@@ -34,7 +35,6 @@ import { MarkdownView } from '../../components/ui/MarkdownView';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Switch } from '../../components/ui/Switch';
-import { Tooltip } from '../../components/ui/Tooltip';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
@@ -401,11 +401,12 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
         <div className="flex shrink-0 items-center gap-1">
           {!inFocusModal && onTogglePlacement && (
-            <button
-              type="button"
-              title={inspectorPlacement === 'docked'
+            <IconButton
+              size="auto"
+              label={inspectorPlacement === 'docked'
                 ? (isZh ? '移回节点旁' : 'Return to floating node details')
                 : (isZh ? '固定详情窗格' : 'Dock node details')}
+              icon={<PanelRight className="h-3.5 w-3.5" />}
               aria-label={isZh ? '固定节点详情' : 'Dock node details'}
               aria-pressed={inspectorPlacement === 'docked'}
               onMouseDown={(event) => {
@@ -418,30 +419,25 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               }}
               onClick={onTogglePlacement}
               className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)] aria-pressed:text-[var(--accent)]"
-            >
-              <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
+            />
           )}
           {!inFocusModal && (
-            <Tooltip content={isZh ? '放大查看完整内容' : 'Expand focus view'}>
-              <button
-                type="button"
-                aria-label={isZh ? '放大查看完整内容' : 'Expand focus view'}
-                ref={expandedInspector.expandButtonRef}
-                onClick={(event) => expandedInspector.openFrom(event.currentTarget, event.detail, {
-                  taskId: activeTaskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: node.id,
-                })}
-                className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
+            <IconButton size="auto"
+              label={isZh ? '放大查看完整内容' : 'Expand focus view'}
+              icon={<Maximize2 className="h-3.5 w-3.5" />}
+              ref={expandedInspector.expandButtonRef}
+              onClick={(event) => expandedInspector.openFrom(event.currentTarget, event.detail, {
+                taskId: activeTaskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: node.id,
+              })}
+              className="rounded-md p-1"
+            />
           )}
-          <button
-            type="button"
-            aria-label={inFocusModal
+          <IconButton
+            size="auto"
+            label={inFocusModal
               ? (isZh ? '关闭放大视图' : 'Close focus view')
               : (isZh ? '关闭节点详情' : 'Close node details')}
+            icon={<X className="h-3.5 w-3.5" />}
             ref={inFocusModal ? expandedInspector.closeButtonRef : undefined}
             onClick={(event) => {
               const button = event.currentTarget;
@@ -452,10 +448,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               if (event.detail === 0 && button.ownerDocument.activeElement === button) onBeforeKeyboardClose?.(button);
               selectNode(null);
             }}
-            className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            className="rounded-md p-1"
+          />
         </div>
       </div>
 
@@ -504,28 +498,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
         <div className="flex shrink-0 items-center gap-1">
           {!isGoal && (
-            <Tooltip content={t('canvas.deleteNode')}>
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteOpen(true)}
-                className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
+            <IconButton size="auto" tone="danger" label={t('canvas.deleteNode')} icon={<Trash2 className="h-3.5 w-3.5" />}
+              onClick={() => setConfirmDeleteOpen(true)} className="rounded p-1" />
           )}
           {activeProject && (
-            <Tooltip content={t('common.openInIde')}>
-              <button
-                type="button"
-                onClick={() =>
-                  platformBridge.openInExternalIde(node.meta?.worktreePath || activeProject.repoPath)
-                }
-                className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
+            <IconButton size="auto" label={t('common.openInIde')} icon={<ExternalLink className="h-3.5 w-3.5" />}
+              onClick={() => platformBridge.openInExternalIde(node.meta?.worktreePath || activeProject.repoPath)}
+              className="rounded p-1" />
           )}
         </div>
 
@@ -830,14 +809,10 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                                 void apiClient.updateEdge(activeTaskId, edge.id, { enabled })
                               }
                             />
-                            <button
-                              type="button"
+                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')} icon={<Trash2 className="h-3 w-3" />}
                               onClick={() => void cutEdgeWithUndo(activeTaskId, edge.id, { ...edge }, t('canvas.cutEdge'), isZh, false)
                                 .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }))}
-                              className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
+                              className="rounded p-1" />
                           </div>
                         </div>
 
@@ -863,19 +838,14 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                             ))}
                           </div>
                           {slice && (
-                            <button
-                              type="button"
+                            <IconButton size="auto"
+                              label={expanded ? (isZh ? '收起上下文预览' : 'Collapse context preview') : (isZh ? '展开上下文预览' : 'Expand context preview')}
+                              aria-expanded={expanded}
+                              icon={expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                               onClick={() =>
                                 setExpandedSlices((p) => ({ ...p, [edge.id]: !expanded }))
                               }
-                              className="cursor-pointer p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                            >
-                              {expanded ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              )}
-                            </button>
+                              className="p-0.5" />
                           )}
                         </div>
 

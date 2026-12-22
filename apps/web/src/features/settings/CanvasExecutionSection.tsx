@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { EdgePayloadMode } from '@orkeva/shared';
 import { Plus, X } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
@@ -228,17 +229,14 @@ export function CanvasExecutionSection() {
                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
               >
                 <span>{pat}</span>
-                <button
-                  type="button"
+                <IconButton size="auto" tone="danger" label={isZh ? '移除规则 ' + pat : 'Remove pattern ' + pat}
+                  icon={<X className="h-2.5 w-2.5" />}
                   onClick={() =>
                     patchGuardrails({
                       blockedCommandPatterns: g.blockedCommandPatterns.filter((x) => x !== pat),
                     })
                   }
-                  className="cursor-pointer text-[var(--text-muted)] hover:text-rose-500"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
+                />
               </span>
             ))}
           </div>

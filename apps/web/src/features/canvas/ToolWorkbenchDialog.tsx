@@ -16,12 +16,13 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { Select } from '../../components/ui/Select';
-import { useFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
+import { fixedEditorConfirmation, matchesFixedEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -36,7 +37,6 @@ export function ToolWorkbenchDialog() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const runSqlLabel = isZh ? '执行 SQL' : 'Run SQL';
-  const runSqlConfirmation = useFixedEditorConfirmation(runSqlLabel);
   const notify = useNotificationStore((s) => s.notify);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
@@ -272,23 +272,19 @@ export function ToolWorkbenchDialog() {
           <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5">
             {(
               [
-                ['desktop', Monitor],
-                ['tablet', Tablet],
-                ['mobile', Smartphone],
+                ['desktop', Monitor, isZh ? '桌面视口' : 'Desktop viewport'],
+                ['tablet', Tablet, isZh ? '平板视口' : 'Tablet viewport'],
+                ['mobile', Smartphone, isZh ? '手机视口' : 'Mobile viewport'],
               ] as const
-            ).map(([vp, Icon]) => (
-              <button
+            ).map(([vp, Icon, label]) => (
+              <IconButton
                 key={vp}
-                type="button"
+                size="sm"
+                label={label}
+                icon={<Icon className="h-3.5 w-3.5" />}
+                aria-pressed={viewport === vp}
                 onClick={() => setViewport(vp)}
-                className={`cursor-pointer rounded-md p-1.5 transition ${
-                  viewport === vp
-                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-              </button>
+              />
             ))}
           </div>
 
@@ -486,10 +482,17 @@ export function ToolWorkbenchDialog() {
             placeholder={isZh ? 'SQLite 文件路径（留空默认打开当前工作台库）' : 'SQLite path (empty = workspace db)'}
           />
         </div>
-        <Button variant="primary" size="sm" disabled={running} {...(running ? {} : runSqlConfirmation.triggerProps)} onClick={() => void persistAndRun({ dbPath, sql })}>
-          <Play className="h-3.5 w-3.5" />
+        <ActionButton
+          variant="primary"
+          size="sm"
+          label={runSqlLabel}
+          fixedShortcut={fixedEditorConfirmation}
+          disabled={running}
+          onClick={() => void persistAndRun({ dbPath, sql })}
+        >
+          <Play aria-hidden="true" className="h-3.5 w-3.5" />
           <span>{runSqlLabel}</span>
-        </Button>
+        </ActionButton>
       </div>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -527,7 +530,7 @@ export function ToolWorkbenchDialog() {
             value={sql}
             onChange={(e) => setSql(e.target.value)}
             onKeyDown={(e) => {
-              if (runSqlConfirmation.matches(e.nativeEvent)) {
+              if (matchesFixedEditorConfirmation(e.nativeEvent)) {
                 e.preventDefault();
                 if (!running) void persistAndRun({ dbPath, sql });
               }

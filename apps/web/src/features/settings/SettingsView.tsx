@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Dialog } from '../../components/ui/Dialog';
 import { useLayoutStore, type SettingsSectionId } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -114,14 +115,9 @@ export function SettingsView() {
                 )}
               </div>
 
-              <button
-                type="button"
+              <IconButton size="auto" label={t('common.close')} icon={<X className="h-4 w-4" />}
                 onClick={closeSettings}
-                aria-label={t('common.close')}
-                className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
+                className="rounded-lg p-1" />
             </div>
           </header>
 

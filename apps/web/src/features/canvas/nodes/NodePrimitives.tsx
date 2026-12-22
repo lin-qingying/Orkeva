@@ -39,7 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GraphNode, NodeType } from '@orkeva/shared';
-import { Tooltip } from '../../../components/ui/Tooltip';
+import { IconButton } from '../../../components/ui/ActionButton';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
@@ -221,60 +221,48 @@ export function NodeHoverActions({ node }: { node: GraphNode }) {
   return (
     <div className="nokey orkeva-node-hover-actions flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-140 group-hover:opacity-100 group-focus-within:opacity-100">
       {node.type !== 'goal' && (
-        <Tooltip content={t('canvas.rerun')}>
-          <button
-            type="button"
-            aria-label={t('canvas.rerun')}
-            onClick={(e) => {
-              e.stopPropagation();
-              const scope = captureReviewStartAttempt(activeTaskId, useGraphStore.getState().graph);
-              void rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh).then((accepted) => {
-                if (accepted && isCurrentStartVisit(scope)) notify(`${isZh ? '已请求重跑' : 'Rerun requested'} · ${node.title}`);
-              });
-            }}
-            className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Play className="h-3 w-3" />
-          </button>
-        </Tooltip>
-      )}
-      <Tooltip content={t('canvas.fork')}>
-        <button
-          type="button"
-          aria-label={t('canvas.fork')}
+        <IconButton
+          size="xs"
+          label={t('canvas.rerun')}
+          icon={<Play className="h-3 w-3" />}
           onClick={(e) => {
             e.stopPropagation();
-            void apiClient.forkNode(activeTaskId, node.id);
-            notify(`${t('canvas.fork')} · ${node.title}`);
-          }}
-          className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <GitBranch className="h-3 w-3" />
-        </button>
-      </Tooltip>
-      <Tooltip content={t('canvas.append')}>
-        <button
-          type="button"
-          aria-label={t('canvas.append')}
-          onClick={(e) => {
-            e.stopPropagation();
-            openNodeComposer({
-              mode: 'append',
-              parentNodeId: node.id,
-              defaultType: node.type === 'verify' ? 'fix' : node.type === 'explore' ? 'code' : 'verify',
-              defaultPayloadMode:
-                node.type === 'code' || node.type === 'test' || node.type === 'fix'
-                  ? 'diff'
-                  : node.type === 'verify'
-                    ? 'error'
-                    : 'summary',
+            const scope = captureReviewStartAttempt(activeTaskId, useGraphStore.getState().graph);
+            void rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh).then((accepted) => {
+              if (accepted && isCurrentStartVisit(scope)) notify(`${isZh ? '已请求重跑' : 'Rerun requested'} · ${node.title}`);
             });
           }}
-          className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-      </Tooltip>
+        />
+      )}
+      <IconButton
+        size="xs"
+        label={t('canvas.fork')}
+        icon={<GitBranch className="h-3 w-3" />}
+        onClick={(e) => {
+          e.stopPropagation();
+          void apiClient.forkNode(activeTaskId, node.id);
+          notify(`${t('canvas.fork')} · ${node.title}`);
+        }}
+      />
+      <IconButton
+        size="xs"
+        label={t('canvas.append')}
+        icon={<Plus className="h-3 w-3" />}
+        onClick={(e) => {
+          e.stopPropagation();
+          openNodeComposer({
+            mode: 'append',
+            parentNodeId: node.id,
+            defaultType: node.type === 'verify' ? 'fix' : node.type === 'explore' ? 'code' : 'verify',
+            defaultPayloadMode:
+              node.type === 'code' || node.type === 'test' || node.type === 'fix'
+                ? 'diff'
+                : node.type === 'verify'
+                  ? 'error'
+                  : 'summary',
+          });
+        }}
+      />
     </div>
   );
 }

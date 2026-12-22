@@ -9,14 +9,13 @@ import { describeShortcutTrigger } from './shortcut-trigger-props';
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
 const sharedPrimitives = new Set([
   'components/ui/Kbd.tsx',
+  'components/ui/ActionButton.tsx',
   'components/ui/ShortcutHint.tsx',
   'components/ui/ShortcutGesturePreview.tsx',
 ]);
 const rawExpressionConsumers = new Set([
   // "Next stroke" is a sequence-engine reply, not a command lookup.
   'shell/DesktopShell.tsx',
-  // Enter confirms the editor, not a configured command binding.
-  'features/settings/BindingEditor.tsx',
 ]);
 
 function sourceFiles(dir = sourceRoot): string[] {
@@ -25,6 +24,126 @@ function sourceFiles(dir = sourceRoot): string[] {
     if (entry.isDirectory()) return sourceFiles(path);
     return /(?<!\.test)\.tsx$/.test(entry.name) ? [path] : [];
   });
+}
+
+type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'local-icon-button' | 'fixed-props-spread' |
+  'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus';
+type Violation = { line: number; kind: ViolationKind };
+const auditedButtonTags = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
+const applicationCommand = /\b(?:invokeShortcutCommand|shortcutCommands\.dispatch)\s*\(/;
+
+function auditActionButtons(path: string, contents: string): Violation[] {
+  const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const violations: Violation[] = [];
+  const iconNames = new Set(['svg']);
+  const names = new Map<string, string>();
+  const definitions = new Map<string, ts.Expression | undefined>();
+  for (const node of file.statements) {
+    if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) continue;
+    const bindings = node.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const binding of bindings.elements) {
+      const exported = (binding.propertyName ?? binding.name).text;
+      if (node.moduleSpecifier.text === 'lucide-react') iconNames.add(binding.name.text);
+      if (/(?:^|\/)(?:ActionButton|Button|Tooltip|ShortcutHint)$/.test(node.moduleSpecifier.text)) names.set(binding.name.text, exported);
+    }
+  }
+  // Recognize hand-spread shortcut props through a local alias, not only if
+  // the author used one particular variable name. Ambiguous shadowed variables
+  // are not treated as the outer definition.
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const name = node.name.text;
+      definitions.set(name, definitions.has(name) ? undefined : node.initializer);
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(file);
+  const hasFixedShortcutProps = (node: ts.Expression, visited = new Set<string>()): boolean => {
+    if (/\.\s*triggerProps\b|\b(?:useFixedEditorConfirmation|describeShortcutTrigger)\s*\(/.test(node.getText(file))) return true;
+    if (ts.isObjectLiteralExpression(node)) {
+      return node.properties.some(prop => prop.name?.getText(file).replace(/["']/g, '') === 'aria-keyshortcuts' ||
+        ts.isSpreadAssignment(prop) && hasFixedShortcutProps(prop.expression, visited));
+    }
+    if (ts.isIdentifier(node) && !visited.has(node.text)) {
+      visited.add(node.text);
+      const declaration = definitions.get(node.text);
+      return Boolean(declaration && hasFixedShortcutProps(declaration, visited));
+    }
+    return ts.isParenthesizedExpression(node) && hasFixedShortcutProps(node.expression, visited);
+  };
+  const tagName = (tag: ts.JsxTagNameExpression) => {
+    const spelling = tag.getText(file);
+    return names.get(spelling) ?? spelling;
+  };
+  const add = (node: ts.Node, kind: ViolationKind) => violations.push({
+    line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
+    kind,
+  });
+
+  // Classify children using imported or SVG glyphs rather than lexical JSX
+  // count. Conditional icon/state renderers and formatting spans still qualify;
+  // any visible text/unknown formatted value prevents a raw-icon diagnosis.
+  const visual = (node: ts.Node): 'glyph' | 'empty' | 'text' => {
+    const combine = (children: readonly ts.Node[]) => {
+      const values = children.map(visual);
+      return values.includes('text') ? 'text' : values.includes('glyph') ? 'glyph' : 'empty';
+    };
+    if (ts.isJsxText(node) || ts.isStringLiteral(node)) {
+      const value = node.text.trim();
+      return !value ? 'empty' : /^(?:×|⋯|…|⨯|↗|＋|\+)$/.test(value) ? 'glyph' : 'text';
+    }
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = ts.isJsxElement(node) ? node.openingElement : node;
+      const tag = tagName(opening.tagName);
+      if (iconNames.has(tag) || /Icon$/.test(tag)) return 'glyph';
+      if (ts.isJsxElement(node) && ['span', 'div', 'i'].includes(tag)) return combine(node.children);
+      return 'text';
+    }
+    if (ts.isJsxFragment(node)) return combine(node.children);
+    if (ts.isJsxExpression(node)) return node.expression ? visual(node.expression) : 'empty';
+    if (ts.isConditionalExpression(node)) return combine([node.whenTrue, node.whenFalse]);
+    if (ts.isParenthesizedExpression(node)) return visual(node.expression);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return visual(node.right);
+    if (node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.FalseKeyword) return 'empty';
+    return 'text';
+  };
+
+  function visit(node: ts.Node, tooltip = false, affordance = false) {
+    if (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) {
+      const name = node.name;
+      if (name && ts.isIdentifier(name) && /IconButton$/.test(name.text) && !path.endsWith('/ActionButton.tsx')) {
+        add(node, 'local-icon-button');
+      }
+    }
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = ts.isJsxElement(node) ? node.openingElement : node;
+      const tag = tagName(opening.tagName);
+      if (auditedButtonTags.has(tag)) {
+        const attrs = opening.attributes.properties;
+        const attr = (key: string) => attrs.find(node => ts.isJsxAttribute(node) && node.name.getText(file) === key);
+        const raw = tag === 'button' || tag === 'Button';
+        if (tooltip || affordance) add(opening, 'wrapped-button');
+        if (raw && ts.isJsxElement(node) && node.children.some(child => visual(child) === 'glyph') &&
+            !node.children.some(child => visual(child) === 'text')) add(opening, 'raw-icon-action');
+        if (attr('aria-keyshortcuts') && !(path.endsWith('ShortcutCaptureField.tsx') && attr('data-shortcut-capture'))) {
+          add(opening, 'manually-declared-shortcut');
+        }
+        if (tag === 'IconButton' && !attr('label')) add(opening, 'missing-icon-label');
+        if (tag === 'IconButton' && /(?:^|[\s:"'!`])outline-(?:none|hidden|0|transparent)(?:[\s"'`!]|$)/.test(attr('className')?.getText(file) ?? '')) {
+          add(opening, 'erases-icon-focus');
+        }
+        if (attrs.some(node => ts.isJsxSpreadAttribute(node) &&
+            hasFixedShortcutProps(node.expression))) add(opening, 'fixed-props-spread');
+        if (raw && applicationCommand.test(attr('onClick')?.getText(file) ?? '')) add(opening, 'raw-command-action');
+      }
+      tooltip ||= tag === 'Tooltip';
+      affordance ||= tag === 'ShortcutAffordance';
+    }
+    ts.forEachChild(node, child => visit(child, tooltip, affordance));
+  }
+  visit(file);
+  return violations;
 }
 
 describe('shared shortcut presentation', () => {
@@ -68,26 +187,41 @@ describe('shared shortcut presentation', () => {
     expect(violations).toEqual([]);
   });
 
-  it('keeps command buttons composed inside the shared action components', () => {
+  it('keeps production action, icon and shortcut composition in shared components', () => {
     const violations: string[] = [];
-    const actuation = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
     for (const path of sourceFiles()) {
       const name = relative(sourceRoot, path).split(sep).join('/');
+      // Only ActionButton owns the low-level button/tooltip/shortcut assembly.
       if (name === 'components/ui/ActionButton.tsx') continue;
-      const contents = readFileSync(path, 'utf8');
-      if (!contents.includes('ShortcutAffordance')) continue;
-      const file = ts.createSourceFile(path, contents, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-      function visit(node: ts.Node, insideAffordance = false) {
-        if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
-          const opening = ts.isJsxElement(node) ? node.openingElement : node;
-          const tag = opening.tagName.getText(file);
-          if (insideAffordance && actuation.has(tag)) violations.push(name);
-          insideAffordance ||= tag === 'ShortcutAffordance';
-        }
-        ts.forEachChild(node, child => visit(child, insideAffordance));
+      for (const { line, kind } of auditActionButtons(name, readFileSync(path, 'utf8'))) {
+        violations.push(name + ':' + line + ' ' + kind);
       }
-      visit(file);
     }
     expect(violations).toEqual([]);
+  });
+
+  it.each([
+    ['<Tooltip content="Copy"><button>Copy</button></Tooltip>', 'wrapped-button'],
+    ['import { Tooltip as Tip } from "./Tooltip"; <Tip content="Copy"><ActionButton label="Copy">Copy</ActionButton></Tip>', 'wrapped-button'],
+    ['const LocalIconButton = () => <button>Do it</button>;', 'local-icon-button'],
+    ['<Button {...confirm.triggerProps}>Run</Button>', 'fixed-props-spread'],
+    ['const props = confirm.triggerProps; <Button {...props}>Run</Button>', 'fixed-props-spread'],
+    ['const props = { "aria-keyshortcuts": "Control+Enter" }; <button {...props}>Run</button>', 'fixed-props-spread'],
+    ['<button aria-keyshortcuts="Control+Enter">Run</button>', 'manually-declared-shortcut'],
+    ['import { X as CloseGlyph } from "lucide-react"; <button>{open ? <CloseGlyph /> : null}</button>', 'raw-icon-action'],
+    ['<button onClick={() => invokeShortcutCommand("newTask")}>New task</button>', 'raw-command-action'],
+    ['<IconButton icon={<svg />} />', 'missing-icon-label'],
+    ['<IconButton label="Open" icon={<svg />} className="focus-visible:outline-none" />', 'erases-icon-focus'],
+  ] as const)('rejects an injected production bypass: %s', (source, kind) => {
+    expect(auditActionButtons('features/probe.tsx', source).map(item => item.kind)).toContain(kind);
+  });
+
+  it('keeps text fields, native previews and non-interactive tooltip glyphs out of the action rule', () => {
+    const source = `import { Info } from 'lucide-react';
+      <><ShortcutAffordance>{({ triggerProps }) => <input {...triggerProps} />}</ShortcutAffordance>
+      <Tooltip content="Model capability"><span><Info /></span></Tooltip>
+      <button role="option"><Info />Local project</button>
+      <ActionButton label="Run" fixedShortcut={fixedEditorConfirmation}>Run</ActionButton></>`;
+    expect(auditActionButtons('features/probe.tsx', source)).toEqual([]);
   });
 });

@@ -120,7 +120,7 @@ describe('workspace path picker dialog', () => {
     expect(html).toMatch(/<input[^>]*aria-label="Location"[^>]*value="\/repo "/);
     expect(html).not.toMatch(/<input[^>]*data-dialog-initial-focus/);
     expect(html).not.toContain('Edit location');
-    expect(html).toMatch(/<button(?=[^>]*type="submit")(?=[^>]*aria-label="Go")(?=[^>]*title="Go")[^>]*>(?:(?!<\/button>).)*lucide-corner-down-left/);
+    expect(html).toMatch(/<button(?=[^>]*type="submit")(?=[^>]*aria-label="Go")(?=[^>]*data-tooltip-content="Go")[^>]*>(?:(?!<\/button>).)*lucide-corner-down-left/);
     expect(html).not.toContain('>Go</button>');
     expect(html).toContain('role="listbox" tabindex="0" data-dialog-initial-focus="true"');
     expect(html).toContain('aria-label="Folders"');
@@ -143,16 +143,16 @@ describe('workspace path picker dialog', () => {
     try {
       const before = draw();
       expect(before).toContain('title="Location (F2)" aria-keyshortcuts="F2"');
-      expect(action(before, 'Close')).toContain('title="Close (Esc)"');
+      expect(action(before, 'Close')).toContain('data-tooltip-content="Close (Esc)"');
       expect(action(before, 'Close')).toContain('aria-keyshortcuts="Escape"');
-      expect(action(before, 'Cancel')).toContain('title="Cancel (Esc)"');
+      expect(action(before, 'Cancel')).toContain('data-tooltip-content="Cancel (Esc)"');
       expect(action(before, 'Cancel')).toContain('aria-keyshortcuts="Escape"');
       expect(before.match(/data-shortcut-command="filePicker.cancel"/g)).toHaveLength(2);
       expect(before).toContain('data-shortcut-scope="file-picker"');
       expect(before).toContain('data-shortcut-visible="false"');
       expect(before).not.toContain('data-shortcut-visible="true"');
       for (const label of ['Select folder', 'Refresh location', 'Back', 'Forward', 'Up']) {
-        expect(before).toContain('title="' + label + '"');
+        expect(before).toContain('data-tooltip-content="' + label + '"');
       }
       for (const command of ['confirm', 'back', 'forward', 'up', 'refresh', 'focusFilter', 'activate']) {
         expect(before).not.toContain('data-shortcut-command="filePicker.' + command + '"');
@@ -163,7 +163,7 @@ describe('workspace path picker dialog', () => {
       hints.combos = new Map([['filePicker.cancel', 'F4'], ['filePicker.focusLocation', 'F6']]);
       const after = draw();
       for (const label of ['Close', 'Cancel']) {
-        expect(action(after, label)).toContain('title="' + label + ' (F4)"');
+        expect(action(after, label)).toContain('data-tooltip-content="' + label + ' (F4)"');
         expect(action(after, label)).toContain('aria-keyshortcuts="F4"');
       }
       expect(after).toContain('title="Location (F6)" aria-keyshortcuts="F6"');
@@ -175,7 +175,7 @@ describe('workspace path picker dialog', () => {
       expect(draw()).not.toContain('data-shortcut-visible="true"');
 
       hints.combos.delete('filePicker.cancel');
-      expect(action(draw(), 'Cancel')).toContain('title="Cancel"');
+      expect(action(draw(), 'Cancel')).toContain('data-tooltip-content="Cancel"');
       expect(draw()).not.toContain('data-shortcut-command="filePicker.cancel"');
     } finally {
       hints.held = [];
@@ -193,7 +193,7 @@ describe('workspace path picker dialog', () => {
     expect(html).toContain('aria-multiselectable="true"');
     expect(html).toContain('Profile fallback');
     expect(html).toContain('aria-label="按名称筛选"');
-    expect(html).toMatch(/<button(?=[^>]*type="submit")(?=[^>]*aria-label="前往")(?=[^>]*title="前往")[^>]*disabled=""/);
+    expect(html).toMatch(/<button(?=[^>]*type="submit")(?=[^>]*aria-label="前往")(?=[^>]*data-tooltip-content="前往")[^>]*disabled=""/);
     expect(html).not.toContain('>前往</button>');
     expect(html).toContain('>选择文件</button>');
     const browserGranted = renderToStaticMarkup(<WorkspacePathPicker open mode="file" requestPicker={vi.fn()}

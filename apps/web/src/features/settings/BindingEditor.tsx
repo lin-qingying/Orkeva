@@ -1,9 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, Plus, X } from 'lucide-react';
 import { isKeymapJson, type KeymapBinding, type KeymapJson } from '@orkeva/shared';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
-import { ShortcutKeycap } from '../../components/ui/ShortcutHint';
+import { fixedBindingEditorConfirmation } from '../../components/ui/fixed-editor-shortcut';
 import { useI18n } from '../../subsystems/i18n';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcut-definitions';
 import { canonicalGestureExpression, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
@@ -236,13 +237,12 @@ export function BindingEditor({
             physical={physical} allowRepeat={index === 0 && !secondEnabled} showStatus
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
             <div aria-hidden="true" className="min-h-8 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] opacity-50" />}
-          <button ref={element => { specialButtons.current[index] = element; }}
-            type="button" disabled={!enabled || saving} title={pickerLabel} aria-label={pickerLabel}
+          <IconButton ref={element => { specialButtons.current[index] = element; }} size="auto"
+            disabled={!enabled || saving} label={pickerLabel} icon={<Plus size={14} />}
             aria-expanded={expanded} aria-controls={expanded ? pickerId : undefined}
             onClick={() => setSpecial(previous => previous === index ? null : index)}
-            className="grid min-h-8 cursor-pointer place-items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-35">
-            <Plus size={14} aria-hidden="true" />
-          </button>
+            className="min-h-8 border border-[var(--border-default)] bg-[var(--bg-input)]"
+          />
         </div>
         {expanded && <div ref={picker} id={pickerId} role="group" aria-label={pickerLabel}
           onBlur={event => {
@@ -320,10 +320,9 @@ export function BindingEditor({
                 <div key={index + 2} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
                   <span className="pt-2 text-[var(--text-muted)]">{index + 3}</span>
                   {renderStroke(index + 2, zh ? '第 ' + (index + 3) + ' 段' : 'Stroke ' + (index + 3))}
-                  <Button variant="ghost" size="xs" onClick={() => removeStroke(index + 2)}
-                    aria-label={zh ? '移除第 ' + (index + 3) + ' 段' : 'Remove stroke ' + (index + 3)}>
-                    <X size={13} aria-hidden="true" />
-                  </Button>
+                  <IconButton size="auto" icon={<X size={13} />} onClick={() => removeStroke(index + 2)}
+                    label={zh ? '移除第 ' + (index + 3) + ' 段' : 'Remove stroke ' + (index + 3)}
+                    className="h-6 px-2" />
                 </div>
               ))}
               {visibleSteps.length >= 2 && visibleSteps.length < MAX_STROKES && <Button size="xs" variant="ghost" disabled={!canAdd} onClick={addStroke}>
@@ -361,10 +360,13 @@ export function BindingEditor({
         {replaceable.length > 0 && <Button disabled={saving || reserved} onClick={() => void save(replaceable)} title={t('kb.conflictReplace')}>
           {zh ? '替换已有绑定' : 'Replace existing'}
         </Button>}
-        <Button variant="primary" data-shortcut-keep={exact.length > 0 ? "" : undefined} disabled={!ready || Boolean(error) || reserved || saving} onClick={() => void save()}>
-          {!saving && !exact.length && <span aria-hidden="true" className="hidden opacity-65 sm:inline-flex"><ShortcutKeycap combo="Enter" variant="compact" /></span>}
+        <ActionButton label={saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
+          variant="primary" data-shortcut-keep={exact.length > 0 ? "" : undefined}
+          fixedShortcut={!exact.length && !saving ? fixedBindingEditorConfirmation : undefined}
+          hintMode="always" hintVariant="compact" hintClassName="order-first hidden opacity-65 sm:inline-flex"
+          disabled={!ready || Boolean(error) || reserved || saving} onClick={() => void save()}>
           {saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
-        </Button>
+        </ActionButton>
       </footer>
     </Dialog>
   );

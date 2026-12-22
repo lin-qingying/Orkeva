@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
@@ -19,12 +19,6 @@ export type ShortcutMenuAnchor = { x: number; y: number; focus: HTMLElement; ali
 export function menuAnchor(button: HTMLButtonElement, alignEnd = true): ShortcutMenuAnchor {
   const rect = button.getBoundingClientRect();
   return { x: alignEnd ? rect.right : rect.left, y: rect.bottom + 4, focus: button, alignEnd };
-}
-
-export function ShortcutIconButton({ label, className = '', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
-  return <button type="button" title={label} aria-label={label}
-    className={'inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-45 ' + className}
-    {...props} />;
 }
 
 export function ShortcutSettingsMenu({ anchor, label, items, onDismiss }: {

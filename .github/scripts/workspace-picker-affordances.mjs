@@ -56,17 +56,16 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   };
   const goTooltip = async ui => {
     const heading = ui.dialog.getByRole('heading', { name: ui.text.picker, exact: true });
-    const tooltip = page.getByRole('tooltip').filter({ hasText: new RegExp('^' + ui.text.go + '$') });
+    const tooltip = page.locator('[role="tooltip"]').filter({ hasText: new RegExp('^' + ui.text.go + '$') });
     await heading.hover();
-    assert.equal(await ui.go.getAttribute('title'), ui.text.go);
+    assert.equal(await ui.go.getAttribute('data-tooltip-content'), ui.text.go);
+    assert.equal(await ui.go.getAttribute('title'), null, 'Go has a competing native tooltip');
     await ui.go.hover();
     await tooltip.waitFor();
-    const tooltipId = await tooltip.getAttribute('id');
-    assert(tooltipId && (await ui.go.getAttribute('aria-describedby'))?.split(/\s+/).includes(tooltipId));
-    assert.equal(await ui.go.getAttribute('title'), null, 'native and styled tooltips were both active');
+    assert.equal(await tooltip.getAttribute('aria-hidden'), 'true', 'tooltip repeated the Go accessible name');
+    assert.notEqual(await ui.go.getAttribute('aria-describedby'), await tooltip.getAttribute('id'));
     await heading.hover();
     await tooltip.waitFor({ state: 'hidden' });
-    assert.equal(await ui.go.getAttribute('title'), ui.text.go);
   };
   const clickPanelBorder = async ui => {
     const point = await ui.dialog.evaluate(panel => {
@@ -146,11 +145,11 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   const enabledAndInactive = async (ui, expectedTitle, expectedKeys = ['Alt', 'Shift', 'ArrowLeft']) => {
     assert(!(await ui.back.isDisabled()), 'Back must be enabled after one navigation');
     assert(await ui.forward.isDisabled(), 'Forward must be disabled before history is traversed backward');
-    assert.match((await ui.back.getAttribute('title')) ?? '', expectedTitle);
+    assert.match((await ui.back.getAttribute('data-tooltip-content')) ?? '', expectedTitle);
     assert.deepEqual(((await ui.back.getAttribute('aria-keyshortcuts')) ?? '').split('+').sort(),
       [...expectedKeys].sort(), 'Back exposes the wrong accessible shortcut');
-    const forwardTitle = (await ui.forward.getAttribute('title')) ?? ui.text.forward;
-    assert.equal(forwardTitle, ui.text.forward, 'disabled Forward advertises a shortcut in its title');
+    const forwardTitle = await ui.forward.getAttribute('data-tooltip-content');
+    assert.equal(forwardTitle, ui.text.forward, 'disabled Forward advertises a shortcut in its tooltip');
     assert(!(await ui.forward.getAttribute('aria-keyshortcuts')), 'disabled Forward advertises an accessible key');
   };
   const narrow = async (ui, modifier, expectedTitle, expectedKeys) => {
@@ -310,7 +309,7 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   ui = await open('zh-CN');
   await goChild(ui);
   await narrow(ui, 'Control', remappedPattern, ['Control', 'F9']);
-  assert.doesNotMatch((await ui.back.getAttribute('title')) ?? '', /Alt|Left/);
+  assert.doesNotMatch((await ui.back.getAttribute('data-tooltip-content')) ?? '', /Alt|Left/);
   await keys(['Alt', 'Shift'], () => expectQuiet(ui.dialog, 'old Back chord still displayed after rebind', backId));
   await page.keyboard.press('Alt+Shift+ArrowLeft');
   await nextPaint();
@@ -330,7 +329,7 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   ui = await open();
   await goChild(ui);
   assert(!(await ui.back.isDisabled()), 'removing a shortcut disabled the pointer action');
-  assert.equal(await ui.back.getAttribute('title'), 'Back');
+  assert.equal(await ui.back.getAttribute('data-tooltip-content'), 'Back');
   assert(!(await ui.back.getAttribute('aria-keyshortcuts')), 'unbound Back still advertises an accessible key');
   await keys(['Control'], () => expectQuiet(ui.dialog, 'unbound Back was still rendered', backId));
   const beforeUnbound = browse().length;
@@ -353,6 +352,9 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   await draft.fill('Keep this picker QA draft ');
   await draft.press('End');
   await draft.press('@');
+  const browseTrigger = button(page, 'Browse project files…');
+  assert.equal(await browseTrigger.getAttribute('aria-keyshortcuts'), 'Control+Enter Meta+Enter');
+  assert.match((await browseTrigger.getAttribute('data-tooltip-content')) ?? '', /Browse project files.*Ctrl.*Enter/i);
   await page.getByPlaceholder('Search repository files…', { exact: true }).press('Control+Enter');
   const filePicker = page.getByRole('dialog', { name: 'Select file', exact: true });
   const fileList = filePicker.getByRole('listbox', { name: 'Folders and files', exact: true });

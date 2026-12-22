@@ -37,7 +37,7 @@ import {
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ContextMenu, dismissContextMenu, type ContextMenuItem, type ContextMenuOpening } from '../../components/ui/ContextMenu';
-import { ActionButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -1140,7 +1140,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
         <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
-        <ActionButton commandId="autoLayout" label={t('canvas.layout')} variant="plain" shortcutDisabled={!graph?.nodes.length}
+        <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="plain" shortcutDisabled={!graph?.nodes.length}
           onClick={() => void handleAutoLayout()}
           hintClassName="absolute right-0 bottom-full z-30 mb-1"
           className="relative flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1166,30 +1166,24 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
         <div className="h-3.5 w-px bg-[var(--border-subtle)]" />
 
-        <button
-          type="button"
+        <IconButton
+          size="xs"
+          label={t('canvas.zoomOut')}
+          icon={<Minus className="h-3.5 w-3.5" />}
           onClick={() => void zoomOut({ duration: 180 })}
-          aria-label={t('canvas.zoomOut')}
-          className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
+        />
+        <IconButton
+          size="xs"
+          label={t('canvas.zoomIn')}
+          icon={<Plus className="h-3.5 w-3.5" />}
           onClick={() => void zoomIn({ duration: 180 })}
-          aria-label={t('canvas.zoomIn')}
-          className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
+        />
+        <IconButton
+          size="xs"
+          label={t('canvas.fitView')}
+          icon={<Maximize2 className="h-3.5 w-3.5" />}
           onClick={() => void fitView({ padding: 0.2, duration: 280 })}
-          aria-label={t('canvas.fitView')}
-          className="cursor-pointer rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </button>
+        />
       </div>
 
       <EdgePopover canvasSize={canvasSize} />

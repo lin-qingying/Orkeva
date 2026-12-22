@@ -21,6 +21,8 @@ export const enUS: Record<TranslationKey, string> = {
   'common.inherit': 'Inherit default',
   'common.all': 'Select all',
   'common.clear': 'Clear',
+  'common.showPassword': 'Show password',
+  'common.hidePassword': 'Hide password',
 
   'sidebar.newTask': 'New task',
   'sidebar.search': 'Search Everywhere',

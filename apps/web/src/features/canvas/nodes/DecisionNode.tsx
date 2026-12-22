@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { GraphNode } from '@orkeva/shared';
 import { Check, GitFork, Send } from 'lucide-react';
+import { IconButton } from '../../../components/ui/ActionButton';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
@@ -127,28 +128,29 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
         )}
 
         {(ds?.allowCustom ?? true) && (
-          <div className="flex gap-1.5 pt-0.5">
+          <form
+            className="flex gap-1.5 pt-0.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (customInput.trim()) void handleChoose(undefined, customInput);
+            }}
+          >
             <input
               type="text"
               value={customInput}
               onChange={(e) => setCustomInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && customInput.trim()) {
-                  void handleChoose(undefined, customInput);
-                }
-              }}
               placeholder={isZh ? '或输入你的自定义决定…' : 'Or type a custom decision…'}
               className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 text-[11.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
-            <button
-              type="button"
+            <IconButton
+              type="submit"
+              size="sm"
+              variant="primary"
               disabled={!customInput.trim() || submitting}
-              onClick={() => void handleChoose(undefined, customInput)}
-              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] disabled:opacity-35"
-            >
-              <Send className="h-3 w-3" />
-            </button>
-          </div>
+              label={isZh ? '提交决定' : 'Submit decision'}
+              icon={<Send className="h-3 w-3" />}
+            />
+          </form>
         )}
       </div>
     </div>

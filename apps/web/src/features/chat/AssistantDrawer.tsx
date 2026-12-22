@@ -1,5 +1,5 @@
 import { Pin, PinOff, X } from 'lucide-react';
-import { Tooltip } from '../../components/ui/Tooltip';
+import { IconButton } from '../../components/ui/ActionButton';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { ConversationFeed } from './ConversationFeed';
@@ -22,24 +22,11 @@ export function AssistantDrawer() {
           {t('assistant.title')}
         </div>
         <div className="flex items-center gap-1">
-          <Tooltip content={assistantDocked ? t('assistant.float') : t('assistant.dock')}>
-            <button
-              type="button"
-              onClick={() => setAssistantDocked(!assistantDocked)}
-              className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              {assistantDocked ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-            </button>
-          </Tooltip>
-          <Tooltip content={t('common.close')}>
-            <button
-              type="button"
-              onClick={() => setAssistantOpen(false)}
-              className="cursor-pointer rounded-md p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </Tooltip>
+          <IconButton size="xs" label={assistantDocked ? t('assistant.float') : t('assistant.dock')}
+            icon={assistantDocked ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+            onClick={() => setAssistantDocked(!assistantDocked)} />
+          <IconButton size="xs" label={t('common.close')} icon={<X className="h-3.5 w-3.5" />}
+            onClick={() => setAssistantOpen(false)} />
         </div>
       </div>
 

@@ -11,6 +11,7 @@ import {
   Square,
   Terminal,
 } from 'lucide-react';
+import { IconButton } from '../../../components/ui/ActionButton';
 import { AssetImage } from '../../../components/ui/AssetImage';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
@@ -48,6 +49,7 @@ const TOOL_META: Record<
 export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
+  const workbenchLabel = isZh ? '打开交互工作台' : 'Open workbench';
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const notify = useNotificationStore((s) => s.notify);
@@ -140,29 +142,30 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
         <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
           {isRunning ? (
-            <button
-              type="button"
+            <IconButton
+              size="xs"
+              tone="danger"
+              disabled={!activeTaskId}
+              label={isZh ? '停止工具' : 'Stop tool'}
+              icon={<Square className="h-2.5 w-2.5 fill-current" />}
               onClick={handleStop}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md bg-rose-500/15 text-rose-500 hover:bg-rose-500/25"
-            >
-              <Square className="h-2.5 w-2.5 fill-current" />
-            </button>
+            />
           ) : (
-            <button
-              type="button"
+            <IconButton
+              size="xs"
+              tone="accent"
+              disabled={!activeTaskId}
+              label={isZh ? '运行工具' : 'Run tool'}
+              icon={<Play className="h-2.5 w-2.5 fill-current" />}
               onClick={handleRun}
-              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
-            >
-              <Play className="h-2.5 w-2.5 fill-current" />
-            </button>
+            />
           )}
-          <button
-            type="button"
+          <IconButton
+            size="xs"
+            label={workbenchLabel}
+            icon={<Maximize2 className="h-3 w-3" />}
             onClick={() => openToolWorkbench(node.id)}
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Maximize2 className="h-3 w-3" />
-          </button>
+          />
         </div>
       </div>
 
@@ -285,7 +288,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           }}
           className="cursor-pointer font-mono text-[10.5px] font-medium text-[var(--accent)] hover:underline"
         >
-          {isZh ? '打开交互工作台' : 'Open workbench'}
+          {workbenchLabel}
         </button>
         <NodeHoverActions node={node} />
       </div>

@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import type { ModelPricing, ProviderConfig, ProviderModelEntry } from '@orkeva/shared';
 import { DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { SectionCard } from '../../components/ui/SectionCard';
-import { Tooltip } from '../../components/ui/Tooltip';
 import { apiClient } from '../../services/api-client';
 import { useProviderStore } from '../../stores/providerStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -336,15 +336,10 @@ export function PricingSection() {
                               <td className="px-4 py-2.5 text-right">
                                 <div className="flex justify-end gap-1">
                                   {p?.overridden && (
-                                    <Tooltip content={isZh ? '恢复自动同步价' : 'Reset to synced price'}>
-                                      <Button
-                                        variant="ghost"
-                                        size="xs"
-                                        onClick={() => void resetModelPrice(provider, m)}
-                                      >
-                                        <RotateCcw className="h-3 w-3" />
-                                      </Button>
-                                    </Tooltip>
+                                    <IconButton size="auto" label={isZh ? '恢复自动同步价' : 'Reset to synced price'}
+                                      icon={<RotateCcw className="h-3 w-3" />}
+                                      className="h-6 rounded-md px-2"
+                                      onClick={() => void resetModelPrice(provider, m)} />
                                   )}
                                   <Button
                                     variant="ghost"

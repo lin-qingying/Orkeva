@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { Keyboard } from 'lucide-react';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { useI18n } from '../../subsystems/i18n';
 import { ShortcutCaptureField } from './ShortcutCaptureField';
@@ -34,19 +35,23 @@ export function BindingCaptureButton({ sequence, interval, onCapture, label, phy
     onCapture(steps.length === 1 ? steps[0]! : `Seq:${steps.join('>>')}`);
     finish(true);
   };
+  const activationProps = {
+    ref: trigger,
+    'aria-pressed': active,
+    onMouseDown: (event: MouseEvent<HTMLButtonElement>) => { if (active) event.preventDefault(); },
+    onClick: () => {
+      if (active) { finish(true); return; }
+      setSteps([]);
+      setActive(true);
+    },
+  };
+  const triggerClass = `inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)] ${active ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : ''}`;
 
   return <div className="inline-flex shrink-0 items-center gap-1">
-    <button ref={trigger} type="button" aria-label={label} title={label} aria-pressed={active}
-      onMouseDown={(event) => { if (active) event.preventDefault(); }}
-      onClick={() => {
-        if (active) { finish(true); return; }
-        setSteps([]);
-        setActive(true);
-      }}
-      className={`inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--accent)] ${compact ? 'w-7' : 'px-2 text-[11px]'} ${active ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : ''}`}>
-      <Keyboard size={14} aria-hidden="true" />
-      {!compact && <span>{label}</span>}
-    </button>
+    {compact ? <IconButton {...activationProps} label={label} icon={<Keyboard size={14} />} className={triggerClass} /> :
+      <ActionButton {...activationProps} label={label} variant="plain" className={triggerClass + ' px-2 text-[11px]'}>
+        <Keyboard size={14} aria-hidden="true" /><span>{label}</span>
+      </ActionButton>}
     {active && <ShortcutCaptureField label={label} activateOnMount physical={physical} tap={!sequence && !physical} interval={interval}
       className={compact ? 'h-7 min-h-7 w-28' : 'min-w-24'}
       value={steps.length > 1 ? `Seq:${steps.join('>>')}` : steps[0] ?? ''}

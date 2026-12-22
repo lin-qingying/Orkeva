@@ -61,10 +61,13 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('in Editor Actions');
     const first = html.indexOf('aria-label="First stroke"');
     const second = html.indexOf('Second stroke', first);
-    const footer = html.indexOf('>OK</button>');
+    const saveButton = /<button\b[^>]*data-tooltip-content="OK \(Enter\)"[^>]*>OK[\s\S]*?<\/button>/.exec(html);
+    const footer = saveButton?.index ?? -1;
     expect(first).toBeGreaterThan(0);
     expect(second).toBeGreaterThan(first);
     expect(footer).toBeGreaterThan(second);
+    expect(saveButton?.[0]).toMatch(/<kbd[^>]*>.*Enter.*<\/kbd>/);
+    expect(saveButton?.[0]).not.toContain('aria-keyshortcuts');
     const firstStatus = /<button type="button" aria-label="First stroke" aria-describedby="([^"]+)" aria-keyshortcuts="Enter Space" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
     expect(firstStatus?.[1]).toBeDefined();
     expect(html).toContain(`id="${firstStatus?.[1]}" role="status" class="sr-only">Click to record: Backspace`);
@@ -98,6 +101,7 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('编辑器操作 / 选区');
     expect(html).toContain('替换已有绑定');
     expect(html).toContain('同时保留');
+    expect(html).not.toMatch(/data-tooltip-content="同时保留\s*\(/);
     expect(html).not.toContain('internal-duplicate');
     expect(html).not.toContain('editor.deleteSelection');
   });

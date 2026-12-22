@@ -1,11 +1,14 @@
 import { useState, type InputHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { Eye, EyeOff } from 'lucide-react';
+import { useI18n } from '../../subsystems/i18n';
+import { IconButton } from './ActionButton';
 
 interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   mono?: boolean;
 }
 
 export function Input({ mono = false, type = 'text', className = '', ...props }: InputProps) {
+  const { t } = useI18n();
   const [revealed, setRevealed] = useState(false);
   const isPassword = type === 'password';
 
@@ -19,14 +22,10 @@ export function Input({ mono = false, type = 'text', className = '', ...props }:
         {...props}
       />
       {isPassword && (
-        <button
-          type="button"
-          tabIndex={-1}
-          onClick={() => setRevealed((v) => !v)}
-          className="absolute right-2 cursor-pointer text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
-        >
-          {revealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-        </button>
+        <IconButton label={t(revealed ? 'common.hidePassword' : 'common.showPassword')} size="xs"
+          icon={revealed ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          disabled={props.disabled} onClick={() => setRevealed(v => !v)}
+          className="!absolute right-1" />
       )}
     </div>
   );

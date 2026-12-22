@@ -1,74 +1,131 @@
-import { useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import {
+  useEffect, useId, useRef, useState, type HTMLAttributes, type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 
-type ButtonTooltipProps = Pick<ButtonHTMLAttributes<HTMLButtonElement>,
-  'title' | 'aria-describedby' | 'onMouseEnter' | 'onMouseLeave' | 'onFocus' | 'onBlur'>;
+export type TooltipTrigger = Pick<HTMLAttributes<HTMLElement>,
+  'aria-describedby' | 'onPointerEnter' | 'onPointerLeave' | 'onFocus' | 'onBlur'> & {
+  'data-tooltip-content'?: string;
+};
 
 interface TooltipProps {
   content: string;
-  children: ReactNode | ((triggerProps: ButtonTooltipProps) => ReactNode);
+  children: ReactNode | ((triggerProps: TooltipTrigger) => ReactNode);
+  /** The trigger already announces this content as its name or shortcut. */
+  decorative?: boolean;
+  disabled?: boolean;
 }
 
-/**
- * Portal-based desktop tooltip with automatic top/bottom flip and horizontal viewport clamping.
- */
-export function Tooltip({ content, children }: TooltipProps) {
-  const id = useId();
-  const anchorRef = useRef<HTMLSpanElement>(null);
-  const [pos, setPos] = useState<{ x: number; y: number; below: boolean } | null>(null);
+const hoverGraceMs = 110;
 
-  const show = (anchor: HTMLElement | null) => {
-    const rect = anchor?.getBoundingClientRect();
-    if (!rect) return;
-    const below = rect.top < 42;
-    const x = Math.max(96, Math.min(rect.left + rect.width / 2, window.innerWidth - 96));
-    setPos({ x, y: below ? rect.bottom + 6 : rect.top - 6, below });
+/** Pointer and keyboard tooltip. No native title competes with this popup. */
+export function Tooltip({ content, children, decorative = false, disabled = false }: TooltipProps) {
+  const id = useId();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const hover = useRef(false);
+  const popupHover = useRef(false);
+  const focus = useRef(false);
+  const dismissed = useRef(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const anchorDocument = anchor?.ownerDocument;
+
+  const clearTimer = () => {
+    if (closeTimer.current !== undefined) clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
   };
-  const hide = () => setPos(null);
-  const visible = Boolean(pos && content);
-  const popup = pos && visible && typeof document !== 'undefined' && createPortal(
-    <div
-      id={id}
-      role="tooltip"
+  const close = () => {
+    clearTimer();
+    hover.current = popupHover.current = focus.current = false;
+    dismissed.current = true;
+    setAnchor(null);
+  };
+  const maybeHide = (grace = false) => {
+    clearTimer();
+    if (hover.current || focus.current || popupHover.current) return;
+    if (!grace) setAnchor(null);
+    else closeTimer.current = setTimeout(() => {
+      if (!hover.current && !focus.current && !popupHover.current) setAnchor(null);
+    }, hoverGraceMs);
+  };
+
+  useEffect(() => {
+    if (disabled) {
+      focus.current = false;
+      maybeHide();
+    }
+  }, [disabled]);
+
+  useEffect(() => () => clearTimer(), []);
+
+  useEffect(() => {
+    if (!anchorDocument) return;
+    const win = anchorDocument.defaultView;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) close();
+    };
+    // Observe, do not consume: dialog/shortcut Escape remains usable.
+    win?.addEventListener('keydown', escape, true);
+    win?.addEventListener('blur', close);
+    win?.addEventListener('resize', close);
+    anchorDocument.addEventListener('scroll', close, true);
+    return () => {
+      win?.removeEventListener('keydown', escape, true);
+      win?.removeEventListener('blur', close);
+      win?.removeEventListener('resize', close);
+      anchorDocument.removeEventListener('scroll', close, true);
+    };
+  }, [anchorDocument]);
+
+  const visible = Boolean(anchor && content && !dismissed.current && anchor.isConnected);
+  const trigger: TooltipTrigger = {
+    'data-tooltip-content': content || undefined,
+    'aria-describedby': visible && !decorative ? id : undefined,
+    onPointerEnter: event => {
+      if (event.pointerType === 'touch' || !content) return;
+      clearTimer();
+      hover.current = true;
+      dismissed.current = false;
+      setAnchor(event.currentTarget);
+    },
+    onPointerLeave: () => {
+      hover.current = false;
+      maybeHide(true);
+    },
+    onFocus: event => {
+      if (disabled || !content || !event.target.matches(':focus-visible')) return;
+      clearTimer();
+      focus.current = true;
+      dismissed.current = false;
+      setAnchor(event.currentTarget);
+    },
+    onBlur: event => {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+      focus.current = false;
+      maybeHide();
+    },
+  };
+  const rect = visible ? anchor?.getBoundingClientRect() : undefined;
+  const width = anchorDocument?.defaultView?.innerWidth ?? 0;
+  const below = rect !== undefined && rect.top < 42;
+  const margin = Math.min(148, width / 2);
+  const popup = rect && anchorDocument && createPortal(
+    <div id={id} role="tooltip" aria-hidden={decorative || undefined}
+      onPointerEnter={() => { clearTimer(); popupHover.current = true; }}
+      onPointerLeave={() => { popupHover.current = false; maybeHide(true); }}
       style={{
-        left: pos.x,
-        top: pos.y,
-        transform: pos.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+        left: Math.max(margin, Math.min(rect.left + rect.width / 2, width - margin)),
+        top: below ? rect.bottom + 6 : rect.top - 6,
+        transform: below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
       }}
-      className="pointer-events-none fixed z-[9999] max-w-[280px] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+      className="fixed z-[9999] max-w-[min(280px,calc(100vw_-_16px))] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
     >
       {content}
-    </div>,
-    document.body,
+    </div>, anchorDocument.body,
   );
 
-  if (typeof children === 'function') {
-    return <>
-      {children({
-        // Native fallback for noninteractive/disabled triggers. Hide it while
-        // the styled tooltip is shown to avoid competing hover text.
-        title: visible ? undefined : content,
-        'aria-describedby': visible ? id : undefined,
-        onMouseEnter: e => show(e.currentTarget),
-        onMouseLeave: hide,
-        onFocus: e => { if (e.currentTarget.matches(':focus-visible')) show(e.currentTarget); },
-        onBlur: hide,
-      })}
-      {popup}
-    </>;
-  }
-
-  return (
-    <span
-      ref={anchorRef}
-      onMouseEnter={() => show(anchorRef.current)}
-      onMouseLeave={hide}
-      onFocus={() => show(anchorRef.current)}
-      onBlur={hide}
-      className="inline-flex items-center"
-    >
-      {children}
-      {popup}
-    </span>
-  );
+  return <>
+    {typeof children === 'function' ? children(trigger) :
+      <span className="inline-flex items-center" {...trigger}>{children}</span>}
+    {popup}
+  </>;
 }

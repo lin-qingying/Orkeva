@@ -1,6 +1,8 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useI18n } from '../../subsystems/i18n';
+import { IconButton } from './ActionButton';
 import { isShortcutCaptureActive } from '../../subsystems/keybindings/recording';
 
 /**
@@ -74,11 +76,12 @@ export function Dialog({
   children,
   hideHeader = false,
   ariaLabel,
-  closeLabel = 'Close',
+  closeLabel,
   trapFocus = false,
   nested = false,
   returnFocus,
 }: DialogProps) {
+  const { t } = useI18n();
   const id = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef(returnFocus);
@@ -179,14 +182,8 @@ export function Dialog({
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={closeLabel}
-              className="shrink-0 cursor-pointer rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <IconButton label={closeLabel ?? t('common.close')} size="xs"
+              icon={<X className="h-4 w-4" />} onClick={onClose} />
           </div>
         )}
         {children}

@@ -19,6 +19,8 @@ export const zhCN = {
   'common.inherit': '跟随默认',
   'common.all': '全选',
   'common.clear': '清空',
+  'common.showPassword': '显示密码',
+  'common.hidePassword': '隐藏密码',
 
   'sidebar.newTask': '新建任务',
   'sidebar.search': '随处搜索',

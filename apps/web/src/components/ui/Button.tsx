@@ -3,6 +3,8 @@ import type { ComponentPropsWithRef, ReactNode } from 'react';
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'plain';
   size?: 'xs' | 'sm' | 'md';
+  /** Square or caller-sized action; the IconButton supplies its own geometry. */
+  iconOnly?: boolean;
   children: ReactNode;
 }
 
@@ -26,6 +28,7 @@ const SIZE_CLASS: Record<NonNullable<ButtonProps['size']>, string> = {
 export function Button({
   variant = 'secondary',
   size = 'sm',
+  iconOnly,
   className = '',
   children,
   ...props
@@ -33,7 +36,7 @@ export function Button({
   return (
     <button
       type="button"
-      className={variant === 'plain' ? className : `inline-flex shrink-0 cursor-pointer items-center justify-center transition-all duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`}
+      className={variant === 'plain' ? className : `inline-flex shrink-0 cursor-pointer items-center justify-center transition-all duration-120 active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-40 ${VARIANT_CLASS[variant]} ${iconOnly ? '' : SIZE_CLASS[size]} ${className}`}
       {...props}
     >
       {children}

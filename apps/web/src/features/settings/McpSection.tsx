@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { McpServerConfig } from '@orkeva/shared';
 import { Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { SectionCard } from '../../components/ui/SectionCard';
@@ -303,17 +304,14 @@ export function McpSection() {
                       }).then(() => scheduleRefresh(900));
                     }}
                   />
-                  <button
-                    type="button"
+                  <IconButton size="auto" tone="danger" label={isZh ? '移除此 MCP 服务' : 'Remove this MCP server'}
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
                     onClick={() => {
                       void patchSettings({
                         mcpServers: settings.mcpServers.filter((x) => x.id !== s.id),
                       }).then(() => scheduleRefresh(600));
                     }}
-                    className="cursor-pointer rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/12 hover:text-rose-500"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    className="rounded p-1" />
                 </div>
               </div>
             );
