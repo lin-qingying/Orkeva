@@ -20,6 +20,7 @@ export interface CommandStep {
   args?: unknown;
   when?: string;
 }
+export type CommandRecordingSession = symbol;
 export interface RecordedCommandStep {
   id: string;
   args?: KeymapJson;
@@ -68,7 +69,7 @@ const MAX_RECORDED_BYTES = 64 * 1024;
 export class CommandRegistry<C = unknown> {
   private readonly entries = new Map<string, Entry<C>>();
   private readonly listeners = new Set<() => void>();
-  private recording?: { steps: RecordedCommandStep[]; bytes: number };
+  private recording?: { session: CommandRecordingSession; steps: RecordedCommandStep[]; bytes: number };
 
   register(definition: CommandDefinition<C>, owner?: CommandOwner): () => void {
     if (!/^[A-Za-z0-9_.:/-]{1,128}$/.test(definition.id)) {
@@ -171,18 +172,30 @@ export class CommandRegistry<C = unknown> {
     return outcome;
   }
 
-  startRecording(): void {
-    this.recording = { steps: [], bytes: 0 };
+  /** A recorder cannot be replaced by another opener. Its token follows
+   * the exact recording through editor remounts and late command receipts. */
+  startRecording(): CommandRecordingSession | null {
+    if (this.recording) return null;
+    const session = Symbol('command-recording');
+    this.recording = { session, steps: [], bytes: 0 };
+    return session;
   }
 
-  isRecording(): boolean {
-    return this.recording !== undefined;
+  isRecording(session?: CommandRecordingSession): boolean {
+    return !!this.recording && (session === undefined || this.recording.session === session);
   }
 
-  stopRecording(): RecordedCommandStep[] {
-    const steps = this.recording?.steps ?? [];
+  stopRecording(session: CommandRecordingSession): RecordedCommandStep[] | null {
+    if (this.recording?.session !== session) return null;
+    const steps = this.recording.steps;
     this.recording = undefined;
     return steps;
+  }
+
+  cancelRecording(session: CommandRecordingSession): boolean {
+    if (this.recording?.session !== session) return false;
+    this.recording = undefined;
+    return true;
   }
 
   private async execute(

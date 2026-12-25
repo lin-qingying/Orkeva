@@ -25,6 +25,7 @@ import { BindingCaptureButton } from './BindingCaptureButton';
 import { BindingEditor } from './BindingEditor';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import { CommandMacroPanel } from './CommandMacroPanel';
+import { macroFingerprint } from './macro-recording-owner';
 import { ShortcutDiagnostics } from './ShortcutDiagnostics';
 import { menuAnchor, ShortcutSettingsMenu, type ShortcutMenuAnchor, type ShortcutMenuItem } from './KeybindingSettingsMenu';
 import { KeybindingPreferencesDialog } from './KeybindingPreferencesDialog';
@@ -427,9 +428,13 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       onChoosePreset={choosePreset} interval={interval} onSaveInterval={value => persist({ keybindingTapIntervalMs: value })} />}
     {sheet === 'macro' && <Dialog open nested ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.macro')}>
       <div className="max-h-[70dvh] overflow-auto p-4">
-        <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => { setSheet(null); setEditor(binding); }} save={macro => {
+        <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => { setSheet(null); setEditor(binding); }} save={async (macro, recordingBaseline) => {
           const current = currentMap();
-          return persist({ keymap: { ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] } }, false);
+          if (recordingBaseline !== undefined &&
+              macroFingerprint(current.macros?.find(m => m.id === macro.id)) !== recordingBaseline) return false;
+          const accepted = await persist({ keymap: { ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] } }, false);
+          return accepted && (recordingBaseline === undefined ||
+            macroFingerprint(currentMap().macros?.find(m => m.id === macro.id)) === macroFingerprint(macro));
         }} />
       </div>
     </Dialog>}

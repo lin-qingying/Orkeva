@@ -104,6 +104,22 @@ describe('CommandRegistry', () => {
     expect(calls).toEqual(['select', 'save', 'undo']);
   });
 
+  it('requires the exact recorder session to stop or cancel and will not replace an active recording', async () => {
+    const registry = new CommandRegistry();
+    registry.register({ id: 'safe', title: 'Safe', recordable: true, execute: () => undefined });
+    const first = registry.startRecording()!;
+    expect(registry.startRecording()).toBeNull();
+    expect(registry.stopRecording(Symbol())).toBeNull();
+    expect(registry.cancelRecording(Symbol())).toBe(false);
+    expect(registry.isRecording(first)).toBe(true);
+    await registry.dispatch('safe', {});
+    expect(registry.cancelRecording(first)).toBe(true);
+    const second = registry.startRecording()!;
+    expect(second).not.toBe(first);
+    expect(registry.stopRecording(first)).toBeNull();
+    expect(registry.stopRecording(second)).toEqual([]);
+  });
+
   it('honors cancellation and never records unapproved commands or raw args', async () => {
     const registry = new CommandRegistry();
     const run = vi.fn();
@@ -113,11 +129,11 @@ describe('CommandRegistry', () => {
       id: 'choice', title: 'Choice', execute: run,
       recordable: (args) => ({ choice: (args as { choice: string }).choice }),
     });
-    registry.startRecording();
+    const recording = registry.startRecording()!;
     const args = { choice: 'layout', sensitive: 'ignored' };
     for (const id of ['private', 'public', 'choice']) await registry.dispatch(id, {}, { args });
     await registry.dispatchMacro([{ id: 'public' }], {});
-    expect(registry.stopRecording()).toEqual([{ id: 'public' }, { id: 'choice', args: { choice: 'layout' } }]);
+    expect(registry.stopRecording(recording)).toEqual([{ id: 'public' }, { id: 'choice', args: { choice: 'layout' } }]);
 
     const controller = new AbortController();
     registry.register({ id: 'cancel', title: 'Cancel', execute: () => controller.abort() });

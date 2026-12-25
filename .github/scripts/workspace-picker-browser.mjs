@@ -58,6 +58,7 @@ import { exerciseVisibleIconActions } from './visible-icon-action-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
 import { exerciseMacroDraftSaveOwnership } from './macro-draft-save-browser.mjs';
+import { exerciseMacroRecordingOwner } from './macro-recording-owner-browser.mjs';
 import { exerciseMacroIdentityAndReset } from './macro-identity-reset-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
@@ -392,6 +393,7 @@ try {
     await exerciseSettingsTransactions(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseSettingsReadRecovery(browser, { url }, locale);
     await exerciseSearchEverywhere(browser, { url });
+    await exerciseMacroRecordingOwner(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) {
       await exerciseMacroDraftSaveOwnership(browser, { url }, locale);
       for (const scenario of ['settings', 'panel', 'search', 'search-id', 'reset']) {
