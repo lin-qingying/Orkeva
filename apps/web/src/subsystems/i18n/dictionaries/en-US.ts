@@ -78,6 +78,8 @@ export const enUS: Record<TranslationKey, string> = {
   'composer.focusedNode': 'Focused',
   'composer.searchFiles': 'Search repository files…',
   'composer.noFilesFound': 'No matching files',
+  'composer.fileSearchFailed': 'Could not search project files.',
+  'composer.retryFileSearch': 'Retry file search',
   'composer.send': 'Send',
   'composer.loadingWorkspace': 'Opening the workspace…',
   'composer.loadingModels': 'Loading models…',

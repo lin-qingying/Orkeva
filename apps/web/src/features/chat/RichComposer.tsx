@@ -28,6 +28,8 @@ import {
 import { MenuSurface, type MenuInitialFocus } from '../../components/ui/MenuSurface';
 import { useAnchoredPopover } from '../../components/ui/anchored-popover';
 import { stopPopupEvent, useComboboxResults } from '../../components/ui/combobox-results';
+import { useScopedSearch } from '../../components/ui/scoped-search-resource';
+import { readProjectFileSearch } from '../../services/project-file-search';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { plainEditorEnterDecision, useEditorComposition } from '../../components/ui/editor-composition';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
@@ -407,8 +409,15 @@ function OwnedRichComposer({
     chooser.current = null;
   }, [activeTaskId, activeProject?.id, taskModel?.id]);
   const [fileQuery, setFileQuery] = useState('');
-  const [fileResults, setFileResults] = useState<string[]>([]);
-  const [fileSearchBusy, setFileSearchBusy] = useState(false);
+  const searchProjectId = activeProject?.id;
+  const fileSearchScope = filePickerOpen && searchProjectId ? JSON.stringify([owner, visit, searchProjectId]) : null;
+  const readProjectFiles = useCallback(async (query: string) => {
+    if (!searchProjectId) throw new Error('No project for file search');
+    return readProjectFileSearch(await apiClient.searchProjectFiles(searchProjectId, query));
+  }, [searchProjectId]);
+  const fileSearch = useScopedSearch(fileSearchScope, fileQuery, readProjectFiles);
+  const fileResults = fileSearch.items;
+  const fileSearchBusy = fileSearch.phase === 'loading';
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerComposition = useEditorComposition();
@@ -416,7 +425,7 @@ function OwnedRichComposer({
   const pickerRef = useRef<HTMLDivElement>(null);
   const fileFilterRef = useRef<HTMLInputElement>(null);
   const fileBrowseRef = useRef<HTMLButtonElement>(null);
-  const fileMatches = useComboboxResults(fileResults, filePickerOpen, path => path);
+  const fileMatches = useComboboxResults(fileResults, filePickerOpen, path => path, JSON.stringify([fileSearchScope, fileQuery]));
   const filePopup = useAnchoredPopover({
     id: fileMatches.listId + '-popup', open: Boolean(filePickerOpen && activeProject), mounted: Boolean(filePickerOpen && activeProject),
     trigger: textareaRef, panel: pickerRef, focusOnOpen: true, onClose: () => setFilePickerOpen(false),
@@ -522,26 +531,6 @@ function OwnedRichComposer({
     const maxH = size === 'hero' ? 220 : 160;
     el.style.height = `${Math.min(maxH, Math.max(minH, el.scrollHeight))}px`;
   }, [value, size]);
-
-  useEffect(() => {
-    if (!filePickerOpen || !activeProject) return;
-    let cancelled = false;
-    setFileSearchBusy(true);
-    void apiClient
-      .searchProjectFiles(activeProject.id, fileQuery)
-      .then((res) => {
-        if (!cancelled) setFileResults(res.files);
-      })
-      .catch(() => {
-        if (!cancelled) setFileResults([]);
-      })
-      .finally(() => {
-        if (!cancelled) setFileSearchBusy(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [filePickerOpen, fileQuery, activeProject]);
 
   const updateProjectPosition = useCallback(() => {
     const width = Math.min(256, Math.max(0, window.innerWidth - 20));
@@ -911,8 +900,6 @@ function OwnedRichComposer({
         setPlusMenuOpen(false);
         setProjectMenuOpen(false);
         setModeMenu(null);
-        setFileResults([]);
-        setFileSearchBusy(true);
         setFilePickerOpen(true);
         setFileQuery('');
       }
@@ -920,6 +907,7 @@ function OwnedRichComposer({
   };
 
   const openProjectFileBrowser = (suggestedRelativePath?: string) => {
+    if (suggestedRelativePath !== undefined && (fileSearch.phase !== 'ready' || !fileResults.includes(suggestedRelativePath))) return;
     if (!activeProject || chooser.current || !filePopup.ownsFocus() || !filePopup.close(true)) return;
     const id = activeProject.id;
     void runFileChoice(async signal => {
@@ -939,7 +927,7 @@ function OwnedRichComposer({
     const enter = plainEditorEnterDecision(event.nativeEvent);
     if (enter === 'pass') return;
     event.preventDefault();
-    if (enter === 'activate' && !fileSearchBusy && fileMatches.active !== undefined) {
+    if (enter === 'activate' && fileSearch.phase === 'ready' && fileMatches.active !== undefined) {
       openProjectFileBrowser(fileMatches.active);
     }
   };
@@ -1033,8 +1021,6 @@ function OwnedRichComposer({
               onChange={(event) => {
                 const next = event.target.value;
                 if (next === fileQuery) return;
-                setFileResults([]);
-                setFileSearchBusy(true);
                 fileMatches.reset();
                 setFileQuery(next);
               }}
@@ -1074,7 +1060,18 @@ function OwnedRichComposer({
                 </button>
               ))}
             </div>
-            {!fileResults.length && (
+            {fileSearch.phase === 'error' ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+                <p role="alert" className="text-[11.5px] text-rose-600 dark:text-rose-400">{t('composer.fileSearchFailed')}</p>
+                <ActionButton label={t('composer.retryFileSearch')} variant="secondary" size="xs" touchTarget="comfortable"
+                  onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
+                  onClick={() => {
+                    if (!filePopup.ownsFocus()) return;
+                    fileFilterRef.current?.focus({ preventScroll: true });
+                    fileSearch.retry();
+                  }} />
+              </div>
+            ) : (fileSearchBusy || (fileSearch.phase === 'ready' && !fileResults.length)) && (
               <div role="status" className="px-3 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
                 {fileSearchBusy ? (isZh ? '正在搜索…' : 'Searching files…') : t('composer.noFilesFound')}
               </div>

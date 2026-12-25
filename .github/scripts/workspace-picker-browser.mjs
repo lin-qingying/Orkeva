@@ -51,6 +51,7 @@ import { exerciseMcpCatalogOwnership } from './mcp-catalog-ownership-browser.mjs
 import { exerciseStorageOwnership } from './storage-ownership-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseDraftAttachmentActions, exerciseMoveDestinationActions, exerciseModelEmptyActions } from './business-action-composition-browser.mjs';
+import { exerciseComposerFileSearch } from './composer-file-search-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.mjs';
 import { exerciseSlashSuggestions } from './slash-suggestions-browser.mjs';
@@ -457,6 +458,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) {
       const config = { url, projectRoot: latest };
       await exerciseDraftAttachmentActions(browser, config, locale);
+      await exerciseComposerFileSearch(browser, config, locale);
       await exerciseMoveDestinationActions(browser, config, locale);
       await exerciseModelEmptyActions(browser, config, locale, 'retry');
       await exerciseModelEmptyActions(browser, config, locale, 'configure');

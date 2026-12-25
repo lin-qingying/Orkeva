@@ -76,6 +76,8 @@ export const zhCN = {
   'composer.focusedNode': '当前节点',
   'composer.searchFiles': '搜索项目文件…',
   'composer.noFilesFound': '未找到匹配文件',
+  'composer.fileSearchFailed': '无法搜索项目文件。',
+  'composer.retryFileSearch': '重试文件搜索',
   'composer.send': '发送',
   'composer.loadingWorkspace': '正在打开工作台…',
   'composer.loadingModels': '正在加载模型…',
