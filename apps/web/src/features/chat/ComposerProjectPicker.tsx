@@ -1,3 +1,5 @@
+import { ProjectListFeedback } from '../projects/ProjectListFeedback';
+import { useProjectStore } from '../../stores/projectStore';
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Project } from '@orkeva/shared';
 import { Check, Folder, Plus, Search } from 'lucide-react';
@@ -56,6 +58,8 @@ export function ComposerProjectPicker({
   const searchLabel = zh ? '搜索项目' : 'Search projects';
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const loadStatus = useProjectStore(s => s.loadStatus);
   const create = useRef<HTMLButtonElement>(null);
   const composition = useEditorComposition();
   const [query, setQuery] = useState('');
@@ -104,9 +108,11 @@ export function ComposerProjectPicker({
         stopPopupEvent(event);
         if (event.key !== 'Tab' || !ownsKey(event.nativeEvent)) return;
         if (!event.shiftKey && event.target === search.current && create.current) {
-          event.preventDefault(); create.current.focus({ preventScroll: true });
+          event.preventDefault(); (retry.current ?? create.current).focus({ preventScroll: true });
+        } else if (retry.current && event.target === retry.current) {
+          event.preventDefault(); (event.shiftKey ? search.current : create.current)?.focus({ preventScroll: true });
         } else if (event.shiftKey && event.target === create.current && search.current) {
-          event.preventDefault(); search.current.focus({ preventScroll: true });
+          event.preventDefault(); (retry.current ?? search.current).focus({ preventScroll: true });
         } else {
           // The portal sits after the app in DOM order. Continue native Tab from
           // the launcher, rather than stepping through the end of document.
@@ -147,7 +153,8 @@ export function ComposerProjectPicker({
             );
           })}
         </div>
-        {!options.length && <div role="status" className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+        <ProjectListFeedback retryRef={retry} focusAfterRetry={() => search.current?.focus({ preventScroll: true })} />
+        {loadStatus === 'ready' && !options.length && <div role="status" className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
           {projects.length ? (zh ? '未找到项目' : 'No matching projects') : (zh ? '暂无项目' : 'No projects yet')}
         </div>}
       </div>

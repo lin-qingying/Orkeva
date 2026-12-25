@@ -15,6 +15,7 @@ import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } f
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
+import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
 import { exerciseNetworkProbeOwnership } from './network-probe-ownership-browser.mjs';
@@ -342,6 +343,7 @@ try {
     await exerciseNetworkProbeOwnership(browser, { url });
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });

@@ -112,7 +112,9 @@ interface GraphWorkspaceState {
 
   // Actions
   setWsConnected: (connected: boolean) => void;
-  openTask: (taskId: string) => Promise<void>;
+  openTask: (taskId: string, createdAt?: TaskSummary['createdAt']) => Promise<void>;
+  /** Selection is idempotent for this exact task visit; openTask explicitly reloads. */
+  activateTask: (task: Pick<TaskSummary, 'id' | 'createdAt'>) => Promise<void>;
   syncActiveTaskSilently: () => Promise<Graph | null | undefined>;
   clearActiveTask: () => void;
   applyEvent: (event: WsServerEvent) => void;
@@ -165,6 +167,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   const dirtyDragScopes = new Map<string, DragScope>();
   let taskVisit = 0;
   let loadedVisit = -1;
+  let openingCreatedAt: TaskSummary['createdAt'] | undefined;
   let detailOrder = 0;
   const historyOrigins = new WeakMap<CanvasUndoEntry, CanvasTaskVisit>();
   let pendingHistory: { origin: CanvasTaskVisit } | null = null;
@@ -413,7 +416,16 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       });
     },
 
-    openTask: async (taskId) => {
+    activateTask: async (task) => {
+      const state = get();
+      if (state.activeTaskId === task.id &&
+          ((state.loadingTask && openingCreatedAt === task.createdAt) ||
+           (!state.loadingTask && loadedVisit === taskVisit && state.activeTask?.createdAt === task.createdAt))) return;
+      await state.openTask(task.id, task.createdAt);
+    },
+
+    openTask: async (taskId, createdAt) => {
+      openingCreatedAt = createdAt;
       const visit = ++taskVisit;
       // Flush dragged node positions for the previous task before switching
       if (get().activeTaskId && get().activeTaskId !== taskId) {

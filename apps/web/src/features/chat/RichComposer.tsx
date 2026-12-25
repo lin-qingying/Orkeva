@@ -1017,6 +1017,8 @@ export function RichComposer({
                     setPlusMenuOpen(false);
                     setFilePickerOpen(false);
                     event.currentTarget.focus({ preventScroll: true });
+                    const projectState = useProjectStore.getState();
+                    if (projectState.loadStatus === 'error' || projectState.loadStatus === 'idle') void projectState.loadProjects();
                     setProjectMenuOpen(true);
                   }}
                   className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition ${

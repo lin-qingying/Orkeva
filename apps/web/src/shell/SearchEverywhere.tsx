@@ -53,7 +53,7 @@ export function SearchEverywhere() {
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
-  const openTask = useGraphStore((s) => s.openTask);
+  const activateTask = useGraphStore((s) => s.activateTask);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
   const selectNode = useGraphStore((s) => s.selectNode);
   const input = useRef<HTMLInputElement>(null);
@@ -120,7 +120,7 @@ export function SearchEverywhere() {
         icon: Layers,
         action: () => {
           setRoute({ kind: 'task', taskId: task.id });
-          void openTask(task.id);
+          void activateTask(task);
         },
       });
     }
@@ -149,7 +149,7 @@ export function SearchEverywhere() {
     savedMacros,
     graph,
     locale,
-    openTask,
+    activateTask,
     projects,
     selectNode,
     setRoute,

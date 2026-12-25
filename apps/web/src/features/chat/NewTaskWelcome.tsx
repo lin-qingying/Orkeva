@@ -99,7 +99,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
       if (!task?.id?.trim() || task.projectId !== projectId) throw new Error('Unexpected canvas task acknowledgement');
       setForceCanvasTask(task.id);
       setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id);
+      await openTask(task.id, task.createdAt);
     } catch {
       if (ownsWelcome()) {
         notify(isZh ? '无法打开活图画布' : 'Could not open canvas', { kind: 'error', announce: true });
@@ -120,7 +120,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
       const node = await spawnToolNodeOnTask(task.id, toolKind, isZh);
       setForceCanvasTask(task.id);
       setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id);
+      await openTask(task.id, task.createdAt);
       selectNode(node.id);
       openToolWorkbench(node.id);
     } catch (err) {
@@ -160,7 +160,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
 
       setForceCanvasTask(null);
       setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id);
+      await openTask(task.id, task.createdAt);
       setSendingMessage(true);
       try {
         const res = await apiClient.sendChatMessage(task.id, {

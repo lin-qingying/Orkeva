@@ -1,3 +1,4 @@
+import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
 import { useEditorComposition } from '../components/ui/editor-composition';
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
@@ -102,11 +103,12 @@ export function Sidebar() {
   const deleteTask = useTaskStore((s) => s.deleteTask);
   const loadTasks = useTaskStore((s) => s.loadTasks);
 
-  const openTask = useGraphStore((s) => s.openTask);
+  const activateTask = useGraphStore((s) => s.activateTask);
   const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
   const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const wsConnected = useGraphStore((s) => s.wsConnected);
 
+  const projectsHeading = useRef<HTMLButtonElement>(null);
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [menuState, setMenuState] = useState<MenuState | null>(null);
@@ -135,7 +137,7 @@ export function Sidebar() {
 
   const handleOpenTask = (task: TaskSummary) => {
     setRoute({ kind: 'task', taskId: task.id });
-    void openTask(task.id);
+    void activateTask(task);
   };
 
   const finishRename = (kind: MenuOwner['kind'], id: string, field?: HTMLInputElement) => {
@@ -456,7 +458,7 @@ export function Sidebar() {
         {/* Projects */}
         <div>
           <div className="mb-1 flex min-h-7 items-center justify-between pr-1 pl-1.5">
-            <ActionButton label={t('sidebar.projects')} tooltip={false} variant="ghost" size="auto" touchTarget="comfortable"
+            <ActionButton ref={projectsHeading} label={t('sidebar.projects')} tooltip={false} variant="ghost" size="auto" touchTarget="comfortable"
               onClick={() => setProjectsExpanded((v) => !v)}
               aria-expanded={projectsExpanded}
               className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
@@ -477,6 +479,7 @@ export function Sidebar() {
 
           {projectsExpanded && (
             <div className="space-y-0.5">
+              <ProjectListFeedback focusAfterRetry={() => projectsHeading.current?.focus({ preventScroll: true })} />
               {projects.map((proj, projectIndex) => {
                 const projectTarget = projectTargets[projectIndex]!;
                 const isExpanded = expandedProjectIds[proj.id] ?? false;

@@ -4,6 +4,9 @@ import { ProjectSchema, type Project } from '@orkeva/shared';
 import { ComposerProjectPicker, composerProjectOptions } from './ComposerProjectPicker';
 
 const state = vi.hoisted(() => ({ settings: { locale: 'en-US' } }));
+vi.mock('../../stores/projectStore', () => ({
+  useProjectStore: (select: (store: { loadStatus: 'ready' }) => unknown) => select({ loadStatus: 'ready' }),
+}));
 vi.mock('../../stores/settingsStore', () => ({
   useSettingsStore: (select: (store: typeof state) => unknown) => select(state),
 }));

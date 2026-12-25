@@ -59,7 +59,7 @@ export function DesktopShell() {
   const loadProviders = useProviderStore((s) => s.loadProviders);
 
   const applyEvent = useGraphStore((s) => s.applyEvent);
-  const openTask = useGraphStore((s) => s.openTask);
+  const activateTask = useGraphStore((s) => s.activateTask);
   const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
   const setWsConnected = useGraphStore((s) => s.setWsConnected);
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
@@ -107,7 +107,7 @@ export function DesktopShell() {
         const initial = settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
         if (initial) {
           setRoute({ kind: 'task', taskId: initial.id });
-          void openTask(initial.id);
+          void activateTask(initial);
         }
       }
       // Only mount an editable new-task draft after any automatic navigation.
@@ -148,7 +148,7 @@ export function DesktopShell() {
     loadProviders,
     loadSettings,
     loadTasks,
-    openTask,
+    activateTask,
     setFollowActive,
     setRoute,
     setWsConnected,
