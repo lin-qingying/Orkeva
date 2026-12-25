@@ -30,7 +30,6 @@ import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { disambiguateActionTargets } from '../../components/ui/action-target-names';
 import { plainPopoverKey } from '../../components/ui/anchored-popover';
 import { Button } from '../../components/ui/Button';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { FieldRow } from '../../components/ui/SectionCard';
@@ -64,6 +63,7 @@ import {
 import { DiffViewer } from './DiffViewer';
 import { recordedAttempts, RunInputManifest } from './RunInputManifest';
 import { useExpandedInspectorFocus } from './expanded-inspector-focus';
+import { CheckpointRestoreAction } from '../changes/CheckpointRestoreAction';
 
 type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 
@@ -181,7 +181,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const [showRawXml, setShowRawXml] = useState(false);
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [applyingWorktree, setApplyingWorktree] = useState(false);
   const { options: catalogModels } = useModelCatalog();
   const budgetEditorRef = useRef<HTMLDivElement>(null);
@@ -625,13 +624,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                       <History className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{node.artifact.gitCheckpoint}</span>
                     </div>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => setConfirmRestoreOpen(true)}
-                    >
-                      {t('changes.restoreCheckpoint')}
-                    </Button>
+                    <CheckpointRestoreAction node={node} />
                   </div>
                 )}
 
@@ -1092,33 +1085,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           {renderContent(true)}
         </div>
       </Dialog>
-
-      <ConfirmDialog
-        open={confirmRestoreOpen}
-        title={t('changes.restoreTitle')}
-        description={t('changes.restoreDesc')}
-        confirmLabel={t('changes.restoreCheckpoint')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setConfirmRestoreOpen(false)}
-        onConfirm={() => {
-          setConfirmRestoreOpen(false);
-          void apiClient
-            .restoreCheckpoint(activeTaskId, node.id)
-            .then((res) => {
-              notify(
-                t('changes.restored', {
-                  restored: res.restoredFiles.length,
-                  deleted: res.deletedFiles.length,
-                }),
-                { kind: 'success' },
-              );
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Restore failed', { kind: 'error' }),
-            );
-        }}
-      />
     </>
   );
 }

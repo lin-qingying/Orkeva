@@ -1,5 +1,7 @@
 import type { GraphNode } from '@orkeva/shared';
 import { describe, expect, it } from 'vitest';
+import { translate } from '../subsystems/i18n';
+import { presentCommandMacro } from '../subsystems/keybindings/macro-presentation';
 import { filterSearchItems, nodeSearchText } from './search-everywhere-search';
 
 const bad = { type: 'code', status: 'failed', meta: { branchLabel: 'repair-west' } } as const;
@@ -86,5 +88,21 @@ describe('first-class cards in node lookup', () => {
       expect(item.sublabel).toBe(`${type} · Pending`);
       expect(filterSearchItems([item], `${type} · pending`)).toEqual([item]);
     }
+  });
+});
+
+
+describe('saved macro discovery', () => {
+  it.each(['en-US', 'zh-CN'] as const)('keeps same-name macros distinguishable and finds an exact 18th identity in %s', locale => {
+    const ids = [...Array.from({ length: 17 }, (_, i) => 'qa.shared.' + i), 'qa.shared'];
+    const entries = ids.map(id => {
+      const display = presentCommandMacro({ id, name: 'Same macro', steps: [{ id: 'toggleSidebar' }] },
+        (key, vars) => translate(locale, key, vars));
+      return { id, group: 'Commands', label: display.label, sublabel: display.identity, stableId: display.id };
+    });
+    expect(new Set(entries.map(item => item.label)).size).toBe(18);
+    expect(filterSearchItems(entries, 'Same macro')).toEqual(entries.slice(0, 16));
+    expect(filterSearchItems(entries, ids[17]!)[0]?.id).toBe(ids[17]); // otherwise the prefix cap hides it
+    expect(filterSearchItems(entries, 'Same macro qa.shared.16').map(item => item.id)).toEqual(['qa.shared.16']);
   });
 });

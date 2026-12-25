@@ -195,7 +195,12 @@ export function Dialog({
         else if (returnLayer !== top) return;
         if (opener && isPresentFocusTarget(opener) &&
             (!top || top.panel.contains(opener) || isOwnedDialogPortal(top.id, opener))) {
-          if (!isDisabledFocusTarget(opener)) {
+          // A confirmed native action may temporarily be ARIA-disabled
+          // while its receipt is pending. Restore its exact existing focus
+          // rather than treating it like a natively disabled/missing button.
+          // Initial focus and Tab traversal still exclude disabled actions.
+          const pendingOpener = opener.matches('[aria-busy="true"][aria-disabled="true"]:not(:disabled)');
+          if (!isDisabledFocusTarget(opener) || pendingOpener) {
             opener.focus({ preventScroll: true });
             // A real focus() can be ignored during a just-revealed layout.
             // Retry only while the same eligible opener still leaves focus on body.

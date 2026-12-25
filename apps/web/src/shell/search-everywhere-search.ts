@@ -7,6 +7,8 @@ export interface SearchableItem {
   label: string;
   group: string;
   sublabel?: string;
+  /** Optional persisted identity; never infer an identity from a display name. */
+  stableId?: string;
   nodeSearchAliases?: readonly string[];
 }
 
@@ -33,13 +35,17 @@ export function nodeSearchText(node: NodeDisplayShape<string> & Pick<GraphNode, 
 }
 
 export function filterSearchItems<T extends SearchableItem>(items: readonly T[], query: string): T[] {
-  const q = query.trim().toLowerCase();
+  const raw = query.trim(), q = raw.toLowerCase();
   if (!q) return items.slice(0, 14);
   const terms = q.split(/\s+/u);
-  return items.filter((item) => {
-    const fields = [item.label, item.group, ...(item.nodeSearchAliases ?? [item.sublabel ?? ''])]
-      .map((value) => value.toLowerCase());
-    const includes = (term: string) => fields.some((value) => value.includes(term));
-    return includes(q) || (item.nodeSearchAliases !== undefined && terms.every(includes));
-  }).slice(0, 16);
+  const matched = items.filter((item) => {
+    const fields = [item.label, item.group, ...(item.nodeSearchAliases ?? [item.sublabel ?? '']),
+      ...(item.stableId !== undefined ? [item.stableId] : [])].map(value => value.toLowerCase());
+    const includes = (term: string) => fields.some(value => value.includes(term));
+    return includes(q) || ((item.nodeSearchAliases !== undefined || item.stableId !== undefined) && terms.every(includes));
+  });
+  // Exact persisted ID takes precedence over shared prefixes before the cap.
+  // Keep ordinary queries and non-exact discovery in their original order.
+  const exact = matched.filter(item => item.stableId === raw);
+  return (exact.length ? [...exact, ...matched.filter(item => item.stableId !== raw)] : matched).slice(0, 16);
 }

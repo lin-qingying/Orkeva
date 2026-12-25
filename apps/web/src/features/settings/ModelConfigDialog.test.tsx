@@ -88,7 +88,6 @@ describe('accessible model capability settings', () => {
     expect(byText('high')).toContain('aria-pressed="false"');
     expect(byText('ultra')).toContain('aria-hidden="true"');
     expectLinkedInput(html, 'Custom effort level');
-    expectLinkedInput(html, 'Thinking budget tokens (optional)');
   });
 
   it('localizes input and output choices independently', () => {
@@ -102,8 +101,8 @@ describe('accessible model capability settings', () => {
 
 describe('native model fields', () => {
   for (const [locale, labels] of [
-    ['en-US', ['Display name', 'Maker', 'Context window', 'Max input', 'Max output']],
-    ['zh-CN', ['显示别名', '厂商分组', '总上下文窗口', '最大输入 Token', '最大输出 Token']],
+    ['en-US', ['Display name', 'Maker', 'Context window', 'Max input', 'Max output', 'Thinking budget tokens (optional)']],
+    ['zh-CN', ['显示别名', '厂商分组', '总上下文窗口', '最大输入 Token', '最大输出 Token', '思考 Token 预算（可选）']],
   ] as const) {
     it(`connects visible captions to their real editable controls in ${locale}`, () => {
       const html = renderFirstModel(locale);
@@ -114,6 +113,10 @@ describe('native model fields', () => {
         const input = html.match(/<input\b[^>]*>/g)
           ?.find(tag => tag.includes(`id="${caption?.[1]}"`));
         expect(input, 'focusable input for ' + label).toBeDefined();
+        if (label === 'Thinking budget tokens (optional)' || label === '思考 Token 预算（可选）') {
+          expect(input).toContain('type="number"');
+          expect(input).toContain('value="1024"');
+        }
       }
     });
   }

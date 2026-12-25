@@ -3,17 +3,16 @@ import type { WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
-import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { formatCostUsd, formatTokens } from '../canvas/theme';
 import { DiffViewer } from '../inspector/DiffViewer';
 import { currentChangesAvailability, useChangesAvailability } from './changes-availability';
+import { CheckpointRestoreAction, subscribeCheckpointRestored } from './CheckpointRestoreAction';
 
 type RepoScope = { taskId: string; projectId: string; visit: number };
 type RepoRead = RepoScope & (
@@ -24,7 +23,6 @@ type RepoRead = RepoScope & (
 
 export function ChangesDrawer() {
   const { t } = useI18n();
-  const notify = useNotificationStore((s) => s.notify);
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const { taskId, graph, project: activeProject, enabled } = useChangesAvailability();
@@ -35,8 +33,6 @@ export function ChangesDrawer() {
   const [tab, setTab] = useState<'graph_diff' | 'repo_git' | 'checkpoints'>('graph_diff');
   const [repoRead, setRepoRead] = useState<RepoRead | null>(null);
   const repoRequest = useRef(0);
-  const [pendingRestoreNodeId, setPendingRestoreNodeId] = useState<string | null>(null);
-  const [restoring, setRestoring] = useState(false);
 
   const refreshRepoGit = useCallback(() => {
     if (!taskId || !projectId) return;
@@ -64,6 +60,8 @@ export function ChangesDrawer() {
     if (open) refreshRepoGit();
     return () => { repoRequest.current++; };
   }, [open, refreshRepoGit]);
+
+  useEffect(() => subscribeCheckpointRestored(refreshRepoGit), [refreshRepoGit]);
 
   useEffect(() => {
     if (open && !enabled) setOpen(false);
@@ -264,11 +262,7 @@ export function ChangesDrawer() {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <ActionButton label={t('changes.restoreCheckpoint')} icon={<RotateCcw className="h-3 w-3" />}
-                        variant="secondary"
-                        size="xs"
-                        disabled={restoring}
-                        onClick={() => setPendingRestoreNodeId(n.id)} />
+                      <CheckpointRestoreAction node={n} icon={<RotateCcw className="h-3 w-3" />} />
                       <Button
                         variant="ghost"
                         size="xs"
@@ -287,38 +281,6 @@ export function ChangesDrawer() {
           )}
         </div>
       </div>
-
-      <ConfirmDialog
-        open={Boolean(pendingRestoreNodeId)}
-        title={t('changes.restoreTitle')}
-        description={t('changes.restoreDesc')}
-        confirmLabel={t('changes.restoreCheckpoint')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setPendingRestoreNodeId(null)}
-        onConfirm={() => {
-          if (!taskId || !checkpointNodes.some(node => node.id === pendingRestoreNodeId) || !pendingRestoreNodeId) return;
-          const nodeId = pendingRestoreNodeId;
-          setPendingRestoreNodeId(null);
-          setRestoring(true);
-          void apiClient
-            .restoreCheckpoint(taskId, nodeId)
-            .then((res) => {
-              notify(
-                t('changes.restored', {
-                  restored: res.restoredFiles.length,
-                  deleted: res.deletedFiles.length,
-                }),
-                { kind: 'success' },
-              );
-              refreshRepoGit();
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Restore failed', { kind: 'error' }),
-            )
-            .finally(() => setRestoring(false));
-        }}
-      />
     </Dialog>
   );
 }

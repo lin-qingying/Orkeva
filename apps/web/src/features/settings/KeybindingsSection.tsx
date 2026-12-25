@@ -16,6 +16,7 @@ import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 import { KEYBINDING_DEFINITIONS, KEYBINDING_PRESETS } from '../../subsystems/keybindings/registry';
 import { canonicalGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
+import { macroBindingId, presentCommandMacro } from '../../subsystems/keybindings/macro-presentation';
 import {
   EMPTY_KEYMAP, MAX_KEYMAP_IMPORT_BYTES, exportKeymap, importKeymap, bindingComboForPlatform, resolveKeymapDefinitions, upsertKeymapPatch, resetKeymapPatch,
 } from '../../subsystems/keybindings/keymap';
@@ -135,19 +136,19 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const catalogById = new Map(catalog.map(c => [c.id, c]));
   const defaults = new Map<string, typeof KEYBINDING_DEFINITIONS[number]>(KEYBINDING_DEFINITIONS.map(d => [d.id, d]));
   const rows = new Map<string, Row>();
-  const macroNameFor = (binding: KeymapBinding) => {
-    const args = binding.args;
-    const macroId = binding.commandId === RUN_KEYMAP_MACRO_COMMAND_ID && args && typeof args === 'object' && !Array.isArray(args) ? args.id : undefined;
-    return map.macros?.find(m => m.id === macroId)?.name;
+  const macroPresentationFor = (binding: KeymapBinding) => {
+    const id = macroBindingId(binding);
+    const macro = map.macros?.find(m => m.id === id);
+    return macro ? presentCommandMacro(macro, t) : undefined;
   };
   const rowFor = (binding: KeymapBinding, source: string, maskedCombo?: string): Row => {
     const meta = catalogById.get(binding.commandId), def = defaults.get(binding.commandId);
     // Do not serialize effective-only source metadata into a strict persisted binding.
     const { id, commandId, scope, combo, when, priority, args, allowWhileTyping, allowWithModal, platformCombos } = binding;
-    const macroName = macroNameFor(binding);
+    const macroIdentity = macroPresentationFor(binding);
     return {
-      binding: { id, commandId, scope, combo, when, priority, args, allowWhileTyping, allowWithModal, platformCombos }, source, title: macroName ?? (def ? t(def.labelKey) : meta?.title ?? binding.commandId),
-      category: meta?.category ?? binding.scope, registered: Boolean(def || meta || macroName), maskedCombo,
+      binding: { id, commandId, scope, combo, when, priority, args, allowWhileTyping, allowWithModal, platformCombos }, source, macroIdentity, title: macroIdentity?.label ?? (def ? t(def.labelKey) : meta?.title ?? binding.commandId),
+      category: meta?.category ?? binding.scope, registered: Boolean(def || meta || macroIdentity), maskedCombo,
       editable: def?.customizable !== false
     };
   };
@@ -364,7 +365,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   };
   const bindingLabel = (binding: KeymapBinding) => {
     const definition = defaults.get(binding.commandId);
-    return rows.get(binding.id)?.title ?? macroNameFor(binding) ?? (definition ? t(definition.labelKey) : catalogById.get(binding.commandId)?.title ?? binding.commandId);
+    return rows.get(binding.id)?.title ?? macroPresentationFor(binding)?.label ?? (definition ? t(definition.labelKey) : catalogById.get(binding.commandId)?.title ?? binding.commandId);
   };
   const bindingGroup = (binding: KeymapBinding) => categoryLabel(keybindingProductCategory(binding.commandId, rows.get(binding.id)?.category ?? catalogById.get(binding.commandId)?.category ?? binding.scope));
 

@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { AppSettings, ProxyMode } from '@orkeva/shared';
 import { CheckCircle2, Globe, RefreshCw, XCircle } from 'lucide-react';
 import { Input } from '../../components/ui/Input';
+import { NumberInput } from '../../components/ui/NumberInput';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { useFieldControlLabels } from '../../components/ui/field-control-labels';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -18,7 +19,7 @@ type NetworkSettings = AppSettings['network'];
 type DraftKey = 'proxyUrl' | 'noProxy' | 'defaultTimeoutMs' | 'maxRetries';
 
 function useNetworkField<K extends DraftKey>(key: K, value: NetworkSettings[K], format: {
-  parse: (draft: string, authority: NetworkSettings[K]) => NetworkSettings[K];
+  parse: (draft: string, badInput?: boolean) => NetworkSettings[K] | undefined;
   format: (value: NetworkSettings[K]) => string;
 }, onDraftChange: RefObject<(() => void) | null>) {
   const [draft, setDraft] = useState<NetworkFieldDraft | null>(null);
@@ -34,6 +35,7 @@ function useNetworkField<K extends DraftKey>(key: K, value: NetworkSettings[K], 
 
   return {
     text: draft?.text ?? format.format(value),
+    badInput: !!(draft && 'badInput' in draft && draft.badInput),
     pending: draft?.phase === 'saving',
     failed: draft?.phase === 'failed',
     ...controller,
@@ -46,19 +48,21 @@ function NetworkDraftInput({ id, label, field, placeholder, min, max }: {
   const { t } = useI18n();
   const { describedBy } = useFieldControlLabels();
   const failureId = id + '-save-failed';
+  const props = {
+    id, mono: true, placeholder,
+    'aria-busy': field.pending || undefined,
+    'aria-describedby': field.failed ? [describedBy, failureId].filter(Boolean).join(' ') : describedBy,
+    onBlur: () => void field.commit(),
+    onCommit: (event: React.KeyboardEvent<HTMLInputElement>) => {
+      void field.commit('explicit');
+      if (field.isValid()) event.currentTarget.blur();
+    },
+  };
   return <>
-    <Input id={id} mono
-      type={min === undefined ? 'text' : 'number'} min={min} max={max}
-      value={field.text} placeholder={placeholder}
-      aria-busy={field.pending || undefined}
-      aria-describedby={field.failed ? [describedBy, failureId].filter(Boolean).join(' ') : describedBy}
-      onChange={event => field.change(event.currentTarget.value)}
-      onBlur={() => void field.commit()}
-      onCommit={event => {
-        void field.commit('explicit');
-        event.currentTarget.blur();
-      }}
-    />
+    {min === undefined || max === undefined
+      ? <Input {...props} value={field.text} onChange={event => field.change(event.currentTarget.value)} />
+      : <NumberInput {...props} min={min} max={max} draft={{ text: field.text, badInput: field.badInput }}
+          onDraftChange={next => field.change(next.text, next.badInput)} />}
     {field.failed && <div id={failureId} role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
       {t('settings.network.fieldSaveFailed', { field: label })}
     </div>}
@@ -82,7 +86,7 @@ export function NetworkSection() {
     read: () => {
       const active = useLayoutStore.getState();
       const network = useSettingsStore.getState().settings?.network;
-      if (!network || !active.settingsOpen || active.settingsSection !== 'network') return null;
+      if (!network || !active.settingsOpen || active.settingsSection !== 'network' || !timeout.isValid() || !retries.isValid()) return null;
       return networkProbeInput(target.current, {
         ...network,
         proxyUrl: proxyUrl.readEffectiveValue().trim(),
@@ -159,7 +163,7 @@ export function NetworkSection() {
           label={t('settings.network.timeout')}
           description={t('settings.network.timeoutDesc')}
           control={id => (
-            <div className="w-28">
+            <div className="w-28 max-w-full">
               <NetworkDraftInput id={id} label={t('settings.network.timeout')} field={timeout} min={5000} max={300000} />
             </div>
           )}
@@ -169,7 +173,7 @@ export function NetworkSection() {
           label={t('settings.network.retries')}
           description={t('settings.network.retriesDesc')}
           control={id => (
-            <div className="w-20">
+            <div className="w-28 max-w-full">
               <NetworkDraftInput id={id} label={t('settings.network.retries')} field={retries} min={0} max={5} />
             </div>
           )}
@@ -210,6 +214,7 @@ export function NetworkSection() {
                 )} type="button" variant="secondary" size="sm"
                 aria-label={t('settings.network.probeBtn')}
                 aria-disabled={probing || undefined} aria-busy={probing || undefined}
+                disabled={!timeout.isValid() || !retries.isValid()}
                 onClick={() => void probe.run()}>
 
                 <span>{probing ? t('settings.network.probing') : t('settings.network.probeBtn')}</span>

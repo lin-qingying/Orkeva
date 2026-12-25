@@ -1,9 +1,11 @@
+import { parseIntegerDraft } from '../../components/ui/numeric-draft';
+
 export type NetworkFieldDraft =
-  | { phase: 'editing' | 'failed'; text: string }
+  | { phase: 'editing' | 'failed'; text: string; badInput?: true }
   | { phase: 'saving'; text: string; attempt: number };
 
 type Format<T> = {
-  parse: (draft: string, authority: T) => T;
+  parse: (draft: string, badInput?: boolean) => T | undefined;
   format: (value: T) => string;
 };
 
@@ -14,9 +16,9 @@ export const textNetworkField: Format<string> = {
 
 export function integerNetworkField(min: number, max: number): Format<number> {
   return {
-    parse: (draft, authority) => {
-      const n = Number(draft);
-      return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : authority;
+    parse: (text, badInput = false) => {
+      const parsed = parseIntegerDraft({ text, badInput }, { min, max });
+      return parsed.valid ? parsed.value : undefined;
     },
     format: String,
   };
@@ -42,12 +44,15 @@ export function createNetworkFieldDraft<T>({
     onDraft(next);
   };
 
-  const change = (text: string) => set({ phase: 'editing', text });
+  const change = (text: string, badInput = false) => set({ phase: 'editing', text, ...(badInput ? { badInput: true } : {}) });
+  const parseDraft = (draft: NetworkFieldDraft) => parse(draft.text, 'badInput' in draft && draft.badInput);
+  const isValid = () => !draft || parseDraft(draft) !== undefined;
 
   async function commit(trigger: 'blur' | 'explicit' = 'blur') {
     if (!draft || (draft.phase === 'failed' && trigger === 'blur')) return;
     const authority = readAuthority();
-    const value = parse(draft.text, authority);
+    const value = parseDraft(draft);
+    if (value === undefined) return;
     const text = format(value);
     if (pending && Object.is(pending.value, value)) {
       // A later deliberate commit of the same value can own the already-running write.
@@ -78,8 +83,8 @@ export function createNetworkFieldDraft<T>({
 
   const readEffectiveValue = () => {
     const authority = readAuthority();
-    return draft ? parse(draft.text, authority) : authority;
+    return draft ? parseDraft(draft) ?? authority : authority;
   };
 
-  return { change, commit, readEffectiveValue };
+  return { change, commit, readEffectiveValue, isValid };
 }

@@ -36,7 +36,12 @@ export class LocalSettingsStore {
       appearance: defaults.appearance,
       network: defaults.network,
       keybindings: defaults.keybindings,
-      keymap: defaults.keymap,
+      // Macros are durable user-authored command plans, not shortcut
+      // assignments. Reset the latter without deleting the former.
+      keymap: this.cached.keymap.macros === undefined ? defaults.keymap : {
+        ...defaults.keymap, macros: this.cached.keymap.macros,
+      },
+      keybindingTapIntervalMs: defaults.keybindingTapIntervalMs,
     });
   }
 

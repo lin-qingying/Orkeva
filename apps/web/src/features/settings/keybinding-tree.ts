@@ -1,10 +1,12 @@
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapBinding } from '@orkeva/shared';
 import { canonicalGestureExpression, gestureConflictKind } from '../../subsystems/keybindings/gesture-expression';
 import { matchesSearch } from './keybinding-settings-model';
+import { macroBindingId, type MacroPresentation } from '../../subsystems/keybindings/macro-presentation';
 
 export interface KeybindingTreeRow {
   binding: KeymapBinding;
   title: string;
+  macroIdentity?: MacroPresentation;
   category: string;
   source: string;
   registered: boolean;
@@ -74,12 +76,8 @@ export function keybindingProductCategory(commandId: string, category: string): 
 }
 
 function commandIdentity(binding: KeymapBinding): string {
-  if (binding.commandId !== RUN_KEYMAP_MACRO_COMMAND_ID) return binding.commandId;
-  const { args } = binding;
-  if (args && typeof args === 'object' && !Array.isArray(args) && typeof args.id === 'string') {
-    return `${binding.commandId}:${args.id}`;
-  }
-  return binding.commandId;
+  const macroId = macroBindingId(binding);
+  return macroId !== undefined ? `${binding.commandId}:${macroId}` : binding.commandId;
 }
 
 function compareId(a: string, b: string): number {

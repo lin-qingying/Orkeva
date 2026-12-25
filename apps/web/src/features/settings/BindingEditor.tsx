@@ -10,6 +10,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from '../../subsystems/keybindings/file-picker-shortcut-definitions';
 import { canonicalGestureExpression, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import { isDefinitelySystemReserved } from '../../subsystems/keybindings/candidate-selection';
+import { macroBindingId } from '../../subsystems/keybindings/macro-presentation';
 import { KEYBINDING_DEFINITIONS } from '../../subsystems/keybindings/registry';
 import { shortcutPlatform } from '../../subsystems/keybindings/runtime';
 import { bindingComboForPlatform, editBindingCombo } from '../../subsystems/keybindings/keymap';
@@ -282,7 +283,10 @@ export function BindingEditor({
       nested dismissDisabled={saving} returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
       <div className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto px-5 py-3.5">
         <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px] outline-none">
-          <span className="font-medium text-[var(--text-primary)]">{commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}</span>
+          <span className={'font-medium text-[var(--text-primary)]' +
+            (macroBindingId(initial) !== undefined ? ' min-w-0 [overflow-wrap:anywhere]' : '')}>
+            {commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}
+          </span>
           <span className="text-[var(--text-muted)]">{zh ? '在 ' + (commandGroup || groupFor(initial)) + ' 中' : 'in ' + (commandGroup || groupFor(initial))}</span>
         </p>
         <fieldset disabled={saving} className="min-w-0 border-0 p-0">

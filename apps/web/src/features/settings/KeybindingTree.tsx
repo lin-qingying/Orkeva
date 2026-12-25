@@ -161,7 +161,10 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                 }}
                 className={'group ml-4 grid min-h-7 grid-cols-[minmax(0,1fr)_minmax(0,2fr)_32px] items-center gap-1 rounded-md pl-2 text-[var(--text-primary)] outline-none hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] @min-[440px]:grid-cols-[minmax(0,3fr)_minmax(0,4fr)_32px] ' + focusClass(childKey)}>
                 <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0 truncate" title={command.title}>{command.title}</span>
+                  {primary?.macroIdentity ? <span className="min-w-0 flex-1" title={command.title}>
+                    <span className="block break-words">{primary.macroIdentity.name}</span>
+                    <span className="block break-all text-[10px] text-[var(--text-muted)]">{primary.macroIdentity.identity}</span>
+                  </span> : <span className="min-w-0 truncate" title={command.title}>{command.title}</span>}
                   {!primary?.registered && <CircleAlert size={12} aria-label={t('kb.inactive')} className="shrink-0 text-amber-600 dark:text-amber-400" />}
                 </span>
                 <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-1 gap-y-0.5 py-0.5">

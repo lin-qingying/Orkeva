@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { boundedPaneSize, dockedChatPercent, sidebarSize } from './layout-sizing';
 import { useProjectRegistrationStore } from './projectRegistrationStore';
 
 export type SettingsSectionId =
@@ -33,11 +34,11 @@ function loadLayout(): PersistedLayout {
       const parsed = JSON.parse(raw) as Partial<PersistedLayout>;
       return {
         sidebarOpen: parsed.sidebarOpen ?? true,
-        sidebarWidth: Math.max(216, Math.min(340, parsed.sidebarWidth ?? 252)),
+        sidebarWidth: boundedPaneSize(parsed.sidebarWidth ?? sidebarSize.initial, sidebarSize),
         assistantOpen: parsed.assistantOpen ?? false,
         assistantDocked: parsed.assistantDocked ?? false,
         assistantWidth: Math.max(280, Math.min(520, parsed.assistantWidth ?? 320)),
-        assistantDockedRatio: Math.max(0.25, Math.min(0.75, parsed.assistantDockedRatio ?? 0.5)),
+        assistantDockedRatio: boundedPaneSize((parsed.assistantDockedRatio ?? 0.5) * 100, dockedChatPercent) / 100,
       };
     }
   } catch {
@@ -45,7 +46,7 @@ function loadLayout(): PersistedLayout {
   }
   return {
     sidebarOpen: true,
-    sidebarWidth: 252,
+    sidebarWidth: sidebarSize.initial,
     assistantOpen: false,
     assistantDocked: false,
     assistantWidth: 320,
@@ -93,7 +94,7 @@ interface LayoutState extends PersistedLayout {
   setAssistantWidth: (width: number) => void;
   adjustAssistantWidth: (delta: number) => void;
   adjustAssistantDockedRatio: (deltaPx: number, containerWidth: number) => void;
-  resetAssistantDockedRatio: () => void;
+  setAssistantDockedPercent: (value: number) => void;
   setSearchEverywhereOpen: (open: boolean) => void;
   setNewProjectOpen: (open: boolean, trigger?: HTMLElement | null) => void;
   openProjectSettings: (projectId: string) => void;
@@ -178,14 +179,14 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
 
   setSidebarWidth: (width) =>
     set((s) => {
-      const clamped = Math.max(216, Math.min(340, Math.round(width)));
+      const clamped = boundedPaneSize(Math.round(width), sidebarSize);
       saveLayout({ ...s, sidebarWidth: clamped });
       return { sidebarWidth: clamped };
     }),
 
   adjustSidebarWidth: (delta) =>
     set((s) => {
-      const clamped = Math.max(216, Math.min(340, Math.round(s.sidebarWidth + delta)));
+      const clamped = boundedPaneSize(Math.round(s.sidebarWidth + delta), sidebarSize);
       saveLayout({ ...s, sidebarWidth: clamped });
       return { sidebarWidth: clamped };
     }),
@@ -228,15 +229,16 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     set((s) => {
       if (containerWidth <= 0) return s;
       const base = Number.isFinite(s.assistantDockedRatio) ? s.assistantDockedRatio : 0.5;
-      const next = Math.max(0.24, Math.min(0.76, base + deltaPx / containerWidth));
+      const next = boundedPaneSize((base + deltaPx / containerWidth) * 100, dockedChatPercent) / 100;
       saveLayout({ ...s, assistantDockedRatio: next });
       return { assistantDockedRatio: next };
     }),
 
-  resetAssistantDockedRatio: () =>
+  setAssistantDockedPercent: (value) =>
     set((s) => {
-      saveLayout({ ...s, assistantDockedRatio: 0.5 });
-      return { assistantDockedRatio: 0.5 };
+      const assistantDockedRatio = boundedPaneSize(value, dockedChatPercent) / 100;
+      saveLayout({ ...s, assistantDockedRatio });
+      return { assistantDockedRatio };
     }),
 
   setSearchEverywhereOpen: (searchEverywhereOpen) => set({ searchEverywhereOpen }),

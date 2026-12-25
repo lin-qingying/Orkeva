@@ -13,6 +13,8 @@ import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
+import { NumberInput } from '../../components/ui/NumberInput';
+import { numericDraft, parseIntegerDraft, type NumericDraft } from '../../components/ui/numeric-draft';
 import { Select } from '../../components/ui/Select';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { Switch } from '../../components/ui/Switch';
@@ -42,6 +44,9 @@ const OUTPUT_MODALITIES: Array<{ value: OutputModality; zh: string; en: string }
   { value: 'audio', zh: '语音输出', en: 'Audio' },
   { value: 'video', zh: '视频生成', en: 'Video' },
 ];
+
+const MODEL_INTEGER_RULES = { min: 1, max: Number.MAX_SAFE_INTEGER, optional: true };
+type ModelNumberField = 'budgetTokens' | 'context' | 'input' | 'output';
 
 const COMMON_EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -79,6 +84,7 @@ export function ModelConfigDialog({
 
   // This instance owns a single opening and must never present another model's draft.
   const [draft, setDraft] = useState(() => structuredClone(model));
+  const [numericEdits, setNumericEdits] = useState<Partial<Record<ModelNumberField, NumericDraft>>>({});
   const [customEffortInput, setCustomEffortInput] = useState('');
   const [testing, setTesting] = useState(false);
   const [lookingUp, setLookingUp] = useState(false);
@@ -86,20 +92,36 @@ export function ModelConfigDialog({
   useEffect(() => () => { pendingLookup.current = null; }, []);
   const [testResult, setTestResult] = useState<ProviderProbeResult | null>(null);
   const [confirmPricing, setConfirmPricing] = useState(false);
-  const hasUnappliedChanges = JSON.stringify(draft) !== JSON.stringify(model) || customEffortInput.trim().length > 0;
+  const invalidNumbers = Object.values(numericEdits).some(edit => !parseIntegerDraft(edit, MODEL_INTEGER_RULES).valid);
+  const hasUnappliedChanges = invalidNumbers || JSON.stringify(draft) !== JSON.stringify(model) || customEffortInput.trim().length > 0;
   const navigateToPricing = () => {
     onClose();
     // Remain subject to the Settings guard for a separately edited provider.
     setSettingsSection('pricing');
   };
 
-
-  const parseOptionalInt = (raw: string): number | undefined => {
-    const cleaned = raw.trim();
-    if (!cleaned) return undefined;
-    const n = Number(cleaned);
-    return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+  const modelNumber = (field: ModelNumberField) => numericEdits[field] ??
+    numericDraft(field === 'budgetTokens' ? draft.reasoningConfig.budgetTokens : draft.limit[field]);
+  const changeNumber = (field: ModelNumberField, edit: NumericDraft) => {
+    setNumericEdits(previous => ({ ...previous, [field]: edit }));
+    const parsed = parseIntegerDraft(edit, MODEL_INTEGER_RULES);
+    if (!parsed.valid) return;
+    const value = parsed.value;
+    setDraft(current => field === 'budgetTokens'
+      ? { ...current, reasoningConfig: { ...current.reasoningConfig, budgetTokens: value } }
+      : { ...current, limit: { ...current.limit, [field]: value } });
   };
+  const finishNumber = (field: ModelNumberField) => {
+    setNumericEdits(previous => {
+      if (!previous[field] || !parseIntegerDraft(previous[field], MODEL_INTEGER_RULES).valid) return previous;
+      const next = { ...previous };
+      delete next[field];
+      return next;
+    });
+  };
+  const numberInput = (id: string, field: ModelNumberField, placeholder: string) =>
+    <NumberInput id={id} mono {...MODEL_INTEGER_RULES} draft={modelNumber(field)} placeholder={placeholder}
+      onDraftChange={edit => changeNumber(field, edit)} onBlur={() => finishNumber(field)} />;
 
   const toggleInputModality = (mod: InputModality) => {
     setDraft(current => {
@@ -168,6 +190,7 @@ export function ModelConfigDialog({
   };
 
   const handleTest = async () => {
+    if (invalidNumbers) return;
     setTesting(true);
     try {
       const { result } = await apiClient.testProviderModel(provider.id, draft.id, {
@@ -368,22 +391,18 @@ export function ModelConfigDialog({
                 />
               } />
 
-              <FieldRow layout="stacked" label={isZh ? '思考 Token 预算（可选）' : 'Thinking budget tokens (optional)'} control={
-                <Input
-                  mono
-                  type="number"
-                  value={draft.reasoningConfig.budgetTokens ?? ''}
-                  onChange={e => {
-                    const budgetTokens = parseOptionalInt(e.target.value);
-                    setDraft(current => ({
-                      ...current, reasoningConfig: { ...current.reasoningConfig, budgetTokens },
-                    }));
-                  }}
-                  placeholder="16000"
-                />
-              } />
+              <FieldRow layout="stacked" label={isZh ? '思考 Token 预算（可选）' : 'Thinking budget tokens (optional)'}
+                control={id => numberInput(id, 'budgetTokens', '16000')} />
             </div>
           </div>
+        )}
+
+        {/* Keep a still-invalid budget visible even if the user toggles the
+            reasoning capability off; otherwise Apply would be blocked by a
+            hidden control and the user could not correct it. */}
+        {!draft.capabilities.reasoning && numericEdits.budgetTokens && (
+          <FieldRow layout="stacked" label={isZh ? '思考 Token 预算（可选）' : 'Thinking budget tokens (optional)'}
+            control={id => numberInput(id, 'budgetTokens', '16000')} />
         )}
 
         {/* 4. Context & Token Limits */}
@@ -392,27 +411,9 @@ export function ModelConfigDialog({
             {isZh ? '上下文容量与 Token 上限' : 'Context & Token Limits'}
           </div>
           <div className="grid grid-cols-3 gap-2.5">
-            <FieldRow layout="stacked" label={isZh ? '总上下文窗口' : 'Context window'} control={id =>
-              <Input id={id} mono type="number" value={draft.limit.context ?? ''} placeholder="200000"
-                onChange={e => {
-                  const context = parseOptionalInt(e.target.value);
-                  setDraft(current => ({ ...current, limit: { ...current.limit, context } }));
-                }} />
-            } />
-            <FieldRow layout="stacked" label={isZh ? '最大输入 Token' : 'Max input'} control={id =>
-              <Input id={id} mono type="number" value={draft.limit.input ?? ''} placeholder="180000"
-                onChange={e => {
-                  const input = parseOptionalInt(e.target.value);
-                  setDraft(current => ({ ...current, limit: { ...current.limit, input } }));
-                }} />
-            } />
-            <FieldRow layout="stacked" label={isZh ? '最大输出 Token' : 'Max output'} control={id =>
-              <Input id={id} mono type="number" value={draft.limit.output ?? ''} placeholder="16384"
-                onChange={e => {
-                  const output = parseOptionalInt(e.target.value);
-                  setDraft(current => ({ ...current, limit: { ...current.limit, output } }));
-                }} />
-            } />
+            <FieldRow layout="stacked" label={isZh ? '总上下文窗口' : 'Context window'} control={id => numberInput(id, 'context', '200000')} />
+            <FieldRow layout="stacked" label={isZh ? '最大输入 Token' : 'Max input'} control={id => numberInput(id, 'input', '180000')} />
+            <FieldRow layout="stacked" label={isZh ? '最大输出 Token' : 'Max output'} control={id => numberInput(id, 'output', '16384')} />
           </div>
         </div>
 
@@ -469,7 +470,7 @@ export function ModelConfigDialog({
       </div>
 
       <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
-        <ActionButton label={testing ? (isZh ? '正在探测…' : 'Testing…') : isZh ? '测试此模型' : 'Test model'} icon={<Play className="h-3 w-3" />} variant="secondary" size="sm" disabled={testing} onClick={() => void handleTest()} />
+        <ActionButton label={testing ? (isZh ? '正在探测…' : 'Testing…') : isZh ? '测试此模型' : 'Test model'} icon={<Play className="h-3 w-3" />} variant="secondary" size="sm" disabled={testing || invalidNumbers} onClick={() => void handleTest()} />
 
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -478,7 +479,9 @@ export function ModelConfigDialog({
           <Button
             variant="primary"
             size="sm"
+            disabled={invalidNumbers}
             onClick={() => {
+              if (invalidNumbers) return;
               onApply({
                 ...draft,
                 userEdited: true,

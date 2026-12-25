@@ -100,10 +100,47 @@ describe('Network field draft ownership', () => {
     expect(proxy.saves.mock.calls).toEqual([['B'], ['B']]);
   });
 
-  it('preserves prior numeric normalization and follows authority when pristine', async () => {
-    expect(integerNetworkField(5000, 300000).parse('2', 62000)).toBe(5000);
-    expect(integerNetworkField(5000, 300000).parse('big', 62000)).toBe(62000);
-    expect(integerNetworkField(0, 5).parse('7.8', 1)).toBe(5);
+  it('rejects incomplete, nonintegral and out-of-range values rather than silently coercing them', () => {
+    expect(integerNetworkField(5000, 300000).parse('2')).toBeUndefined();
+    expect(integerNetworkField(5000, 300000).parse('big')).toBeUndefined();
+    expect(integerNetworkField(0, 5).parse('7.8')).toBeUndefined();
+    expect(integerNetworkField(0, 5).parse('0')).toBe(0);
+    expect(integerNetworkField(0, 5).parse('')).toBeUndefined();
+    expect(integerNetworkField(0, 5).parse('', true)).toBeUndefined();
+  });
+
+  it('invalid newer entry never submits or follows an older acknowledgement; deliberate correction saves', async () => {
+    let draft: NetworkFieldDraft | null = null;
+    let authority = 2;
+    const hold = deferred<boolean>();
+    const saves = vi.fn<(value: number) => Promise<boolean>>()
+      .mockReturnValueOnce(hold.promise).mockResolvedValueOnce(true);
+    const machine = createNetworkFieldDraft({
+      ...integerNetworkField(0, 5), readAuthority: () => authority, save: saves,
+      onDraft: next => { draft = next; },
+    });
+    machine.change('3');
+    const pending = machine.commit();
+    machine.change('', true);
+    await machine.commit();
+    expect(machine.isValid()).toBe(false);
+    authority = 3;
+    hold.finish(true);
+    await pending;
+    expect(draft).toEqual({ phase: 'editing', text: '', badInput: true });
+    expect(saves.mock.calls).toEqual([[3]]);
+    expect(machine.readEffectiveValue()).toBe(3);
+    machine.change('');
+    await machine.commit('explicit');
+    expect(saves.mock.calls).toEqual([[3]]);
+    machine.change('0');
+    expect(machine.isValid()).toBe(true);
+    await machine.commit();
+    expect(saves.mock.calls).toEqual([[3], [0]]);
+    expect(draft).toBeNull();
+  });
+
+  it('follows authority when pristine', async () => {
     const proxy = field('server A');
     proxy.authority('server updated');
     expect(proxy.view()).toBe('server updated');

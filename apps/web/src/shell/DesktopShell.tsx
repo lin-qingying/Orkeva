@@ -33,6 +33,7 @@ import { useWorkbenchShortcuts } from './workbench-shortcuts';
 import { useShortcutPending } from '../subsystems/keybindings/browser-host';
 import { ShortcutKeycap } from '../components/ui/ShortcutHint';
 import { TitleBar } from './TitleBar';
+import { dockedChatPercent, sidebarSize } from '../stores/layout-sizing';
 import './workbench-width.css';
 
 export function DesktopShell() {
@@ -51,7 +52,9 @@ export function DesktopShell() {
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
   const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
-  const resetAssistantDockedRatio = useLayoutStore((s) => s.resetAssistantDockedRatio);
+  const setAssistantDockedPercent = useLayoutStore((s) => s.setAssistantDockedPercent);
+  const setSidebarWidth = useLayoutStore((s) => s.setSidebarWidth);
+  const chatPercent = Math.round(assistantDockedRatio * 1000) / 10;
   const setRoute = useLayoutStore((s) => s.setRoute);
 
   const loadProjects = useProjectStore((s) => s.loadProjects);
@@ -177,7 +180,9 @@ export function DesktopShell() {
         style={{ width: sidebarWidth }}>
         {sidebarOpen && <Sidebar />}
       </div>
-      {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize" onResize={adjustSidebarWidth} />}
+      {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize"
+        controls="workbench-sidebar" label={t('layout.sidebarWidth')} primarySide="left" range={sidebarSize}
+        value={sidebarWidth} valueText={`${sidebarWidth} px`} onValueChange={setSidebarWidth} onResize={adjustSidebarWidth} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {route.kind !== 'new_task' ? <TitleBar /> : !sidebarOpen && (
@@ -217,18 +222,12 @@ export function DesktopShell() {
                         const totalW = mainRef.current?.clientWidth ?? window.innerWidth;
                         adjustAssistantDockedRatio(-dx, totalW);
                       }}
-                      onDoubleClick={resetAssistantDockedRatio}
+                      controls="workbench-docked-chat" label={t('layout.chatWidth')} primarySide="right" range={dockedChatPercent}
+                      value={chatPercent} valueText={`${chatPercent}%`} onValueChange={setAssistantDockedPercent}
                     />
                     <div
-                      data-shortcut-scope="assistant"
-                      style={{
-                        width: `${
-                          Math.round(
-                            (Number.isFinite(assistantDockedRatio) ? assistantDockedRatio : 0.5) *
-                              1000,
-                          ) / 10
-                        }%`,
-                      }}
+                      id="workbench-docked-chat" data-shortcut-scope="assistant"
+                      style={{ width: `${chatPercent}%` }}
                       className="h-full shrink-0 overflow-hidden"
                     >
                       <AssistantDrawer />

@@ -25,6 +25,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import { useI18n } from '../subsystems/i18n';
+import { presentCommandMacro, type MacroPresentation } from '../subsystems/keybindings/macro-presentation';
 import { isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
 import {
   invokeShortcutCommand, useShortcutCommands, useUiCommandAvailability, type UiCommandRequest,
@@ -32,7 +33,7 @@ import {
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import { filterSearchItems, nodeSearchText, type SearchableItem } from './search-everywhere-search';
 
-type SearchItem = SearchableItem & { id: string; icon: typeof Search } & (
+type SearchItem = SearchableItem & { id: string; icon: typeof Search; macroIdentity?: MacroPresentation } & (
   | { command: UiCommandRequest; action?: never }
   | { command?: never; action: () => void }
 );
@@ -95,8 +96,9 @@ export function SearchEverywhere() {
         command: { id: command.id }, icon: Settings });
     }
     for (const macro of savedMacros ?? []) {
-      list.push({ id: 'macro-' + macro.id, group: cmdGroup, label: macro.name, icon: WorkflowIcon,
-        command: { id: 'shortcut.runMacro', args: { id: macro.id } } });
+      const identity = presentCommandMacro(macro, t);
+      list.push({ id: 'macro-' + macro.id, group: cmdGroup, label: identity.label, sublabel: identity.identity,
+        macroIdentity: identity, stableId: identity.id, icon: WorkflowIcon, command: { id: 'shortcut.runMacro', args: { id: macro.id } } });
     }
 
     for (const p of projects) {
@@ -279,7 +281,7 @@ export function SearchEverywhere() {
                   role="option"
                   aria-selected={selected}
                   aria-label={item.label}
-                  aria-describedby={item.sublabel ? group + ' ' + details : group}
+                  aria-describedby={item.sublabel && !item.macroIdentity ? group + ' ' + details : group}
                   tabIndex={-1}
                   commandId={item.command?.args === undefined ? item.command?.id : undefined}
                   label={item.label}
@@ -305,11 +307,11 @@ export function SearchEverywhere() {
                       }`}
                     />
                     <div className="min-w-0">
-                      <div className="truncate text-[12.5px] text-[var(--text-primary)]">
-                        {item.label}
+                      <div className={(item.macroIdentity ? 'break-words' : 'truncate') + ' text-[12.5px] text-[var(--text-primary)]'}>
+                        {item.macroIdentity?.name ?? item.label}
                       </div>
                       {item.sublabel && (
-                        <div id={details} className="truncate text-[11px] text-[var(--text-muted)]">
+                        <div id={details} className={(item.macroIdentity ? 'break-all whitespace-normal' : 'truncate') + ' text-[11px] text-[var(--text-muted)]'}>
                           {item.sublabel}
                         </div>
                       )}

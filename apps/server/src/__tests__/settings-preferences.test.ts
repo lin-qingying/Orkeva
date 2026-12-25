@@ -101,15 +101,22 @@ describe('settings write semantics', () => {
     }
   });
 
-  it('resets exactly the four visible categories and leaves providers and MCP alone', async () => {
+  it('resets the declared preferences and tap interval while retaining durable macro plans, providers and MCP', async () => {
     const f = fixture();
     try {
       const initial = await f.patch({
         locale: 'zh-CN',
+        filePickerProvider: 'system',
+        keybindingTapIntervalMs: 1200,
         appearance: { theme: 'dark', density: 'compact', startupBehavior: 'last_task' },
         network: { proxyMode: 'direct', maxRetries: 0 },
         keybindings: { settings: 'ctrl+alt+s' },
-        keymap: { version: 1, presetId: 'vscode', profiles: [], user: [], workspaces: [] },
+        keymap: { version: 1, presetId: 'vscode', profiles: [], user: [
+          { op: 'bind', binding: { id: 'macro-key.fixture-a', scope: 'global', commandId: 'shortcut.runMacro', combo: 'F6', args: { id: 'fixture-a' } } },
+        ], workspaces: [], macros: [
+          { id: 'fixture-a', name: 'Same name', steps: [{ id: 'toggleSidebar' }] },
+          { id: 'fixture-b', name: 'Same name', steps: [{ id: 'toggleAssistant' }] },
+        ] },
         canvas: { executionMode: 'plan_first', defaultNodeBudgetTokens: 9000 },
         roleModels: { assistant: 'fixture/a', code: 'fixture/b' },
         assistantRouting: { allowAutoModelSelection: true, modelPoolScope: 'custom', customModelPool: ['fixture/a'] },
@@ -127,8 +134,10 @@ describe('settings write semantics', () => {
         locale: defaults.locale,
         appearance: defaults.appearance,
         network: defaults.network,
+        filePickerProvider: defaults.filePickerProvider,
         keybindings: defaults.keybindings,
-        keymap: defaults.keymap,
+        keymap: { ...defaults.keymap, macros: initial.keymap.macros },
+        keybindingTapIntervalMs: defaults.keybindingTapIntervalMs,
       });
       expect(f.onMcpChanged).not.toHaveBeenCalled();
       expect(readFileSync(providerFile, 'utf8')).toBe(providers);

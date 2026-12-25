@@ -12,11 +12,13 @@ import { exerciseComponentAccessibility } from './component-accessibility-browse
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseCanvasNodeNames } from './canvas-node-names-browser.mjs';
+import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownership-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
+import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
@@ -36,6 +38,7 @@ import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.
 import { exerciseVisibleIconActions } from './visible-icon-action-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
+import { exerciseMacroIdentityAndReset } from './macro-identity-reset-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
 import { exerciseEditorNativeKeys } from './editor-native-keys-browser.mjs';
@@ -57,6 +60,7 @@ import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
 import { exerciseAssistantDrawerFocus } from './assistant-drawer-focus-browser.mjs';
 import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs';
+import { exercisePaneSizing } from './pane-sizing-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
@@ -349,6 +353,11 @@ try {
     }
     await exerciseSettingsTransactions(browser, { url });
     await exerciseSearchEverywhere(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const scenario of ['settings', 'panel', 'search', 'search-id', 'reset']) {
+        await exerciseMacroIdentityAndReset(browser, { url }, locale, scenario);
+      }
+    }
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
     await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
@@ -364,11 +373,13 @@ try {
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasNodeNames(browser, { url, projectRoot: latest }, locale);
+    for (const locale of ['en-US', 'zh-CN']) await exerciseCheckpointRestoreOwnership(browser, { url, projectRoot: latest }, locale);
     await exerciseToolWorkbenchStdinOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });
+    await exerciseSettingsNumeric(browser, { url });
     await exerciseNetworkFieldOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseNetworkProbeOwnership(browser, { url });
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
@@ -394,6 +405,7 @@ try {
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     await exerciseSettingsCloseScope(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exercisePaneSizing(browser, { url, projectRoot: latest }, locale);
     await exerciseGraphlessWorkbenchActions(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) {
       for (const scenario of ['dock', 'close', 'open', 'macro', 'isolation']) {
