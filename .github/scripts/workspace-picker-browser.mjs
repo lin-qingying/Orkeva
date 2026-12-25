@@ -49,6 +49,7 @@ import { exercisePickerEditableShortcut } from './picker-editable-shortcut-brows
 import { exerciseActionButtons } from './action-buttons-browser.mjs';
 import { exerciseWorkspacePickerAffordances } from './workspace-picker-affordances.mjs';
 import { exerciseWorkspacePickerShortcuts } from './workspace-picker-shortcuts.mjs';
+import { exercisePickerSelectionState } from './picker-selection-state-browser.mjs';
 
 const [checkout = '.', reportFile = 'workspace-picker-results.json', policy = 'gate'] = process.argv.slice(2);
 const { ORKEVA_BROWSER_TOOLS, ORKEVA_BROWSER_EXECUTABLE } = process.env;
@@ -283,6 +284,11 @@ try {
   if (policy === 'gate') {
     await exerciseWorkspacePickerShortcuts(page, { visits, requests });
     await exerciseWorkspacePickerAffordances(page, { url, visits, requests });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const scenario of ['selection', 'pagination', 'retry']) {
+        await exercisePickerSelectionState(browser, { url }, { locale, scenario });
+      }
+    }
 
     // System host paths and browser-backed file inputs are different. Native
     // Windows paths are asserted separately by the headed Windows acceptance.

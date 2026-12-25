@@ -153,6 +153,7 @@ function WorkspacePathPickerSession({
   const [history, setHistory] = useState<History>({ paths: [], index: -1 });
   const [address, setAddress] = useState(initialPath ?? '');
   const [highlight, setHighlight] = useState<string | null>(null);
+  const [singleSelection, setSingleSelection] = useState<string | null>(null);
   const [listHasFocus, setListHasFocus] = useState(false);
   const [many, setMany] = useState<ListingEntry[]>([]);
   const [choosing, setChoosing] = useState(false);
@@ -180,6 +181,7 @@ function WorkspacePathPickerSession({
   const selecting = useRef(false);
   const mounted = useRef(false);
   const resultFocus = useRef<ResultFocus | undefined>(undefined);
+  const lastRevealedHighlight = useRef<string | null>(null);
   const requester = useRef(requestPicker);
   requester.current = requestPicker;
   // Session is keyed on extension values above. Ignore caller array identity between renders.
@@ -199,7 +201,8 @@ function WorkspacePathPickerSession({
   const activeEntry = activeIndex >= 0 ? entries[activeIndex] : undefined;
   const keyboardActiveIndex = Math.max(0, activeIndex);
   const activeOptionId = entries.length ? id + '-entry-' + keyboardActiveIndex : undefined;
-  const target = locationReady && !multiple ? workspacePickerTarget(mode, listing?.path, address, activeEntry) : undefined;
+  const selectedEntry = entries.find(entry => entry.path === singleSelection);
+  const target = locationReady && !multiple ? workspacePickerTarget(mode, listing?.path, address, selectedEntry) : undefined;
   const paths = multiple && locationReady && onSelectMany ? many.map(entry => entry.path) : target ? [target] : [];
   if (multiple && locationReady && mode === 'directory' && onSelectMany && !paths.length && listing) paths.push(listing.path);
   const selectedPaths = new Set(many.map(entry => entry.path));
@@ -277,6 +280,8 @@ function WorkspacePathPickerSession({
       if (workspacePickerMayFocusResults(pending, owner.activeElement, owner.body, addressRevision.current,
         Boolean(view.error), owner.hasFocus())) list.current.focus({ preventScroll: true });
     }
+    if (lastRevealedHighlight.current === highlight) return;
+    lastRevealedHighlight.current = highlight;
     const box = scroller.current;
     const row = activeOptionId && box?.ownerDocument.getElementById(activeOptionId);
     if (!box || !row || activeIndex < 0) return;
@@ -285,7 +290,7 @@ function WorkspacePathPickerSession({
     const bodyTop = bounds.top + (box.querySelector('[data-picker-table-header]')?.getBoundingClientRect().height ?? 0);
     if (rowBounds.top < bodyTop) box.scrollTop += rowBounds.top - bodyTop;
     else if (rowBounds.bottom > bounds.bottom) box.scrollTop += rowBounds.bottom - bounds.bottom;
-  }, [activeIndex, activeOptionId, busy, view.error]);
+  }, [activeIndex, activeOptionId, busy, view.error, highlight]);
 
   const close = () => {
     selectionSerial.current += 1;
@@ -301,6 +306,7 @@ function WorkspacePathPickerSession({
       : undefined;
     if (!next.offset) {
       setHighlight(null);
+      setSingleSelection(null);
       if (scroller.current) scroller.current.scrollTop = 0;
     }
     setChooseError(undefined);
@@ -401,7 +407,11 @@ function WorkspacePathPickerSession({
     setHighlight(entry.path);
     setChooseError(undefined);
     setLimitExceeded(false);
-    if (multiple && entry.kind === mode) {
+    if (!multiple) {
+      // Highlight survives a toggle-off; it is keyboard focus, not selection.
+      setSingleSelection(previous => entry.kind === 'file' && mode === 'file' && (action !== 'toggle' || previous !== entry.path)
+        ? entry.path : null);
+    } else if (entry.kind === mode) {
       const anchor = rangeAnchor.current;
       const next = workspacePickerSelection(many, entries, entry, mode, action, anchor);
       if (next.length > maxSelections) {
@@ -564,6 +574,7 @@ function WorkspacePathPickerSession({
                     addressRevision.current += 1;
                     setAddress(event.target.value);
                     setHighlight(null);
+                    setSingleSelection(null);
                     setChooseError(undefined);
                   }}
                   className="w-full bg-transparent px-1.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
@@ -623,7 +634,7 @@ function WorkspacePathPickerSession({
 
           {notice && <div id={id + '-location-error'} role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-500/20 bg-rose-500/8 px-3 py-2 text-[12px] text-rose-600 dark:text-rose-200">
             <span className="min-w-0 flex-1">{notice}</span>
-            {error && !chooseError && !selectionError && <Button size="xs" variant="ghost" onClick={() => run({ ...request, delay: undefined, initial: false, refresh: false, restored: false })}>
+            {error && !chooseError && !selectionError && <Button size="xs" variant="ghost" onClick={() => run({ ...request, delay: undefined, refresh: false, restored: false }, Boolean(request.initial || request.updateAddress || request.offset))}>
               {t('workspacePicker.tryAgain')}
             </Button>}
           </div>}
@@ -657,8 +668,7 @@ function WorkspacePathPickerSession({
                 onBlur={event => { if (event.target === event.currentTarget) setListHasFocus(false); }}
                 className="group/list min-h-10 px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-soft)]">
                 {entries.map((entry, index) => {
-                  const active = entry.path === highlight;
-                  const selected = multiple ? selectedPaths.has(entry.path) : active && entry.kind === 'file';
+                  const selected = multiple ? selectedPaths.has(entry.path) : entry.path === singleSelection && mode === 'file' && entry.kind === 'file';
                   const eligible = entry.kind === mode;
                   const keyboardActive = index === keyboardActiveIndex;
                   const { Icon, color, ext } = entryAppearance(entry);
