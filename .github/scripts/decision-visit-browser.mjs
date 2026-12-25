@@ -42,6 +42,20 @@ async function fixture(browser, { url, projectRoot }, locale) {
   }));
   await page.addInitScript(() => {
     window.qaDecisionBodies = 0;
+    window.qaDecisionNodeTrace = [];
+    document.addEventListener('focusout', event => {
+      const card = event.target instanceof Element ? event.target.closest('.react-flow__node') : null;
+      if (card) window.qaDecisionNodeTrace.push({ event: 'focusout', label: event.target.getAttribute('aria-label'),
+        visibility: card.style.visibility, time: performance.now() });
+    }, true);
+    new MutationObserver(records => {
+      for (const record of records) {
+        if (record.target instanceof HTMLElement && record.target.matches('.react-flow__node') && record.attributeName === 'style') {
+          window.qaDecisionNodeTrace.push({ event: 'node-style', before: record.oldValue,
+            after: record.target.getAttribute('style'), time: performance.now() });
+        }
+      }
+    }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['style'] });
     window.qaDecisionAnnouncements = [];
     const observed = new WeakSet();
     new MutationObserver(records => {
@@ -84,7 +98,7 @@ async function fixture(browser, { url, projectRoot }, locale) {
   await page.route(candidate => new URL(candidate).origin === url && new URL(candidate).pathname.startsWith('/api/'), async route => {
     const req = route.request(), method = req.method(), pathname = new URL(req.url()).pathname;
     if (method === 'GET') {
-      if (pathname === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale,
+      if (pathname === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale, canvas: { ...settings.canvas, showMiniMap: true },
         appearance: { ...settings.appearance, reduceMotion: true, startupBehavior: 'new_task' } } } });
       if (pathname === '/api/projects') return route.fulfill({ json: { projects: [project] } });
       if (pathname === '/api/projects/' + project.id) return route.fulfill({ json: { project } });
@@ -127,6 +141,11 @@ async function fixture(browser, { url, projectRoot }, locale) {
       cobalt: card.getByRole('button', { name: /^Cobalt option\b/ }) };
   };
   return { page, details, controls, lang, writes, unexpected, errors,
+    reviseQuestion(key, question) {
+      const detail = details[key];
+      detail.node.decisionState = { ...detail.node.decisionState, question };
+      publish(detail);
+    },
     async open(key) {
       const entry = button(sidebar, details[key].task.title);
       if (!(await entry.isVisible())) await button(sidebar, project.name).click();
@@ -324,9 +343,16 @@ export async function exerciseDecisionCurrentVisit(browser, options, { locale = 
     await page.keyboard.press('Enter');
     await paint(page);
     assert.equal(writes.length, 3);
+    const amberElement = await ui.amber.elementHandle();
+    await page.evaluate(() => { window.qaDecisionNodeTrace.length = 0; });
     await amber(200, false); // Server acknowledges before any graph WS event.
     await page.waitForFunction(node => node.getAttribute('aria-pressed') === 'true', await ui.amber.elementHandle());
     await focused(page, ui.amber);
+    assert(await page.evaluate(element => element.isConnected && document.activeElement === element, amberElement),
+      'HTTP-first decision must preserve the very same native focused button');
+    const amberTrace = await page.evaluate(() => window.qaDecisionNodeTrace.slice());
+    assert(!amberTrace.some(entry => entry.event === 'node-style' && /visibility:\s*hidden/.test(entry.before + entry.after)),
+      'an already measured node was hidden again during the HTTP-first decision: ' + JSON.stringify(amberTrace));
     assert.equal(await presets.getAttribute('aria-busy'), null);
     assert.equal(await ui.amber.getAttribute('aria-disabled'), 'true');
     assert.equal(await ui.cobalt.getAttribute('aria-pressed'), 'false');
@@ -336,9 +362,13 @@ export async function exerciseDecisionCurrentVisit(browser, options, { locale = 
     assert.equal(writes.length, 3, 'accepted preset re-submitted instead of being read-only for that choice');
 
     const cobalt = await test.hold('alpha', { selectedOptionId: 'qa-cobalt' }, () => ui.cobalt.click());
+    await page.evaluate(() => { window.qaDecisionNodeTrace.length = 0; });
     await cobalt(200);
     await page.waitForFunction(node => node.getAttribute('aria-pressed') === 'true', await ui.cobalt.elementHandle());
     await focused(page, ui.cobalt);
+    const cobaltTrace = await page.evaluate(() => window.qaDecisionNodeTrace.slice());
+    assert(!cobaltTrace.some(entry => entry.event === 'node-style' && /visibility:\s*hidden/.test(entry.before + entry.after)),
+      'an already measured node was hidden again during the WS-first decision: ' + JSON.stringify(cobaltTrace));
     assert.equal(await ui.amber.getAttribute('aria-pressed'), 'false');
     assert.deepEqual(writes.map(entry => [entry.pathname, entry.body]), [
       [endpoint('alpha'), { customAnswer: 'Sepia choice' }],
@@ -348,6 +378,39 @@ export async function exerciseDecisionCurrentVisit(browser, options, { locale = 
     ]);
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
+
+    // The minimap rect is derived from React Flow's internal measured node
+    // dimensions, not just a CSS box. A real WS content resize must update
+    // that measurement without hiding/replacing/focusing away from the card.
+    const mini = page.locator('.react-flow__minimap-node');
+    await mini.waitFor();
+    const waitMeasured = async (mode, before) => {
+      await page.waitForFunction(({ mode, before, nodeId }) => {
+        const card = document.querySelector('[data-testid="rf__node-' + nodeId + '"]');
+        const rect = document.querySelector('.react-flow__minimap-node');
+        const height = Number(rect?.getAttribute('height'));
+        return !!card && card.offsetHeight > 0 && height > 0 && Math.abs(height - card.offsetHeight) <= 2 &&
+          (mode === 'same' || (mode === 'grow' ? height > before + 20 : height < before - 20));
+      }, { mode, before, nodeId });
+      return Number(await mini.getAttribute('height'));
+    };
+    const originalHeight = await waitMeasured('same', 0);
+    const question = 'Synthetic expanded decision content '.repeat(30);
+    const focusedCobalt = await ui.cobalt.elementHandle();
+    await page.evaluate(() => { window.qaDecisionNodeTrace.length = 0; });
+    test.reviseQuestion('alpha', question);
+    await ui.card.getByText(question.trim(), { exact: true }).waitFor();
+    const grownHeight = await waitMeasured('grow', originalHeight);
+    assert(await page.evaluate(element => element.isConnected && document.activeElement === element, focusedCobalt),
+      'ResizeObserver content update must preserve the same focused decision card control');
+    const resizeTrace = await page.evaluate(() => window.qaDecisionNodeTrace.slice());
+    assert(!resizeTrace.some(entry => entry.event === 'node-style' && /visibility:\s*hidden/.test(entry.before + entry.after)),
+      'same logical card went hidden on actual content resize: ' + JSON.stringify(resizeTrace));
+    await test.open('beta'); // the same node ID belongs to a different graph visit.
+    await waitMeasured('shrink', grownHeight);
+    assert.equal(writes.length, 4, 'measurement-only synthetic graph events dispatched actions');
+    console.log('Decision measurement ' + locale + ': actual minimap height ' + originalHeight + '→' + grownHeight +
+      '→' + Number(await mini.getAttribute('height')) + ', same focus on content growth, same-ID new graph remeasured');
     console.log('Decision ' + locale + ': scoped real IME/Tab, pending native input/button focus and repeat/pointer guard, exact safe failure and retry, WS/HTTP-first selected preset AX, and only deliberate distinct choices submit.');
   } finally { await test.close(); }
 }

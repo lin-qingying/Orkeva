@@ -62,6 +62,7 @@ import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
 import { canvasNodeTargetName } from './node-action-target';
+import { retainedControlledNodeMeasurement } from './controlled-node-measurement';
 import { captureCanvasTaskSession, captureCanvasTaskVisit, isCurrentCanvasTaskSession, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from './canvas-task-visit';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
@@ -126,6 +127,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const boxDrag = useRef<BoxMoveDrag | null>(null);
   const singleArrow = useRef<{ event: KeyboardEvent; nodeId: string } | null>(null);
   const [boxPreview, setBoxPreview] = useState<Record<string, Position> | null>(null);
+  const [measurementRevision, setMeasurementRevision] = useState(0);
   const openSettings = useLayoutStore((s) => s.openSettings);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -144,7 +146,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeTask = useGraphStore((s) => s.activeTask);
-  const planningVisit = useGraphStore((s) => s.getTaskVisit());
+  const taskVisit = useGraphStore((s) => s.getTaskVisit());
   const canvasSettings = useSettingsStore((s) => s.settings?.canvas);
   const graph = useGraphStore((s) => s.graph);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
@@ -383,7 +385,12 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const flowNodes: SemanticFlowNode[] = useMemo(() => {
     if (!graph) return [];
+    const measurementVisit: CanvasTaskVisit | undefined = !loadingTask && activeTaskId === graph.taskId
+      ? { taskId: graph.taskId, visit: taskVisit, graphId: graph.id, graphCreatedAt: graph.createdAt }
+      : undefined;
+    const prior = flowStore.getState().nodeLookup;
     return graph.nodes.map((n) => {
+      const measured = retainedControlledNodeMeasurement(prior.get(n.id), measurementVisit, n);
       let highlightState: SemanticFlowNode['data']['highlightState'] = 'normal';
       if (selectedNodeId) {
         if (n.id === selectedNodeId) highlightState = 'selected';
@@ -400,10 +407,11 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         selected: n.id === selectedNodeId || moveNodeIds.has(n.id),
         className: moveNodeIds.has(n.id) ? 'orkeva-box-move-node' : undefined,
         zIndex: isGroup ? -1 : 0,
-        data: { node: n, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
+        ...(measured ? { measured } : {}),
+        data: { node: n, measurementVisit, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
       };
     });
-  }, [graph, boxPreview, layoutPositions, selectedNodeId, moveNodeIds, upstreamChain, shakingNodes, isZh]);
+  }, [graph, activeTaskId, taskVisit, loadingTask, flowStore, measurementRevision, boxPreview, layoutPositions, selectedNodeId, moveNodeIds, upstreamChain, shakingNodes, isZh]);
 
   const flowEdges: ContextFlowEdge[] = useMemo(() => {
     if (!graph) return [];
@@ -460,7 +468,20 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         changes[0].id === arrow.nodeId;
       if (ordinaryArrow) singleArrow.current = null;
       let previewChanged = false;
+      let measurementChanged = false;
+      const visit = captureCanvasTaskVisit(state) ?? undefined;
       for (const change of changes) {
+        if (change.type === 'dimensions' && change.dimensions) {
+          // React Flow already measured the real DOM and updated its internal
+          // node. Publish this presentation-only change to the controlled
+          // projection as well (the minimap reads controlled userNode).
+          const internal = flowStore.getState().nodeLookup.get(change.id);
+          const node = state.graph?.nodes.find(item => item.id === change.id);
+          const measured = node && retainedControlledNodeMeasurement(internal, visit, node);
+          const prior = internal?.internals.userNode.measured;
+          if (measured && (measured.width !== prior?.width || measured.height !== prior?.height)) measurementChanged = true;
+          continue;
+        }
         if (change.type !== 'position' || !change.position) continue;
         if (drag && !ordinaryArrow && change.dragging !== undefined && drag.memberIds.has(change.id)) {
           // Only a new multi-node movement stays local until a valid release.
@@ -474,8 +495,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         }
       }
       if (drag && previewChanged) setBoxPreview({ ...drag.preview });
+      if (measurementChanged) setMeasurementRevision(revision => revision + 1);
     },
-    [currentBoxDrag, retireBoxDrag, setNodeUserPosition],
+    [currentBoxDrag, retireBoxDrag, setNodeUserPosition, flowStore],
   );
 
   const handleConnect = useCallback(
@@ -537,7 +559,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     const isCurrent = () => {
       const state = useGraphStore.getState();
       return !state.loadingTask && state.activeTaskId === activeTaskId &&
-        state.activeTask?.createdAt === activeTask.createdAt && state.getTaskVisit() === planningVisit;
+        state.activeTask?.createdAt === activeTask.createdAt && state.getTaskVisit() === taskVisit;
     };
     if (!isCurrent()) return;
     setRetryingPlan(true);
