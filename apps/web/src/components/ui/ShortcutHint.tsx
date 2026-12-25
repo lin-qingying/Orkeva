@@ -2,8 +2,8 @@ import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react';
 import { useI18n } from '../../subsystems/i18n';
 import { isGestureModifier, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
-import { formatComboLabel } from '../../subsystems/keybindings/label';
-import { formatComboPart, getComboSeparator, isMacPlatform } from '../../subsystems/keybindings/registry';
+import { describeGestureLabel, formatComboLabel } from '../../subsystems/keybindings/label';
+import { isMacPlatform } from '../../subsystems/keybindings/registry';
 import { useHeldShortcutKeys } from '../../subsystems/keybindings/reveal';
 import {
   invalidateShortcutPresentation, useShortcutPresentation,
@@ -32,23 +32,33 @@ export function shortcutAriaKeyshortcuts(combo: string, platform: 'mac' | 'other
   return base ? [...mods, base].join('+') : undefined;
 }
 
-/** Raw shortcut presentation for palettes, sequence hints and non-editor keycap labels. */
-export function ShortcutKeycap({ combo, className, variant, matched }: {
+/** The same semantic tokens, stages and phases in grouped hints or individual editor caps. */
+export function ShortcutKeycap({ combo, className, variant, matched, layout = 'grouped' }: {
   combo: string; className?: string; variant?: KbdVariant; matched?: readonly number[];
+  layout?: 'grouped' | 'individual';
 }) {
   const { t } = useI18n();
-  const expression = parseGestureExpression(combo);
-  if (!expression) return null;
-  const parts = expression.kind === 'down' ? expression.chord.tokens : undefined;
-  const separator = getComboSeparator();
-  return <Kbd className={className} variant={variant}>
-    {!parts ? formatComboLabel(combo, t) : parts.map((part, i) => <Fragment key={part}>
-      {i > 0 && separator && <span className={matched ? 'opacity-50' : ''}>{separator}</span>}
-      <span className={matched ? matched.includes(i) ? 'font-semibold' : 'opacity-50' : ''}>
-        {formatComboPart(part)}
-      </span>
+  const gesture = describeGestureLabel(combo, t);
+  if (!gesture) return null;
+  const individual = layout === 'individual';
+  const dim = matched ? 'opacity-50' : '';
+  const content = <>
+    {gesture.steps.map((tokens, stage) => <Fragment key={stage}>
+      {stage > 0 && <span aria-hidden="true" className={individual ? 'px-0.5 text-[var(--text-muted)]' : dim}>{individual ? '→' : ' → '}</span>}
+      {tokens.map((token, i) => {
+        const emphasis = matched ? stage === 0 && matched.includes(i) ? 'font-semibold' : 'opacity-50' : '';
+        return <Fragment key={i}>
+          {!individual && i > 0 && gesture.chordSeparator && <span className={dim}>{gesture.chordSeparator}</span>}
+          {individual ? <Kbd variant={variant} className={'max-w-full h-auto! min-h-[18px] whitespace-normal! [overflow-wrap:anywhere] ' + emphasis}>{token}</Kbd> :
+            <span className={emphasis}>{token}</span>}
+        </Fragment>;
+      })}
     </Fragment>)}
-  </Kbd>;
+    {gesture.phaseBadge && <span className={['ml-1 text-[10px]', individual && 'max-w-full whitespace-normal [overflow-wrap:anywhere]', dim].filter(Boolean).join(' ')}>{gesture.phaseBadge}</span>}
+  </>;
+  return individual
+    ? <span className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5 whitespace-nowrap ${className ?? ''}`} title={gesture.label}>{content}</span>
+    : <Kbd className={className} variant={variant}>{content}</Kbd>;
 }
 
 export type ShortcutHintPlacement =

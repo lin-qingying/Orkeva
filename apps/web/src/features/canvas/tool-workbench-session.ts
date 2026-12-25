@@ -36,7 +36,7 @@ export function sameWorkbenchRuntime(
 }
 
 /** Exclude the dialog/task visit generation: reopening the same real target cannot bypass an in-flight request. */
-export function workbenchLeaseKey(opening: ToolWorkbenchOpening, kind: 'fix' | 'stdin', sessionId?: string): string {
+export function workbenchLeaseKey(opening: ToolWorkbenchOpening, kind: 'fix' | 'stdin' | 'run', sessionId?: string): string {
   return JSON.stringify([opening.visit.taskId, opening.visit.graphId, opening.visit.graphCreatedAt, opening.nodeId, kind, sessionId]);
 }
 

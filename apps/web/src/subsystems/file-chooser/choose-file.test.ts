@@ -5,20 +5,20 @@ import { AppSettingsSchema, applySettingsPatch } from '@orkeva/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useNotificationStore } from '../notifications/notificationStore';
-import { chooseFile, grantBrowserFolder, useChooserSession, validateChosenFiles } from './choose-file';
+import { chooseFile, grantBrowserFolder, retryProviderSettings, startSystemFiles, useChooserSession, validateChosenFiles } from './choose-file';
 import { checkSystemWorkspacePicker } from './native-workspace-provider';
 import type { OpenFilesChoiceRequest } from './types';
 
-const { systemFiles, browserDirectory, workspacePath, nativeWorkspacePath } = vi.hoisted(() => ({
-  systemFiles: vi.fn(), browserDirectory: vi.fn(), workspacePath: vi.fn(), nativeWorkspacePath: vi.fn(),
+const { systemFiles, browserDirectory, workspacePath, nativeWorkspacePath, getSettings } = vi.hoisted(() => ({
+  systemFiles: vi.fn(), browserDirectory: vi.fn(), workspacePath: vi.fn(), nativeWorkspacePath: vi.fn(), getSettings: vi.fn(),
 }));
 vi.mock('./system-provider', () => ({ chooseSystemFiles: systemFiles }));
 vi.mock('./browser-directory-source', () => ({ canGrantBrowserDirectory: () => true, requestBrowserDirectory: browserDirectory }));
-vi.mock('../../services/api-client', () => ({ apiClient: { workspacePicker: workspacePath, workspaceNativePicker: nativeWorkspacePath } }));
+vi.mock('../../services/api-client', () => ({ apiClient: { workspacePicker: workspacePath, workspaceNativePicker: nativeWorkspacePath, getSettings } }));
 vi.mock('../../components/ui/Dialog', () => ({ hasOpenDialogs: () => false }));
 
 function setProvider(filePickerProvider: 'orkeva' | 'system') {
-  useSettingsStore.setState({ settings: AppSettingsSchema.parse({ filePickerProvider, locale: 'en-US' }) });
+  useSettingsStore.setState({ settings: AppSettingsSchema.parse({ filePickerProvider, locale: 'en-US' }), readStatus: 'loaded' });
 }
 function session() {
   const active = useChooserSession.getState().active;
@@ -67,6 +67,99 @@ describe('central file chooser contract', () => {
       action: 'pick', mode: 'file', projectId: 'registered', initialPath: undefined, extensions: ['.md'],
     }, expect.any(AbortSignal));
     await expect(project).resolves.toEqual({ status: 'selected', relativePath: 'docs/项目.md' });
+  });
+
+  it.each(['system', 'orkeva'] as const)('waits for the shared cold settings receipt before dispatching %s', async filePickerProvider => {
+    useSettingsStore.setState({ settings: null, readStatus: 'idle' });
+    const pending = deferred<{ settings: ReturnType<typeof AppSettingsSchema.parse> }>();
+    getSettings.mockReturnValueOnce(pending.promise);
+    const sharedRead = useSettingsStore.getState().loadSettings();
+    const result = chooseFile({ kind: 'directory' });
+    expect(session().phase).toBe('settings-loading');
+    expect(nativeWorkspacePath).not.toHaveBeenCalled();
+    nativeWorkspacePath.mockResolvedValue({ status: 'cancelled' });
+    pending.resolve({ settings: AppSettingsSchema.parse({ filePickerProvider }) });
+    await sharedRead;
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    if (filePickerProvider === 'system') {
+      await expect(result).resolves.toEqual({ status: 'cancelled' });
+      expect(nativeWorkspacePath).toHaveBeenCalledTimes(1);
+    } else {
+      expect(session().phase).toBe('browsing');
+      expect(nativeWorkspacePath).not.toHaveBeenCalled();
+      session().settle({ status: 'cancelled' });
+      await result;
+    }
+  });
+
+  it('requires explicit retry after a failed cold preference and opens no wrong picker', async () => {
+    useSettingsStore.setState({ settings: null, readStatus: 'idle' });
+    getSettings.mockRejectedValueOnce(new Error('unavailable'));
+    const result = chooseFile({ kind: 'directory' });
+    await vi.waitFor(() => expect(session().phase).toBe('settings-error'));
+    expect(nativeWorkspacePath).not.toHaveBeenCalled();
+    getSettings.mockResolvedValueOnce({ settings: AppSettingsSchema.parse({ filePickerProvider: 'system' }) });
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'cancelled' });
+    retryProviderSettings(session());
+    retryProviderSettings(session());
+    await expect(result).resolves.toEqual({ status: 'cancelled' });
+    expect(getSettings).toHaveBeenCalledTimes(2);
+    expect(nativeWorkspacePath).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reopen a cancelled chooser when the old settings read resolves', async () => {
+    useSettingsStore.setState({ settings: null, readStatus: 'idle' });
+    const pending = deferred<{ settings: ReturnType<typeof AppSettingsSchema.parse> }>();
+    getSettings.mockReturnValueOnce(pending.promise);
+    const abort = new AbortController();
+    const result = chooseFile({ kind: 'directory' }, { signal: abort.signal });
+    const sharedRead = useSettingsStore.getState().loadSettings();
+    abort.abort();
+    await expect(result).resolves.toEqual({ status: 'cancelled' });
+    pending.resolve({ settings: AppSettingsSchema.parse({ filePickerProvider: 'system' }) });
+    await sharedRead;
+    expect(useChooserSession.getState().active).toBeNull();
+    expect(nativeWorkspacePath).not.toHaveBeenCalled();
+  });
+
+  it('a newer chooser joining the same shared settings read owns the only dispatch', async () => {
+    useSettingsStore.setState({ settings: null, readStatus: 'idle' });
+    const pending = deferred<{ settings: ReturnType<typeof AppSettingsSchema.parse> }>();
+    getSettings.mockReturnValueOnce(pending.promise);
+    nativeWorkspacePath.mockResolvedValueOnce({ status: 'cancelled' });
+    const abort = new AbortController();
+    const oldChoice = chooseFile({ kind: 'directory', initialPath: 'old' }, { signal: abort.signal });
+    abort.abort();
+    await expect(oldChoice).resolves.toEqual({ status: 'cancelled' });
+    const next = chooseFile({ kind: 'directory', initialPath: 'new' });
+    pending.resolve({ settings: AppSettingsSchema.parse({ filePickerProvider: 'system' }) });
+    await expect(next).resolves.toEqual({ status: 'cancelled' });
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(nativeWorkspacePath).toHaveBeenCalledExactlyOnceWith({
+      action: 'pick', mode: 'directory', initialPath: 'new',
+    }, expect.any(AbortSignal));
+  });
+
+  it('asks for a new system file gesture when receipt is asynchronous and activation is unavailable', async () => {
+    useSettingsStore.setState({ settings: null, readStatus: 'idle' });
+    getSettings.mockResolvedValueOnce({ settings: AppSettingsSchema.parse({ filePickerProvider: 'system' }) });
+    systemFiles.mockResolvedValueOnce({ status: 'cancelled' });
+    const result = chooseFile(imageRequest);
+    await vi.waitFor(() => expect(session().phase).toBe('system-activation'));
+    expect(systemFiles).not.toHaveBeenCalled();
+    startSystemFiles(session());
+    await expect(result).resolves.toEqual({ status: 'cancelled' });
+    expect(systemFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates selected project suggestions even when the provider setting is unknown', async () => {
+    useSettingsStore.setState({ settings: null, readStatus: 'idle' });
+    workspacePath.mockResolvedValueOnce({ status: 'selected', kind: 'file', path: '/work/docs/a.md', relativePath: 'docs/a.md' });
+    await expect(chooseFile({ kind: 'project-file', projectId: 'registered', suggestedRelativePath: 'docs/a.md' }))
+      .resolves.toEqual({ status: 'selected', relativePath: 'docs/a.md' });
+    expect(getSettings).not.toHaveBeenCalled();
+    expect(nativeWorkspacePath).not.toHaveBeenCalled();
+    expect(workspacePath).toHaveBeenCalledTimes(1);
   });
 
   it('checks capability without opening a prompt or creating a chooser session', async () => {

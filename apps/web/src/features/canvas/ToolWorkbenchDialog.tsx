@@ -184,8 +184,11 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const [previewFormat, setPreviewFormat] = useState<'html' | 'svg' | 'mermaid'>(() => cfg.previewFormat ?? 'html');
   const [previewCode, setPreviewCode] = useState(() => cfg.previewCode ??
     '<!doctype html><html><body style="font-family:sans-serif;padding:24px;"><h2>Live Preview</h2></body></html>');
-  const [running, setRunning] = useState(false);
-  const runInFlight = useRef(false);
+  // One persistence/run transaction per real target, including across a
+  // close/reopen. Opening authority is separate from the transport lease.
+  const runLeaseKey = workbenchLeaseKey(opening, 'run');
+  const running = useWorkbenchBusy(runLeaseKey);
+  const [runFeedback, setRunFeedback] = useState<WorkbenchFeedback>();
   const queryConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(cfg.toolKind === 'database' && !running);
   const previewCodeId = useId();
   const termPreRef = useRef<HTMLPreElement>(null);
@@ -220,19 +223,32 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   }, [snap?.logTail?.length]);
 
   const persistAndRun = async (patch: Partial<ToolNodeConfig>) => {
-    if (runInFlight.current || !liveNode()) return;
-    runInFlight.current = true;
-    setRunning(true);
-    try {
-      await apiClient.updateNode(activeTaskId, node.id, {
-        toolConfig: { ...cfg, ...patch, toolKind: cfg.toolKind },
+    const target = liveNode();
+    if (!target?.toolConfig || !sameWorkbenchRuntime(opening, target, runtimeSessionId)) return;
+    const release = workbenchLeases.begin(runLeaseKey);
+    if (!release) return;
+    setRunFeedback(undefined);
+    const reportFailure = () => {
+      if (ownsRuntime()) setRunFeedback({
+        sessionId: runtimeSessionId, kind: 'error', message: label('Execution failed', '执行失败'),
       });
-      await apiClient.runToolNode(activeTaskId, node.id, patch);
+    };
+    try {
+      const acknowledgement = await apiClient.updateNode(activeTaskId, target.id, {
+        toolConfig: { ...target.toolConfig, ...patch, toolKind: target.toolConfig.toolKind },
+      });
+      // Persisting the configuration cannot authorize a later run after
+      // closing/reopening or changing the target/process while it was pending.
+      if (!ownsRuntime()) return;
+      if (acknowledgement?.node?.id !== target.id || acknowledgement.node.toolConfig?.toolKind !== opening.toolKind) {
+        reportFailure();
+        return;
+      }
+      await apiClient.runToolNode(activeTaskId, target.id, patch);
     } catch {
-      if (liveNode()) notify(label('Execution failed', '执行失败'), { kind: 'error' });
+      reportFailure();
     } finally {
-      runInFlight.current = false;
-      setRunning(false);
+      release();
     }
   };
 
@@ -366,7 +382,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const renderBrowser = () => {
     const frameW = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : '100%';
     const commitBrowserUrl = (draft = url) => {
-      if (runInFlight.current) return;
+      if (workbenchLeases.busy(runLeaseKey)) return;
       const trimmed = draft.trim();
       if (!/^https?:\/\//i.test(trimmed)) {
         notify(
@@ -619,7 +635,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             {(snap?.tables ?? []).map((tb) => (
               <button
                 key={tb.name}
-                type="button"
+                type="button" disabled={running}
                 onClick={() => {
                   const nextSql = `SELECT * FROM "${tb.name}" LIMIT 50;`;
                   setSql(nextSql);
@@ -706,7 +722,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             className="w-44"
           />
         } />
-        <Button variant="primary" size="sm" onClick={() => void persistAndRun({ previewFormat, previewCode })}>
+        <Button variant="primary" size="sm" disabled={running} onClick={() => void persistAndRun({ previewFormat, previewCode })}>
           <span>{isZh ? '保存并同步到画布' : 'Save to node'}</span>
         </Button>
       </div>
@@ -766,6 +782,11 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       <div className="relative">
         <span className="sr-only">{headerIcon}</span>
         {fixPending && <p role="status" className="sr-only">{label('Creating fix node', '正在创建修复节点')}</p>}
+        {running && <p role="status" className="sr-only">{label('Running tool', '正在运行工具')}</p>}
+        {runFeedback?.sessionId === runtimeSessionId && runFeedback && <p role="alert"
+          className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2 text-[11px] text-rose-500">
+          {runFeedback.message}
+        </p>}
         {cfg.toolKind === 'terminal' && renderTerminal()}
         {cfg.toolKind === 'browser' && renderBrowser()}
         {cfg.toolKind === 'http_client' && renderHttpClient()}

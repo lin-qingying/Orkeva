@@ -12,6 +12,7 @@ import { exerciseComponentAccessibility } from './component-accessibility-browse
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
+import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
@@ -27,11 +28,13 @@ import { exerciseConversationActionTargets, exerciseConversationCodeFences } fro
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
+import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
 import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-browser.mjs';
+import { exerciseShortcutChordRoundtrip } from './shortcut-chord-roundtrip-browser.mjs';
 import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
@@ -48,6 +51,7 @@ import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-brows
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
+import { exercisePickerProviderStartup } from './picker-provider-startup-browser.mjs';
 import { exerciseActionButtons } from './action-buttons-browser.mjs';
 import { exerciseWorkspacePickerAffordances } from './workspace-picker-affordances.mjs';
 import { exerciseWorkspacePickerShortcuts } from './workspace-picker-shortcuts.mjs';
@@ -319,6 +323,11 @@ try {
     await exerciseTooltipHitTesting(browser, { url });
     await exerciseComponentAccessibility(browser, { url, projectRoot: latest, alternateProjectRoot: old });
     await exercisePickerEditableShortcut(page, { url, requests });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const scenario of ['system', 'orkeva', 'retry', 'cancel', 'browser-ready', 'browser-delayed']) {
+        await exercisePickerProviderStartup(browser, { url }, { locale, scenario });
+      }
+    }
     await exerciseNativeEditorForms(page, { url });
     await exerciseSettingsTransactions(browser, { url });
     await exerciseSearchEverywhere(browser, { url });
@@ -338,6 +347,7 @@ try {
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchStdinOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
+    await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });
     await exerciseNetworkFieldOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
@@ -353,6 +363,8 @@ try {
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
     await exerciseShortcutAlternatePaint(browser, { url });
+    await exerciseShortcutGestureLabels(browser, { url });
+    await exerciseShortcutGestureLabels(browser, { url }, 'zh-CN');
     await exerciseNumpadShortcutDecision(browser, { url });
     await exerciseTitleBarHitTargets(browser, { url });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
@@ -384,6 +396,7 @@ try {
     await exerciseModelSelectAnchor(browser, { url });
     await exerciseKeybindingNativeActivation(browser, { url });
     await exerciseKeymapPlatformRoundtrip(browser, { url });
+    await exerciseShortcutChordRoundtrip(browser, { url });
     await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });
     assert.deepEqual(pageErrors, []);

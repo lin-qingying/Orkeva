@@ -78,6 +78,12 @@ describe('tool workbench opening and terminal transport', () => {
     const key = workbenchLeaseKey(opening, 'stdin', 'session-a');
     expect(workbenchLeaseKey(nextOpening, 'stdin', 'session-a')).toBe(key);
     const replacement = workbenchLeaseKey(nextOpening, 'stdin', 'session-b');
+    const run = workbenchLeaseKey(opening, 'run');
+    expect(workbenchLeaseKey(nextOpening, 'run')).toBe(run);
+    expect(workbenchLeaseKey({ ...nextOpening, nodeId: 'different-node' }, 'run')).not.toBe(run);
+    expect(workbenchLeaseKey({ ...nextOpening, visit: { ...nextOpening.visit, taskId: 'different-task' } }, 'run')).not.toBe(run);
+    expect(workbenchLeaseKey({ ...nextOpening, visit: { ...nextOpening.visit, graphCreatedAt: 19 } }, 'run')).not.toBe(run);
+    expect(run).not.toBe(key);
     expect(workbenchLeaseKey(opening, 'fix', 'session-a')).not.toBe(workbenchLeaseKey(nextOpening, 'fix', 'session-b'));
     expect(sameWorkbenchRuntime(opening, terminal, 'session-a')).toBe(true);
     expect(sameWorkbenchRuntime(opening, terminal, 'retired-process')).toBe(false);

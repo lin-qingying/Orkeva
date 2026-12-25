@@ -170,8 +170,9 @@ function addEdge(node: Node, chord: GestureChord): Node {
   if (existing) return existing.node;
   const edge = { chord, node: makeNode() };
   node.byChord.set(chord.canonical, edge);
-  const baseKeys = chord.tokens.filter((token) => !isGestureModifier(token));
-  for (const token of baseKeys.length ? baseKeys : chord.tokens) {
+  // Any newly pressed member can complete a simultaneous chord. Indexing
+  // only ordinary keys made modifier-last recording impossible to execute.
+  for (const token of chord.tokens) {
     const edges = node.byAnchor.get(token) ?? [];
     edges.push(edge);
     node.byAnchor.set(token, edges);

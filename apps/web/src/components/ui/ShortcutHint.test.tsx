@@ -101,7 +101,7 @@ describe('shared shortcut titles and hints', () => {
 
   it('renders a shared raw sequence label without resolving command scope', () => {
     const html = renderToStaticMarkup(<ShortcutKeycap combo="Seq:Mod+K>>Mod+C" />);
-    expect(html).toMatch(/Ctrl\+K → Ctrl\+C/);
+    expect(html.replace(/<[^>]+>/g, '')).toMatch(/Ctrl\+K → Ctrl\+C/);
   });
 });
 

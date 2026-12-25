@@ -56,6 +56,34 @@ describe('input engine', () => {
     expect(engine.handle(down('k', 4, { code: 'KeyK' }), bindings).matched).toEqual([]);
   });
 
+  it.each(['modifier-first', 'modifier-last'] as const)('executes side-specific chords exactly once in %s order', order => {
+    const engine = createInputEngine({ platform: 'other' });
+    const bindings = bind({ action: 'Code:ControlRight+Code:KeyK' });
+    const ctrl = { ctrlKey: true, code: 'ControlRight' };
+    const strokes = order === 'modifier-first'
+      ? [down('Control', 0, ctrl), down('k', 1, { ...ctrl, code: 'KeyK' })]
+      : [down('k', 0, { code: 'KeyK', ctrlKey: false }), down('Control', 1, ctrl)];
+    expect(engine.handle(strokes[0]!, bindings).matched).toEqual([]);
+    expect(engine.handle(strokes[1]!, bindings).matched).toEqual(['action']);
+    expect(engine.handle(down('k', 2, { ...ctrl, code: 'KeyK', repeat: true }), bindings).matched).toEqual([]);
+    expect(engine.handle(up('k', 3, { ...ctrl, code: 'KeyK' }), bindings).matched).toEqual([]);
+    expect(engine.handle(up('Control', 4, { code: 'ControlRight', ctrlKey: false }), bindings).matched).toEqual([]);
+    engine.handle(down('k', 5, { code: 'KeyK', ctrlKey: false }), bindings);
+    expect(engine.handle(down('Control', 6, { ...ctrl, code: 'ControlLeft' }), bindings).matched).toEqual([]);
+  });
+
+  it('dispatches a pure modifier chord once and does not confuse it with an isolated tap', () => {
+    const engine = createInputEngine({ platform: 'other' });
+    const bindings = bind({ combined: 'Mod+Shift+Alt', tap: 'Tap:2:Shift' });
+    expect(engine.handle(down('Alt', 0, { code: 'AltLeft', altKey: true }), bindings).matched).toEqual([]);
+    expect(engine.handle(down('Shift', 1, { code: 'ShiftRight', shiftKey: true, altKey: true }), bindings).matched).toEqual([]);
+    expect(engine.handle(down('Control', 2, { code: 'ControlLeft', ctrlKey: true, shiftKey: true, altKey: true }), bindings).matched).toEqual(['combined']);
+    expect(engine.handle(up('Shift', 3, { code: 'ShiftRight', ctrlKey: true, shiftKey: false, altKey: true }), bindings).matched).toEqual([]);
+    expect(engine.handle(up('Control', 4, { code: 'ControlLeft', ctrlKey: false, altKey: true }), bindings).matched).toEqual([]);
+    expect(engine.handle(up('Alt', 5, { code: 'AltLeft', altKey: false }), bindings).matched).toEqual([]);
+    expect(engine.advance(1000, bindings).matched).toEqual([]);
+  });
+
   it('recognizes a chord followed by another, exposing all viable next steps', () => {
     const engine = createInputEngine({ platform: 'other', sequenceTimeoutMs: 100 });
     const bindings = bind({ short: 'Mod+K', comment: 'Seq:Mod+K>>Mod+C', format: 'Seq:Mod+K>>Mod+F' });

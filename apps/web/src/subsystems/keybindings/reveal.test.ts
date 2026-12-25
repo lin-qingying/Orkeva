@@ -154,7 +154,7 @@ describe('held physical key hint matching', () => {
     expect(getHeldShortcutProgress('Q', [azerty])).toBe(-1);
     expect(getHeldShortcutProgress('A', [azerty])).toBe(1);
     expect(getHeldShortcutProgress('Code:KeyQ+A', [physical('A', 'KeyA'), azerty])).toBe(2);
-    expect(getHeldShortcutProgress('Code:KeyQ+A', [azerty, physical('A', 'KeyA')])).toBe(-1); // canonical base order
+    expect(getHeldShortcutProgress('Code:KeyQ+A', [azerty, physical('A', 'KeyA')])).toBe(2); // simultaneous keys, either order
     expect(getHeldShortcutProgress('Code:KeyQ+A', [azerty, physical('B', 'KeyB')])).toBe(-1);
     const enter = physical('Enter', 'Enter');
     const num = physical('Enter', 'NumpadEnter');

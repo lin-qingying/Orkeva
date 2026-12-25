@@ -81,9 +81,9 @@ export function comboMatchesHeldTokens(
 }
 
 /**
- * Physical keys that match the first stroke, represented by canonical token indices.
- * Modifiers form an unordered subset until a base key is held. At that point all
- * modifiers must be present and base keys must follow the canonical prefix order.
+ * Match actual held physical keys against the first stroke, without treating
+ * simultaneous chord keys as a sequence. Assign each held key to at most one
+ * token (prefer physical/side-specific tokens), even when aliases overlap.
  */
 export function getHeldShortcutMatch(combo: string, keys: readonly ShortcutEventKey[]): readonly number[] | null {
   if (!keys.length) return null;
@@ -93,26 +93,19 @@ export function getHeldShortcutMatch(combo: string, keys: readonly ShortcutEvent
     : gesture.kind === 'sequence' ? gesture.steps[0]!.tokens : gesture.chord.tokens;
   if (keys.length > tokens.length) return null;
 
-  const modifiers: number[] = [];
-  const base: number[] = [];
-  tokens.forEach((token, index) => (isGestureModifier(token) ? modifiers : base).push(index));
-  const heldModifiers = keys.filter(key => key.modifier !== null);
-  const heldBase = keys.filter(key => key.modifier === null);
-  if (heldModifiers.length > modifiers.length || heldBase.length > base.length ||
-      heldBase.length > 0 && heldModifiers.length !== modifiers.length ||
-      !heldBase.every((key, index) => key.aliases.has(tokens[base[index]!]!))) return null;
+  const modifierCount = tokens.filter(isGestureModifier).length;
+  const heldModifierCount = keys.filter(key => key.modifier !== null).length;
+  if (heldModifierCount > modifierCount || keys.length > heldModifierCount && heldModifierCount !== modifierCount) return null;
 
-  // When one key is both a generic and side-specific modifier, highlight the
-  // most specific available token. If necessary, backtrack so no key is reused.
-  const specificity = (index: number) => /^(?:Code:|Left|Right)/.test(tokens[index]!) ? 1 : 0;
-  modifiers.sort((a, b) => specificity(b) - specificity(a));
-  const matched = base.slice(0, heldBase.length);
+  const specificity = (index: number) => /^(?:Code:|Left|Right|Numpad)/.test(tokens[index]!) ? 1 : 0;
+  const indices = tokens.map((_, i) => i).sort((a, b) => specificity(b) - specificity(a));
+  const matched: number[] = [];
   function assign(keyIndex: number, used: number): boolean {
-    if (keyIndex === heldModifiers.length) return true;
-    const key = heldModifiers[keyIndex]!;
-    for (const index of modifiers) {
+    if (keyIndex === keys.length) return true;
+    const key = keys[keyIndex]!;
+    for (const index of indices) {
       const bit = 1 << index;
-      if (used & bit || !key.aliases.has(tokens[index]!)) continue;
+      if ((used & bit) || isGestureModifier(tokens[index]!) !== (key.modifier !== null) || !key.aliases.has(tokens[index]!)) continue;
       matched.push(index);
       if (assign(keyIndex + 1, used | bit)) return true;
       matched.pop();

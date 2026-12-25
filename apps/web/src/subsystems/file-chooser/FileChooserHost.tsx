@@ -9,7 +9,7 @@ import { suspendWorkbenchShortcutInput } from '../keybindings/recording';
 import { createGrantedDirectorySource } from './browser-directory-source';
 import {
   canGrantBrowserDirectory, cancelChoice, changeGrantedFolder, grantBrowserFolder, isActiveChooser,
-  startSystemFiles, useChooserSession, validateChosenFiles, type ChooserSession,
+  retryProviderSettings, startSystemFiles, useChooserSession, validateChosenFiles, type ChooserSession,
 } from './choose-file';
 import type { FileChoiceError } from './types';
 
@@ -25,8 +25,33 @@ export function FileChooserHost() {
     });
   }, []);
   if (!session || session.phase === 'browser-owned' || session.phase === 'validating') return null;
+  if (session.phase === 'settings-loading' || session.phase === 'settings-error' || session.phase === 'system-activation') {
+    return <ProviderPending key={session.id} session={session} />;
+  }
   if (session.phase === 'native-path') return <NativePathPending key={session.id} session={session} />;
   return <InteractiveSession key={session.id} session={session} />;
+}
+
+function ProviderPending({ session }: { session: ChooserSession }) {
+  const { t } = useI18n();
+  const title = t('settings.filePickerProvider');
+  const failed = session.phase === 'settings-error';
+  const activation = session.phase === 'system-activation';
+  useLayoutEffect(() => suspendWorkbenchShortcutInput(), []);
+  return <Dialog open onClose={() => cancelChoice(session)} title={title} ariaLabel={title}
+    nested={session.nested} returnFocus={session.anchor} returnFocusAfterCommit
+    closeLabel={t('common.close')} maxWidthClass="max-w-[460px]">
+    <div className="flex items-center gap-3 px-5 py-4 text-[13px] text-[var(--text-secondary)]">
+      {!failed && !activation && <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />}
+      <p role={failed ? 'alert' : 'status'}>{t(failed ? 'fileChooser.settingsFailed'
+        : activation ? 'fileChooser.systemReady' : 'fileChooser.waitingSettings')}</p>
+    </div>
+    <footer className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+      <Button variant="ghost" data-dialog-initial-focus="" onClick={() => cancelChoice(session)}>{t('common.cancel')}</Button>
+      {failed && <Button onClick={() => retryProviderSettings(session)}>{t('workspacePicker.tryAgain')}</Button>}
+      {activation && <Button onClick={() => startSystemFiles(session)}>{t('fileChooser.useSystem')}</Button>}
+    </footer>
+  </Dialog>;
 }
 
 function NativePathPending({ session }: { session: ChooserSession }) {
