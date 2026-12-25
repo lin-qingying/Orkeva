@@ -6,6 +6,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { presentCommandMacro, presentMacroRunResult } from '../../subsystems/keybindings/macro-presentation';
 import { invokeShortcutCommand, shortcutCommands } from '../../subsystems/keybindings/runtime';
 import { compactFieldClassName } from '../../components/ui/Input';
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { createMacroDraftSaveOwner } from './macro-draft-save';
 import { validCondition } from './keybinding-settings-model';
 import { createMacroRecordingOwner, macroFingerprint, recordingConfigMatches } from './macro-recording-owner';
@@ -149,7 +150,10 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
         placeholder={'[{"id":"toggleSidebar"}]'} /></label>
     {recordingDraft && recordingNeedsDecision && <div className="space-y-2">
       <p role="status">{zh ? '已保留手动编辑的步骤和录制结果。请选择要保存的步骤。' : 'Your manual steps and recording are both retained. Choose which steps to save.'}</p>
-      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono">{recordingDraft.recorded}</pre>
+      <ScrollableReadingRegion label={zh ? '录制的命令步骤' : 'Recorded command steps'}
+        className="max-h-24" resetKey={recordingDraft.recorded}>
+        <pre className="whitespace-pre-wrap break-all font-mono">{recordingDraft.recorded}</pre>
+      </ScrollableReadingRegion>
       <div className="flex flex-wrap gap-2">
         <Button size="xs" onClick={() => { edit(); recordingOwner.decide(recordingDraft.visit, true); }}>{zh ? '使用录制步骤' : 'Use recorded steps'}</Button>
         <Button size="xs" onClick={() => { edit(); recordingOwner.decide(recordingDraft.visit, false); }}>{zh ? '保留手动步骤' : 'Keep manual steps'}</Button>
