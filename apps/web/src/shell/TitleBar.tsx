@@ -332,7 +332,7 @@ export function TitleBar() {
           )}
 
           {route.kind === 'task' && inCanvasView && (
-            <IconButton commandId="toggleAssistant" label={t('titlebar.assistant')} variant="plain"
+            <IconButton data-assistant-titlebar-toggle="" commandId="toggleAssistant" label={t('titlebar.assistant')} variant="plain"
               icon={<PanelRight className="h-4 w-4" strokeWidth={1.75} />}
               onClick={() => void invokeShortcutCommand('toggleAssistant')}
               hintPlacement="below-end" touchTarget="comfortable" aria-pressed={assistantOpen} />

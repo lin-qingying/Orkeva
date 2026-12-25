@@ -122,6 +122,12 @@ export async function exerciseConversationActionTargets(browser, { url, projectR
     const response = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === firstPath);
     await msg(1).hover();
     await regenerate.click();
+    if (!legacy) {
+      const confirm = page.getByRole('dialog', { name: 'Regenerate earlier reply?', exact: true });
+      await confirm.waitFor();
+      assert.deepEqual(intercepted, [], 'earlier regeneration wrote before confirmation');
+      await btn(confirm, 'Regenerate and replace later messages').click();
+    }
     assert.equal((await response).status(), 409);
     assert.deepEqual(intercepted, [{ method: 'POST', path: firstPath, body: { expectedChatRevision: 3 } }]);
     assert.deepEqual(errors, []);

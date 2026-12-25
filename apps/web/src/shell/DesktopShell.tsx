@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
 import { canConfirmNodeDelete, shouldClearDeletedNodeSelection, type PendingNodeDelete } from '../features/canvas/delete-selection';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
+import { clearAssistantFocusHandoff, settleAssistantFocus } from '../features/chat/assistant-view';
 import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
 import { FilePreviewModal } from '../features/projects/FilePreviewModal';
@@ -167,6 +168,8 @@ export function DesktopShell() {
   ]);
 
   useWorkbenchShortcuts(t, locale, setPendingDeleteNode);
+  useLayoutEffect(() => { settleAssistantFocus(mainRef.current); }, [assistantOpen, assistantDocked, route, activeTaskId, forceCanvasTaskId]);
+  useLayoutEffect(() => clearAssistantFocusHandoff, []);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">

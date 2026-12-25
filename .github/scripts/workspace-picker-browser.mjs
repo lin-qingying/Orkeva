@@ -27,6 +27,7 @@ import { exerciseConversationDisclosure } from './conversation-disclosure-browse
 import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './decision-visit-browser.mjs';
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
 import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactHttpAcknowledgement, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
+import { exerciseConversationHistoryConfirmation } from './conversation-history-confirmation-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
@@ -54,6 +55,7 @@ import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownersh
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
+import { exerciseAssistantDrawerFocus } from './assistant-drawer-focus-browser.mjs';
 import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
@@ -378,6 +380,7 @@ try {
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
+    await exerciseConversationHistoryConfirmation(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
@@ -392,6 +395,11 @@ try {
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     await exerciseSettingsCloseScope(browser, { url });
     await exerciseGraphlessWorkbenchActions(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const scenario of ['dock', 'close', 'open', 'macro', 'isolation']) {
+        await exerciseAssistantDrawerFocus(browser, { url }, { locale, scenario });
+      }
+    }
     for (const locale of ['en-US', 'zh-CN']) {
       for (const width of [1280, 392]) {
         for (const overflowPath of [false, true]) {

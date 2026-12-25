@@ -1,5 +1,5 @@
 import { AssetImage } from '../../components/ui/AssetImage';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowDown,
@@ -21,6 +21,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { createActionLeases } from '../../components/ui/action-leases';
 import { Button } from '../../components/ui/Button';
 import { Disclosure } from '../../components/ui/Disclosure';
 import { MarkdownView } from '../../components/ui/MarkdownView';
@@ -34,6 +36,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { formatCostUsd, formatDuration, formatTokens } from '../canvas/theme';
 import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
+import { acknowledgedHistory, captureHistoryScope, currentHistoryAction, historyLeaseKey, laterHistoryMessages, sameHistoryVisit, type HistoryScope, type HistoryActionKind } from './chat-history-action';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 
 function ThinkingDisclosure({
@@ -136,6 +139,14 @@ function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
   );
 }
 
+const historyLeases = createActionLeases();
+const noHistoryBusy = () => false;
+type HistoryEdit = HistoryScope & { messageId: string };
+type HistoryIntent = {
+  scope: HistoryScope; kind: HistoryActionKind; messageId: string; later: number; opener: HTMLElement;
+  edit?: HistoryEdit; draft?: string; attachments?: ChatMessage['attachments'];
+};
+
 interface ConversationFeedProps {
   /** Standalone full-page borderless Claude/Codex conversation mode vs narrow right-side canvas drawer */
   standalone?: boolean;
@@ -152,6 +163,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const activeProject = useGraphStore((s) => s.activeProject);
   const messages = useGraphStore((s) => s.messages);
   const chatRevision = useGraphStore((s) => s.chatRevision);
+  const chatVisit = useGraphStore(s => s.getTaskVisit());
   const streamingMessages = useGraphStore((s) => s.streamingMessages);
   const sendingMessage = useGraphStore((s) => s.sendingMessage);
   const selectNode = useGraphStore((s) => s.selectNode);
@@ -166,7 +178,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const bottomRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ taskId: string; messageId: string; revision: number } | null>(null);
+  const [editing, setEditing] = useState<HistoryEdit | null>(null);
+  const [historyConfirmation, setHistoryConfirmation] = useState<HistoryIntent | null>(null);
+  const pendingHistory = useRef<HistoryIntent | null>(null);
+  const historyKey = taskModel ? historyLeaseKey({ taskId: taskModel.id, createdAt: taskModel.createdAt }) : '';
+  const historyBusy = useSyncExternalStore(historyLeases.subscribe, () => Boolean(historyKey && historyLeases.busy(historyKey)), noHistoryBusy);
+  const closeHistoryConfirmation = () => { pendingHistory.current = null; setHistoryConfirmation(null); };
   const [editDraft, setEditDraft] = useState('');
   const [expandedOrch, setExpandedOrch] = useState<Record<string, boolean>>({});
 
@@ -252,63 +269,113 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     }
   };
 
-  const handleRegenerate = async (msg: ChatMessage) => {
-    const targetTaskId = activeTaskId;
-    if (!targetTaskId || sendingMessage || chatRevision < 0) return;
-    const isCurrent = guardTaskVisit(targetTaskId);
-    setSendingMessage(true);
-    setAtBottom(true);
-    try {
-      const res = await apiClient.regenerateChatMessage(targetTaskId, msg.id, { expectedChatRevision: chatRevision });
-      if (isCurrent()) {
-        replaceMessages(res.messages, res.chatRevision);
-      }
-    } catch (err) {
-      if (isCurrent()) {
-        void useGraphStore.getState().syncChatHistory();
-        notify(err instanceof Error ? err.message : 'Regenerate failed', { kind: 'error' });
-      }
-    } finally {
-      if (isCurrent()) {
-        setSendingMessage(false);
-      }
+  const captureLiveHistory = () => {
+    const scope = captureHistoryScope(useGraphStore.getState());
+    if (!scope || scope.taskId !== activeTaskId || scope.createdAt !== taskModel?.createdAt ||
+        scope.projectId !== taskModel?.projectId || scope.visit !== chatVisit || scope.revision !== chatRevision) return undefined;
+    return scope;
+  };
+
+  const reportChangedHistory = (scope: HistoryScope) => {
+    if (sameHistoryVisit(scope, useGraphStore.getState())) {
+      notify(isZh ? '对话已更改。请检查记录后再操作。' : 'The conversation changed. Review it before trying again.', { kind: 'warning', announce: true });
     }
   };
 
-  const handleCommitEditResend = async (origMsg: ChatMessage) => {
-    const targetTaskId = activeTaskId;
+  useEffect(() => {
+    if (!historyConfirmation) return;
+    const verify = () => {
+      if (pendingHistory.current !== historyConfirmation) return;
+      if (currentHistoryAction(historyConfirmation.scope, useGraphStore.getState(), historyConfirmation.kind, historyConfirmation.messageId)) return;
+      closeHistoryConfirmation();
+      reportChangedHistory(historyConfirmation.scope);
+    };
+    verify();
+    return useGraphStore.subscribe(verify);
+  }, [historyConfirmation, isZh, notify]);
+
+  const executeHistory = async (intent: HistoryIntent) => {
+    const scope = intent.scope;
+    if (!currentHistoryAction(scope, useGraphStore.getState(), intent.kind, intent.messageId)) {
+      reportChangedHistory(scope);
+      return;
+    }
+    const release = historyLeases.begin(historyLeaseKey(scope));
+    if (!release) return;
+    const isCurrent = () => sameHistoryVisit(scope, useGraphStore.getState());
+    setSendingMessage(true);
+    setAtBottom(true);
+    try {
+      if (intent.kind === 'regenerate') {
+        const res = await apiClient.regenerateChatMessage(scope.taskId, intent.messageId, { expectedChatRevision: scope.revision });
+        if (!acknowledgedHistory(scope, res)) throw new Error('History receipt not confirmed');
+        if (isCurrent()) replaceMessages(res.messages, res.chatRevision);
+      } else {
+        const res = await apiClient.sendChatMessage(scope.taskId, {
+          content: intent.draft!,
+          attachments: intent.attachments!,
+          // An archived user message has no recorded canvas reference. Do not infer one on resend.
+          replaceFromMessageId: intent.messageId,
+          expectedChatRevision: scope.revision,
+        });
+        if (!acknowledgedHistory(scope, res)) throw new Error('History receipt not confirmed');
+        if (isCurrent() && res.messages && res.chatRevision !== undefined &&
+            res.chatRevision >= useGraphStore.getState().chatRevision) {
+          replaceMessages(res.messages, res.chatRevision);
+          setEditing(current => current === intent.edit ? null : current);
+        }
+      }
+    } catch {
+      if (isCurrent()) {
+        const message = intent.kind === 'regenerate'
+          ? (isZh ? '重新生成失败。请检查对话后再重试。' : 'Could not regenerate. Review the conversation before retrying.')
+          : (isZh ? '重发失败。编辑草稿已保留，请检查对话后再重试。' : 'Could not resend. The edit draft is retained; review the conversation before retrying.');
+        notify(message, { kind: 'error', announce: true });
+        // Reconcile read-only; neither a new revision nor a transport failure authorizes another POST.
+        try {
+          const history = await apiClient.getChatHistory(scope.taskId);
+          if (isCurrent()) replaceMessages(history.messages, history.revision);
+        } catch { /* An explicit retry will still require its live revision. */ }
+      }
+    } finally {
+      release();
+      if (isCurrent()) setSendingMessage(false);
+    }
+  };
+
+  const requestHistory = (intent: HistoryIntent) => {
+    if (pendingHistory.current || historyLeases.busy(historyLeaseKey(intent.scope))) return;
+    if (intent.later > 0) {
+      pendingHistory.current = intent;
+      setHistoryConfirmation(intent);
+    } else void executeHistory(intent);
+  };
+
+  const handleRegenerate = (msg: ChatMessage, opener: HTMLElement) => {
+    const scope = captureLiveHistory();
+    const state = useGraphStore.getState();
+    if (!scope || !currentHistoryAction(scope, state, 'regenerate', msg.id)) return;
+    const later = laterHistoryMessages(state.messages, 'regenerate', msg.id);
+    if (later === undefined) return;
+    requestHistory({ scope, kind: 'regenerate', messageId: msg.id, later, opener });
+  };
+
+  const handleCommitEditResend = (origMsg: ChatMessage, opener: HTMLElement) => {
     const trimmed = editDraft.trim();
-    if (!targetTaskId || !trimmed || sendingMessage || !editing || editing.taskId !== targetTaskId ||
-        editing.messageId !== origMsg.id || editing.revision !== chatRevision) return;
-    const isCurrent = guardTaskVisit(targetTaskId);
-    setSendingMessage(true);
-    setAtBottom(true);
-    try {
-      const res = await apiClient.sendChatMessage(targetTaskId, {
-        content: trimmed,
-        attachments: origMsg.attachments,
-        // An archived user message has no recorded canvas reference. Do not infer one on resend.
-        replaceFromMessageId: origMsg.id,
-        expectedChatRevision: editing.revision,
-      });
-      if (isCurrent() && res.messages) {
-        replaceMessages(res.messages, res.chatRevision);
-        setEditing((current) => current === editing ? null : current);
-      }
-    } catch (err) {
-      if (isCurrent()) {
-        void useGraphStore.getState().syncChatHistory();
-        notify(err instanceof Error ? err.message : 'Resend failed', { kind: 'error' });
-      }
-    } finally {
-      if (isCurrent()) {
-        setSendingMessage(false);
-      }
-    }
+    const state = useGraphStore.getState();
+    if (!trimmed || !editing || editing.messageId !== origMsg.id ||
+        !currentHistoryAction(editing, state, 'edit', origMsg.id)) return;
+    const original = state.messages.find(m => m.id === origMsg.id);
+    const later = laterHistoryMessages(state.messages, 'edit', origMsg.id);
+    if (!original || later === undefined) return;
+    requestHistory({ scope: editing, kind: 'edit', messageId: origMsg.id, later, opener,
+      edit: editing, draft: trimmed, attachments: original.attachments });
   };
 
-  const staleDraft = editing !== null && editing.revision !== chatRevision;
-  const detachedDraft = editing !== null && editing.taskId === activeTaskId &&
+  const ownsEdit = editing !== null && editing.taskId === activeTaskId &&
+    editing.createdAt === taskModel?.createdAt && editing.visit === chatVisit;
+  const staleDraft = editing !== null && (!ownsEdit || editing.projectId !== taskModel?.projectId || editing.revision !== chatRevision);
+  const detachedDraft = ownsEdit && editing !== null &&
     !messages.some((message) => message.id === editing.messageId);
   const renderEditor = (message?: ChatMessage) => (
     <div className="w-full max-w-[88%] space-y-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-composer)] p-3 shadow-xs">
@@ -322,19 +389,19 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         autoFocus
         aria-label={isZh ? '编辑草稿' : 'Edit draft'}
         rows={3}
-        disabled={sendingMessage}
+        disabled={sendingMessage || historyBusy}
         value={editDraft}
         onChange={(e) => setEditDraft(e.target.value)}
         className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--text-primary)] outline-none"
       />
       <div className="flex justify-end gap-1.5">
-        <ActionButton label={t('common.cancel')} icon={<X className="h-3 w-3" />} variant="ghost" size="xs" disabled={sendingMessage} onClick={() => setEditing(null)} />
+        <ActionButton label={t('common.cancel')} icon={<X className="h-3 w-3" />} variant="ghost" size="xs" disabled={sendingMessage || historyBusy} onClick={() => setEditing(null)} />
         {message && (
           <Button
             variant="primary"
             size="xs"
-            disabled={!editDraft.trim() || sendingMessage || staleDraft}
-            onClick={() => void handleCommitEditResend(message)}
+            disabled={!editDraft.trim() || sendingMessage || historyBusy || staleDraft}
+            onClick={event => handleCommitEditResend(message, event.currentTarget)}
           >
             <span>{isZh ? '保存并重发' : 'Save & resend'}</span>
           </Button>
@@ -369,7 +436,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             <div className={standalone ? 'space-y-7' : 'space-y-5'}>
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
-                const isEditing = editing !== null && editing.taskId === activeTaskId && editing.messageId === msg.id;
+                const isEditing = ownsEdit && editing !== null && editing.messageId === msg.id;
 
                 if (isUser) {
                   const number = ++userMessageNumber;
@@ -426,11 +493,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                               onClick={() => handleCopy(msg.id, msg.content)} />
                             <IconButton size="xs" visibility="contextual" label={isZh ? '编辑并重发' : 'Edit & resend'}
                               aria-label={isZh ? `编辑并重发第 ${number} 条消息` : `Edit & resend message ${number}`}
-                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || chatRevision < 0}
+                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || historyBusy || chatRevision < 0}
                               onClick={() => {
-                                if (!activeTaskId || chatRevision < 0) return;
+                                const scope = captureLiveHistory();
+                                if (!scope || !currentHistoryAction(scope, useGraphStore.getState(), 'edit', msg.id)) return;
                                 setEditDraft(msg.content);
-                                setEditing({ taskId: activeTaskId, messageId: msg.id, revision: chatRevision });
+                                setEditing({ ...scope, messageId: msg.id });
                               }} />
                           </div>
                         </>
@@ -560,8 +628,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
                           label={isZh ? '重新生成' : 'Regenerate'}
                           aria-label={isZh ? `重新生成第 ${number} 条回复` : `Regenerate reply ${number}`}
-                          icon={<RotateCw className="h-3.5 w-3.5" />} disabled={sendingMessage || chatRevision < 0}
-                          onClick={() => void handleRegenerate(msg)} />
+                          icon={<RotateCw className="h-3.5 w-3.5" />} disabled={msg.role !== 'assistant' || sendingMessage || historyBusy || chatRevision < 0}
+                          onClick={event => handleRegenerate(msg, event.currentTarget)} />
                       </div>
 
                       <div className="tabular-nums flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -686,6 +754,24 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
           />
         </div>
       )}
+      {historyConfirmation && <ConfirmDialog open
+        title={historyConfirmation.kind === 'regenerate'
+          ? (isZh ? '重新生成较早的回复？' : 'Regenerate earlier reply?')
+          : (isZh ? '重发较早的消息？' : 'Resend earlier message?')}
+        description={isZh
+          ? `选定轮次将被替换，当前对话中的 ${historyConfirmation.later} 条后续消息将不再保留在当前记录中。确认后才会开始执行。`
+          : `This replaces the selected turn and removes ${historyConfirmation.later} later messages from the current conversation. Generation starts only after confirmation.`}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={historyConfirmation.kind === 'regenerate'
+          ? (isZh ? '重新生成并替换后续' : 'Regenerate and replace later messages')
+          : (isZh ? '重发并替换后续' : 'Resend and replace later messages')}
+        returnFocus={historyConfirmation.opener}
+        onConfirm={() => {
+          if (pendingHistory.current !== historyConfirmation) return;
+          closeHistoryConfirmation();
+          void executeHistory(historyConfirmation);
+        }}
+        onClose={closeHistoryConfirmation} />}
     </div>
   );
 }

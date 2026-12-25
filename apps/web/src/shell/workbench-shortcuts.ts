@@ -1,3 +1,4 @@
+import { setAssistantViewOpen, toggleAssistantView } from '../features/chat/assistant-view';
 import { useEffect } from 'react';
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
 import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
@@ -145,8 +146,8 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
     });
     add('toggleAssistant', {
       recordable: true, isEnabled: ctx => ctx.values.taskOpen === true,
-      execute: () => { const before = layoutState().assistantOpen; layoutState().toggleAssistant(); return before; },
-      undo: (_context, _args, before) => { if (typeof before === 'boolean') layoutState().setAssistantOpen(before); },
+      execute: toggleAssistantView,
+      undo: (_context, _args, before) => { if (typeof before === 'boolean') setAssistantViewOpen(before); },
     });
     add('newTask', {
       execute: (_ctx, args) => {
@@ -200,7 +201,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
         if (layout.changesDrawerOpen) { layout.setChangesDrawerOpen(false); return; }
         graphState().selectNode(null);
         graphState().selectEdge(null);
-        if (!layout.assistantDocked && layout.assistantOpen) layout.setAssistantOpen(false);
+        if (!layout.assistantDocked && layout.assistantOpen) setAssistantViewOpen(false);
       },
     });
     add('undoCanvas', {
