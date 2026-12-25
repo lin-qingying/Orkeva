@@ -149,7 +149,10 @@
 [data-reduce-motion='true'] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  /* A positive duration also enables the default transition-property: all
+     on elements that never declared a transition. Disable transitions
+     instead, so discrete feedback (including held keys) paints immediately. */
+  transition: none !important;
 }
 
 body {

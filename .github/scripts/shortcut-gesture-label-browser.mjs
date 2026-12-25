@@ -14,11 +14,16 @@ const rules = comboRules.map(([id, combo], i) => ({
   op: 'bind', binding: { id, commandId: 'toggleSidebar', scope: 'global', combo, priority: 100 - i },
 }));
 
-/** Test the same production action, tooltip and settings tree in EN and ZH. No model/tool execution. */
+/** Test the same production action, tooltip and settings tree in EN and ZH,
+ * with and without the app's reduced-motion preference. No model/tool execution. */
 export async function exerciseShortcutGestureLabels(browser, { url }, locale = 'en-US') {
+  for (const reduceMotion of [true, false]) await exerciseGestureLabels(browser, { url }, locale, reduceMotion);
+}
+
+async function exerciseGestureLabels(browser, { url }, locale, reduceMotion) {
   const zh = locale === 'zh-CN';
   const ctx = await browser.newContext({ viewport: zh ? { width: 392, height: 735 } : { width: 1280, height: 800 },
-    locale, reducedMotion: 'reduce' });
+    locale, reducedMotion: 'no-preference' });
   const page = await ctx.newPage();
   page.setDefaultTimeout(10000);
   await ctx.route('**/*', route => new URL(route.request().url()).origin === url ? route.continue() : route.abort());
@@ -33,10 +38,17 @@ export async function exerciseShortcutGestureLabels(browser, { url }, locale = '
   const expectValid = text => assert.doesNotMatch(text, /(?:Hold:|Up:|Repeat:|Seq:|>>)/);
   const paint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   try {
-    const update = await ctx.request.patch(url + path, { data: { locale, keybindings: {}, keymap: { version: 1, user: rules } } });
+    const update = await ctx.request.patch(url + path, { data: { locale, keybindings: {}, keymap: { version: 1, user: rules }, appearance: { reduceMotion } } });
     assert(update.ok(), await update.text());
+    assert.equal((await update.json()).settings.appearance.reduceMotion, reduceMotion);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await collapse.waitFor();
+    await page.locator('html[data-reduce-motion=' + reduceMotion + ']').waitFor();
+    const controlDurations = await collapse.evaluate(control =>
+      getComputedStyle(control).transitionDuration.split(',').map(duration => Number.parseFloat(duration)));
+    assert(reduceMotion ? controlDurations.every(duration => duration === 0)
+      : controlDurations.some(duration => duration > 0),
+    'the same native action should have ordinary transitions only with reduced motion off: ' + controlDurations);
     await collapse.focus();
     await page.waitForFunction(({node, text}) => node.getAttribute('data-tooltip-content')?.includes(text), {node: await collapse.elementHandle(), text: holdText});
     // The active action's actual accessible description and hover content have the same phase.
@@ -57,6 +69,13 @@ export async function exerciseShortcutGestureLabels(browser, { url }, locale = '
       const actual = await badge.locator('span').evaluateAll(spans => spans.filter(el =>
         Number(getComputedStyle(el).fontWeight) >= 600).map(el => el.textContent));
       assert.deepEqual(actual, expected, text);
+      // A reduced-motion preference must not introduce a transition on plain
+      // text spans, which would briefly paint the previous held-key emphasis.
+      const durations = await badge.locator('span').evaluateAll(spans =>
+        spans.map(el => getComputedStyle(el).transitionDuration));
+      assert(durations.length > 0, 'missing rendered keycap text');
+      assert(durations.every(value => value.split(',').every(duration => Number.parseFloat(duration) === 0)),
+        'plain keycap text must not start a transition: ' + JSON.stringify(durations));
     }
     async function release(keys) {
       for (const key of keys) await page.keyboard.up(key);
@@ -142,10 +161,10 @@ export async function exerciseShortcutGestureLabels(browser, { url }, locale = '
         combo.startsWith('Repeat:') ? repeatText : combo.startsWith('Seq:') ? '→' : null;
       if (phase) assert(title.includes(phase) && text.includes(phase), id + ': ' + title + ' / ' + text);
     }
-    console.log('Gesture caps ' + locale + ': shared phase/sequence labels, actual held emphasis, both simultaneous key orders and actual side bar command verified');
+    console.log('Gesture caps ' + locale + ' (reduceMotion=' + reduceMotion + '): shared phase/sequence labels, instant held emphasis, both simultaneous key orders and actual side bar command verified');
   } finally {
     await page.close();
-    const restore = await ctx.request.patch(url + path, { data: { locale: original.locale, keymap: original.keymap, keybindings: original.keybindings } });
+    const restore = await ctx.request.patch(url + path, { data: { locale: original.locale, keymap: original.keymap, keybindings: original.keybindings, appearance: { reduceMotion: original.appearance.reduceMotion } } });
     try { assert(restore.ok(), await restore.text()); }
     finally { await ctx.close(); }
   }
