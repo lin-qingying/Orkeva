@@ -1,3 +1,5 @@
+import { confirmedPortBrowser, portBrowserRequest } from './nodes/canvas-terminal-port';
+import { tablePreviewQuery } from './tool-workbench-session';
 import { localToolExample } from '../../services/tool-example';
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { GraphNode, ToolNodeConfig } from '@orkeva/shared';
@@ -155,6 +157,17 @@ export function ToolWorkbenchDialog() {
   return <OpenToolWorkbench key={JSON.stringify(opening)} opening={opening} node={node} cfg={cfg} />;
 }
 
+function WorkbenchPortButton({ opening, sessionId, port, isZh, onActivate }: {
+  opening: ToolWorkbenchOpening; sessionId: string | undefined; port: number; isZh: boolean; onActivate: () => void;
+}) {
+  const pending = useWorkbenchBusy(workbenchLeaseKey(opening, 'port', sessionId, port));
+  return <ActionButton label={isZh ? `为 localhost:${port} 创建浏览器节点` : `Create browser node for localhost:${port}`}
+    variant="plain" size="auto" disabled={pending} aria-busy={pending || undefined} onClick={onActivate}
+    className="cursor-pointer rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10.5px] text-sky-500 hover:bg-sky-500/20 disabled:opacity-50">
+    http://localhost:{port}
+  </ActionButton>;
+}
+
 type WorkbenchFeedback = Readonly<{ sessionId: string | undefined; kind: 'error' | 'success'; message: string }>;
 
 function OpenToolWorkbench({ opening, node, cfg }: {
@@ -201,6 +214,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const targetName = useCanvasNodeActionTarget(node, isZh);
   const [fixFeedback, setFixFeedback] = useState<WorkbenchFeedback>();
   const [stopFeedback, setStopFeedback] = useState<WorkbenchFeedback>();
+  const [portFeedback, setPortFeedback] = useState<Record<number, WorkbenchFeedback>>({});
   const stop = useCanvasNodeAction(node.id, 'stop', isZh, ownsRuntime, (message, { kind }) => {
     setStopFeedback({ sessionId: runtimeSessionId, kind, message });
   });
@@ -208,7 +222,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const reportFixFailure = () => setFixFeedback({
     sessionId: runtimeSessionId, kind: 'error', message: label('Could not create a fix node', '无法创建修复节点'),
   });
-  const renderRuntimeFeedback = () => ([fixFeedback, stopFeedback] as const).map((feedback, index) => {
+  const renderRuntimeFeedback = () => ([fixFeedback, stopFeedback, ...Object.values(portFeedback)]).map((feedback, index) => {
     if (!feedback || feedback.sessionId !== runtimeSessionId) return null;
     const isError = feedback.kind === 'error';
     return <p key={index} role={isError ? 'alert' : 'status'}
@@ -279,6 +293,24 @@ function OpenToolWorkbench({ opening, node, cfg }: {
     }
   };
 
+  const appendPortBrowser = async (port: number) => {
+    const target = liveNode();
+    if (!target || !ownsRuntime() || !Number.isInteger(port) || port < 1 || port > 65535 || !target.toolSnapshot?.ports?.includes(port)) return;
+    const release = workbenchLeases.begin(workbenchLeaseKey(opening, 'port', runtimeSessionId, port));
+    if (!release) return;
+    setPortFeedback(previous => { const next = { ...previous }; delete next[port]; return next; });
+    const publish = (accepted: boolean) => {
+      if (!ownsRuntime() || !liveNode()?.toolSnapshot?.ports?.includes(port)) return;
+      setPortFeedback(previous => ({ ...previous, [port]: {
+        sessionId: runtimeSessionId, kind: accepted ? 'success' : 'error',
+        message: accepted ? (isZh ? `已创建 localhost:${port} 浏览器节点` : `Created browser node for localhost:${port}`)
+          : (isZh ? `无法创建浏览器节点：localhost:${port}` : `Could not create browser node: localhost:${port}`),
+      } }));
+    };
+    try { publish(confirmedPortBrowser((await apiClient.appendNode(activeTaskId, target.id, portBrowserRequest(port)))?.node, target.id, port)); }
+    catch { publish(false); } finally { release(); }
+  };
+
   const renderSendFix = (context: string, compact = false) => {
     const text = isZh ? '发给修复节点' : 'Send to Fix';
     return <ActionButton label={text} tooltip={false} variant="secondary" size={compact ? 'xs' : 'sm'}
@@ -325,39 +357,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-input)] px-4 py-1.5 text-[11px] text-[var(--text-muted)]">
           <span>{isZh ? '检测到监听端口：' : 'Detected ports:'}</span>
           {snap.ports.map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => {
-                void apiClient
-                  .appendNode(activeTaskId, node.id, {
-                    title: `Browser :${p}`,
-                    prompt: `http://localhost:${p}`,
-                    type: 'tool',
-                    nodeKind: 'tool',
-                    edgeKind: 'produces',
-                    payloadMode: 'summary',
-                    toolConfig: { toolKind: 'browser', url: `http://localhost:${p}`, viewport: 'desktop' },
-                    autoRun: false,
-                  })
-                  .then(() => {
-                    notify(
-                      isZh
-                        ? `已创建 localhost:${p} 浏览器节点`
-                        : `Created browser node for localhost:${p}`,
-                      { kind: 'success' },
-                    );
-                  })
-                  .catch((err) =>
-                    notify(err instanceof Error ? err.message : 'Failed to create browser node', {
-                      kind: 'error',
-                    }),
-                  );
-              }}
-              className="cursor-pointer rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10.5px] text-sky-500 hover:bg-sky-500/20"
-            >
-              http://localhost:{p}
-            </button>
+            <WorkbenchPortButton key={p} opening={opening} sessionId={runtimeSessionId} port={p} isZh={isZh} onActivate={() => void appendPortBrowser(p)} />
           ))}
         </div>
       )}
@@ -605,11 +605,10 @@ function OpenToolWorkbench({ opening, node, cfg }: {
           </div>
           <div className="space-y-1">
             {(snap?.tables ?? []).map((tb) => (
-              <button
-                key={tb.name}
-                type="button" disabled={running}
+              <ActionButton key={tb.name} label={tb.name} variant="plain" size="auto" tooltip={false} disabled={running} aria-busy={running || undefined}
                 onClick={() => {
-                  const nextSql = `SELECT * FROM "${tb.name}" LIMIT 50;`;
+                  if (running || workbenchLeases.busy(runLeaseKey)) return;
+                  const nextSql = tablePreviewQuery(tb.name);
                   setSql(nextSql);
                   void persistAndRun({ dbPath, sql: nextSql });
                 }}
@@ -621,7 +620,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                 <span className="truncate font-mono text-[9.5px] text-[var(--text-muted)]">
                   {tb.columns.slice(0, 4).join(', ')}
                 </span>
-              </button>
+              </ActionButton>
             ))}
           </div>
         </aside>

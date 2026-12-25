@@ -28,7 +28,7 @@ function sourceFiles(dir = sourceRoot): string[] {
 
 type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'raw-labeled-glyph-action' | 'local-icon-button' | 'fixed-props-spread' |
   'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus' |
-  'missing-icon-tooltip' | 'transparent-hit-target' | 'local-touch-target-policy' | 'exposed-action-glyph';
+  'missing-icon-tooltip' | 'transparent-hit-target' | 'local-touch-target-policy' | 'exposed-action-glyph' | 'uncomposed-native-action';
 type Violation = { line: number; kind: ViolationKind };
 const auditedButtonTags = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
 const applicationCommand = /\b(?:invokeShortcutCommand|shortcutCommands\.dispatch)\s*\(/;
@@ -368,11 +368,22 @@ function auditActionButtons(path: string, contents: string): Violation[] {
       return Boolean(attr('data-shortcut-capture') && attr('aria-label') && attr('aria-describedby') &&
         attr('aria-keyshortcuts') && attr('onClick') && attr('onBlur') && attr('onCompositionStart'));
     }
-    if (path === 'components/ui/MenuSurface.tsx') return Boolean(attr('role') && attr('data-menu-item') && attr('tabIndex'));
+    const negativeTabStop = () => {
+      const tab = attrValue(attr('tabIndex'));
+      return !!tab && (stringLiteral(tab) === '-1' || (ts.isPrefixUnaryExpression(tab) &&
+        tab.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(tab.operand) && tab.operand.text === '1'));
+    };
+    if (path === 'components/ui/MenuSurface.tsx') {
+      const isMenuRole = (value?: ts.Expression): boolean => !!value && (ts.isConditionalExpression(value)
+        ? isMenuRole(value.whenTrue) && isMenuRole(value.whenFalse)
+        : ['menuitem', 'menuitemradio', 'menuitemcheckbox'].includes(stringLiteral(value) ?? ''));
+      return Boolean(isMenuRole(attrValue(attr('role'))) && attr('data-menu-item') && negativeTabStop() && attr('onClick'));
+    }
     if (['components/ui/ModelSelect.tsx', 'components/ui/Select.tsx', 'features/chat/ComposerProjectPicker.tsx', 'features/chat/RichComposer.tsx'].includes(path) &&
-        role === 'option') return Boolean(attr('aria-selected') && attr('tabIndex') && attr('onMouseDown'));
+        role === 'option') return Boolean(attr('aria-selected') && negativeTabStop() && attr('onMouseDown'));
     if (['components/ui/Select.tsx', 'components/ui/ModelSelect.tsx', 'features/chat/ReasoningEffortPicker.tsx'].includes(path)) {
-      return Boolean(attr('aria-haspopup') && attr('aria-expanded') && attr('aria-controls') && attr('onKeyDown'));
+      return Boolean(['listbox', 'dialog'].includes(stringLiteral(attrValue(attr('aria-haspopup'))) ?? '') &&
+        attr('aria-expanded') && attr('aria-controls') && attr('onKeyDown') && attr('onClick') && (attr('aria-label') || attr('aria-labelledby')));
     }
     return false;
   }
@@ -395,6 +406,14 @@ function auditActionButtons(path: string, contents: string): Violation[] {
         const attrs = opening.attributes.properties;
         const attr = (key: string) => attrs.find(node => ts.isJsxAttribute(node) && node.name.getText(file) === key);
         const raw = tag === 'button' || tag === 'Button';
+        // A business action still has native activation responsibilities even
+        // when it has no icon, shortcut or tooltip. Only Button's forwarding
+        // element and real composite controls own an intrinsic button here.
+        if (tag === 'button') {
+          const forwardingBase = path === 'components/ui/Button.tsx' && stringLiteral(attrValue(attr('type'))) === 'button' &&
+            attrs.some(ts.isJsxSpreadAttribute) && Boolean(attr('onKeyDown'));
+          if (!forwardingBase && !specializedSelector(opening)) add(opening, 'uncomposed-native-action');
+        }
         if (tooltip || affordance) add(opening, 'wrapped-button');
         if (ts.isJsxElement(node) && node.children.some(child => hasExposedGlyph(child))) add(opening, 'exposed-action-glyph');
         for (const slot of ['children', 'trailing']) {
@@ -518,8 +537,8 @@ describe('shared shortcut presentation', () => {
     for (const path of sourceFiles()) {
       const name = relative(sourceRoot, path).split(sep).join('/');
       // Only ActionButton owns the low-level button/tooltip/shortcut assembly.
-      if (name === 'components/ui/ActionButton.tsx') continue;
       for (const { line, kind } of auditActionButtons(name, readFileSync(path, 'utf8'))) {
+        if (name === 'components/ui/ActionButton.tsx' && kind !== 'uncomposed-native-action') continue;
         violations.push(name + ':' + line + ' ' + kind);
       }
     }
@@ -573,13 +592,25 @@ describe('shared shortcut presentation', () => {
     expect(auditActionButtons('features/probe.tsx', source).map(item => item.kind)).toContain(kind);
   });
 
+  it('keeps ordinary text actions in shared controls, not a whole-file or role-only escape hatch', () => {
+    const detect = (path: string, jsx: string) => auditActionButtons(path, jsx).map(item => item.kind);
+    for (const example of [
+      ['features/probe.tsx', '<button type="button" onClick={save}>Save</button>'],
+      ['components/ui/ModelSelect.tsx', '<button onClick={retry}>Retry</button>'],
+      ['components/ui/Button.tsx', '<button onClick={choose}>Unrelated action</button>'],
+      ['components/ui/Select.tsx', '<button role="option" aria-selected={active} tabIndex={0} onMouseDown={hold}>Fake option</button>'],
+      ['components/ui/MenuSurface.tsx', '<button data-menu-item="" role="button" tabIndex={-1} onClick={choose}>Fake menu</button>'],
+    ]) expect(detect(example[0]!, example[1]!)).toContain('uncomposed-native-action');
+    expect(detect('features/probe.tsx', '<ActionButton label="Save" onClick={save}>Save</ActionButton>')).toEqual([]);
+  });
+
   it('keeps text fields, native previews and non-interactive tooltip glyphs out of the action rule', () => {
     const source = `import { Info } from 'lucide-react';
       <><ShortcutAffordance>{({ triggerProps }) => <input {...triggerProps} />}</ShortcutAffordance>
       <Tooltip content="Model capability"><span><Info /></span></Tooltip>
-      <button><TextBearingIcon /></button>
+      <Button><TextBearingIcon /></Button>
       <ActionButton label="Run" fixedShortcut={fixedEditorConfirmation}>Run</ActionButton>
-      <button onClick={() => lookupCommand("other")}>Not a dispatch</button>
+      <Button onClick={() => lookupCommand("other")}>Not a dispatch</Button>
       <ActionButton label="Details" icon={<Info />} />
       <ActionButton label="Status"><svg role="img" aria-label="Bank logo" /></ActionButton>
       <ActionButton label="Details"><span aria-hidden="true"><Info /></span>Details</ActionButton>

@@ -3,11 +3,10 @@ import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
 import { useId, useMemo } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
-import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
+import { isContextEdge } from '@orkeva/shared';
 import { ArrowRight, Trash2, X } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
-import { Switch } from '../../components/ui/Switch';
-import { apiClient } from '../../services/api-client';
+import { EdgeEnabledSwitch, EdgeKindChoices, EdgePayloadModeChoices } from '../canvas/EdgeControls';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -17,10 +16,6 @@ import { EdgeEndpointNavigation } from './EdgeEndpointNavigation';
 import { VerifyReviewShadow } from './VerifyReviewShadow';
 import { supportsVerifyReviewShadow } from './verify-review-shadow';
 import {
-  EDGE_KIND_META,
-  EDGE_KINDS,
-  EDGE_MODE_META,
-  EDGE_MODES,
   formatTokens,
   NODE_TYPE_META,
 } from '../canvas/theme';
@@ -40,7 +35,6 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const selectNode = useGraphStore((s) => s.selectNode);
-  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
 
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
@@ -87,37 +81,6 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const rawTop = openBelow ? midY + 14 : midY - popH - 14;
   const top = Math.max(12, Math.min(rawTop, canvasSize.height - popH - 62));
 
-  const handleChangeMode = (nextMode: EdgePayloadMode) => {
-    if (edge.payloadMode === nextMode) return;
-    const prevMode = edge.payloadMode;
-    const edgeId = edge.id;
-    void apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: nextMode });
-    pushUndoEntry({
-      label: `${t('canvas.switchMode')} → ${nextMode}`,
-      undo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: prevMode });
-      },
-      redo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: nextMode });
-      },
-    });
-  };
-
-  const handleToggleEnabled = (nextEnabled: boolean) => {
-    const prevEnabled = edge.enabled !== false;
-    const edgeId = edge.id;
-    void apiClient.updateEdge(activeTaskId, edgeId, { enabled: nextEnabled });
-    pushUndoEntry({
-      label: nextEnabled ? (isZh ? '启用连线' : 'Enable edge') : isZh ? '停用连线' : 'Disable edge',
-      undo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { enabled: prevEnabled });
-      },
-      redo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { enabled: nextEnabled });
-      },
-    });
-  };
-
   const handleDelete = () => {
     const snap = { ...edge };
     selectEdge(null);
@@ -144,9 +107,8 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
             {t(enabled ? 'inspector.edgeEnabled' : 'inspector.edgeDisabled')}
           </span>
           <span id={enableLabelId} className="sr-only">{t('inspector.edgeEnableSwitch')}</span>
-          <Switch
+          <EdgeEnabledSwitch edgeId={edge.id}
             checked={enabled}
-            onChange={handleToggleEnabled}
             aria-labelledby={enableLabelId}
             aria-describedby={contextNotice ? contextNoticeId : undefined}
           />
@@ -157,49 +119,13 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
-        <div role="group" aria-label={t('inspector.edgeKind')} className="flex flex-wrap gap-1">
-          {EDGE_KINDS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              aria-pressed={(edge.edgeKind ?? 'context') === k}
-              onClick={() => void apiClient.updateEdge(activeTaskId, edge.id, { edgeKind: k })}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition ${
-                (edge.edgeKind ?? 'context') === k
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <span>{isZh ? EDGE_KIND_META[k].labelZh : EDGE_KIND_META[k].labelEn}</span>
-            </button>
-          ))}
-        </div>
+        <EdgeKindChoices edgeId={edge.id} kind={edge.edgeKind ?? 'context'} />
 
         {reservedOrder && <p className="text-[11px] text-[var(--text-muted)]">
           {isZh ? '以下是底层连线的配置，不是本次等待会传递的材料。更改配置会使计划需要重新确认。'
             : 'These settings describe the underlying edge, not input from the wait. Changing them requires fresh approval.'}
         </p>}
-        <div role="group" aria-label={t('inspector.edgePayloadMode')} className="flex flex-wrap gap-1.5">
-          {EDGE_MODES.map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={edge.payloadMode === m}
-              onClick={() => handleChangeMode(m)}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] transition ${
-                edge.payloadMode === m
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)]'
-              }`}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: EDGE_MODE_META[m].stroke }}
-              />
-              <span>{m}</span>
-            </button>
-          ))}
-        </div>
+        <EdgePayloadModeChoices edgeId={edge.id} mode={edge.payloadMode} />
 
         {contextNotice && (
           <p id={contextNoticeId} className="text-[11px] text-[var(--text-muted)]">{contextNotice}</p>

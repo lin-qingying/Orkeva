@@ -1,3 +1,4 @@
+import { tablePreviewQuery } from './tool-workbench-session';
 import { GraphSchema, NodeSchema } from '@orkeva/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createActionLeases } from '../../components/ui/action-leases';
@@ -128,4 +129,9 @@ describe('tool workbench opening and terminal transport', () => {
       { node: { ...node, prompt: 'different intent' } },
     ]) expect(confirms(wrong)).toBe(false);
   });
+});
+
+it('quotes normal SQLite table names for the table preview UI', () => {
+  expect(tablePreviewQuery('some table')).toBe('SELECT * FROM "some table" LIMIT 50;');
+  expect(tablePreviewQuery('qa"odd')).toBe('SELECT * FROM "qa""odd" LIMIT 50;');
 });

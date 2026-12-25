@@ -43,9 +43,17 @@ export function isCanvasTerminalPortCurrent(opening: CanvasTerminalPortOpening, 
   return current !== null && canvasTerminalPortKey(current) === canvasTerminalPortKey(opening);
 }
 
-function returnedBrowser(node: GraphNode | undefined, opening: CanvasTerminalPortOpening): node is GraphNode {
-  return !!(node?.id?.trim() && node.id !== opening.nodeId && node.type === 'tool' && node.nodeKind === 'tool' &&
-    node.toolConfig?.toolKind === 'browser' && node.toolConfig.url === portUrl(opening.port));
+export function confirmedPortBrowser(node: GraphNode | undefined, parentId: string, port: number): node is GraphNode {
+  return !!(node?.id?.trim() && node.id !== parentId && node.type === 'tool' && node.nodeKind === 'tool' &&
+    node.toolConfig?.toolKind === 'browser' && node.toolConfig.url === portUrl(port));
+}
+export function portBrowserRequest(port: number) {
+  const url = portUrl(port);
+  return {
+    title: `Browser :${port}`, prompt: url, type: 'tool', nodeKind: 'tool',
+    edgeKind: 'produces', payloadMode: 'summary', placementHint: 'flow',
+    toolConfig: { toolKind: 'browser', url, viewport: 'desktop' }, autoRun: false,
+  } as const;
 }
 
 /** A late append acknowledges its original write, but never authorizes the next attempt in a different view. */
@@ -62,18 +70,13 @@ export async function openCanvasTerminalPort(opening: CanvasTerminalPortOpening,
   const ownsFollowup = () => ownsView() && ownsFocus();
   if (!ownsFollowup()) return 'obsolete';
   const { port, nodeId, visit: { taskId } } = opening;
-  const url = portUrl(port);
   try {
-    const { node } = await api.appendNode(taskId, nodeId, {
-      title: `Browser :${port}`, prompt: url, type: 'tool', nodeKind: 'tool',
-      edgeKind: 'produces', payloadMode: 'summary', placementHint: 'flow',
-      toolConfig: { toolKind: 'browser', url, viewport: 'desktop' }, autoRun: false,
-    });
+    const { node } = await api.appendNode(taskId, nodeId, portBrowserRequest(port));
     if (!ownsView()) return 'obsolete';
-    if (!returnedBrowser(node, opening)) return 'failed';
+    if (!confirmedPortBrowser(node, opening.nodeId, opening.port)) return 'failed';
     if (!ownsFocus()) return 'obsolete';
 
-    const currentBrowser = () => returnedBrowser(read().graph?.nodes.find(candidate => candidate.id === node.id), opening);
+    const currentBrowser = () => confirmedPortBrowser(read().graph?.nodes.find(candidate => candidate.id === node.id), opening.nodeId, opening.port);
     // Confirm the returned browser on the live graph before using it. Append
     // normally streams before HTTP settles; if not, read once, without retrying a mutation.
     if (!currentBrowser()) await reconcile();

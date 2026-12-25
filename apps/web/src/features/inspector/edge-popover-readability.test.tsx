@@ -28,6 +28,8 @@ function renderEdge(edgeKind: EdgeKind, enabled?: boolean, locale: typeof fixtur
   fixture.locale = locale;
   fixture.graphState = {
     activeTaskId: 'task',
+    loadingTask: false,
+    getTaskVisit: () => 1,
     selectedEdgeId: 'edge',
     layoutPositions: {},
     runs: {},

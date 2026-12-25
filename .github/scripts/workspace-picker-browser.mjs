@@ -11,6 +11,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { exerciseComponentAccessibility } from './component-accessibility-browser.mjs';
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
+import { exerciseEdgeControlSemantics } from './edge-control-semantics-browser.mjs';
 import { exerciseExplicitAutoLayoutEntries } from './explicit-auto-layout-browser.mjs';
 import { exerciseGuardConsentOwnership } from './guard-consent-ownership-browser.mjs';
 import { exerciseCanvasNodeNames } from './canvas-node-names-browser.mjs';
@@ -18,6 +19,7 @@ import { exerciseCanvasDropContract } from './canvas-drop-contract-browser.mjs';
 import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownership-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
+import { exerciseWorkbenchControlSemantics } from './workbench-control-semantics-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
@@ -389,6 +391,7 @@ try {
     }
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
+    await exerciseEdgeControlSemantics(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseGuardConsentOwnership(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseExplicitAutoLayoutEntries(browser, { url, projectRoot: latest }, locale);
     await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
@@ -410,6 +413,7 @@ try {
     await exerciseToolWorkbenchStdinOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
+    await exerciseWorkbenchControlSemantics(browser, { url, projectRoot: latest });
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });
     await exerciseSettingsNumeric(browser, { url });

@@ -4,6 +4,7 @@ import type {
   ChatToolStep,
   EdgePayloadMode,
   Graph,
+  GraphEdge,
   GraphNode,
   NodeType,
   Position,
@@ -134,6 +135,7 @@ interface GraphWorkspaceState {
   reconcileCanvasNodeAcknowledgement: (
     origin: CanvasTaskVisit, nodeId: string, reconcile: (node: GraphNode) => GraphNode | null,
   ) => boolean;
+  reconcileCanvasEdgeAcknowledgement: (origin: CanvasTaskVisit, edgeId: string, reconcile: (edge: GraphEdge) => GraphEdge | null) => boolean;
   selectNode: (nodeId: string | null) => void;
   selectEdge: (edgeId: string | null) => void;
   beginBoxMoveSelection: () => BoxMoveSelection | null;
@@ -765,6 +767,25 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         const nodes = state.graph.nodes.slice();
         nodes[index] = next;
         return { graph: { ...state.graph, nodes } };
+      });
+      return accepted;
+    },
+
+    reconcileCanvasEdgeAcknowledgement: (origin, edgeId, reconcile) => {
+      let accepted = false;
+      set(state => {
+        if (!state.graph || !isCurrentCanvasTaskVisit(origin, state)) return state;
+        const index = state.graph.edges.findIndex(edge => edge.id === edgeId);
+        const current = state.graph.edges[index];
+        if (!current) return state;
+        const next = reconcile(current);
+        if (!next || next.id !== edgeId) return state;
+        accepted = true;
+        if (next === current) return state;
+        latest.graph = ++detailOrder;
+        const edges = state.graph.edges.slice();
+        edges[index] = next;
+        return { graph: { ...state.graph, edges } };
       });
       return accepted;
     },

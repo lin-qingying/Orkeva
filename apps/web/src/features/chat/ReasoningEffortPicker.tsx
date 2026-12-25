@@ -1,6 +1,7 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Brain } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
 import { plainPopoverKey, useAnchoredPopover } from '../../components/ui/anchored-popover';
 import { useI18n } from '../../subsystems/i18n';
 import { consumeRepeatedNativeActivation } from '../../components/ui/native-activation';
@@ -287,10 +288,12 @@ export function ReasoningEffortPicker({
                         ? '-translate-x-full'
                         : '-translate-x-1/2';
                   return (
-                    <button
+                    <Button
                       key={stop}
                       type="button"
+                      variant="plain"
                       tabIndex={-1}
+                      aria-pressed={isCurrent}
                       onClick={() => {
                         trackRef.current?.focus({ preventScroll: true });
                         if (stop !== effectiveValue) onChange(stop);
@@ -310,7 +313,7 @@ export function ReasoningEffortPicker({
                       }`}
                     >
                       {formatEffortLabel(stop, isZh)}
-                    </button>
+                    </Button>
                   );
                 })}
               </div>

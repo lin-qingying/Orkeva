@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
-import type { EdgePayloadMode, GraphNode, NodeType } from '@orkeva/shared';
+import type { GraphNode, NodeType } from '@orkeva/shared';
 import {
   CheckCircle2,
   ChevronDown,
@@ -27,6 +27,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { Disclosure } from '../../components/ui/Disclosure';
+import { EdgeEnabledSwitch, EdgePayloadModeChoices } from '../canvas/EdgeControls';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { disambiguateActionTargets } from '../../components/ui/action-target-names';
 import { plainPopoverKey } from '../../components/ui/anchored-popover';
@@ -55,7 +57,6 @@ import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/d
 import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
 import {
   EDGE_MODE_META,
-  EDGE_MODES,
   formatCostUsd,
   formatDuration,
   formatTokens,
@@ -676,14 +677,12 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
                 : (isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview')} · {formatTokens(compiledContext.totalTokens)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowRawXml((v) => !v)}
-                  className="flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                <ActionButton label="XML" icon={<Code className="h-2.5 w-2.5" />} variant="plain" size="auto" tooltip={false}
+                  aria-pressed={showRawXml} onClick={() => setShowRawXml((v) => !v)}
+                  className="flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)]"
                 >
-                  <Code className="h-2.5 w-2.5" />
-                  <span>{showRawXml ? 'Card' : 'XML'}</span>
-                </button>
+                  <span>XML</span>
+                </ActionButton>
               </div>
               <div className="h-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                 <div
@@ -713,8 +712,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                       >
                         <div className="flex items-center justify-between gap-2 bg-[var(--bg-surface)] px-3 py-2">
-                          <button
-                            type="button"
+                          <ActionButton label={src?.title ?? edge.source} variant="plain" size="auto" tooltip={false} disabled={!src}
                             onClick={() => src && selectNode(src.id)}
                             className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left hover:text-[var(--accent)]"
                           >
@@ -725,15 +723,12 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                             <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
                               {src?.title ?? edge.source}
                             </span>
-                          </button>
+                          </ActionButton>
 
                           <div className="flex shrink-0 items-center gap-1.5">
-                            <Switch
+                            <EdgeEnabledSwitch edgeId={edge.id}
                               aria-label={t('inspector.edgeEnableSwitch') + ' · ' + (src?.title ?? edge.source)}
                               checked={edge.enabled !== false}
-                              onChange={(enabled) =>
-                                void apiClient.updateEdge(activeTaskId, edge.id, { enabled })
-                              }
                             />
                             <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')}
                               aria-label={namedCanvasAction(t('canvas.cutEdge'), incomingActionTargets[index]!, isZh)}
@@ -745,26 +740,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         </div>
 
                         <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-2.5 py-1.5">
-                          <div className="flex flex-wrap gap-1">
-                            {EDGE_MODES.map((m) => (
-                              <button
-                                key={m}
-                                type="button"
-                                onClick={() =>
-                                  void apiClient.updateEdge(activeTaskId, edge.id, {
-                                    payloadMode: m as EdgePayloadMode,
-                                  })
-                                }
-                                className={`cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                  edge.payloadMode === m
-                                    ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
-                                }`}
-                              >
-                                {m}
-                              </button>
-                            ))}
-                          </div>
+                          <EdgePayloadModeChoices edgeId={edge.id} mode={edge.payloadMode} compact
+                            label={t('inspector.edgePayloadMode') + ' · ' + incomingActionTargets[index]} />
                           {slice && (
                             <IconButton size="auto"
                               label={expanded ? (isZh ? '收起上下文预览' : 'Collapse context preview') : (isZh ? '展开上下文预览' : 'Expand context preview')}
@@ -820,34 +797,24 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 }
                 const open = expandedTools[step.id] ?? step.status === 'error';
                 return (
-                  <div
-                    key={step.id}
+                  <Disclosure key={step.id} expanded={open} onExpandedChange={expanded => setExpandedTools(p => ({ ...p, [step.id]: expanded }))}
                     className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setExpandedTools((p) => ({ ...p, [step.id]: !open }))}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)]"
-                    >
+                    headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left" triggerClassName="hover:bg-[var(--bg-hover)]"
+                    panelClassName="border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                    panel={step.preview?.trim() ? step.preview : null}
+                    header={<>
                       <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px]">
-                        <ToolVectorIcon tool={step.tool} className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                        <span aria-hidden="true"><ToolVectorIcon tool={step.tool} className="h-3 w-3 shrink-0 text-[var(--text-muted)]" /></span>
                         <span className="font-medium text-[var(--text-primary)]">{step.tool}</span>
                         <span className="truncate text-[var(--text-muted)]">{step.argsSummary}</span>
                       </span>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
-                        {step.durationMs != null && (
-                          <span className="text-[var(--text-muted)]">{step.durationMs}ms</span>
-                        )}
-                        {step.status === 'ok' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
-                        {step.status === 'error' && <XCircle className="h-3.5 w-3.5 text-rose-500" />}
+                        {step.durationMs != null && <span className="text-[var(--text-muted)]">{step.durationMs}ms</span>}
+                        {step.status === 'ok' && <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 text-emerald-500" />}
+                        {step.status === 'error' && <XCircle aria-hidden="true" className="h-3.5 w-3.5 text-rose-500" />}
+                        <span className="sr-only">{step.status === 'ok' ? (isZh ? '成功' : 'Succeeded') : step.status === 'error' ? (isZh ? '失败' : 'Failed') : (isZh ? '运行中' : 'Running')}</span>
                       </span>
-                    </button>
-                    {open && step.preview && (
-                      <div className="border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                        {step.preview}
-                      </div>
-                    )}
-                  </div>
+                    </>} />
                 );
               })
             )}
@@ -903,7 +870,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                   <span className="text-[12px] text-[var(--text-secondary)]">
                     {isZh ? '思考强度覆盖' : 'Reasoning effort'}
                   </span>
-                  <div className="flex flex-wrap justify-end gap-1">
+                  <div role="group" aria-label={isZh ? '思考强度覆盖' : 'Reasoning effort'} className="flex flex-wrap justify-end gap-1">
                     {(() => {
                       const matchedModel = catalogModels.find(
                         (m) => m.value === (node.config.model || node.meta?.lastModelUsed),
@@ -923,18 +890,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         max: '最高',
                       };
                       return ['', ...dynamicLevels].map((eff) => (
-                        <button
-                          key={eff || 'default'}
-                          type="button"
-                          onClick={() =>
+                        <ActionButton key={eff || 'default'} label={isZh ? (labelsZh[eff] ?? eff) : eff || 'auto'}
+                          variant="plain" size="auto" tooltip={false} aria-pressed={(node.config.reasoningEffort ?? '') === eff}
+                          onClick={() => {
+                            if ((node.config.reasoningEffort ?? '') === eff) return;
                             void apiClient
                               .updateNode(activeTaskId, node.id, { reasoningEffort: eff })
                               .catch((err) =>
                                 notify(err instanceof Error ? err.message : 'Update failed', {
                                   kind: 'error',
                                 }),
-                              )
-                          }
+                              );
+                          }}
                           className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] transition ${
                             (node.config.reasoningEffort ?? '') === eff
                               ? 'border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
@@ -942,7 +909,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                           }`}
                         >
                           {isZh ? (labelsZh[eff] ?? eff) : eff || 'auto'}
-                        </button>
+                        </ActionButton>
                       ));
                     })()}
                   </div>

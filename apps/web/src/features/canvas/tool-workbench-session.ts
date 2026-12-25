@@ -36,8 +36,8 @@ export function sameWorkbenchRuntime(
 }
 
 /** Exclude the dialog/task visit generation: reopening the same real target cannot bypass an in-flight request. */
-export function workbenchLeaseKey(opening: ToolWorkbenchOpening, kind: 'fix' | 'stdin' | 'run', sessionId?: string): string {
-  return JSON.stringify([opening.visit.taskId, opening.visit.graphId, opening.visit.graphCreatedAt, opening.nodeId, kind, sessionId]);
+export function workbenchLeaseKey(opening: ToolWorkbenchOpening, kind: 'fix' | 'stdin' | 'run' | 'port', sessionId?: string, port?: number): string {
+  return JSON.stringify([opening.visit.taskId, opening.visit.graphId, opening.visit.graphCreatedAt, opening.nodeId, kind, sessionId, ...(port === undefined ? [] : [port])]);
 }
 
 export function acceptedTerminalInput(response: unknown): boolean {
@@ -58,4 +58,9 @@ export function settleTerminalInputDraft(
   current: TerminalInputDraft, submitted: TerminalInputDraft, accepted: boolean,
 ): TerminalInputDraft {
   return accepted && current === submitted ? { text: '' } : current;
+}
+
+/** Quote a displayed SQLite table name as an ordinary identifier, preserving its literal characters. */
+export function tablePreviewQuery(tableName: string) {
+  return `SELECT * FROM "${tableName.replaceAll('"', '""')}" LIMIT 50;`;
 }
