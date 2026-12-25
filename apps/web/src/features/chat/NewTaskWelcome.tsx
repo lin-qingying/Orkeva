@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ToolNodeKind } from '@orkeva/shared';
+import type { TaskSummary, ToolNodeKind } from '@orkeva/shared';
 import {
   Compass,
   FileDiff,
@@ -21,8 +21,10 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 import { RichComposer, type ComposerSubmitPayload, type ComposerSubmission } from './RichComposer';
 import { spawnToolNodeOnTask } from './spawnToolNode';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit } from '../canvas/canvas-task-visit';
 
-type BlankCanvasOpening = Readonly<{
+type WelcomeOpening = Readonly<{
+  kind: 'canvas' | 'tool' | 'submit';
   route: Extract<MainRoute, { kind: 'new_task' }>;
   projectId: string;
 }>;
@@ -36,31 +38,23 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const openTask = useGraphStore((s) => s.openTask);
   const setSendingMessage = useGraphStore((s) => s.setSendingMessage);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
-  const selectNode = useGraphStore((s) => s.selectNode);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const setRoute = useLayoutStore((s) => s.setRoute);
   const route = useLayoutStore(s => s.route);
 
   const [selectedProjectId, setSelectedProjectId, liveProjectId] = useTrackedState<string | null>(initialProjectId);
-  const [pendingBlank, setPendingBlank, blankAttempt] = useTrackedState<BlankCanvasOpening | null>(null);
+  const [pendingOpening, setPendingOpening, openingAttempt] = useTrackedState<WelcomeOpening | null>(null);
   const mounted = useRef(false);
   const [registrationOwner] = useState(() => Symbol('new-task-composer'));
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
-  const submittingRef = useRef(false);
-  const projectGeneration = useRef(0);
 
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
 
-  const abandonBlankOpening = () => {
-    if (!blankAttempt.current) return;
-    setPendingBlank(null);
-  };
-
   const selectProject = (id: string | null) => {
-    if (id !== liveProjectId.current) { abandonBlankOpening(); projectGeneration.current++; }
+    if (id !== liveProjectId.current) setPendingOpening(null);
     setSelectedProjectId(id);
   };
 
@@ -72,82 +66,120 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
   const dirtyCount = activeProject?.gitStatus?.dirtyCount ?? 0;
 
-  const ensureProject = () => {
-    if (effectiveProjectId) return true;
-    notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error' });
-    return false;
-  };
+  const ownsWelcome = (attempt: WelcomeOpening) => mounted.current && openingAttempt.current === attempt &&
+    useLayoutStore.getState().route === attempt.route && liveProjectId.current === attempt.projectId;
 
-  const blankBusy = pendingBlank !== null && pendingBlank.route === route && pendingBlank.projectId === effectiveProjectId;
-  const openCanvasLabel = isZh ? '打开活图画布' : 'Open canvas';
-
-  const handleOpenBlankCanvas = async () => {
+  // One live Welcome visit owns creation across all entry points. Selecting a
+  // different project, changing routes (including A→B→A), or unmounting
+  // invalidates its authority to issue a follow-up or navigate.
+  const beginOpening = (kind: WelcomeOpening['kind']): WelcomeOpening | null => {
     const openingRoute = useLayoutStore.getState().route;
     const projectId = liveProjectId.current;
-    if (!mounted.current || openingRoute.kind !== 'new_task') return;
+    if (!mounted.current || openingRoute.kind !== 'new_task') return null;
     if (!projectId) {
-      notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error' });
-      return;
+      notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error', announce: true });
+      return null;
     }
-    if (blankAttempt.current?.route === openingRoute && blankAttempt.current.projectId === projectId) return;
-    const attempt: BlankCanvasOpening = { route: openingRoute, projectId };
-    setPendingBlank(attempt);
-    // The store may keep the newly created task, but only its original live welcome owns navigation.
-    const ownsWelcome = () => mounted.current && blankAttempt.current === attempt &&
-      useLayoutStore.getState().route === openingRoute && liveProjectId.current === projectId;
-    try {
-      const task = await createTask({ projectId, title: isZh ? '自由画布' : 'Blank canvas' });
-      if (!ownsWelcome()) return;
-      if (!task?.id?.trim() || task.projectId !== projectId) throw new Error('Unexpected canvas task acknowledgement');
-      setForceCanvasTask(task.id);
-      setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id, task.createdAt);
-    } catch {
-      if (ownsWelcome()) {
-        notify(isZh ? '无法打开活图画布' : 'Could not open canvas', { kind: 'error', announce: true });
-      }
-    } finally {
-      if (mounted.current && blankAttempt.current === attempt) setPendingBlank(null);
-    }
+    if (openingAttempt.current && ownsWelcome(openingAttempt.current)) return null;
+    const attempt: WelcomeOpening = { kind, route: openingRoute, projectId };
+    setPendingOpening(attempt);
+    return attempt;
   };
+  const finishOpening = (attempt: WelcomeOpening) => {
+    if (mounted.current && openingAttempt.current === attempt) setPendingOpening(null);
+  };
+  const validTask = (task: TaskSummary, projectId: string) => Boolean(task?.id?.trim() &&
+    task.projectId === projectId && Number.isFinite(task.createdAt));
 
-  const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
-    if (!ensureProject()) return;
-    abandonBlankOpening();
+  const openingBusy = pendingOpening !== null && pendingOpening.route === route && pendingOpening.projectId === effectiveProjectId;
+  const blankBusy = openingBusy && pendingOpening.kind === 'canvas';
+  const openCanvasLabel = isZh ? '打开活图画布' : 'Open canvas';
+
+  const openWorkspace = async (attempt: WelcomeOpening, toolKind?: ToolNodeKind) => {
+    const { projectId } = attempt;
+    let destination: { route: Extract<MainRoute, { kind: 'task' }>; task: TaskSummary; visit: number } | null = null;
+    const ownsDestination = (requireLoaded: boolean) => {
+      if (!destination || useLayoutStore.getState().route !== destination.route) return false;
+      const current = useGraphStore.getState();
+      const record = current.activeTask;
+      return current.activeTaskId === destination.task.id && current.getTaskVisit() === destination.visit &&
+        (!record || record.createdAt === destination.task.createdAt && record.projectId === projectId) &&
+        (!requireLoaded || (!current.loadingTask && Boolean(record)));
+    };
+    const taskStillExists = (task: TaskSummary) => useTaskStore.getState().tasks.some(record =>
+      record.id === task.id && record.createdAt === task.createdAt && record.projectId === projectId && !record.archived);
     try {
-      const task = await createTask({
-        projectId: effectiveProjectId,
-        title: isZh ? '工具工作台' : 'Tool workbench',
-      });
-      const node = await spawnToolNodeOnTask(task.id, toolKind, isZh);
+      if (!ownsWelcome(attempt)) return;
+      const task = await createTask({ projectId, title: toolKind
+        ? (isZh ? '工具工作台' : 'Tool workbench') : (isZh ? '自由画布' : 'Blank canvas') });
+      // A confirmed task remains in the sidebar. A retired Welcome must not
+      // append a tool to it, select it, or disturb the newer view.
+      if (!ownsWelcome(attempt)) return;
+      if (!validTask(task, projectId) || !taskStillExists(task)) throw new Error('Unconfirmed task identity');
+      const node = toolKind ? await spawnToolNodeOnTask(task.id, toolKind, isZh) : null;
+      if (!ownsWelcome(attempt)) return;
+      if (!taskStillExists(task) || (toolKind && (!node?.id?.trim() || node.type !== 'tool' || node.toolConfig?.toolKind !== toolKind))) {
+        throw new Error('Unconfirmed tool target');
+      }
       setForceCanvasTask(task.id);
-      setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id, task.createdAt);
-      selectNode(node.id);
-      openToolWorkbench(node.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to open tool node', { kind: 'error' });
-    }
+      const route = { kind: 'task', taskId: task.id } as const;
+      setRoute(route);
+      if (useLayoutStore.getState().route !== route) return;
+      const opened = openTask(task.id, task.createdAt);
+      destination = { route, task, visit: useGraphStore.getState().getTaskVisit() };
+      await opened;
+      if (!ownsDestination(true)) {
+        if (ownsDestination(false)) throw new Error('Unconfirmed task detail');
+        return;
+      }
+      if (node && toolKind) {
+        const current = useGraphStore.getState();
+        const confirmed = current.graph?.taskId === task.id && current.graph.nodes.find(item => item.id === node.id &&
+          item.type === 'tool' && item.toolConfig?.toolKind === toolKind);
+        const graphVisit = captureCanvasTaskVisit(current);
+        if (!confirmed || !graphVisit) throw new Error('Unconfirmed tool detail');
+        current.selectNode(node.id);
+        // Check again at the workbench opening boundary, including exact graph
+        // incarnation and the selected target in that graph.
+        const latest = useGraphStore.getState();
+        if (ownsDestination(true) && isCurrentCanvasTaskVisit(graphVisit, latest) && latest.selectedNodeId === node.id &&
+            latest.graph?.nodes.some(item => item.id === confirmed.id && item.type === 'tool' && item.toolConfig?.toolKind === toolKind)) {
+          openToolWorkbench(node.id);
+        }
+      }
+    } catch {
+      if (ownsWelcome(attempt) || ownsDestination(false)) {
+        notify(toolKind ? (isZh ? '无法打开工具工作台' : 'Could not open tool workbench')
+          : (isZh ? '无法打开活图画布' : 'Could not open canvas'), { kind: 'error', announce: true });
+      }
+    } finally { finishOpening(attempt); }
+  };
+  const handleOpenBlankCanvas = () => {
+    const attempt = beginOpening('canvas');
+    if (!attempt) return false;
+    void openWorkspace(attempt);
+    return true;
+  };
+  const handleSpawnToolNode = (toolKind: ToolNodeKind) => {
+    const attempt = beginOpening('tool');
+    if (!attempt) return false;
+    void openWorkspace(attempt, toolKind);
+    return true;
   };
 
   const handleSubmit = async (payload: ComposerSubmitPayload, submission: ComposerSubmission) => {
-    const openingRoute = useLayoutStore.getState().route;
-    const projectId = liveProjectId.current;
-    if (submittingRef.current || !mounted.current || openingRoute.kind !== 'new_task' || !ensureProject() || !projectId) return false;
-    const generation = projectGeneration.current;
-    abandonBlankOpening();
-    submittingRef.current = true;
-    const ownsWelcome = () => mounted.current && useLayoutStore.getState().route === openingRoute &&
-      liveProjectId.current === projectId && projectGeneration.current === generation;
+    const attempt = beginOpening('submit');
+    if (!attempt) return false;
+    const { projectId } = attempt;
     try {
       const task = await createTask({ projectId, model: payload.model });
-      if (!task?.id?.trim() || task.projectId !== projectId || !Number.isFinite(task.createdAt)) {
-        if (ownsWelcome()) notify(isZh ? '无法确认新任务。草稿尚未发送。' : 'The new task could not be confirmed. Your draft has not been sent.', { kind: 'error', announce: true });
+      if (!validTask(task, projectId)) {
+        if (ownsWelcome(attempt)) notify(isZh ? '无法确认新任务。草稿尚未发送。' : 'The new task could not be confirmed. Your draft has not been sent.', { kind: 'error', announce: true });
         return false;
       }
       // A completed create belongs to its exact task even after navigation.
       // The retired welcome may not open the task or begin a second request.
-      const activeWelcome = ownsWelcome();
+      const activeWelcome = ownsWelcome(attempt);
       const handoff = submission.transferToTask(task, activeWelcome);
       if (!handoff) {
         if (activeWelcome) notify(isZh ? '未能移交草稿。未发送消息。' : 'Could not transfer the draft. No message was sent.', {kind:'error', announce:true});
@@ -204,10 +236,10 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
       }
       return true; // the original editor deliberately transferred its draft
     } catch {
-      if (ownsWelcome()) notify(isZh ? '无法创建任务，草稿已保留。' : 'Could not create the task. Your draft is retained.', { kind: 'error', announce: true });
+      if (ownsWelcome(attempt)) notify(isZh ? '无法创建任务，草稿已保留。' : 'Could not create the task. Your draft is retained.', { kind: 'error', announce: true });
       return false;
     } finally {
-      submittingRef.current = false;
+      finishOpening(attempt);
     }
   };
 
@@ -242,8 +274,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           showProjectSelector
           showModeSelector
           externalDraft={draftInject}
-          onOpenCanvas={() => void handleOpenBlankCanvas()}
-          onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
+          openingBusy={openingBusy}
+          onOpenCanvas={handleOpenBlankCanvas}
+          onSpawnToolNode={handleSpawnToolNode}
           onSubmit={handleSubmit}
           placeholder={
             isZh
@@ -301,7 +334,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
           <ActionButton label={openCanvasLabel} tooltip={false} variant="plain" size="xs"
-            aria-busy={blankBusy || undefined} aria-disabled={blankBusy || undefined}
+            aria-busy={blankBusy || undefined} aria-disabled={openingBusy || undefined}
             onClick={() => void handleOpenBlankCanvas()}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] aria-disabled:opacity-60">
             <Workflow aria-hidden="true" className="h-3.5 w-3.5 text-[var(--text-muted)]" />

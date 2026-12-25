@@ -26,6 +26,7 @@ import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-brows
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
+import { exerciseWelcomeToolOwnership } from './welcome-tool-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
 import { exerciseFilePreviewReading } from './file-preview-reading-browser.mjs';
 import { exerciseNetworkProbeOwnership } from './network-probe-ownership-browser.mjs';
@@ -75,6 +76,7 @@ import { exercisePaneSizing } from './pane-sizing-browser.mjs';
 import { exerciseDocumentLocale } from './document-locale-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
+import { exerciseGraphCommandOwnership } from './graph-command-ownership-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
@@ -405,6 +407,7 @@ try {
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeToolOwnership(browser, { url, projectRoot: latest }, { locale });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
@@ -421,6 +424,7 @@ try {
     await exerciseVisibleIconActions(browser, { url, projectRoot: latest }, 'zh-CN');
     await exerciseNumpadShortcutDecision(browser, { url });
     await exerciseTitleBarHitTargets(browser, { url });
+    await exerciseGraphCommandOwnership(browser, { url, projectRoot: latest });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseDocumentLocale(browser, { url }, locale);

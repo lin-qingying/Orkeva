@@ -284,6 +284,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     void apiClient.abortChatMessage(activeTaskId).catch(() => {});
   };
 
+  const handleOpenCanvas = () => {
+    if (!activeTaskId || !guardTaskVisit(activeTaskId)()) return false;
+    setForceCanvasTask(activeTaskId);
+    return true;
+  };
+
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
     if (!activeTaskId) return;
     const isCurrent = guardTaskVisit(activeTaskId);
@@ -775,7 +781,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
               showModeSelector
               onSubmit={handleSend}
               onStop={handleStop}
-              onOpenCanvas={() => activeTaskId && guardTaskVisit(activeTaskId)() && setForceCanvasTask(activeTaskId)}
+              onOpenCanvas={handleOpenCanvas}
               onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
               placeholder={
                 isZh
@@ -794,7 +800,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             showModeSelector
             onSubmit={handleSend}
             onStop={handleStop}
-            onOpenCanvas={() => activeTaskId && guardTaskVisit(activeTaskId)() && setForceCanvasTask(activeTaskId)}
+            onOpenCanvas={handleOpenCanvas}
             onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
             placeholder={
               isZh

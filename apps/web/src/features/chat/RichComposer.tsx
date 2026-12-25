@@ -281,8 +281,10 @@ interface RichComposerProps {
   placeholder?: string;
   size?: 'hero' | 'compact';
   externalDraft?: { text: string; seq: number } | null;
-  onOpenCanvas?: () => void;
-  onSpawnToolNode?: (toolKind: ToolNodeKind) => void;
+  /** False declines a workspace command without consuming the typed slash input. */
+  openingBusy?: boolean;
+  onOpenCanvas?: () => void | boolean;
+  onSpawnToolNode?: (toolKind: ToolNodeKind) => void | boolean;
   onStop?: () => void;
   onSubmit: (payload: ComposerSubmitPayload, submission: ComposerSubmission) => Promise<boolean>;
 }
@@ -306,6 +308,7 @@ function OwnedRichComposer({
   placeholder,
   size = 'compact',
   externalDraft,
+  openingBusy = false,
   onOpenCanvas,
   onSpawnToolNode,
   onStop,
@@ -766,6 +769,13 @@ function OwnedRichComposer({
   }, [slashMatches.length, value]);
 
   const applySlashCommand = (item: SlashCommandItem) => {
+    if (item.action) {
+      if (openingBusy) return;
+      const accepted = item.action === 'open_canvas' ? onOpenCanvas?.()
+        : onSpawnToolNode?.(item.action === 'tool_terminal' ? 'terminal' : item.action === 'tool_browser' ? 'browser' : 'database');
+      if (accepted !== false) setValue('');
+      return;
+    }
     setValue('');
     if (item.executionMode) {
       setExecutionMode(item.executionMode);
@@ -777,21 +787,7 @@ function OwnedRichComposer({
       setTimeout(() => textareaRef.current?.focus(), 10);
       return;
     }
-    if (item.action === 'open_canvas') {
-      onOpenCanvas?.();
-      return;
-    }
-    if (item.action === 'tool_terminal') {
-      onSpawnToolNode?.('terminal');
-      return;
-    }
-    if (item.action === 'tool_browser') {
-      onSpawnToolNode?.('browser');
-      return;
-    }
-    if (item.action === 'tool_database') {
-      onSpawnToolNode?.('database');
-    }
+
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -815,7 +811,7 @@ function OwnedRichComposer({
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
   const instanceBlocked = useChatTaskInstanceConflict(taskModel);
-  const canSend = !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending &&
+  const canSend = !openingBusy && !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending &&
     (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     const currentMode = useSettingsStore.getState().executionMode;
@@ -954,32 +950,34 @@ function OwnedRichComposer({
             const Icon = item.icon;
             const active = idx === slashIdx;
             return (
-              <button
+              <ActionButton
                 key={item.id}
+                label={item.cmd}
+                icon={<Icon className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                variant="plain"
+                tooltip={false}
                 type="button"
+                aria-disabled={item.action && openingBusy ? true : undefined}
                 onMouseEnter={() => setSlashIdx(idx)}
                 onClick={() => applySlashCommand(item)}
-                className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition ${
+                className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
                   active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
-                }`}
+                } aria-disabled:cursor-default aria-disabled:opacity-50`}
               >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[12px] font-medium text-[var(--text-primary)]">
-                        {item.cmd}
-                      </span>
-                      <span className="text-[12px] text-[var(--text-secondary)]">
-                        {isZh ? item.labelZh : item.labelEn}
-                      </span>
-                    </div>
-                    <div className="truncate text-[11px] text-[var(--text-muted)]">
-                      {isZh ? item.descZh : item.descEn}
-                    </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                      {item.cmd}
+                    </span>
+                    <span className="text-[12px] text-[var(--text-secondary)]">
+                      {isZh ? item.labelZh : item.labelEn}
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--text-muted)]">
+                    {isZh ? item.descZh : item.descEn}
                   </div>
                 </div>
-              </button>
+              </ActionButton>
             );
           })}
         </div>

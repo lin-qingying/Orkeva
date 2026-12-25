@@ -168,3 +168,45 @@ describe('ordered task mutations', () => {
     expect(useTaskStore.getState().archivedTasks).toEqual([]);
   });
 });
+
+describe('task creation acknowledgement ownership', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useTaskStore.setState({ tasks: [], archivedTasks: [], loading: false });
+  });
+
+  it('rejects a malformed, empty, archived or different-project receipt before publishing a task', async () => {
+    const candidate = { ...task('created', 1), projectId: 'expected' };
+    const create = vi.spyOn(apiClient, 'createTask');
+    for (const receipt of [{ ...candidate, createdAt: Number.NaN }, { ...candidate, id: ' ' },
+      { ...candidate, projectId: 'other' }, { ...candidate, archived: true }]) {
+      create.mockResolvedValueOnce({ task: receipt });
+      await expect(useTaskStore.getState().createTask({ projectId: 'expected' })).rejects.toThrow('not confirmed');
+      expect(useTaskStore.getState().tasks).toEqual([]);
+    }
+  });
+
+  it('retains a newer same-ID task incarnation that arrived before the old create receipt', async () => {
+    const old = { ...task('shared-created', 1), projectId: 'expected', createdAt: 1 };
+    const later = { ...old, createdAt: 2, updatedAt: 3, title: 'Newer incarnation' };
+    let release!: (value: { task: TaskSummary }) => void;
+    vi.spyOn(apiClient, 'createTask').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = useTaskStore.getState().createTask({ projectId: 'expected' });
+    useTaskStore.getState().upsertTaskFromEvent(later);
+    release({ task: old });
+    await expect(pending).rejects.toThrow('no longer available');
+    expect(useTaskStore.getState().tasks).toEqual([later]);
+  });
+
+  it('honors a newer same-record event without replacing metadata with the old create receipt', async () => {
+    const original = { ...task('same-created', 1), projectId: 'expected' };
+    const newer = { ...original, title: 'Current title', updatedAt: 9 };
+    let release!: (value: { task: TaskSummary }) => void;
+    vi.spyOn(apiClient, 'createTask').mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = useTaskStore.getState().createTask({ projectId: 'expected' });
+    useTaskStore.getState().upsertTaskFromEvent(newer);
+    release({ task: original });
+    expect(await pending).toEqual(newer);
+    expect(useTaskStore.getState().tasks).toEqual([newer]);
+  });
+});

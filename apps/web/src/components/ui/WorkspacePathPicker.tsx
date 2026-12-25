@@ -655,12 +655,13 @@ function WorkspacePathPickerSession({
           </div>}
           <div ref={scroller} className="min-h-0 flex-1 overflow-auto overscroll-contain">
             <div data-picker-table-header className="sticky top-0 z-10 grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-muted)] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px]">
-              <button type="button" onClick={() => browseCurrent({ sort: request.sort === 'name-asc' ? 'name-desc' : 'name-asc' })}
-                disabled={!searchAvailable || choosing} title={t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}
+              <ActionButton type="button" variant="plain" label={t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}
+                onClick={() => browseCurrent({ sort: request.sort === 'name-asc' ? 'name-desc' : 'name-asc' })}
+                disabled={!searchAvailable || choosing} icon={<SortIcon size={11} />} iconPosition="after"
                 className="flex min-w-0 items-center gap-1 text-left hover:text-[var(--text-primary)]">
-                {t('workspacePicker.name')}<SortIcon size={11} aria-hidden />
+                {t('workspacePicker.name')}
                 <span className="sr-only">{t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}</span>
-              </button>
+              </ActionButton>
               <span className="hidden @min-[515px]:block">{t('workspacePicker.kind')}</span>
               <span aria-hidden />
             </div>

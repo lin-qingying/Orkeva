@@ -1,6 +1,6 @@
 import { useEditorComposition } from '../components/ui/editor-composition';
 import { SidebarReveal } from './SidebarReveal';
-import { graphPlanInput, isWorkflowProcess, type Graph, type TaskSummary } from '@orkeva/shared';
+import { isWorkflowProcess, type TaskSummary } from '@orkeva/shared';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDiff,
@@ -14,8 +14,7 @@ import {
 import { ActionButton, IconButton } from '../components/ui/ActionButton';
 import { useChangesAvailability } from '../features/changes/changes-availability';
 import { formatCostUsd, formatTokens } from '../features/canvas/theme';
-import { captureReviewStartAttempt, reportReviewDocumentStartError } from '../features/inspector/review-document-start-notice';
-import { apiClient } from '../services/api-client';
+import { useGraphExecutionControls } from '../features/canvas/graph-execution-actions';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useTaskStore } from '../stores/taskStore';
@@ -24,18 +23,6 @@ import { useI18n } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import './title-bar.css';
-
-async function sendReviewedGraph(
-  taskId: string, graph: Graph | null,
-  start: (taskId: string, reviewedRevision: string) => Promise<{ ok: boolean }>,
-) {
-  if (!graph || graph.taskId !== taskId) throw new Error('画布已切换，请重新确认。');
-  // Hash exactly the graph on screen at the moment of this explicit user action.
-  const bytes = new TextEncoder().encode(graphPlanInput(graph));
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  const revision = Array.from(new Uint8Array(hash), (x) => x.toString(16).padStart(2, '0')).join('');
-  return start(taskId, revision);
-}
 
 export function TitleBar() {
   const renameComposition = useEditorComposition();
@@ -52,6 +39,7 @@ export function TitleBar() {
   const activeTask = useGraphStore((s) => s.activeTask);
   const activeProject = useGraphStore((s) => s.activeProject);
   const graph = useGraphStore((s) => s.graph);
+  const execution = useGraphExecutionControls();
   const changes = useChangesAvailability();
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
@@ -249,8 +237,8 @@ export function TitleBar() {
               aria-label={changesLabel} description={changesSummary}
               onClick={() => void invokeShortcutCommand('showChanges')}
               hintPlacement="below-end" className="tabular-nums relative font-mono text-[11px]"
+              icon={<FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             >
-              <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
               {hasDiff ? (
                 <>
                   <span className="text-emerald-500 dark:text-emerald-400">+{taskTelemetry.insertions}</span>
@@ -268,14 +256,8 @@ export function TitleBar() {
             !isPlanning &&
             taskTelemetry.runnableNodes > 0 && (
               <ActionButton label={runLabel} variant="primary" touchTarget="comfortable"
-                onClick={() => {
-                  const scope = captureReviewStartAttempt(activeTask.id, graph);
-                  void sendReviewedGraph(activeTask.id, graph, apiClient.runGraph).catch((err) => {
-                    if (!reportReviewDocumentStartError(err, scope, isZh)) {
-                      notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' });
-                    }
-                  });
-                }}
+                commandId="runGraph" disabled={!execution.visitKey || !!execution.pending} aria-busy={execution.pending === 'run' || undefined}
+                onClick={() => void invokeShortcutCommand('runGraph', { args: { visitKey: execution.visitKey } })}
               >
                 <Play className="h-3 w-3 fill-current" aria-hidden />
                 <span>{runLabel}</span>
@@ -286,17 +268,9 @@ export function TitleBar() {
             <div className="flex items-center gap-1">
               {(isRunning || isPaused) && (
                 <ActionButton label={pauseLabel} variant="secondary" touchTarget="comfortable"
-                  onClick={() => {
-                    const scope = isRunning ? undefined : captureReviewStartAttempt(activeTask.id, graph);
-                    const op = isRunning
-                      ? apiClient.pauseGraph(activeTask.id)
-                      : sendReviewedGraph(activeTask.id, graph, apiClient.resumeGraph);
-                    void op.catch((err) => {
-                      if (isRunning || !reportReviewDocumentStartError(err, scope, isZh)) {
-                        notify(err instanceof Error ? err.message : 'Action failed', { kind: 'error' });
-                      }
-                    });
-                  }}
+                  commandId={isRunning ? 'pauseGraph' : 'resumeGraph'} disabled={!execution.visitKey || !!execution.pending}
+                  aria-busy={execution.pending === (isRunning ? 'pause' : 'resume') || undefined}
+                  onClick={() => void invokeShortcutCommand(isRunning ? 'pauseGraph' : 'resumeGraph', { args: { visitKey: execution.visitKey } })}
                 >
                   {isRunning ? <Pause className="h-3 w-3" aria-hidden /> : <Play className="h-3 w-3" aria-hidden />}
                   <span>{pauseLabel}</span>
@@ -304,13 +278,8 @@ export function TitleBar() {
               )}
               <IconButton commandId="stopGraph" label={t('titlebar.stop')} variant="danger" touchTarget="comfortable"
                 icon={<Square className="h-3 w-3 fill-current" />}
-                onClick={() =>
-                  void apiClient
-                    .stopGraph(activeTask.id)
-                    .catch((err) =>
-                      notify(err instanceof Error ? err.message : 'Stop failed', { kind: 'error' }),
-                    )
-                }
+                disabled={!execution.visitKey || !!execution.pending} aria-busy={execution.pending === 'stop' || undefined}
+                onClick={() => void invokeShortcutCommand('stopGraph', { args: { visitKey: execution.visitKey } })}
                 hintPlacement="below-end" />
             </div>
           )}

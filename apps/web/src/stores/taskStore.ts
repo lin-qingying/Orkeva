@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { CreateTaskRequest, TaskSummary, UpdateTaskRequest } from '@orkeva/shared';
+import { TaskSummarySchema, type CreateTaskRequest, type TaskSummary, type UpdateTaskRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
 import { readTaskUpdateAcknowledgement, sameTaskRecord, taskContainsUpdate, taskRecordKey } from './task-update-acknowledgement';
 
@@ -97,10 +97,17 @@ export const useTaskStore = create<TaskState>((set, get) => ({
 
   createTask: async (input) => {
     const { task } = await apiClient.createTask(input);
-    set((s) => ({
-      tasks: [task, ...s.tasks.filter((t) => t.id !== task.id)],
-    }));
-    return task;
+    const parsed = TaskSummarySchema.safeParse(task);
+    if (!parsed.success || !parsed.data.id.trim() || parsed.data.projectId !== (input.projectId ?? null) || parsed.data.archived) {
+      throw new Error('Task creation was not confirmed.');
+    }
+    // A task event or removal can arrive before the create receipt. Use the
+    // same authoritative reconciliation as the other task-list entry points.
+    const current = get().upsertTaskFromEvent(parsed.data);
+    if (!current || !sameTaskRecord(current, parsed.data) || current.projectId !== parsed.data.projectId || current.archived) {
+      throw new Error('Created task is no longer available.');
+    }
+    return current;
   },
 
   updateTask: (taskId, patch, expected) => {

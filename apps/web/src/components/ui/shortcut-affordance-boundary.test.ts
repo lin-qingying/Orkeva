@@ -28,7 +28,7 @@ function sourceFiles(dir = sourceRoot): string[] {
 
 type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'raw-labeled-glyph-action' | 'local-icon-button' | 'fixed-props-spread' |
   'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus' |
-  'missing-icon-tooltip' | 'transparent-hit-target' | 'local-touch-target-policy';
+  'missing-icon-tooltip' | 'transparent-hit-target' | 'local-touch-target-policy' | 'exposed-action-glyph';
 type Violation = { line: number; kind: ViolationKind };
 const auditedButtonTags = new Set(['button', 'Button', 'ActionButton', 'IconButton']);
 const applicationCommand = /\b(?:invokeShortcutCommand|shortcutCommands\.dispatch)\s*\(/;
@@ -181,13 +181,36 @@ function auditActionButtons(path: string, contents: string): Violation[] {
         ts.isPropertyAccessExpression(expression.expression) && expression.expression.name.text === 'filter') {
       return staticCatalogue(expression.expression.expression, depth + 1);
     }
+    if (expression && ts.isCallExpression(expression) && /^(?:React\.)?useMemo$/.test(expression.expression.getText(file))) {
+      const callback = expression.arguments[0];
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
+        const returns = ts.isBlock(callback.body)
+          ? callback.body.statements.flatMap(stmt => ts.isReturnStatement(stmt) && stmt.expression ? [stmt.expression] : [])
+          : [callback.body];
+        if (returns.length === 1) return staticCatalogue(returns[0]!, depth + 1);
+      }
+    }
     return expression;
   }
 
   function isImportedGlyph(spelling: string): boolean {
     const name = unalias(spelling);
     const [owner, member] = name.split('.');
-    return iconNames.has(name) || Boolean(member && owner && iconNamespaces.has(owner));
+    if (iconNames.has(name) || Boolean(member && owner && iconNamespaces.has(owner))) return true;
+    const declaration = definitions.get(name);
+    // Conditional icon state is still a glyph, not a new semantic image.
+    const known = (value: ts.Expression, seen: Set<string>): boolean => {
+      if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value)) return known(value.expression, seen);
+      if (ts.isConditionalExpression(value)) return known(value.whenTrue, seen) && known(value.whenFalse, seen);
+      if (!ts.isIdentifier(value) && !ts.isPropertyAccessExpression(value)) return false;
+      const spelling = unalias(value.getText(file));
+      const [namespace, glyph] = spelling.split('.');
+      if (iconNames.has(spelling) || Boolean(glyph && namespace && iconNamespaces.has(namespace))) return true;
+      if (seen.has(spelling)) return false;
+      const target = definitions.get(spelling);
+      return Boolean(target && known(target, new Set([...seen, spelling])));
+    };
+    return Boolean(declaration && known(declaration, new Set([name])));
   }
 
   // Catch common statically defined icon catalogues used with Array.map:
@@ -196,7 +219,15 @@ function auditActionButtons(path: string, contents: string): Violation[] {
   function mappedGlyph(tag: ts.JsxTagNameExpression): boolean {
     let start: ts.Node = tag;
     let direct = tag.getText(file);
-    const declaration = definitions.get(direct);
+    // The same local icon name may exist in distinct map callbacks.
+    let declaration: ts.Expression | undefined;
+    for (let scope: ts.Node | undefined = tag.parent; scope; scope = scope.parent) {
+      if (!ts.isBlock(scope)) continue;
+      const local = scope.statements.flatMap(stmt => ts.isVariableStatement(stmt) ? [...stmt.declarationList.declarations] : [])
+        .find(item => ts.isIdentifier(item.name) && item.name.text === direct && item.getStart(file) < tag.getStart(file));
+      if (local) { declaration = local.initializer; break; }
+    }
+    declaration ??= definitions.get(direct);
     if (declaration && ts.isPropertyAccessExpression(declaration)) {
       direct = declaration.getText(file);
       start = declaration;
@@ -296,14 +327,49 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     return false;
   }
 
+  // Unnamed glyph markup inside shared actions still needs to use the
+  // decorative slot or a shared decorative glyph owner. Named images and
+  // explicitly hidden paint remain legitimate custom content.
+  function hasExposedGlyph(node: ts.Node, seen = new Set<string>()): boolean {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = ts.isJsxElement(node) ? node.openingElement : node;
+      const attr = (name: string) => opening.attributes.properties.find(prop =>
+        ts.isJsxAttribute(prop) && prop.name.getText(file) === name);
+      const hidden = attr('aria-hidden'), value = attrValue(hidden);
+      if (hidden && (!value || value.kind === ts.SyntaxKind.TrueKeyword || stringLiteral(value) === 'true')) return false;
+      if (isImportedGlyph(opening.tagName.getText(file)) || mappedGlyph(opening.tagName)) {
+        const label = attrValue(attr('aria-label')) ?? attrValue(attr('aria-labelledby'));
+        return !label || stringLiteral(label) === '';
+      }
+      return ts.isJsxElement(node) && node.children.some(child => hasExposedGlyph(child, seen));
+    }
+    if (ts.isJsxFragment(node)) return node.children.some(child => hasExposedGlyph(child, seen));
+    if (ts.isJsxExpression(node)) return !!node.expression && hasExposedGlyph(node.expression, seen);
+    if (ts.isConditionalExpression(node)) return hasExposedGlyph(node.whenTrue, seen) || hasExposedGlyph(node.whenFalse, seen);
+    if (ts.isParenthesizedExpression(node)) return hasExposedGlyph(node.expression, seen);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return hasExposedGlyph(node.right, seen);
+    if (ts.isIdentifier(node) && !seen.has(node.text)) {
+      const definition = definitions.get(node.text);
+      if (definition) return hasExposedGlyph(definition, new Set([...seen, node.text]));
+    }
+    return false;
+  }
+
   // Native composite primitives own focus, selection and keyboard routing;
   // their items/triggers are not ordinary hover-tooltip action buttons.
   // Exemption is limited to those components *and* their real role/owner props.
   function specializedSelector(opening: ts.JsxOpeningLikeElement): boolean {
     const attr = (name: string) => opening.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.getText(file) === name);
     const role = stringLiteral(attrValue(attr('role')));
+    // The recorder is an input surface with its own keyboard/IME lifecycle;
+    // it uses the low-level native Button, and its decorative status has an
+    // independently named live region. Exposed SVGs still fail the rule above.
+    if (path === 'features/settings/ShortcutCaptureField.tsx') {
+      return Boolean(attr('data-shortcut-capture') && attr('aria-label') && attr('aria-describedby') &&
+        attr('aria-keyshortcuts') && attr('onClick') && attr('onBlur') && attr('onCompositionStart'));
+    }
     if (path === 'components/ui/MenuSurface.tsx') return Boolean(attr('role') && attr('data-menu-item') && attr('tabIndex'));
-    if (['components/ui/ModelSelect.tsx', 'components/ui/Select.tsx', 'features/chat/ComposerProjectPicker.tsx'].includes(path) &&
+    if (['components/ui/ModelSelect.tsx', 'components/ui/Select.tsx', 'features/chat/ComposerProjectPicker.tsx', 'features/chat/RichComposer.tsx'].includes(path) &&
         role === 'option') return Boolean(attr('aria-selected') && attr('tabIndex') && attr('onMouseDown'));
     if (['components/ui/Select.tsx', 'components/ui/ModelSelect.tsx', 'features/chat/ReasoningEffortPicker.tsx'].includes(path)) {
       return Boolean(attr('aria-haspopup') && attr('aria-expanded') && attr('aria-controls') && attr('onKeyDown'));
@@ -330,6 +396,11 @@ function auditActionButtons(path: string, contents: string): Violation[] {
         const attr = (key: string) => attrs.find(node => ts.isJsxAttribute(node) && node.name.getText(file) === key);
         const raw = tag === 'button' || tag === 'Button';
         if (tooltip || affordance) add(opening, 'wrapped-button');
+        if (ts.isJsxElement(node) && node.children.some(child => hasExposedGlyph(child))) add(opening, 'exposed-action-glyph');
+        for (const slot of ['children', 'trailing']) {
+          const value = attrValue(attr(slot));
+          if (value && hasExposedGlyph(value)) add(opening, 'exposed-action-glyph');
+        }
         if (raw && ts.isJsxElement(node) && node.children.some(child => visual(child) === 'glyph') &&
             !node.children.some(child => visual(child) === 'text')) add(opening, 'raw-icon-action');
         else if (raw && ts.isJsxElement(node) && !specializedSelector(opening) && node.children.some(hasGlyph)) add(opening, 'raw-labeled-glyph-action');
@@ -456,6 +527,13 @@ describe('shared shortcut presentation', () => {
   });
 
   it.each([
+    ['import { X } from "lucide-react"; <ActionButton label="Close"><X />Close</ActionButton>', 'exposed-action-glyph'],
+    ['import * as Glyphs from "lucide-react"; const Icon = Glyphs.X; <ActionButton label="Close"><span>{open && <Icon />}</span>Close</ActionButton>', 'exposed-action-glyph'],
+    ['import { X } from "lucide-react"; const row = [{ icon: X }]; const visible = useMemo(() => row.filter(Boolean), []); visible.map(entry => { const Icon = entry.icon; return <ActionButton label="X"><Icon/>Close</ActionButton>; });', 'exposed-action-glyph'],
+    ['import { X } from "lucide-react"; const decoration = <X />; <ActionButton label="Close" trailing={decoration}>Close</ActionButton>', 'exposed-action-glyph'],
+    ['import { X as Glyph } from "lucide-react"; import { ActionButton as Act } from "./ActionButton"; <Act label="Close" children={<span><Glyph/>Close</span>} />', 'exposed-action-glyph'],
+    ['import { X, Plus } from "lucide-react"; const Glyph = expanded ? X : Plus; <ActionButton label="Toggle"><Glyph /></ActionButton>', 'exposed-action-glyph'],
+    ['import { X } from "lucide-react"; <ActionButton label="Close"><X aria-hidden={false}/>Close</ActionButton>', 'exposed-action-glyph'],
     ['<Tooltip content="Copy"><button>Copy</button></Tooltip>', 'wrapped-button'],
     ['import { Tooltip as Tip } from "./Tooltip"; <Tip content="Copy"><ActionButton label="Copy">Copy</ActionButton></Tip>', 'wrapped-button'],
     ['const LocalIconButton = () => <button>Do it</button>;', 'local-icon-button'],
@@ -503,6 +581,8 @@ describe('shared shortcut presentation', () => {
       <ActionButton label="Run" fixedShortcut={fixedEditorConfirmation}>Run</ActionButton>
       <button onClick={() => lookupCommand("other")}>Not a dispatch</button>
       <ActionButton label="Details" icon={<Info />} />
+      <ActionButton label="Status"><svg role="img" aria-label="Bank logo" /></ActionButton>
+      <ActionButton label="Details"><span aria-hidden="true"><Info /></span>Details</ActionButton>
       <div className="opacity-0 pointer-events-none"><a href="/report.svg" download>File</a></div>
       <ContextActionGroup><IconButton label="Open" icon={<Info />} visibility="contextual" /></ContextActionGroup></>`;
     expect(auditActionButtons('features/probe.tsx', source)).toEqual([]);

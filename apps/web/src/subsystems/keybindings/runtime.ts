@@ -34,6 +34,8 @@ const publishContextChange = () => {
   for (const notify of commandContextListeners) notify();
 };
 
+export function refreshWorkbenchCommandContext() { publishContextChange(); invalidateShortcutPresentation(); }
+
 let capturePresentationFrame: (() => ShortcutPresentationFrame) | undefined;
 export function installWorkbenchShortcutContext(provider: () => WorkbenchShortcutContext,
   presentationFrame?: () => ShortcutPresentationFrame): () => void {

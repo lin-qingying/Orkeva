@@ -2,6 +2,7 @@ import { setAssistantViewOpen, toggleAssistantView } from '../features/chat/assi
 import { useEffect } from 'react';
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
 import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
+import { graphExecutionActions, runGraphExecution } from '../features/canvas/graph-execution-actions';
 import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
 import {
   DELETE_SELECTION_COMMAND_ID, isCurrentDeleteVisit, resolveDeleteSelection, type PendingNodeDelete,
@@ -166,10 +167,16 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       isEnabled: () => currentChangesAvailability().enabled,
       execute: () => layoutState().setChangesDrawerOpen(true),
     }, t('changes.title'));
-    add('stopGraph', {
-      isEnabled: () => Boolean(graphState().activeTaskId && ['running', 'paused', 'planning'].includes(graphState().graph?.status ?? '')),
-      execute: () => { const taskId = graphState().activeTaskId; if (taskId) return apiClient.stopGraph(taskId); },
-    }, t('titlebar.stop'));
+    for (const [action, label] of [
+      ['run', locale === 'zh-CN' ? '运行画布' : 'Run graph'], ['pause', t('titlebar.pause')],
+      ['resume', t('titlebar.resume')], ['stop', t('titlebar.stop')],
+    ] as const) {
+      const expected = (args: unknown) => args && typeof args === 'object' && 'visitKey' in args && typeof args.visitKey === 'string' ? args.visitKey : undefined;
+      add(action + 'Graph', {
+        isEnabled: (_ctx, args) => (args === undefined || !!expected(args)) && graphExecutionActions.canRun(action, expected(args)),
+        execute: (_ctx, args) => runGraphExecution(action, locale === 'zh-CN', expected(args)),
+      }, label);
+    }
     add('autoLayout', {
       isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().canRunExplicitAutoLayout(),
       execute: () => graphState().runExplicitAutoLayout(),
@@ -320,6 +327,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
           subscribeShortcutExtensions(reset),
           subscribeFilePickerShortcutSessions(() => { reset(); invalidateShortcutPresentation(); }),
           shortcutCommands.subscribe(reset),
+          graphExecutionActions.subscribe(reset),
           useLayoutStore.subscribe((state, previous) => {
             if (state.route !== previous.route || state.settingsOpen !== previous.settingsOpen ||
               state.searchEverywhereOpen !== previous.searchEverywhereOpen || state.changesDrawerOpen !== previous.changesDrawerOpen) reset();

@@ -468,24 +468,19 @@ export function Sidebar() {
       {/* Primary Actions */}
       <div className="space-y-1 px-2.5 pb-3.5">
         <ActionButton ref={rowMenuFallback} commandId="newTask" label={t('sidebar.newTask')} variant="plain"
-          onClick={() => handleNewTask()} hintClassName="ml-auto"
+          onClick={() => handleNewTask()} hintClassName="ml-auto" icon={<Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />}
           className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
             isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
           }`}
         >
-          <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
           <span className="truncate">{t('sidebar.newTask')}</span>
         </ActionButton>
 
         <ActionButton commandId="searchEverywhere" label={t('sidebar.search')} variant="plain"
           onClick={() => void invokeShortcutCommand('searchEverywhere')}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span className="flex items-center gap-2">
-            <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{t('sidebar.search')}</span>
-          </span>
-        </ActionButton>
+          icon={<Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />} hintClassName="ml-auto"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        />
       </div>
 
       {/* Scrollable Navigation */}
@@ -648,18 +643,14 @@ export function Sidebar() {
         <ActionButton commandId="openSettings" label={t('sidebar.settings')} variant="plain"
           aria-label={t('sidebar.settings')} description={wsConnected ? undefined : t('sidebar.disconnected')}
           onClick={() => void invokeShortcutCommand('openSettings')}
-          trailingFirst trailingClassName="flex items-center gap-1.5"
+          icon={<Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
+          trailingFirst trailingClassName="ml-auto flex items-center gap-1.5"
           trailing={!wsConnected && (
             <span role="status" aria-label={t('sidebar.disconnected')} title={t('sidebar.disconnected')}
               className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
           )}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span className="flex items-center gap-2">
-            <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{t('sidebar.settings')}</span>
-          </span>
-        </ActionButton>
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        />
       </div>
 
       {menuState && (

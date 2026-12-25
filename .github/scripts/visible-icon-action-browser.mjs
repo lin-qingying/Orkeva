@@ -55,16 +55,20 @@ export async function exerciseVisibleIconActions(browser, { url, projectRoot }, 
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     const draft = page.getByPlaceholder(zh ? /^描述目标/ : /^Describe your goal/);
     await draft.waitFor();
+    const assertDecorative = async (control, label) => {
+      await control.waitFor();
+      const glyphs = await control.locator('svg').evaluateAll(svgs => svgs.map(svg => !!svg.closest('[aria-hidden="true"]')));
+      assert(glyphs.length && glyphs.every(Boolean), 'decorative icon is exposed: ' + label);
+      const ax = await control.ariaSnapshot();
+      assert.doesNotMatch(ax, /\bimg\b|graphics-symbol/i, 'anonymous glyph in AX tree: ' + ax);
+    };
     const check = async (control, label) => {
       await control.waitFor();
       await control.scrollIntoViewIfNeeded();
       assert.equal(await control.getAttribute('data-tooltip-content'), label, 'shared tooltip missing');
       assert.equal(await control.getAttribute('title'), null, 'duplicate native tooltip');
       assert.equal(await control.getAttribute('aria-keyshortcuts'), null, 'invented shortcut');
-      const glyphs = await control.locator('svg').evaluateAll(svgs => svgs.map(svg => !!svg.closest('[aria-hidden="true"]')));
-      assert(glyphs.length && glyphs.every(Boolean), 'decorative icon is exposed: ' + label);
-      const ax = await control.ariaSnapshot();
-      assert.doesNotMatch(ax, /\bimg\b|graphics-symbol/i, 'anonymous glyph in AX tree: ' + ax);
+      await assertDecorative(control, label);
       if (!zh) {
         await control.hover();
         await page.locator('[role="tooltip"]').filter({ hasText: label }).waitFor();
@@ -82,6 +86,14 @@ export async function exerciseVisibleIconActions(browser, { url, projectRoot }, 
     await page.waitForFunction(node => !!node.querySelector('[role="listbox"]') && !node.querySelector('[aria-busy="true"]'),
       await folderPicker.elementHandle());
     assert(pickerReads.length >= 1 && pickerReads.every(req => req.mode === 'directory'));
+    const currentSort = folderPicker.getByRole('button', { name: zh ? /名称升序/ : /Name A–Z/ });
+    const nextSort = folderPicker.getByRole('button', { name: zh ? /名称降序/ : /Name Z–A/ });
+    await check(currentSort, zh ? '名称升序' : 'Name A–Z');
+    const sortReceipt = page.waitForResponse(response => new URL(response.url()).pathname === '/api/workspace/picker' &&
+      response.request().postDataJSON()?.sort === 'name-desc');
+    await activate(currentSort);
+    assert((await sortReceipt).ok(), 'sort failed to read next listing');
+    await check(nextSort, zh ? '名称降序' : 'Name Z–A');
     await page.keyboard.press('Escape');
     await folderPicker.waitFor({ state: 'hidden' });
     if (!(await picker.isVisible())) await activate(projectSelector);
@@ -144,13 +156,25 @@ export async function exerciseVisibleIconActions(browser, { url, projectRoot }, 
     await draft.fill('');
     assert.equal(await draft.inputValue(), '');
 
+    // The slash item is a genuine filtered suggestion, not a tool run.
+    await draft.fill('/browser');
+    const slash = page.getByRole('button', { name: /\/browser/ });
+    await assertDecorative(slash, '/browser');
+    await draft.fill('');
+    assert.equal(await draft.inputValue(), '');
+
     const collapse = btn(page, zh ? '展开侧边栏' : 'Expand sidebar');
     if (await collapse.isVisible()) await activate(collapse);
     const sidebar = page.locator('#workbench-sidebar');
+    await assertDecorative(btn(sidebar, zh ? '新建任务' : 'New task').first(), 'new task');
+    await assertDecorative(btn(sidebar, zh ? '随处搜索' : 'Search Everywhere'), 'search');
+    await assertDecorative(btn(sidebar, zh ? '设置' : 'Settings'), 'settings');
     const taskRow = btn(sidebar, task.title);
     if (!(await taskRow.isVisible())) await btn(sidebar, project.name).click();
     await taskRow.click();
     const file = btn(page, 'qa-icon-file.txt');
+    await file.waitFor();
+    await assertDecorative(btn(page, zh ? '变更与快照' : 'Changes'), 'changes');
     await check(file, 'qa-icon-file.txt');
     await activate(file);
     const preview = page.getByRole('dialog', { name: 'qa-icon-file.txt', exact: true });
