@@ -35,12 +35,13 @@ function setup(bindings: EffectiveKeybinding[]) {
     isEnabled: () => true, execute: item => executed.push(item.id),
   });
   const send = (key: string, flags: Record<string, string | boolean | number> = {}, type = 'keydown',
-    beforeDispatch?: (event: KeyboardEvent) => void, target?: Element) => {
+    beforeDispatch?: (event: KeyboardEvent) => void, target?: Element, stopBeforeBubble = false) => {
     const event = new Event(type, { cancelable: true }) as KeyboardEvent;
     Object.assign(event, { key, getModifierState: (name: string) => name === 'AltGraph' && flags.altGraph === true, ...flags });
     if (target) Object.assign(event, { composedPath: () => [target, doc, win] });
+    doc.dispatchEvent(event); // passive capture before native/component ownership
     beforeDispatch?.(event);
-    win.dispatchEvent(event);
+    if (!stopBeforeBubble) win.dispatchEvent(event);
     return event.defaultPrevented;
   };
   return { doc, win, stop, send, element, executed, update: (patch: Partial<WorkbenchShortcutContext>) => { current = { ...current, ...patch }; }, changeScope: () => { epoch += '1'; } };
@@ -48,6 +49,91 @@ function setup(bindings: EffectiveKeybinding[]) {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('browser shortcut adapter', () => {
+  it('retains native-owned physical modifier identities without dispatching their own phases', () => {
+    const { send, stop, executed } = setup([
+      binding('left', 'LeftCtrl+F8'), binding('modifier', 'LeftCtrl'),
+      binding('modifier-release', 'Up:LeftCtrl'), binding('modifier-repeat', 'Repeat:LeftCtrl'),
+    ]);
+    const owned = (event: KeyboardEvent) => event.preventDefault();
+    const ctrl = (side: 'Left' | 'Right', phase = 'keydown', owner = owned) =>
+      send('Control', { code: 'Control'+side, location: side === 'Left' ? 1 : 2, ctrlKey: phase === 'keydown' }, phase, owner);
+    const f8 = (ctrlKey = true, owner?: (event: KeyboardEvent) => void) => {
+      const result = send('F8', { code: 'F8', ctrlKey }, 'keydown', owner);
+      send('F8', { code: 'F8', ctrlKey }, 'keyup');
+      return result;
+    };
+    try {
+      ctrl('Right'); expect(f8()).toBe(false); ctrl('Right','keyup');
+      ctrl('Left'); expect(executed).toEqual([]);
+      send('Control', { code: 'ControlLeft', location: 1, ctrlKey: true, repeat: true }, 'keydown');
+      expect(executed).toEqual([]);
+      expect(f8()).toBe(true);
+      // Release reaches ordinary bubble: the owned down cannot synthesize Up.
+      send('Control', { code: 'ControlLeft', location: 1, ctrlKey: false }, 'keyup');
+      expect(executed).toEqual(['left']);
+      expect(f8()).toBe(false); // ctrl flag alone does not guess a physical side
+      ctrl('Left'); f8(true, owned); ctrl('Left','keyup');
+      expect(executed).toEqual(['left']); // ordinary native-owned F8 never dispatches
+    } finally { stop(); }
+  });
+
+  it('observes physical modifiers even when a native owner stops bubbling, without inventing modifier-only activation', () => {
+    vi.useFakeTimers();
+    const { send, stop, executed } = setup([
+      binding('own', 'LeftCtrl'), binding('release', 'Up:LeftCtrl'),
+      binding('hold', 'Hold:500:LeftCtrl+F7'), binding('right', 'RightCtrl+F8'),
+    ]);
+    const owner = (event: KeyboardEvent) => { event.preventDefault(); event.stopPropagation(); };
+    const stopped = (side: string, phase: string, flag: boolean) =>
+      send('Control', { code:'Control'+side, ctrlKey:flag }, phase, owner, undefined, true);
+    try {
+      stopped('Left','keydown',true);
+      expect(executed).toEqual([]);
+      expect(send('F7',{code:'F7',ctrlKey:true})).toBe(true);
+      stopped('Left','keyup',false);
+      vi.advanceTimersByTime(550);
+      expect(executed).toEqual([]);
+      send('F7',{code:'F7',ctrlKey:false},'keyup');
+      stopped('Right','keydown',true);
+      expect(send('F8',{code:'F8',ctrlKey:true})).toBe(true);
+      expect(executed).toEqual(['right']);
+      stopped('Right','keyup',false);
+    } finally { stop(); }
+  });
+
+  it('keeps pending sided sequences and holds across native modifier ownership, but cancels on release/boundary', () => {
+    vi.useFakeTimers();
+    const { send, doc, stop, executed, changeScope } = setup([
+      binding('sequence', 'Seq:LeftCtrl+F8>>LeftCtrl+F9'), binding('hold', 'Hold:500:LeftCtrl+F7'),
+    ]);
+    const owned = (event: KeyboardEvent) => event.preventDefault();
+    const ctrl = (phase = 'keydown') => send('Control', { code: 'ControlLeft', ctrlKey: phase === 'keydown' }, phase, owned);
+    const stroke = (key: string) => {
+      expect(send(key, { code: key, ctrlKey: true })).toBe(true);
+      send(key, { code: key, ctrlKey: true }, 'keyup');
+    };
+    try {
+      ctrl(); stroke('F8'); ctrl('keyup'); ctrl(); stroke('F9'); ctrl('keyup');
+      expect(executed).toEqual(['sequence']);
+      ctrl(); expect(send('F7', { code: 'F7', ctrlKey: true })).toBe(true);
+      vi.advanceTimersByTime(550); expect(executed).toEqual(['sequence','hold']);
+      send('F7',{code:'F7',ctrlKey:true},'keyup');ctrl('keyup');
+      ctrl(); expect(send('F7', { code: 'F7', ctrlKey: true })).toBe(true);
+      ctrl('keyup'); vi.advanceTimersByTime(550); expect(executed).toEqual(['sequence','hold']);
+      send('F7',{code:'F7',ctrlKey:false},'keyup');
+      ctrl(); doc.dispatchEvent(new Event('focusin'));
+      expect(send('F7', { code:'F7',ctrlKey:true })).toBe(false);
+      send('F7',{code:'F7',ctrlKey:true},'keyup');ctrl('keyup');
+      ctrl(); changeScope();
+      expect(send('F7', { code:'F7',ctrlKey:true })).toBe(false);
+      send('F7',{code:'F7',ctrlKey:true},'keyup');ctrl('keyup');
+      ctrl(); doc.dispatchEvent(new Event('compositionstart'));doc.dispatchEvent(new Event('compositionend'));
+      expect(send('F7', { code:'F7',ctrlKey:true })).toBe(false);
+      send('F7',{code:'F7',ctrlKey:true},'keyup');ctrl('keyup');
+      expect(executed).toEqual(['sequence','hold']);
+    } finally { stop(); }
+  });
+
   it('runs a local one-event fallback only after actual shortcut arbitration, never for a prefix or protected event', () => {
     const { send, stop, executed, update, doc } = setup([binding('enter', 'Enter'), binding('sequence', 'Seq:Space>>F8')]);
     const local = vi.fn();

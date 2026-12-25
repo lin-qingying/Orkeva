@@ -60,6 +60,7 @@ import { exerciseMacroDraftSaveOwnership } from './macro-draft-save-browser.mjs'
 import { exerciseMacroIdentityAndReset } from './macro-identity-reset-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
+import { exercisePassiveModifiers } from './passive-modifier-browser.mjs';
 import { exerciseEditorNativeKeys } from './editor-native-keys-browser.mjs';
 import { exerciseKeybindingCaptureSave } from './keybinding-capture-save-browser.mjs';
 import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-browser.mjs';
@@ -517,6 +518,7 @@ try {
     await exerciseModelSelectAnchor(browser, { url });
     await exerciseRoleModelRecovery(browser, { url });
     await exerciseKeybindingNativeActivation(browser, { url });
+    await exercisePassiveModifiers(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) {
       for (const scenario of ['plain', 'ime', 'custom-left', 'custom-ctrl', 'reverse', 'capture', 'picker']) {
         await exerciseEditorNativeKeys(browser, { url }, { locale, scenario });

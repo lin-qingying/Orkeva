@@ -43,6 +43,7 @@ export interface InputEngineOptions {
 
 export interface InputEngine {
   handle(event: InputEvent, bindings: readonly InputBinding[]): InputResult;
+  observeModifiers(keys: ReadonlyMap<string, ShortcutEventKey>, state: ModifierState, releaseId?: string, owned?: boolean): InputResult;
   ownsDeferredActivation(event: Extract<InputEvent, { kind: 'key' }>): boolean;
   advance(now: number, bindings: readonly InputBinding[]): InputResult;
   cancel(): void;
@@ -283,6 +284,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   const sequenceMs = options.sequenceTimeoutMs ?? 1000;
   const tapMs = options.tapTimeoutMs ?? 400;
   const pressed = new Map<string, Key>();
+  let observedModifiers: ReadonlyMap<string, Key> = new Map();
   let modifierState: ModifierState = {};
   let program = compile([]);
   let sequence: SequencePending | null = null;
@@ -297,6 +299,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   function cancel() {
     clearGestures();
     pressed.clear();
+    observedModifiers = new Map();
     modifierState = {};
   }
   function ensureProgram(bindings: readonly InputBinding[]) {
@@ -306,6 +309,9 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   }
   function active(extra?: Key): Key[] {
     const keys = [...pressed.values()];
+    for (const [id, key] of observedModifiers) {
+      if (!pressed.has(id)) keys.push(key);
+    }
     for (const [flag, modifier] of flags) {
       if (modifierState[flag] && !keys.some((key) => key.modifier === modifier)) {
         const aliases = new Set<string>([modifier]);
@@ -326,6 +332,21 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
         }
       }
     }
+  }
+  // Native owners may prevent a modifier's default (or stop bubbling) while
+  // leaving the physical key held. Such an observation contributes to chord
+  // identity only: it never enters the dispatched press/tap/release history.
+  function observeModifiers(keys: ReadonlyMap<string, Key>, state: ModifierState, releaseId?: string, owned = false): InputResult {
+    observedModifiers = new Map(keys);
+    for (const [id, key] of pressed) {
+      if (key.modifier && id !== releaseId && !keys.has(id)) pressed.delete(id);
+    }
+    syncModifiers(state, releaseId);
+    if (owned) {
+      tap = null; // A native-owned modifier cannot complete or defer its own tap.
+      if (hold && !exactMatch(hold.chord, active())) hold = null;
+    }
+    return result(false, []);
   }
   function result(consumed: boolean, matched: string[]): InputResult {
     let pending: InputPending | null = null;
@@ -507,6 +528,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   }
   return {
     handle,
+    observeModifiers,
     /** A locally fallback-activated control must not move focus away from an
      * exact, currently eligible release/repeat candidate on its first press.
      * Use the compiled active program and the real held-key set, not a scan
