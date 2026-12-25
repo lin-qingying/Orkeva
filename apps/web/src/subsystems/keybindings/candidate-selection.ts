@@ -2,7 +2,7 @@ import { compileWhen } from './context';
 import type { ShortcutCandidateTrace } from './diagnostics';
 import { filePickerNativeGesture } from './file-picker-native-input';
 import { FILE_PICKER_SCOPE } from './file-picker-shortcut-definitions';
-import { gestureConflictKind, parseGestureExpression } from './gesture-expression';
+import { gestureConflictKind, isGestureModifier, parseGestureExpression } from './gesture-expression';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
 
@@ -25,6 +25,18 @@ export function hasUnsafeTextPrefix(combo: string): boolean {
   if (!chord) return false;
   const explicitCommandModifier = chord.tokens.some(t => /^(?:Mod|(?:Left|Right)?(?:Ctrl|Meta))$/.test(t));
   return !explicitCommandModifier && chord.tokens.some(printableToken);
+}
+
+/**
+ * A native dialog/popover closes on unmodified Escape before the workbench
+ * engine can receive it. Do not advertise a sequence whose stroke cannot
+ * reach the engine there. Modified Escape gestures remain distinct.
+ */
+function sequenceNeedsNativeEscape(combo: string): boolean {
+  const gesture = parseGestureExpression(combo);
+  return gesture?.kind === 'sequence' && gesture.steps.some(step =>
+    step.tokens.some(token => token === 'Escape' || token === 'Code:Escape') &&
+    !step.tokens.some(isGestureModifier));
 }
 
 export function compareShortcutBindings(a: EffectiveKeybinding, b: EffectiveKeybinding, scopes: readonly string[]): number {
@@ -65,6 +77,7 @@ export function selectShortcutBindings(
       typing: ctx.typing, activation: ctx.filePickerNativeActivation === true,
     }, platform)) reason = 'native picker input';
     else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo))) reason = 'text input owns this key';
+    else if (ctx.modal && sequenceNeedsNativeEscape(binding.combo)) reason = 'native dialog Escape';
     else if (ctx.modal && !binding.allowWithModal && !pickerScope && !['modal', 'settings'].includes(binding.scope)) reason = 'modal owns input';
     else if (!binding.combo) reason = 'unbound';
     else if (!isEnabled(binding)) reason = 'command unavailable';

@@ -413,8 +413,28 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
     }
     if (event.kind === 'key' && event.phase === 'down' && gestureToken(event.key) === 'Escape'
         && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (sequence || (hold && !hold.fired))) {
-      cancel();
-      return result(true, []);
+      const id = shortcutKeyEventId(event);
+      if (sequence && pressed.has(id) && event.repeat) {
+        // A held Escape that was accepted as an earlier stroke is not a
+        // fresh cancellation. Continue through ordinary repeat/timeout handling.
+      } else {
+        // Escape is cancellation only when it cannot complete a configured,
+        // still-live continuation. Never resurrect a timed-out sequence or
+        // fall back to its short command when the user cancels it.
+        if (sequence && event.at < sequence.expiresAt && !event.repeat && !pressed.has(id)) {
+          syncModifiers(event);
+          const current = shortcutKeyFromEvent(event, mac);
+          const nodes = descend(sequence.nodes, current, active(current));
+          if (nodes.length) {
+            pressed.set(id, current);
+            const matched: string[] = [];
+            accept(nodes, event.at, matched);
+            return result(true, matched);
+          }
+        }
+        cancel();
+        return result(true, []);
+      }
     }
     const matched = flush(event.at);
     if (event.kind === 'mouse') {

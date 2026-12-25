@@ -35,6 +35,7 @@ import { exerciseNativeButtonActivation } from './native-button-activation-brows
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
 import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-browser.mjs';
 import { exerciseShortcutChordRoundtrip } from './shortcut-chord-roundtrip-browser.mjs';
+import { exerciseShortcutEscapeContinuation } from './shortcut-escape-continuation-browser.mjs';
 import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
@@ -45,6 +46,7 @@ import { exerciseProviderModelActions } from './provider-model-actions-browser.m
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
+import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
@@ -371,6 +373,13 @@ try {
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     await exerciseSettingsCloseScope(browser, { url });
     await exerciseGraphlessWorkbenchActions(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const width of [1280, 392]) {
+        for (const overflowPath of [false, true]) {
+          await exerciseChangesDrawerLayout(browser, { url, projectRoot: latest }, { locale, width, overflowPath });
+        }
+      }
+    }
     await exerciseWorkingTreeReadiness(browser, { url, projectRoot: latest });
     await exercisePlanningRecovery(browser, { url, projectRoot: latest });
     await exerciseDialogTabVisibility(browser, { url });
@@ -397,6 +406,7 @@ try {
     await exerciseKeybindingNativeActivation(browser, { url });
     await exerciseKeymapPlatformRoundtrip(browser, { url });
     await exerciseShortcutChordRoundtrip(browser, { url });
+    await exerciseShortcutEscapeContinuation(browser, { url });
     await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });
     assert.deepEqual(pageErrors, []);

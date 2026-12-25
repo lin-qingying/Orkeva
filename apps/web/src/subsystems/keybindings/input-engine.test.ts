@@ -125,6 +125,33 @@ describe('input engine', () => {
     expect(engine.handle(down('f', 3, { shiftKey: true }), bindings).matched).toEqual(['long']);
   });
 
+  it.each(['Escape', 'Code:Escape'])('executes an explicitly configured live %s continuation instead of cancelling', final => {
+    const engine = createInputEngine({ platform: 'other', sequenceTimeoutMs: 100 });
+    const bindings = bind({ short: 'Mod+K', long: 'Seq:Mod+K>>' + final, standalone: 'Escape' });
+    engine.handle(down('k', 0, ctrl), bindings);
+    engine.handle(up('k', 1, ctrl), bindings);
+    expect(engine.handle(down('Escape', 10, { code: 'Escape', ctrlKey: false }), bindings))
+      .toEqual({ consumed: true, matched: ['long'], pending: null });
+    expect(engine.handle(up('Escape', 11, { code: 'Escape' }), bindings).matched).toEqual([]);
+    expect(engine.advance(120, bindings).matched).toEqual([]);
+    engine.cancel();
+    engine.handle(down('k', 200, ctrl), bindings);
+    engine.handle(up('k', 201, ctrl), bindings);
+    expect(engine.handle(down('Escape', 300, { code: 'Escape', ctrlKey: false }), bindings))
+      .toEqual({ consumed: true, matched: [], pending: null });
+  });
+
+  it('retains a later pending stroke during auto-repeat of an accepted Escape', () => {
+    const engine = createInputEngine({ platform: 'other', sequenceTimeoutMs: 100 });
+    const bindings = bind({ long: 'Seq:K>>Escape>>J' });
+    engine.handle(down('k', 0), bindings);
+    engine.handle(up('k', 1), bindings);
+    expect(engine.handle(down('Escape', 10, { code: 'Escape' }), bindings).pending?.next).toEqual(['J']);
+    expect(engine.handle(down('Escape', 20, { code: 'Escape', repeat: true }), bindings).pending?.next).toEqual(['J']);
+    engine.handle(up('Escape', 30, { code: 'Escape' }), bindings);
+    expect(engine.handle(down('j', 40), bindings).matched).toEqual(['long']);
+  });
+
   it('invalidates a pending prefix on Escape, focus cancellation, or changed context', () => {
     const engine = createInputEngine({ platform: 'other', sequenceTimeoutMs: 100 });
     const bindings = bind({ short: 'G', long: 'Seq:G>>C', close: 'Escape' });

@@ -32,6 +32,19 @@ describe('shortcut binding resolution', () => {
     expect(result.traces.map(x => x.reason)).toEqual(['eligible', 'command unavailable', 'condition false', 'invalid condition', 'inactive scope']);
   });
 
+  it('keeps explicitly configured ordinary Escape sequences out of modal frames without masking modified Escape', () => {
+    const bindings = [
+      bind('logical', { combo: 'Seq:Mod+K>>Escape', allowWithModal: true }),
+      bind('physical', { combo: 'Seq:Mod+K>>Code:Escape', allowWithModal: true }),
+      bind('modified', { combo: 'Seq:Mod+K>>Mod+Escape', allowWithModal: true }),
+      bind('other', { combo: 'Seq:Mod+K>>F8', allowWithModal: true }),
+    ];
+    const modal = selectShortcutBindings(bindings, { ...ctx, modal: true }, () => true, true);
+    expect(modal.active.map(b => b.id)).toEqual(['modified', 'other']);
+    expect(modal.traces.slice(0, 2).map(trace => trace.reason)).toEqual(['native dialog Escape', 'native dialog Escape']);
+    expect(selectShortcutBindings(bindings, ctx, () => true).active).toHaveLength(4);
+  });
+
   it('protects printable key prefixes even if allowed while editing, and detects known reservations', () => {
     expect(hasUnsafeTextPrefix('Seq:K>>C')).toBe(true);
     expect(hasUnsafeTextPrefix('Code:KeyX')).toBe(true);

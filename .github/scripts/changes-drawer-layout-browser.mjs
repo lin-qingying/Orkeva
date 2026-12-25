@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { focused, hitSamples, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+
+const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+const labels = {
+  'en-US': { changes: 'Changes', title: 'Changes & Checkpoints', close: 'Close', ide: 'Open in Editor', repo: 'Working tree (1)', refresh: 'Refresh working tree', path: 'Directory path' },
+  'zh-CN': { changes: '变更与快照', title: '变更与快照', close: '关闭', ide: '在编辑器中打开', repo: '工作区 Git (1)', refresh: '刷新工作区 Git', path: '仓库目录路径' },
+};
+const paint = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+export async function exerciseChangesDrawerLayout(browser, { url, projectRoot }, { locale = 'en-US', width = 1280, overflowPath = false } = {}) {
+  const text = labels[locale];
+  const page = await makeIsolatedPage(browser, url, { viewport: { width, height: width < 500 ? 700 : 820 }, locale, hasTouch: width < 500 });
+  const errors = [], writes = [], reads = [];
+  page.on('pageerror', error => errors.push(error.message));
+  try {
+    const original = await page.request.get(url + '/api/settings');
+    const { settings } = await original.json();
+    const repoPath = overflowPath
+      ? projectRoot + '/' + Array.from({ length: 5 }, (_, index) => 'long-source-目录-' + String(index) + '-' + 'a'.repeat(120)).join('/')
+      : projectRoot;
+    const project = { id: 'synthetic-long-changes-project', name: 'Synthetic long directory', repoPath,
+      description: '', instructions: '', pinnedFiles: [], defaultModel: '', detectedDocs: [],
+      gitStatus: { isGitRepo: true, branch: 'synthetic', dirtyCount: 1, ahead: 0, behind: 0 }, createdAt: 1, updatedAt: 1, taskCount: 1 };
+    const task = { id: 'synthetic-long-changes-task', projectId: project.id, title: 'Synthetic long directory task',
+      status: 'idle', pinned: false, archived: false, model: '', nodeCount: 0, hasGraph: false, createdAt: 1, updatedAt: 1 };
+    await page.route(candidate => new URL(candidate).origin === url && new URL(candidate).pathname.startsWith('/api/'), route => {
+      const request = route.request(), pathname = new URL(request.url()).pathname;
+      if (request.method() !== 'GET') {
+        writes.push([request.method(), pathname]);
+        return route.fulfill({ status: 409, json: { error: 'synthetic fixture rejects all writes' } });
+      }
+      if (pathname === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale,
+        appearance: { ...settings.appearance, reduceMotion: true, startupBehavior: 'new_task' } } } });
+      if (pathname === '/api/projects') return route.fulfill({ json: { projects: [project] } });
+      if (pathname === '/api/tasks') return route.fulfill({ json: { tasks: [task] } });
+      if (pathname === '/api/projects/' + project.id) return route.fulfill({ json: { project } });
+      if (pathname === '/api/tasks/' + task.id) return route.fulfill({ json: { task, project, graph: null, messages: [], chatRevision: 0, runs: {} } });
+      if (pathname.startsWith('/api/tasks/' + task.id + '/')) return route.fulfill({ json: { messages: [], revision: 0 } });
+      if (pathname === '/api/projects/' + project.id + '/git-changes') {
+        reads.push(pathname);
+        return route.fulfill({ json: { changes: [{ path: 'synthetic-diff.txt', status: 'M', staged: false }], diff: '' } });
+      }
+      return route.continue();
+    });
+    await page.routeWebSocket(url.replace(/^http:/, 'ws:') + '/ws', socket => socket.onMessage(() => {}));
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    const sidebar = page.locator('#workbench-sidebar');
+    const action = button(sidebar, task.title);
+    if (!(await action.isVisible())) await button(sidebar, project.name).click();
+    await action.click();
+    const changes = button(page, text.changes);
+    const drawer = page.getByRole('dialog', { name: text.title, exact: true });
+    const close = button(drawer, text.close);
+    const ide = button(drawer, text.ide);
+    const checkHeader = async () => {
+      await drawer.getByText('synthetic-diff.txt', { exact: true }).waitFor();
+      await paint(page);
+      await focused(page, close);
+      for (const control of [close, ide, button(drawer, text.refresh), button(drawer, text.repo)]) {
+        const hit = await hitSamples(control);
+        assert.equal(hit.hits, 9, 'unreachable changes action ' + await control.getAttribute('aria-label') + ': ' + JSON.stringify(hit));
+        assert(hit.rect.left >= 0 && hit.rect.right <= width + 0.5, 'actions must stay within viewport');
+      }
+      assert(await close.locator('svg').isVisible(), 'close glyph is not visible');
+      const glyph = await close.locator('svg').evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        return node.closest('button')?.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      });
+      assert(glyph, 'close glyph center is not physically actionable');
+      assert(await drawer.getByText(repoPath, { exact: true }).isVisible(), 'the full source path was removed');
+      const region = drawer.getByRole('region', { name: text.path, exact: true });
+      assert.equal(await region.textContent(), repoPath, 'source path must not be shortened or altered');
+      const pathGeometry = await region.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rect = node.getBoundingClientRect();
+        return { withinWidth: Array.from(range.getClientRects()).every(row => row.left >= rect.left - 1 && row.right <= rect.right + 1),
+          width: node.clientWidth, scrollWidth: node.scrollWidth, height: node.clientHeight, scrollHeight: node.scrollHeight };
+      });
+      assert(pathGeometry.withinWidth, 'path glyphs overflow their horizontal boundary');
+      assert(pathGeometry.scrollWidth <= pathGeometry.width + 1, 'path introduced horizontal overflow');
+      if (overflowPath) {
+        assert(pathGeometry.scrollHeight > pathGeometry.height, 'long path fixture must require keyboard scrolling');
+        await page.keyboard.press('Tab');
+        await focused(page, region);
+        await page.keyboard.press('End');
+        await page.waitForFunction(node => node.scrollTop > 0, await region.elementHandle());
+        // Even scrolling the entire path never moves the header actions.
+        assert.equal((await hitSamples(close)).hits, 9);
+        await page.keyboard.press('Shift+Tab');
+        await focused(page, close);
+      }
+    };
+    await changes.click();
+    await checkHeader();
+    await page.keyboard.press('Enter');
+    await drawer.waitFor({ state: 'hidden' });
+    await focused(page, changes);
+    await changes.click();
+    await checkHeader();
+    if (width < 500) await close.tap();
+    else await close.click();
+    await drawer.waitFor({ state: 'hidden' });
+    assert.equal(reads.length, 2);
+    assert.deepEqual(writes, [], 'drawer exercise tried to mutate a user workspace');
+    assert.deepEqual(errors, []);
+    console.log('Changes drawer', locale, width, overflowPath ? 'long path' : 'official path', 'passed');
+  } finally { await page.close(); }
+}

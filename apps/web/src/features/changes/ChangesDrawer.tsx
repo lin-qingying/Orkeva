@@ -100,11 +100,11 @@ export function ChangesDrawer() {
   return (
     <Dialog open presentation="drawer" hideHeader ariaLabel={t('changes.title')}
       onClose={() => setOpen(false)} maxWidthClass="max-w-[min(560px,92vw)]">
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="min-w-0 shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div className="flex min-w-0 items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <h2 className="min-w-0 break-words text-[14px] font-semibold text-[var(--text-primary)]">
                 {t('changes.title')}
               </h2>
               {usageTotals.tokens > 0 && (
@@ -114,34 +114,35 @@ export function ChangesDrawer() {
                 </span>
               )}
             </div>
-            {activeProject && (
-              <p className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
-                {activeProject.repoPath}
-              </p>
-            )}
+            <div className="flex shrink-0 items-center gap-2">
+              {activeProject && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => platformBridge.openInExternalIde(activeProject.repoPath)}
+                >
+                  <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
+                  <span>{t('common.openInIde')}</span>
+                </Button>
+              )}
+              <IconButton
+                size="sm"
+                data-dialog-initial-focus=""
+                label={t('common.close')}
+                icon={<X className="h-4 w-4" />}
+                onClick={() => setOpen(false)}
+              />
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            {activeProject && (
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => platformBridge.openInExternalIde(activeProject.repoPath)}
-              >
-                <ExternalLink className="h-3 w-3" />
-                <span>{t('common.openInIde')}</span>
-              </Button>
-            )}
-            <IconButton
-              size="sm"
-              data-dialog-initial-focus=""
-              label={t('common.close')}
-              icon={<X className="h-4 w-4" />}
-              onClick={() => setOpen(false)}
-            />
-          </div>
+          {activeProject && (
+            <div role="region" aria-label={t('project.pathLabel')} tabIndex={0}
+              className="mt-1 max-h-24 min-w-0 select-text overflow-y-auto break-all rounded-sm font-mono text-[11px] text-[var(--text-muted)] focus-visible:outline-1 focus-visible:outline-[var(--accent)]">
+              {activeProject.repoPath}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-5 pt-2">
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-5 pt-2">
           {[
             { id: 'graph_diff' as const, label: `${t('changes.graphDiff')} (${diffNodes.length})`, icon: FileDiff },
             { id: 'repo_git' as const, label: repoLabel, icon: GitBranch },
@@ -175,7 +176,7 @@ export function ChangesDrawer() {
           )}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5">
           {visibleTab === 'graph_diff' && (
             <div className="space-y-4">
               {diffNodes.length === 0 ? (
