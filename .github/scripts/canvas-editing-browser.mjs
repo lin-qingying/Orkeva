@@ -12,7 +12,7 @@ async function nodeTitle(page, { url, task, node, canvas }) {
   const wrapper = canvas.getByTestId('rf__node-' + node.id);
   await wrapper.click();
   const details = page.getByRole('region', { name: 'Node details', exact: true });
-  await button(details, 'Config').click();
+  await details.getByRole('tab', { name: 'Config', exact: true }).click();
   const field = details.getByRole('textbox', { name: 'Node title', exact: true });
   assert.equal(await field.count(), 1);
   const original = await field.inputValue();

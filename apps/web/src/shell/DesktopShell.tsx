@@ -7,6 +7,7 @@ import { confirmNodeDelete } from '../features/canvas/node-delete-actions';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
 import { clearAssistantFocusHandoff, settleAssistantFocus } from '../features/chat/assistant-view';
+import { TaskDetailFeedback } from '../features/tasks/TaskReadFeedback';
 import { TaskInstanceConflictNotice } from '../features/chat/TaskInstanceConflictNotice';
 import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
@@ -70,6 +71,7 @@ export function DesktopShell() {
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeTask = useGraphStore((s) => s.activeTask);
+  const taskReadStatus = useGraphStore(s => s.taskReadStatus);
   const activeSummary = useTaskStore(s => s.tasks.find(task => task.id === activeTaskId) ??
     s.archivedTasks.find(task => task.id === activeTaskId));
   const graph = useGraphStore((s) => s.graph);
@@ -205,7 +207,8 @@ export function DesktopShell() {
         )}
 
         {route.kind === 'task' && <TaskInstanceConflictNotice />}
-        <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
+        {route.kind === 'task' && <TaskDetailFeedback taskId={route.taskId} background focusAfterRetry={() => mainRef.current?.focus({ preventScroll: true })} />}
+        <main ref={mainRef} tabIndex={-1} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (
             <NewTaskWelcome key={route.projectId ?? 'none'} initialProjectId={route.projectId} />
           ) : (
@@ -215,6 +218,8 @@ export function DesktopShell() {
           ))}
 
           {route.kind === 'task' && (
+            activeTaskId !== route.taskId || taskReadStatus !== 'ready' ?
+              <TaskDetailFeedback taskId={route.taskId} focusAfterRetry={() => mainRef.current?.focus({ preventScroll: true })} /> :
             !((graph && graph.nodes.length > 0) || (activeTaskId && forceCanvasTaskId === activeTaskId)) ? (
               <div data-shortcut-scope="assistant" className="h-full min-w-0 flex-1 overflow-hidden">
                 <ConversationFeed standalone />

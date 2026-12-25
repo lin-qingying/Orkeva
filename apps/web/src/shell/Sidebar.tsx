@@ -1,3 +1,4 @@
+import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
 import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
 import { useEditorComposition } from '../components/ui/editor-composition';
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -101,6 +102,7 @@ export function Sidebar() {
   const deleteProject = useProjectStore((s) => s.deleteProject);
 
   const tasks = useTaskStore((s) => s.tasks);
+  const taskListStatus = useTaskStore(s => s.loadStatus);
   const updateTask = useTaskStore((s) => s.updateTask);
   const deleteTask = useTaskStore((s) => s.deleteTask);
   const loadTasks = useTaskStore((s) => s.loadTasks);
@@ -510,6 +512,7 @@ export function Sidebar() {
           {projectsExpanded && (
             <div className="space-y-0.5">
               <ProjectListFeedback focusAfterRetry={() => projectsHeading.current?.focus({ preventScroll: true })} />
+              <TaskCollectionFeedback focusAfterRetry={() => projectsHeading.current?.focus({ preventScroll: true })} />
               {projects.map((proj, projectIndex) => {
                 const projectTarget = projectTargets[projectIndex]!;
                 const isExpanded = expandedProjectIds[proj.id] ?? false;
@@ -620,7 +623,7 @@ export function Sidebar() {
 
                     {isExpanded && (
                       <div className="orkeva-sidebar-project-tasks mt-0.5 ml-4 space-y-0.5 pl-1.5">
-                        {projTasks.length === 0 ? (
+                        {projTasks.length === 0 ? (taskListStatus === 'ready' || taskListStatus === 'refreshing') && (
                           <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
                             {t('sidebar.noProjectTasks')}
                           </div>

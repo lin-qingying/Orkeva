@@ -38,6 +38,7 @@ import { MarkdownView } from '../../components/ui/MarkdownView';
 import { MenuSurface } from '../../components/ui/MenuSurface';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import { TabView } from '../../components/ui/TabView';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
@@ -245,7 +246,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   if (!graph || !activeTaskId || !node) return null;
 
   const meta = NODE_TYPE_META[node.type];
-  const activeTab = tabByNode[node.id] ?? defaultTabForNode(node.type);
+  const activeTab = node.type === 'goal' ? 'config' : tabByNode[node.id] ?? defaultTabForNode(node.type);
   const setActiveTab = (tab: PopoverTab) =>
     setTabByNode((prev) => ({ ...prev, [node.id]: tab }));
   const incomingContextRows = activeTab === 'context' && compiledContext
@@ -524,38 +525,9 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
       </div>
 
       {/* Role-Adaptive Tabs */}
-      {tabs.length > 1 && (
-        <div className="flex border-b border-[var(--border-subtle)] px-2">
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`relative flex flex-1 cursor-pointer items-center justify-center gap-1 py-2 text-[11.5px] font-medium transition ${
-                  active
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.count != null && tab.count > 0 && (
-                  <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
-                    {tab.count}
-                  </span>
-                )}
-                {active && (
-                  <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto p-3.5">
+      <TabView value={activeTab} options={tabs} onChange={setActiveTab}
+        ariaLabel={isZh ? '节点详情页面' : 'Node details pages'}
+        panelClassName="flex-1 overflow-y-auto p-3.5">
         {/* PRIMARY TAB (Role-Adaptive: Diff / Terminal / Findings) */}
         {activeTab === 'primary' && (
           <div className="space-y-3">
@@ -1052,7 +1024,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             )}
           </div>
         )}
-      </div>
+      </TabView>
     </div>
   );
 

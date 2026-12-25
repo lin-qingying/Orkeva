@@ -1,3 +1,4 @@
+import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDiff,
@@ -51,6 +52,7 @@ export function SearchEverywhere() {
 
   const projects = useProjectStore((s) => s.projects);
   const tasks = useTaskStore((s) => s.tasks);
+  const taskListStatus = useTaskStore(s => s.loadStatus);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
@@ -266,6 +268,7 @@ export function SearchEverywhere() {
           />
         </div>
 
+        <TaskCollectionFeedback focusAfterRetry={() => input.current?.focus({ preventScroll: true })} />
         <div ref={resultsScroll} className="min-h-0 max-h-[360px] overflow-y-auto overscroll-contain p-1.5">
           <div ref={results.listRef} id={results.listId} role="listbox" aria-label={locale === 'zh-CN' ? '搜索结果' : 'Search results'}>
             {filtered.map((item) => {
@@ -321,7 +324,7 @@ export function SearchEverywhere() {
               );
             })}
           </div>
-          {!filtered.length && (
+          {!filtered.length && (taskListStatus === 'ready' || taskListStatus === 'refreshing') && (
             <div role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
               {t('cmd.noResults')}
             </div>

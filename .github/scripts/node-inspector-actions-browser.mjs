@@ -418,7 +418,7 @@ export async function exerciseNodeFooterTargets(browser, { url, projectRoot }, {
 
     await canvas.getByTestId('rf__node-' + coast.id).click();
     await details.getByRole('heading', { name: coast.title, exact: true }).waitFor();
-    await details.getByRole('button', { name: /^Context(?:\s|$)/ }).click();
+    await details.getByRole('tab', { name: /^Context(?:\s|$)/ }).click();
     const disconnect = title => button(details, legacy ? 'Disconnect' : 'Disconnect: ' + title);
     if (legacy) {
       assert.equal(await disconnect('Beach').count(), 2);

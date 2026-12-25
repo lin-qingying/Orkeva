@@ -26,6 +26,7 @@ import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
+import { exerciseTaskReadRecovery } from './task-read-recovery-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseWelcomeToolOwnership } from './welcome-tool-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
@@ -77,6 +78,7 @@ import { exerciseChangesNodeNavigation } from './changes-node-navigation-browser
 import { exercisePaneSizing } from './pane-sizing-browser.mjs';
 import { exerciseDocumentLocale } from './document-locale-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
+import { exerciseSelectionComponents } from './selection-components-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNodeDeleteOwnership } from './node-delete-ownership-browser.mjs';
 import { exerciseGraphCommandOwnership } from './graph-command-ownership-browser.mjs';
@@ -413,6 +415,7 @@ try {
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseFilePreviewReading(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
+    for (const locale of ['en-US', 'zh-CN']) await exerciseTaskReadRecovery(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
@@ -437,6 +440,7 @@ try {
     await exerciseNodeDeleteOwnership(browser, { url, projectRoot: latest });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseSelectionComponents(browser, { url, projectRoot: latest }, { locale });
     for (const locale of ['en-US', 'zh-CN']) await exerciseDocumentLocale(browser, { url }, locale);
     await exerciseSettingsCloseScope(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exercisePaneSizing(browser, { url, projectRoot: latest }, locale);

@@ -7,6 +7,8 @@ interface TaskState {
   tasks: TaskSummary[];
   archivedTasks: TaskSummary[];
   loading: boolean;
+  loadStatus: 'idle' | 'loading' | 'ready' | 'refreshing' | 'retrying' | 'error';
+  hasConfirmedList: boolean;
   loadTasks: () => Promise<TaskSummary[]>;
   loadArchivedTasks: () => Promise<TaskSummary[]>;
   createTask: (input: CreateTaskRequest) => Promise<TaskSummary>;
@@ -62,20 +64,24 @@ export const useTaskStore = create<TaskState>((set, get) => ({
   tasks: [],
   archivedTasks: [],
   loading: false,
+  loadStatus: 'idle',
+  hasConfirmedList: false,
 
   loadTasks: async () => {
     const request = ++listRequest;
     const before = new Map(get().tasks.map((task) => [task.id, task]));
-    set({ loading: true });
+    const prior = get();
+    set({ loading: true, loadStatus: prior.loadStatus === 'error' || prior.loadStatus === 'retrying' ? 'retrying'
+      : prior.hasConfirmedList ? 'refreshing' : 'loading' });
     try {
       const { tasks } = await apiClient.listTasks();
       if (request !== listRequest) return get().tasks;
       // Preserve authoritative records and concurrent archive/delete operations.
       const next = reconcileRead(before, get().tasks, tasks.filter(task => !task.archived));
-      set({ tasks: next, loading: false });
+      set({ tasks: next, loading: false, loadStatus: 'ready', hasConfirmedList: true });
       return next;
     } catch {
-      if (request === listRequest) set({ loading: false });
+      if (request === listRequest) set({ loading: false, loadStatus: 'error' });
       return get().tasks;
     }
   },

@@ -54,3 +54,17 @@ describe('segmented control field associations', () => {
     expect(html).toMatch(/<button[^>]+type="button"[^>]+aria-pressed="true"/);
   });
 });
+
+
+describe('compact and chip selection controls', () => {
+  it.each(['compact', 'chips'] as const)('retains native focusability and one explicit pressed option for %s', appearance => {
+    const html = renderToStaticMarkup(<SegmentedControl value="manual" options={options}
+      onChange={vi.fn()} ariaLabel="Selection group" appearance={appearance} />);
+    expect(html).toContain('role="group" aria-label="Selection group"');
+    expect(html).not.toContain('tabindex=');
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]).toContain('aria-pressed="false"');
+    expect(buttons[1]).toContain('aria-pressed="true"');
+  });
+});

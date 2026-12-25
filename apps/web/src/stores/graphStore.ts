@@ -89,6 +89,8 @@ interface GraphWorkspaceState {
   runs: Record<string, Run>;
   wsConnected: boolean;
   loadingTask: boolean;
+  taskReadStatus: 'idle' | 'loading' | 'ready' | 'error';
+  taskRefreshStatus: 'idle' | 'loading' | 'retrying' | 'error';
   sendingMessage: boolean;
   planningPendingTaskId: string | null;
 
@@ -125,6 +127,7 @@ interface GraphWorkspaceState {
   /** Selection is idempotent for this exact task visit; openTask explicitly reloads. */
   activateTask: (task: Pick<TaskSummary, 'id' | 'createdAt'>) => Promise<void>;
   syncActiveTaskSilently: () => Promise<Graph | null | undefined>;
+  retryTaskRead: (taskId: string, visit: number) => void;
   clearActiveTask: () => void;
   applyEvent: (event: WsServerEvent) => void;
   /** Publish confirmed, narrowly reconciled node fields without reopening the graph or resurrecting a node. */
@@ -181,6 +184,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   const dirtyDragScopes = new Map<string, DragScope>();
   let taskVisit = 0;
   let loadedVisit = -1;
+  let coldDetailVisit = -1;
+  let refreshRead = 0;
   let openingCreatedAt: TaskSummary['createdAt'] | undefined;
   // The same API ID may be observed with a later creation identity. Once
   // superseded, pre-incarnation socket payloads are never new-task events.
@@ -398,6 +403,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     runs: {},
     wsConnected: false,
     loadingTask: false,
+    taskReadStatus: 'idle',
+    taskRefreshStatus: 'idle',
     sendingMessage: false,
     planningPendingTaskId: null,
 
@@ -497,6 +504,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         messages: [],
         chatRevision: -1,
         streamingMessages: {},
+        loadingTask: false,
+        taskReadStatus: 'idle',
+        taskRefreshStatus: 'idle',
         sendingMessage: false,
         graph: null,
         runs: {},
@@ -557,6 +567,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         graph: null,
         runs: {},
         loadingTask: true,
+        taskReadStatus: 'loading',
+        taskRefreshStatus: 'idle',
         sendingMessage: false,
         ...(replaced ? { forceCanvasTaskId: null, planningPendingTaskId: null } : {}),
         selectedNodeId: null,
@@ -611,6 +623,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           runs: detail.runs,
           userPositions: restoredUserPositions,
           loadingTask: false,
+          taskReadStatus: 'ready',
+          taskRefreshStatus: 'idle',
         });
 
         if (detail.graph && detail.graph.nodes.length > 0) {
@@ -633,30 +647,61 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         if (taskVisit === visit && get().activeTaskId === taskId) {
           replacementLoadingVisit = undefined;
           replacementNeedsRefresh = false;
-          set({ loadingTask: false });
+          // A real, current reconnect receipt may have already hydrated the
+          // cold visit. Otherwise a failed read is not an empty workspace.
+          const confirmed = coldDetailVisit === visit && get().activeTask !== null;
+          if (confirmed) loadedVisit = visit;
+          set({ loadingTask: false, taskReadStatus: confirmed ? 'ready' : 'error' });
         }
+      }
+    },
+
+    retryTaskRead: (taskId, visit) => {
+      const state = get();
+      const route = useLayoutStore.getState().route;
+      if (route.kind !== 'task' || route.taskId !== taskId || state.activeTaskId !== taskId || taskVisit !== visit) return;
+      if (state.taskReadStatus === 'error' && !state.loadingTask) {
+        void state.openTask(taskId, openingCreatedAt);
+      } else if (state.taskReadStatus === 'ready' && state.taskRefreshStatus === 'error') {
+        void state.syncActiveTaskSilently();
       }
     },
 
     syncActiveTaskSilently: async () => {
       const { activeTaskId: taskId, activeTask, loadingTask } = get();
       if (!taskId) return;
+      // A reconnect after a failed cold read needs complete foreground
+      // hydration (including the saved canvas layout), not partial patches.
+      if (!loadingTask && get().taskReadStatus === 'error') {
+        const openingVisit = taskVisit + 1;
+        await get().openTask(taskId, openingCreatedAt);
+        return taskVisit === openingVisit && get().activeTaskId === taskId && get().taskReadStatus === 'ready' ? get().graph : undefined;
+      }
       // A cold open may only contain fragments. Leave its hydration and layout
       // behavior alone; domain-level preservation assumes a loaded workspace.
       const visit = taskVisit;
       const loaded = loadedVisit === visit && !loadingTask && activeTask?.id === taskId;
       const request = loaded ? ++detailOrder : 0;
+      const refresh = ++refreshRead;
+      if (loaded) set({ taskRefreshStatus: get().taskRefreshStatus === 'error' || get().taskRefreshStatus === 'retrying'
+        ? 'retrying' : 'loading' });
       try {
         const detail = await apiClient.getTaskDetail(taskId);
         const state = get();
-        if (taskVisit !== visit || state.activeTaskId !== taskId || detail.task.id !== taskId) return;
+        if (taskVisit !== visit || state.activeTaskId !== taskId) return;
+        if (detail.task.id !== taskId) throw new Error('Task identity was not confirmed');
         const known = state.activeTask?.createdAt ?? openingCreatedAt;
         if (known !== undefined && detail.task.createdAt !== known) {
-          if (detail.task.createdAt > known) void state.activateTask(detail.task);
-          return;
+          if (detail.task.createdAt > known) { void state.activateTask(detail.task); return; }
+          throw new Error('Task identity was not confirmed');
         }
-        if ((replacementFloors.get(taskId) ?? -Infinity) > detail.task.createdAt ||
-            replacementLoadingVisit === visit) return;
+        if (replacementLoadingVisit === visit) return;
+        if ((replacementFloors.get(taskId) ?? -Infinity) > detail.task.createdAt) throw new Error('Task identity was not confirmed');
+        if (detail.graph !== null && detail.graph.taskId !== taskId) throw new Error('Task identity was not confirmed');
+        if (!loaded) {
+          coldDetailVisit = visit;
+          openingCreatedAt ??= detail.task.createdAt;
+        }
 
         // Deltas already observed but not yet rendered also belong to the live state.
         const queued = loaded ? pendingStreamDeltas.filter(item => item.observed > request) : [];
@@ -687,6 +732,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           } : {}),
           ...(!hasQueuedRun && take('runs') ? { runs: detail.runs } : {}),
           ...(take('drafts') ? { streamingMessages: {} } : {}),
+          ...(!state.loadingTask ? { taskReadStatus: 'ready' as const } : {}),
+          ...(refresh === refreshRead ? { taskRefreshStatus: 'idle' as const } : {}),
         });
 
         if (taskVisit !== visit || get().activeTaskId !== taskId) return;
@@ -696,7 +743,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         }
         return detail.graph;
       } catch {
-        // silent reconnect sync
+        const current = get();
+        if (taskVisit !== visit || current.activeTaskId !== taskId || refresh !== refreshRead) return;
+        if (current.taskReadStatus === 'ready') set({ taskRefreshStatus: 'error' });
+        else if (!current.loadingTask) set({ taskReadStatus: 'error' });
       }
     },
 
@@ -930,7 +980,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         return;
       }
 
-      if (event.taskId !== get().activeTaskId || isChatTaskInstanceConflicted(get().activeTask)) return;
+      if (event.taskId !== get().activeTaskId || get().taskReadStatus === 'error' ||
+          isChatTaskInstanceConflicted(get().activeTask)) return;
       const floor = replacementFloors.get(event.taskId);
       if (floor !== undefined && event.timestamp < floor) return;
       if (replacementLoadingVisit === taskVisit) {

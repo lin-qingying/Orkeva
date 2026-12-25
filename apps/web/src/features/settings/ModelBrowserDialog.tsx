@@ -1,6 +1,6 @@
 import { formatModelPrice } from '../../subsystems/providers/model-price-display';
 import { ActionButton } from '../../components/ui/ActionButton';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ProviderModelEntry, ProviderProbeResult } from '@orkeva/shared';
 import {
   Brain,
@@ -63,7 +63,7 @@ export function ModelBrowserDialog({
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all');
-  const [makerFilter, setMakerFilter] = useState<string>('ALL');
+  const [makerFilter, setMakerFilter] = useState<string | null>(null);
   const [capFilters, setCapFilters] = useState<Set<CapFilter>>(new Set());
 
   const makers = useMemo(() => {
@@ -75,13 +75,24 @@ export function ModelBrowserDialog({
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   }, [catalogModels]);
 
+  const activeMaker = makers.length > 1 && makerFilter !== null && makers.some(([maker]) => maker === makerFilter)
+    ? makerFilter : null;
+  useEffect(() => {
+    if (!fetching && makerFilter !== null && activeMaker === null) setMakerFilter(null);
+  }, [fetching, makerFilter, activeMaker]);
+  // A selected maker remains representable even if a refresh changes its
+  // rank. The unfiltered option is a distinct key, never a real maker name.
+  const visibleMakers = makers.slice(0, 7);
+  if (activeMaker !== null && !visibleMakers.some(([maker]) => maker === activeMaker)) {
+    visibleMakers.splice(6, 1, makers.find(([maker]) => maker === activeMaker)!);
+  }
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return catalogModels.filter((m) => {
       const isAdded = addedModelIds.has(m.id);
       if (statusFilter === 'added' && !isAdded) return false;
       if (statusFilter === 'unadded' && isAdded) return false;
-      if (makerFilter !== 'ALL' && (m.maker || 'Other') !== makerFilter) return false;
+      if (activeMaker !== null && (m.maker || 'Other') !== activeMaker) return false;
 
       if (capFilters.has('vision') && !m.modalities.input.includes('image')) return false;
       if (capFilters.has('imageGen') && !m.modalities.output.includes('image')) return false;
@@ -95,7 +106,7 @@ export function ModelBrowserDialog({
         (m.maker?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [addedModelIds, capFilters, catalogModels, makerFilter, query, statusFilter]);
+  }, [addedModelIds, capFilters, catalogModels, activeMaker, query, statusFilter]);
 
   const toggleCap = (cap: CapFilter) => {
     setCapFilters((prev) => {
@@ -180,33 +191,14 @@ export function ModelBrowserDialog({
             </div>
 
             {makers.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setMakerFilter('ALL')}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] transition ${
-                    makerFilter === 'ALL'
-                      ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {isZh ? '全部厂商' : 'All'}
-                </button>
-                {makers.slice(0, 7).map(([mk, cnt]) => (
-                  <button
-                    key={mk}
-                    type="button"
-                    onClick={() => setMakerFilter(mk)}
-                    className={`tabular-nums cursor-pointer rounded-md px-2 py-0.5 text-[11px] transition ${
-                      makerFilter === mk
-                        ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {mk} ({cnt})
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl appearance="chips"
+                ariaLabel={isZh ? '模型厂商筛选' : 'Model maker filter'}
+                value={activeMaker === null ? 'all' : 'maker:' + activeMaker}
+                onChange={value => setMakerFilter(value === 'all' ? null : value.slice('maker:'.length))}
+                options={[
+                  { value: 'all', label: isZh ? '全部厂商' : 'All' },
+                  ...visibleMakers.map(([maker, count]) => ({ value: 'maker:' + maker, label: `${maker} (${count})` })),
+                ]} />
             )}
           </div>
 

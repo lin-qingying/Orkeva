@@ -24,6 +24,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { Select } from '../../components/ui/Select';
+import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -425,30 +426,12 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             ))}
           </div>
 
-          <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setBrowserMode('iframe')}
-              className={`cursor-pointer rounded-md px-2 py-1 transition ${
-                browserMode === 'iframe'
-                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {isZh ? '实时交互' : 'Live'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setBrowserMode('snapshot')}
-              className={`cursor-pointer rounded-md px-2 py-1 transition ${
-                browserMode === 'snapshot'
-                  ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {isZh ? '真实截图' : 'Snapshot'}
-            </button>
-          </div>
+          <SegmentedControl value={browserMode} onChange={setBrowserMode} appearance="compact"
+            ariaLabel={isZh ? '浏览器显示模式' : 'Browser display mode'}
+            options={[
+              { value: 'iframe', label: isZh ? '实时交互' : 'Live' },
+              { value: 'snapshot', label: isZh ? '真实截图' : 'Snapshot' },
+            ]} />
 
           <ActionButton label={isZh ? '刷新探测' : 'Reload'} icon={<RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />}
             variant="secondary"
