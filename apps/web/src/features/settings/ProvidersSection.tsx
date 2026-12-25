@@ -11,6 +11,7 @@ import { Switch } from '../../components/ui/Switch';
 import { useProviderStore } from '../../stores/providerStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
+import { ProviderResourceFeedback } from '../../subsystems/providers/ProviderResourceFeedback';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { ProviderEditor } from './ProviderEditor';
 
@@ -47,6 +48,10 @@ export function ProvidersSection() {
   const { t, locale } = useI18n();
   const providers = useProviderStore((s) => s.providers);
   const presets = useProviderStore((s) => s.presets);
+  const providerRead = useProviderStore(s => s.reads.providers);
+  const presetRead = useProviderStore(s => s.reads.presets);
+  const collectionHeading = useRef<HTMLHeadingElement>(null);
+  const presetsPanel = useRef<HTMLDivElement>(null);
   const updateProvider = useProviderStore((s) => s.updateProvider);
   const deleteProvider = useProviderStore((s) => s.deleteProvider);
 
@@ -106,8 +111,8 @@ export function ProvidersSection() {
     <div className="min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto px-3 py-5 sm:px-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h3 className="text-[14px] font-semibold text-[var(--text-primary)]">
-            {t('settings.providers.configured', { count: providers.length })}
+          <h3 ref={collectionHeading} tabIndex={-1} className="text-[14px] font-semibold text-[var(--text-primary)]">
+            {providerRead.confirmed ? t('settings.providers.configured', { count: providers.length }) : t('settings.providers')}
           </h3>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
             {t('settings.providers.subtitle')}
@@ -116,7 +121,12 @@ export function ProvidersSection() {
         <ActionButton label={t('settings.providers.add')} icon={<Plus className="h-3.5 w-3.5" />} variant="primary" size="sm" onClick={() => setPresetDialogOpen(true)} />
       </div>
 
-      {providers.length === 0 ? (
+      <div className="space-y-2 empty:hidden">
+        <ProviderResourceFeedback resource="providers" focusAfterRetry={() => collectionHeading.current?.focus({ preventScroll: true })} />
+        {!presetDialogOpen && <ProviderResourceFeedback resource="presets" focusAfterRetry={() => collectionHeading.current?.focus({ preventScroll: true })} />}
+        <ProviderResourceFeedback resource="catalog" focusAfterRetry={() => collectionHeading.current?.focus({ preventScroll: true })} />
+      </div>
+      {providers.length === 0 && !providerRead.confirmed ? null : providers.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center">
           <Server className="mx-auto mb-2.5 h-6 w-6 text-[var(--text-muted)]" strokeWidth={1.5} />
           <div className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -207,7 +217,7 @@ export function ProvidersSection() {
       {settings && (
         <SectionCard title={t('settings.providers.roleModelsTitle')}>
           <div className="p-4">
-            {catalogModels.length === 0 && (
+            {providerRead.confirmed && catalogModels.length === 0 && (
               <p className="mb-3 text-[12px] text-[var(--text-muted)]">
                 {t('settings.providers.roleModelsEmpty')}
               </p>
@@ -306,7 +316,8 @@ export function ProvidersSection() {
                   </div>
                   {catalogModels.length === 0 ? (
                     <div className="text-[11.5px] text-[var(--text-muted)]">
-                      {t('settings.providers.roleModelsEmpty')}
+                      {providerRead.confirmed ? t('settings.providers.roleModelsEmpty') :
+                        (locale === 'zh-CN' ? '模型可用性尚未确认。' : 'Model availability has not been confirmed.')}
                     </div>
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
@@ -353,7 +364,12 @@ export function ProvidersSection() {
         description={t('settings.providers.choosePresetDesc')}
         maxWidthClass="max-w-[580px]"
       >
-        <div className="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
+        <div ref={presetsPanel} tabIndex={-1} className="p-4">
+          <ProviderResourceFeedback resource="presets" focusAfterRetry={() => presetsPanel.current?.focus({ preventScroll: true })} />
+          {presetRead.confirmed && presets.length === 0 && <p role="status" className="text-xs">
+            {locale === 'zh-CN' ? '没有可用的供应商模板。' : 'No provider templates available.'}
+          </p>}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {presets.map((preset) => (
             <button
               key={preset.id}
@@ -374,6 +390,7 @@ export function ProvidersSection() {
               </span>
             </button>
           ))}
+          </div>
         </div>
       </Dialog>
 

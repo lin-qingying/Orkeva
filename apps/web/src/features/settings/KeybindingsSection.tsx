@@ -199,12 +199,13 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const detailTitle = detailBinding?.title ?? detailCommand?.title;
   const shownLayer = layer !== (activeProfile ? 'profile' : 'user');
   const resetAvailable = patches.length > 0 || (layer === 'user' && Object.keys(settings.keybindings).length > 0);
-  const persist = async (patch: AppSettingsPatch): Promise<boolean> => {
+  const persist = async (patch: AppSettingsPatch, reportFailure = true): Promise<boolean> => {
     try {
       if (patch.keymap) KeymapSettingsSchema.parse(patch.keymap);
       if (await patchSettings(patch)) return true;
     } catch { /* Show the failed save without dismissing the editor. */ }
-    setMessage(t('kb.saveFailed')); return false;
+    if (reportFailure) setMessage(t('kb.saveFailed'));
+    return false;
   };
   const saveMap = (next: KeymapSettings) => persist({ keymap: next });
   const currentMap = () => useSettingsStore.getState().settings?.keymap ?? EMPTY_KEYMAP;
@@ -428,7 +429,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       <div className="max-h-[70dvh] overflow-auto p-4">
         <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => { setSheet(null); setEditor(binding); }} save={macro => {
           const current = currentMap();
-          return saveMap({ ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] });
+          return persist({ keymap: { ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] } }, false);
         }} />
       </div>
     </Dialog>}

@@ -1,0 +1,59 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { measureReadingScrollAxes, type ReadingScrollAxes } from '../../subsystems/keybindings/native-reading-scroll';
+import { invalidateShortcutPresentation } from '../../subsystems/keybindings/runtime';
+
+/** A passive preview gets one native keyboard scroll target, and only while
+ * its content actually overflows. Interactive forms/lists use their own controls. */
+export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey }: {
+  label: string;
+  children: ReactNode;
+  className?: string;
+  enabled?: boolean;
+  /** New document/opening; never inherit a previously read document's offset. */
+  resetKey?: unknown;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [axes, setAxes] = useState<ReadingScrollAxes>();
+  const measure = () => {
+    const node = viewport.current;
+    setAxes(node && enabled ? measureReadingScrollAxes(node) : undefined);
+  };
+  useLayoutEffect(() => {
+    if (viewport.current) {
+      viewport.current.scrollTop = 0;
+      viewport.current.scrollLeft = 0;
+    }
+    measure();
+  // The opening identity, not ordinary render/resize, resets reading progress.
+  }, [resetKey]);
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    const body = content.current;
+    const win = node?.ownerDocument.defaultView;
+    measure();
+    if (!node || !body || !win || !enabled) return;
+    // Both the viewport and content can change size (including font loading).
+    // Text mutations can also create horizontal overflow without resizing
+    // a block's border box, so observe the owned content subtree.
+    const resize = new win.ResizeObserver(measure);
+    resize.observe(node);
+    resize.observe(body);
+    const mutation = new win.MutationObserver(measure);
+    mutation.observe(body, { childList: true, characterData: true, subtree: true, attributes: true });
+    const fonts = node.ownerDocument.fonts;
+    fonts?.addEventListener('loadingdone', measure);
+    return () => {
+      resize.disconnect();
+      mutation.disconnect();
+      fonts?.removeEventListener('loadingdone', measure);
+    };
+  }, [enabled, children]);
+  useLayoutEffect(() => { invalidateShortcutPresentation(); }, [axes]);
+  return <div ref={viewport} role={enabled ? 'region' : undefined} aria-label={enabled ? label : undefined}
+    data-reading-scroll-region={enabled ? '' : undefined}
+    tabIndex={enabled && axes ? 0 : -1}
+    className={'min-w-0 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ' + className}>
+    <div ref={content} className="min-w-0">{children}</div>
+  </div>;
+}

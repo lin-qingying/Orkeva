@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  editableModelPricingFields, ModelPricingMutationRequestSchema, ProviderPriceRateSchema, sameModelPricing,
+  CatalogStatusSchema, editableModelPricingFields, ModelPricingMutationRequestSchema, ProviderPriceRateSchema, sameModelPricing,
 } from '@orkeva/shared';
 import type {
   CatalogStatus,
@@ -69,6 +69,14 @@ function mergeManualPricingResponse(
   return next;
 }
 
+export type ProviderResource = 'providers' | 'presets' | 'catalog';
+export type ProviderReadState = Readonly<{ phase: 'idle' | 'loading' | 'ready' | 'error'; confirmed: boolean }>;
+export const initialProviderReads = (): Record<ProviderResource, ProviderReadState> => ({
+  providers: { phase: 'idle', confirmed: false },
+  presets: { phase: 'idle', confirmed: false },
+  catalog: { phase: 'idle', confirmed: false },
+});
+
 interface ProviderState {
   providers: ProviderConfig[];
   providerRateIssues: ReadonlyMap<string, ProviderRateIssue>;
@@ -77,6 +85,8 @@ interface ProviderState {
   catalogStatus: CatalogStatus | null;
   loading: boolean;
   syncingCatalog: boolean;
+  reads: Record<ProviderResource, ProviderReadState>;
+  retryProviderResource: (resource: ProviderResource) => Promise<void>;
   loadProviders: () => Promise<void>;
   syncCatalog: () => Promise<CatalogStatus>;
   createProvider: (input: Omit<ProviderConfig, 'id'> & { id?: string }) => Promise<ProviderConfig>;
@@ -96,6 +106,48 @@ export const useProviderStore = create<ProviderState>((set, get) => {
   const rateQueues = new Map<string, RateQueue>();
   const settledRateVersions = new Map<string, number>();
   let rateVersion = 0;
+  let recordVersion = 0, pricingVersion = 0, readSequence = 0;
+  const recordVersions = new Map<string, number>();
+  const pricingVersions = new Map<string, number>();
+  const requested: Record<ProviderResource, number> = { providers: 0, presets: 0, catalog: 0 };
+  const received: Record<ProviderResource, number> = { providers: 0, presets: 0, catalog: 0 };
+  const readFlights = new Map<ProviderResource, Promise<void>>();
+  let syncFlight: Promise<CatalogStatus> | undefined;
+  const readOpening = () => ({ rate: rateVersion, record: recordVersion, pricing: pricingVersion });
+  type ReadOpening = ReturnType<typeof readOpening>;
+  const markRecord = (id: string) => recordVersions.set(id, ++recordVersion);
+  const markPricing = (id: string, model: string) => pricingVersions.set(modelPricingRowKey(id, model), ++pricingVersion);
+
+  const beginRead = (resource: ProviderResource) => {
+    const request = ++readSequence;
+    requested[resource] = request;
+    set(state => ({
+      reads: { ...state.reads, [resource]: { ...state.reads[resource], phase: 'loading' } },
+      ...(resource === 'providers' ? { loading: true } : {}),
+    }));
+    return request;
+  };
+  const acceptRead = (resource: ProviderResource, request: number, data: (state: ProviderState) => Partial<ProviderState>) => {
+    if (request < received[resource]) return;
+    received[resource] = request;
+    const latest = request >= requested[resource];
+    if (latest) requested[resource] = request;
+    set(state => {
+      const phase = latest ? 'ready' : state.reads[resource].phase;
+      return {
+        ...data(state),
+        reads: { ...state.reads, [resource]: { phase, confirmed: true } },
+        ...(resource === 'providers' ? { loading: phase === 'loading' } : {}),
+      };
+    });
+  };
+  const failRead = (resource: ProviderResource, request: number) => {
+    if (request !== requested[resource]) return;
+    set(state => ({
+      reads: { ...state.reads, [resource]: { ...state.reads[resource], phase: 'error' } },
+      ...(resource === 'providers' ? { loading: false } : {}),
+    }));
+  };
 
   // A list or catalog refresh started before our successful narrow write may
   // still return a pre-write ProviderConfig. Its other fields remain useful.
@@ -103,6 +155,35 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     if ((settledRateVersions.get(provider.id) ?? 0) <= startedAt) return provider;
     const current = get().providers.find(entry => entry.id === provider.id);
     return current ? { ...provider, priceRate: current.priceRate } : provider;
+  };
+
+  const preserveSettledPrices = (provider: ProviderConfig, opening: ReadOpening) => {
+    const withRate = preserveSettledRate(provider, opening.rate);
+    const current = get().providers.find(entry => entry.id === provider.id);
+    if (!current) return withRate;
+    const models = withRate.models.map(model => {
+      if ((pricingVersions.get(modelPricingRowKey(provider.id, model.id)) ?? 0) <= opening.pricing) return model;
+      const live = current.models.find(entry => entry.id === model.id);
+      return live ? { ...model, pricing: live.pricing } : model;
+    });
+    return { ...withRate, models };
+  };
+
+  /** A read cannot resurrect a removed provider or roll back a newer accepted
+   * full record, rate or row price. Unrelated remote members remain useful. */
+  const mergeProviderRead = (incoming: ProviderConfig[], opening: ReadOpening) => {
+    const live = get().providers;
+    const merged = incoming.flatMap(provider => {
+      if ((recordVersions.get(provider.id) ?? 0) > opening.record) {
+        const current = live.find(entry => entry.id === provider.id);
+        return current ? [current] : [];
+      }
+      return [preserveSettledPrices(provider, opening)];
+    });
+    for (const provider of live) {
+      if ((recordVersions.get(provider.id) ?? 0) > opening.record && !merged.some(entry => entry.id === provider.id)) merged.push(provider);
+    }
+    return merged;
   };
 
   async function persistRate(id: string, queue: RateQueue, value: number): Promise<ProviderRateCommitResult> {
@@ -191,6 +272,40 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     return modelPricingIssues.size === state.modelPricingIssues.size ? { providers } : { providers, modelPricingIssues };
   };
 
+  const checkedCatalogStatus = (status: CatalogStatus | null) => {
+    if (status === null) return null;
+    if (!CatalogStatusSchema.safeParse(status).success) throw new Error('Invalid catalog status');
+    return status;
+  };
+
+  function loadResource(resource: ProviderResource): Promise<void> {
+    const existing = readFlights.get(resource);
+    if (existing) return existing;
+    const opening = readOpening();
+    const request = beginRead(resource);
+    const work = (async () => {
+      try {
+        if (resource === 'providers') {
+          const { providers } = await apiClient.listProviders();
+          if (!Array.isArray(providers)) throw new Error('Invalid provider list');
+          acceptRead(resource, request, state => replaceProviderMembership(state, mergeProviderRead(providers, opening)));
+        } else if (resource === 'presets') {
+          const { presets } = await apiClient.listProviderPresets();
+          if (!Array.isArray(presets)) throw new Error('Invalid provider templates');
+          acceptRead(resource, request, () => ({ presets }));
+        } else {
+          const { status } = await apiClient.getCatalogStatus();
+          const catalogStatus = checkedCatalogStatus(status);
+          acceptRead(resource, request, () => ({ catalogStatus }));
+        }
+      } catch {
+        failRead(resource, request);
+      }
+    })().finally(() => { if (readFlights.get(resource) === work) readFlights.delete(resource); });
+    readFlights.set(resource, work);
+    return work;
+  }
+
   return {
     providers: [],
     providerRateIssues: new Map(),
@@ -199,48 +314,49 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     catalogStatus: null,
     loading: false,
     syncingCatalog: false,
+    reads: initialProviderReads(),
+    retryProviderResource: loadResource,
 
     loadProviders: async () => {
-      const startedAt = rateVersion;
-      set({ loading: true });
-      try {
-        const [{ providers }, { presets }, { status }] = await Promise.all([
-          apiClient.listProviders(),
-          apiClient.listProviderPresets(),
-          apiClient.getCatalogStatus(),
-        ]);
-        const latest = providers.map(provider => preserveSettledRate(provider, startedAt));
-        set(state => ({ ...replaceProviderMembership(state, latest), presets, catalogStatus: status, loading: false }));
-      } catch {
-        set({ loading: false });
-      }
+      await Promise.all([loadResource('providers'), loadResource('presets'), loadResource('catalog')]);
     },
 
-    syncCatalog: async () => {
-      const startedAt = rateVersion;
+    syncCatalog: () => {
+      if (syncFlight) return syncFlight;
+      const opening = readOpening();
+      // Explicit external synchronization is a separate action, not a failed
+      // local GET. Its successful resource snapshots still arbitrate with reads.
+      const catalogRequest = ++readSequence;
+      const providerRequest = ++readSequence;
       set({ syncingCatalog: true });
-      try {
-        const { status, providers } = await apiClient.syncCatalog();
-        const latest = providers.map(provider => preserveSettledRate(provider, startedAt));
-        set(state => ({ ...replaceProviderMembership(state, latest), catalogStatus: status, syncingCatalog: false }));
-        return status;
-      } catch (err) {
-        set({ syncingCatalog: false });
-        throw err;
-      }
+      const work = (async () => {
+          const { status, providers } = await apiClient.syncCatalog();
+          const catalogStatus = checkedCatalogStatus(status);
+          if (!catalogStatus || !Array.isArray(providers)) throw new Error('Invalid catalog sync acknowledgement');
+          acceptRead('providers', providerRequest, state => replaceProviderMembership(state, mergeProviderRead(providers, opening)));
+          acceptRead('catalog', catalogRequest, () => ({ catalogStatus }));
+          return catalogStatus;
+      })().finally(() => {
+        if (syncFlight === work) { syncFlight = undefined; set({ syncingCatalog: false }); }
+      });
+      syncFlight = work;
+      return work;
     },
 
     createProvider: async (input) => {
       const { provider } = await apiClient.createProvider(input);
-      set((s) => ({ providers: [...s.providers, provider] }));
+      markRecord(provider.id);
+      set((s) => ({ providers: [...s.providers.filter(entry => entry.id !== provider.id), provider] }));
       return provider;
     },
 
     updateProvider: async (id, patch, preserveModelPricing) => {
       const rateOnly = patch.priceRate !== undefined && Object.keys(patch).length === 1;
-      const startedAt = rateVersion;
+      const opening = readOpening();
       const { provider } = await apiClient.updateProvider(id, patch, preserveModelPricing);
-      const refresh = patch.priceRate === undefined ? preserveSettledRate(provider, startedAt) : provider;
+      const refresh = patch.priceRate === undefined ? preserveSettledPrices(provider, opening) : provider;
+      if (rateOnly) settledRateVersions.set(id, ++rateVersion);
+      else markRecord(id);
       set(state => replaceProviderMembership(state,
         state.providers.map(p => p.id !== id ? p : rateOnly ? { ...p, priceRate: provider.priceRate } : refresh),
       ));
@@ -295,6 +411,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
             if (!merged) return state;
             pricing = merged;
           }
+          markPricing(id, modelId);
           return { providers: state.providers.map(p => p !== provider ? p : {
             ...p, models: p.models.map(m => m !== model ? m : { ...m, pricing }),
           }) };
@@ -343,6 +460,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
 
     deleteProvider: async (id) => {
       await apiClient.deleteProvider(id);
+      markRecord(id);
       const queue = rateQueues.get(id);
       if (queue) {
         rateQueues.delete(id);
@@ -355,10 +473,11 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     },
 
     fetchModels: async (id, override) => {
-      const startedAt = rateVersion;
+      const opening = readOpening();
       const res = await apiClient.fetchProviderModels(id, override);
       if (res.provider && !override) {
-        const refresh = preserveSettledRate(res.provider, startedAt);
+        const refresh = preserveSettledPrices(res.provider, opening);
+        markRecord(id);
         set(state => replaceProviderMembership(state, state.providers.map(p => p.id === id ? refresh : p)));
       }
       return res;

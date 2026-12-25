@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { Brain, Check, ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { useLayoutStore } from '../../stores/layoutStore';
+import { useProviderStore } from '../../stores/providerStore';
+import { providerResourceLabels } from '../../subsystems/providers/ProviderResourceFeedback';
 import { useI18n } from '../../subsystems/i18n';
 import { useModelCatalog, type CatalogModelOption } from '../../subsystems/providers/useModelCatalog';
 import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
@@ -42,6 +44,9 @@ export function ModelPickerPanel({
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const catalog = useModelCatalog();
+  const providerRead = useProviderStore(s => s.reads.providers);
+  const retryProviders = useProviderStore(s => s.retryProviderResource);
+  const resourceLabels = providerResourceLabels('providers', isZh);
   const options = providedOptions ?? catalog.options;
   const openSettings = useLayoutStore((s) => s.openSettings);
 
@@ -160,9 +165,19 @@ export function ModelPickerPanel({
       </div>
 
       {unavailable && <p role="status" className="break-all px-3.5 py-2 text-[11.5px] text-[var(--text-muted)]">
-        {t('common.modelUnavailable', { reference: value })}
+        {providerRead.confirmed ? t('common.modelUnavailable', { reference: value }) :
+          (isZh ? '模型尚未确认：' + value : 'Model not verified: ' + value)}
       </p>}
-      {options.length === 0 ? (
+      {options.length === 0 && !providerRead.confirmed ? (
+        <div className="px-3 py-5 text-center">
+          <p role={providerRead.phase === 'error' ? 'alert' : 'status'} className="text-[12px] text-[var(--text-muted)]">
+            {providerRead.phase === 'error' ? resourceLabels.error : resourceLabels.loading}
+          </p>
+          {providerRead.phase === 'error' && <button ref={configureRef} type="button"
+            onClick={() => { inputRef.current?.focus(); void retryProviders('providers'); }}
+            className="mt-2.5 inline-flex cursor-pointer items-center rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent)]">{resourceLabels.retry}</button>}
+        </div>
+      ) : options.length === 0 ? (
         <div className="px-3 py-5 text-center">
           <p role="status" className="text-[12px] text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
           <button ref={configureRef} type="button"
@@ -299,6 +314,7 @@ export function ModelSelect({
   const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
   const catalog = useModelCatalog();
+  const providerRead = useProviderStore(s => s.reads.providers);
   const options = providedOptions ?? catalog.options;
 
   const popoverId = useId();
@@ -344,7 +360,7 @@ export function ModelSelect({
   });
 
   const displayLabel = current?.label ?? (value
-    ? t('common.modelUnavailable', { reference: value })
+    ? (providerRead.confirmed ? t('common.modelUnavailable', { reference: value }) : (isZh ? '模型尚未确认：' + value : 'Model not verified: ' + value))
     : allowUnset ? unsetLabel ?? t('common.inherit') : isZh ? '请选择模型' : 'Select model');
 
   const isGhost = variant === 'ghost';

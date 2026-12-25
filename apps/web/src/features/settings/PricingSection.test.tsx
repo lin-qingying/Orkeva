@@ -12,6 +12,7 @@ vi.mock('../../stores/providerStore', async importActual => ({
   useProviderStore: (select: (state: unknown) => unknown) => select({
     providers: fixture.providers,
     catalogStatus: null,
+    reads: { providers: { phase: 'ready', confirmed: true }, presets: { phase: 'ready', confirmed: true }, catalog: { phase: 'ready', confirmed: true } },
     syncingCatalog: false,
     providerRateIssues: new Map(),
     modelPricingIssues: new Map(),

@@ -6,6 +6,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { presentCommandMacro } from '../../subsystems/keybindings/macro-presentation';
 import { invokeShortcutCommand, shortcutCommands } from '../../subsystems/keybindings/runtime';
 import { compactFieldClassName } from '../../components/ui/Input';
+import { createMacroDraftSaveOwner } from './macro-draft-save';
 import { validCondition } from './keybinding-settings-model';
 
 /** Only approved command IDs/arguments enter a macro. Recording survives closing Settings,
@@ -18,6 +19,9 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
 }) {
   const { t, locale } = useI18n();
   const zh = locale === 'zh-CN';
+  const [owner] = useState(createMacroDraftSaveOwner);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [steps, setSteps] = useState('[]');
@@ -26,18 +30,41 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
   const [active, setActive] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const load = (macro?: KeymapMacro) => {
+    owner.select(macro?.id ?? ''); setSaveError(false);
     setId(macro?.id ?? ''); setName(macro?.name ?? ''); setSteps(JSON.stringify(macro?.steps ?? [], null, 2)); setNotice('');
   };
+  const edit = () => { owner.edit(); setNotice(''); setSaveError(false); };
   const saveDraft = async () => {
+    if (!name.trim() || recording) return;
+    const ticket = owner.reserve(() => 'macro.' + crypto.randomUUID());
+    if (!ticket) return;
+    let macro: KeymapMacro;
     try {
       if (steps.length > 65536) throw new Error('limit');
-      const macro = KeymapMacroSchema.parse({ id: id || 'macro.' + crypto.randomUUID(), name: name.trim(), steps: JSON.parse(steps) });
+      macro = KeymapMacroSchema.parse({ id: ticket.id, name: name.trim(), steps: JSON.parse(steps) });
       if (!macro.steps.every(step => !step.when || validCondition(step.when))) throw new Error('condition');
-      if (await save(macro)) { load(macro); setNotice(zh ? '已保存命令宏。' : 'Macro saved.'); }
-      else setNotice(t('kb.saveFailed'));
-    } catch { setNotice(zh ? '无效的命令步骤。请输入 1–100 个有效步骤；命令宏不可嵌套。' : 'Invalid macro. Provide 1–100 command steps; nested macros are not allowed.'); }
+    } catch {
+      owner.finish(ticket); setSaveError(true);
+      setNotice(zh ? '无效的命令步骤。请输入 1–100 个有效步骤；命令宏不可嵌套。' : 'Invalid macro. Provide 1–100 command steps; nested macros are not allowed.');
+      return;
+    }
+    setSaving(true); setSaveError(false); setNotice('');
+    let accepted = false;
+    try { accepted = await save(macro); } catch { /* The draft always remains available for an explicit retry. */ }
+    const result = owner.finish(ticket);
+    setSaving(false);
+    if (result === 'retired') return;
+    if (!accepted) { setSaveError(true); setNotice(t('kb.saveFailed')); return; }
+    setId(macro.id);
+    if (result === 'edited') {
+      setNotice(zh ? '先前的版本已保存；当前修改尚未保存。' : 'Earlier version saved. Your current edits are not saved.');
+    } else {
+      setName(macro.name); setSteps(JSON.stringify(macro.steps, null, 2));
+      setNotice(zh ? '已保存命令宏。' : 'Macro saved.');
+    }
   };
   const toggle = () => {
+    edit();
     if (shortcutCommands.isRecording()) {
       const commands = shortcutCommands.stopRecording();
       setSteps(JSON.stringify(commands, null, 2)); setRecording(false);
@@ -66,11 +93,12 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
       <Button size="xs" aria-pressed={recording} onClick={toggle}>{recording ? (zh ? '停止录制' : 'Stop recording') : (zh ? '录制命令' : 'Record commands')}</Button>
     </div>
     {selected && <p aria-hidden="true" className="break-all text-[11px] text-[var(--text-muted)]">{presentCommandMacro(selected, t).identity}</p>}
-    <label className="grid gap-1">{zh ? '宏名称' : 'Macro name'}<input className={compactFieldClassName()} value={name} maxLength={120} onChange={e => setName(e.target.value)} /></label>
+    <label className="grid gap-1">{zh ? '宏名称' : 'Macro name'}<input className={compactFieldClassName()} value={name} maxLength={120} onChange={e => { edit(); setName(e.target.value); }} /></label>
     <label className="grid gap-1">{zh ? '有序命令步骤（JSON）' : 'Ordered command steps (JSON)'}
-      <textarea className={compactFieldClassName('min-h-20 font-mono')} value={steps} maxLength={65536} onChange={e => setSteps(e.target.value)}
+      <textarea className={compactFieldClassName('min-h-20 font-mono')} value={steps} maxLength={65536} onChange={e => { edit(); setSteps(e.target.value); }}
         placeholder={'[{"id":"toggleSidebar"}]'} /></label>
-    <div className="flex flex-wrap gap-2"><Button size="xs" disabled={!name.trim() || recording} onClick={() => void saveDraft()}>{t('common.save')}</Button>
+    <div className="flex flex-wrap gap-2"><ActionButton size="xs" label={t('common.save')} tooltip={false} disabled={!name.trim() || recording}
+      aria-disabled={saving || undefined} aria-busy={saving || undefined} onClick={() => void saveDraft()}>{t('common.save')}</ActionButton>
       {id && macros.some(m => m.id === id) && <>
         <Button size="xs" onClick={() => bind({ id: 'macro-key.' + id, commandId: RUN_KEYMAP_MACRO_COMMAND_ID, combo: '', scope: 'global', args: { id } })}>{zh ? '绑定快捷键' : 'Assign shortcut'}</Button>
         <ActionButton size="xs" label={runLabel} disabled={Boolean(active) || recording}
@@ -78,7 +106,7 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
       </>}
       {active && <Button size="xs" onClick={() => abort.current?.abort()}>{t('common.cancel')}</Button>}
     </div>
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role={saveError ? 'alert' : 'status'}>{notice}</p>}
   </div>;
   return embedded ? content : <details className="space-y-2 rounded-lg border border-[var(--border-subtle)] p-3 text-xs">
     <summary className="cursor-pointer font-medium">{t('kb.macro')}{recording ? ' ●' : ''}</summary>{content}

@@ -12,6 +12,7 @@ import { ModelPricingMutationError } from '../../services/api-client';
 import { modelPricingRowKey, useProviderStore, type ModelPricingIssue } from '../../stores/providerStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { ProviderResourceFeedback } from '../../subsystems/providers/ProviderResourceFeedback';
 import { ProviderPriceRate } from './ProviderPriceRate';
 import { createPriceCells, editablePriceFields, preparePricingDraft, rebasePriceCells, restoreSubmittedPriceCells, type EditablePriceField, type PriceCells } from './pricing-draft';
 
@@ -40,6 +41,9 @@ export function PricingSection() {
   const notify = useNotificationStore(s => s.notify);
   const providers = useProviderStore(s => s.providers);
   const catalogStatus = useProviderStore(s => s.catalogStatus);
+  const providerRead = useProviderStore(s => s.reads.providers);
+  const catalogRead = useProviderStore(s => s.reads.catalog);
+  const catalogHeading = useRef<HTMLDivElement>(null);
   const syncing = useProviderStore(s => s.syncingCatalog);
   const syncCatalog = useProviderStore(s => s.syncCatalog);
   const patchModelPricing = useProviderStore(s => s.patchModelPricing);
@@ -282,11 +286,11 @@ export function PricingSection() {
             <DollarSign aria-hidden className="h-4.5 w-4.5" />
           </span>
           <div>
-            <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+            <div ref={catalogHeading} tabIndex={-1} className="text-[13px] font-semibold text-[var(--text-primary)]">
               {isZh ? '自动模型目录与定价源 (models.dev)' : 'Automatic Model & Pricing Catalog (models.dev)'}
             </div>
             <div className="tabular-nums mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-              {catalogStatus?.syncedAt
+              {!catalogRead.confirmed ? (isZh ? '目录状态尚未确认' : 'Catalog status not confirmed') : catalogStatus?.syncedAt
                 ? isZh
                   ? `已索引 ${catalogStatus.modelCount} 个模型 · 上次同步 ${formatDateTime(catalogStatus.syncedAt)}`
                   : `${catalogStatus.modelCount} models indexed · Last synced ${formatDateTime(catalogStatus.syncedAt)}`
@@ -298,7 +302,11 @@ export function PricingSection() {
         <ActionButton label={syncing ? (isZh ? '同步中…' : 'Syncing…') : isZh ? '立即同步最新价格' : 'Sync latest pricing'} icon={<RefreshCw aria-hidden className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" disabled={syncing} onClick={() => void handleSync()} />
       </div>
 
-      {providers.length === 0 ? (
+      <div className="space-y-2 empty:hidden">
+        <ProviderResourceFeedback resource="providers" focusAfterRetry={() => catalogHeading.current?.focus({ preventScroll: true })} />
+        <ProviderResourceFeedback resource="catalog" focusAfterRetry={() => catalogHeading.current?.focus({ preventScroll: true })} />
+      </div>
+      {providers.length === 0 && !providerRead.confirmed ? null : providers.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] py-12 text-center text-[12.5px] text-[var(--text-muted)]">
           {isZh
             ? '请先在「供应商与模型」中添加供应商并拉取模型，此处将自动匹配并展示每个模型的单价。'

@@ -10,6 +10,7 @@ import { resolveKeymap, type EffectiveKeybinding } from './keymap';
 import { configuredShortcutIndex, shortcutPresentationIndex, type ShortcutPresentation, type ShortcutPresentationFrame } from './shortcut-presentation';
 import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended, subscribeShortcutInputBoundary } from './recording';
 import { isMacPlatform, KEYBINDING_DEFINITIONS } from './registry';
+import type { ReadingScrollAxes } from './native-reading-scroll';
 
 export interface WorkbenchShortcutContext {
   values: ShortcutValues;
@@ -21,6 +22,7 @@ export interface WorkbenchShortcutContext {
   via: 'shortcut' | 'ui';
   filePickerSessionId?: number;
   filePickerNativeActivation?: boolean;
+  readingScrollAxes?: ReadingScrollAxes;
 }
 export const shortcutCommands = new CommandRegistry<WorkbenchShortcutContext>();
 const emptyContext: WorkbenchShortcutContext = {

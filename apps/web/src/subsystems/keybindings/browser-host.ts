@@ -5,6 +5,7 @@ import { areShortcutDiagnosticsEnabled, publishShortcutDiagnostics } from './dia
 import { gestureConflictKind } from './gesture-expression';
 import { filePickerNativeKey } from './file-picker-native-input';
 import { nativeEditorKey } from './native-editor-input';
+import { nativeReadingScrollKey } from './native-reading-scroll';
 import { createInputEngine, type InputEvent as ShortcutInputEvent, type InputResult } from './input-engine';
 import type { EffectiveKeybinding } from './keymap';
 import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended } from './recording';
@@ -94,6 +95,7 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
     const focus = shortcutFocusedElement(event, doc);
     const frame = options.snapshot(focus);
     if (shortcut?.kind === 'key' && (frame.context.typing && nativeEditorKey(shortcut, options.platform) ||
+      nativeReadingScrollKey(shortcut, frame.context.readingScrollAxes) ||
       frame.context.filePickerSessionId !== undefined && filePickerNativeKey(shortcut, {
         typing: frame.context.typing, activation: frame.context.filePickerNativeActivation === true,
       }, options.platform))) {

@@ -14,6 +14,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
 import type { TranslationKey } from '../subsystems/i18n';
 import { attachBrowserShortcuts, shortcutFocusedElement, shortcutInputKind } from '../subsystems/keybindings/browser-host';
+import { focusedReadingScrollAxes } from '../subsystems/keybindings/native-reading-scroll';
 import { type CommandDefinition, type CommandUndoAction } from '../subsystems/keybindings/commands';
 import { compileWhen, inheritShortcutContext } from '../subsystems/keybindings/context';
 import { hasFilePickerNativeActivation } from '../subsystems/keybindings/file-picker-native-input';
@@ -56,6 +57,7 @@ function createContext(element: Element | null) {
   const changesDrawer = layout.changesDrawerOpen;
   const preview = Boolean(element?.closest('[data-canvas-read-only-preview]'));
   const { typing, protectedInput } = shortcutInputKind(element);
+  const readingScrollAxes = focusedReadingScrollAxes(element);
   const extensions = shortcutExtensionSnapshot();
   const filePicker = filePickerShortcutFrame(element);
   const scopes = filePicker.active ? (filePicker.focusedSession !== undefined ? [FILE_PICKER_SCOPE] : [])
@@ -96,7 +98,7 @@ function createContext(element: Element | null) {
   });
   const context: WorkbenchShortcutContext = {
     values, scopes: filePicker.active ? scopes : [...new Set([...extensions.scopes, ...scopes])],
-    typing, preview, protectedInput, filePickerSessionId: filePicker.focusedSession,
+    typing, preview, protectedInput, readingScrollAxes, filePickerSessionId: filePicker.focusedSession,
     filePickerNativeActivation: filePicker.focusedSession !== undefined && hasFilePickerNativeActivation(element),
     modal: dialog || changesDrawer, via: 'shortcut',
   };
@@ -105,7 +107,7 @@ function createContext(element: Element | null) {
   return {
     context, extensions, workspaceId, filePickerActive: filePicker.active, settingsToggleAllowed,
     epoch: [targetKey, workspaceId, context.scopes.join(','), dialog, changesDrawer, filePicker.focusedSession,
-      layout.searchEverywhereOpen, settingsToggleAllowed, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
+      layout.searchEverywhereOpen, settingsToggleAllowed, readingScrollAxes, graph.selectedEdgeId, graph.selectedNodeId].join('|'),
   };
 }
 

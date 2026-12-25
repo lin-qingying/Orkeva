@@ -2,6 +2,7 @@ import { compileWhen } from './context';
 import type { ShortcutCandidateTrace } from './diagnostics';
 import { filePickerNativeGesture } from './file-picker-native-input';
 import { nativeEditorGesture } from './native-editor-input';
+import { nativeReadingScrollGesture } from './native-reading-scroll';
 import { FILE_PICKER_SCOPE } from './file-picker-shortcut-definitions';
 import { gestureConflictKind, isGestureModifier, parseGestureExpression } from './gesture-expression';
 import type { EffectiveKeybinding } from './keymap';
@@ -77,6 +78,7 @@ export function selectShortcutBindings(
     else if (pickerScope && filePickerNativeGesture(binding.combo, {
       typing: ctx.typing, activation: ctx.filePickerNativeActivation === true,
     }, platform)) reason = 'native picker input';
+    else if (ctx.readingScrollAxes && nativeReadingScrollGesture(binding.combo, platform, ctx.readingScrollAxes)) reason = 'native reading scroll';
     else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo) || nativeEditorGesture(binding.combo, platform))) reason = 'text input owns this key';
     else if (ctx.modal && sequenceNeedsNativeEscape(binding.combo)) reason = 'native dialog Escape';
     else if (ctx.modal && !binding.allowWithModal && !pickerScope && !['modal', 'settings'].includes(binding.scope)) reason = 'modal owns input';

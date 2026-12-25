@@ -27,6 +27,7 @@ import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
+import { exerciseFilePreviewReading } from './file-preview-reading-browser.mjs';
 import { exerciseNetworkProbeOwnership } from './network-probe-ownership-browser.mjs';
 import { exerciseConversationDisclosure } from './conversation-disclosure-browser.mjs';
 import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './decision-visit-browser.mjs';
@@ -43,6 +44,7 @@ import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.
 import { exerciseVisibleIconActions } from './visible-icon-action-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
+import { exerciseMacroDraftSaveOwnership } from './macro-draft-save-browser.mjs';
 import { exerciseMacroIdentityAndReset } from './macro-identity-reset-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
@@ -61,6 +63,7 @@ import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProv
 import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownership-browser.mjs';
+import { exerciseProviderResourceLoading } from './provider-resource-loading-browser.mjs';
 import { exerciseModelCurrency } from './model-currency-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
@@ -364,6 +367,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exerciseSettingsReadRecovery(browser, { url }, locale);
     await exerciseSearchEverywhere(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) {
+      await exerciseMacroDraftSaveOwnership(browser, { url }, locale);
       for (const scenario of ['settings', 'panel', 'search', 'search-id', 'reset']) {
         await exerciseMacroIdentityAndReset(browser, { url }, locale, scenario);
       }
@@ -396,6 +400,7 @@ try {
     await exerciseNetworkProbeOwnership(browser, { url });
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseFilePreviewReading(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
@@ -440,6 +445,7 @@ try {
     await exerciseDialogTabVisibility(browser, { url });
     await exerciseProviderModelActions(browser, { url });
     await exerciseProviderDiscoveryOwnership(browser, { url });
+    await exerciseProviderResourceLoading(browser, { url });
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
     await exerciseModelPricing(browser, { url });

@@ -45,6 +45,7 @@ import { useTaskStore } from '../../stores/taskStore';
 import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
+import { ProviderResourceFeedback } from '../../subsystems/providers/ProviderResourceFeedback';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { captureChatNode, resolveChatNode } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
@@ -315,7 +316,8 @@ function OwnedRichComposer({
   const notify = useNotificationStore((s) => s.notify);
   const { providers, options } = useModelCatalog();
   const enabledModels = useMemo(() => configuredComposerModels(options, providers), [options, providers]);
-  const loadingModels = useProviderStore((s) => s.loading);
+  const providerRead = useProviderStore(s => s.reads.providers);
+  const loadingModels = !providerRead.confirmed && providerRead.phase !== 'error';
   const openSettings = useLayoutStore((s) => s.openSettings);
 
   const projects = useProjectStore((s) => s.projects);
@@ -1358,6 +1360,8 @@ function OwnedRichComposer({
                     className="orkeva-composer-model min-w-0"
                   />
                 </>
+              ) : !providerRead.confirmed && providerRead.phase === 'error' ? (
+                <ProviderResourceFeedback resource="providers" focusAfterRetry={() => textareaRef.current?.focus({ preventScroll: true })} />
               ) : (
                 <>
                   <span role="status" className="min-w-0 text-right text-[12px] break-words text-[var(--text-muted)]">
