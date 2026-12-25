@@ -53,6 +53,7 @@ import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseDraftAttachmentActions, exerciseMoveDestinationActions, exerciseModelEmptyActions } from './business-action-composition-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.mjs';
+import { exerciseSlashSuggestions } from './slash-suggestions-browser.mjs';
 import { exerciseVisibleIconActions } from './visible-icon-action-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
@@ -459,6 +460,7 @@ try {
     await exerciseShortcutAlternatePaint(browser, { url });
     await exerciseShortcutGestureLabels(browser, { url });
     await exerciseShortcutGestureLabels(browser, { url }, 'zh-CN');
+    for (const locale of ['en-US', 'zh-CN']) await exerciseSlashSuggestions(browser, { url }, locale);
     await exerciseVisibleIconActions(browser, { url, projectRoot: latest });
     await exerciseVisibleIconActions(browser, { url, projectRoot: latest }, 'zh-CN');
     await exerciseNumpadShortcutDecision(browser, { url });

@@ -409,7 +409,6 @@ function OwnedRichComposer({
   const [fileQuery, setFileQuery] = useState('');
   const [fileResults, setFileResults] = useState<string[]>([]);
   const [fileSearchBusy, setFileSearchBusy] = useState(false);
-  const [slashIdx, setSlashIdx] = useState(0);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composerComposition = useEditorComposition();
@@ -768,9 +767,11 @@ function OwnedRichComposer({
     );
   }, [value]);
 
-  useEffect(() => {
-    setSlashIdx(0);
-  }, [slashMatches.length, value]);
+  const editorReadOnly = taskModel === null || loadingTask || ((sending || draftPending) && Boolean(nodeReference));
+  const slashOpen = slashMatches.length > 0 && !editorReadOnly &&
+    !filePickerOpen && !plusMenuOpen && !projectMenuOpen && !modeMenuOpen;
+  const slashResults = useComboboxResults(slashMatches, slashOpen, item => item.id, value);
+  const slashListLabel = isZh ? '快捷指令' : 'Slash commands';
 
   const applySlashCommand = (item: SlashCommandItem) => {
     if (item.action) {
@@ -780,15 +781,16 @@ function OwnedRichComposer({
       if (accepted !== false) setValue('');
       return;
     }
+    // Pointer selection belongs to this editor too. Keep its real focus
+    // without a delayed focus() that could steal ownership from another popup.
+    textareaRef.current?.focus({ preventScroll: true });
     setValue('');
     if (item.executionMode) {
       setExecutionMode(item.executionMode);
-      setTimeout(() => textareaRef.current?.focus(), 10);
       return;
     }
     if (item.modeHint) {
       setModeHint(item.modeHint);
-      setTimeout(() => textareaRef.current?.focus(), 10);
       return;
     }
 
@@ -872,20 +874,20 @@ function OwnedRichComposer({
     // Candidate selection belongs to the native input even when the current
     // preedit resembles a slash command or project-file action.
     if (e.defaultPrevented || composerComposition.isProtected(e)) return;
-    if (slashMatches.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashIdx((i) => (i + 1) % slashMatches.length);
+    if (slashOpen) {
+      // Native multiline selection/editing, including modified arrows and
+      // Shift+Enter, remains the textarea's job, not a suggested action.
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (slashResults.move(e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault();
         return;
       }
-      if (e.key === 'ArrowUp') {
+      const enter = composerComposition.plainEnterDecision(e);
+      if (enter !== 'pass' || e.key === 'Tab') {
         e.preventDefault();
-        setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length);
-        return;
-      }
-      if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
-        applySlashCommand(slashMatches[slashIdx]!);
+        if ((enter === 'activate' || (e.key === 'Tab' && !e.repeat)) && slashResults.active) {
+          applySlashCommand(slashResults.active);
+        }
         return;
       }
       if (e.key === 'Escape') {
@@ -897,7 +899,7 @@ function OwnedRichComposer({
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      void handleSend();
+      if (!e.repeat) void handleSend();
     } else if (e.key === '@' && activeProject) {
       // Only trigger repo file mention picker at start of input or after whitespace
       // so users can freely type emails (a@b.com), scoped packages, or decorators.
@@ -949,24 +951,33 @@ function OwnedRichComposer({
   return (
     <div className="relative w-full">
       {/* Inline `/` Slash Command Menu (anchored cleanly above the entire composer) */}
-      {slashMatches.length > 0 && (
+      {slashOpen && (
         <div className="orkeva-pop-in absolute right-0 bottom-full left-0 z-40 mb-2 max-h-[280px] overflow-y-auto rounded-[18px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-[var(--shadow-dropdown)]">
           <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-            {isZh ? '快捷指令' : 'Slash commands'}
+            {slashListLabel}
           </div>
-          {slashMatches.map((item, idx) => {
+          <div ref={slashResults.listRef} id={slashResults.listId} role="listbox" aria-label={slashListLabel}>
+          {slashMatches.map(item => {
             const Icon = item.icon;
-            const active = idx === slashIdx;
+            const active = slashResults.active === item;
+            const name = item.cmd + ' ' + (isZh ? item.labelZh : item.labelEn);
             return (
               <ActionButton
                 key={item.id}
-                label={item.cmd}
+                id={slashResults.optionId(item)}
+                role="option"
+                tabIndex={-1}
+                aria-selected={active}
+                label={name}
+                aria-label={name}
+                description={isZh ? item.descZh : item.descEn}
                 icon={<Icon className="h-3.5 w-3.5 text-[var(--accent)]" />}
                 variant="plain"
                 tooltip={false}
                 type="button"
                 aria-disabled={item.action && openingBusy ? true : undefined}
-                onMouseEnter={() => setSlashIdx(idx)}
+                onPointerMove={event => { if (event.pointerType !== 'touch') slashResults.highlight(item); }}
+                onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
                 onClick={() => applySlashCommand(item)}
                 className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
                   active ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
@@ -988,6 +999,7 @@ function OwnedRichComposer({
               </ActionButton>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -1260,7 +1272,10 @@ function OwnedRichComposer({
           <textarea
             ref={textareaRef}
             value={value}
-            readOnly={taskModel === null || loadingTask || ((sending || draftPending) && Boolean(nodeReference))}
+            readOnly={editorReadOnly}
+            aria-autocomplete={slashOpen ? 'list' : undefined}
+            aria-controls={slashOpen ? slashResults.listId : undefined}
+            aria-activedescendant={slashResults.activeOptionId}
             onChange={(e) => setValue(e.target.value)}
             {...composerComposition.bindings}
             onKeyDown={handleKeyDown}

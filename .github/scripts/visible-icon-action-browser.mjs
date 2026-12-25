@@ -158,7 +158,7 @@ export async function exerciseVisibleIconActions(browser, { url, projectRoot }, 
 
     // The slash item is a genuine filtered suggestion, not a tool run.
     await draft.fill('/browser');
-    const slash = page.getByRole('button', { name: /\/browser/ });
+    const slash = page.getByRole('option', { name: zh ? '/browser 添加内置浏览器' : '/browser Add browser node', exact: true });
     await assertDecorative(slash, '/browser');
     await draft.fill('');
     assert.equal(await draft.inputValue(), '');

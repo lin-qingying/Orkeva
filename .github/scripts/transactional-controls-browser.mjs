@@ -203,7 +203,7 @@ async function exerciseComposerComposition(page, project) {
     }
 
     await draft.fill('/plan');
-    await page.getByRole('button', { name: /^\/plan Plan first/ }).waitFor();
+    await page.getByRole('option', { name: '/plan Plan first', exact: true }).waitFor();
     const [applied] = await Promise.all([
       settingsResponse(page, body => body.canvas?.executionMode === 'plan_first'),
       draft.press('Enter'),

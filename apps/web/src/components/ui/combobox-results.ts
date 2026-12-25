@@ -6,7 +6,7 @@ export function comboboxOptionId(list: string, key: string): string {
 }
 
 /** Filled, non-tabbable listboxes with input focus and an active descendant. */
-export function useComboboxResults<T>(items: readonly T[], open: boolean, keyOf: (item: T) => string) {
+export function useComboboxResults<T>(items: readonly T[], open: boolean, keyOf: (item: T) => string, query?: string) {
   const listId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const [activeKey, setActiveKey] = useState<string>();
@@ -15,7 +15,7 @@ export function useComboboxResults<T>(items: readonly T[], open: boolean, keyOf:
   const optionId = (item: T) => comboboxOptionId(listId, keyOf(item));
   const activeOptionId = open && active !== undefined ? optionId(active) : undefined;
 
-  useLayoutEffect(() => { setActiveKey(undefined); }, [open]);
+  useLayoutEffect(() => { setActiveKey(undefined); }, [open, query]);
   useEffect(() => {
     if (activeOptionId) listRef.current?.ownerDocument.getElementById(activeOptionId)?.scrollIntoView({
       block: 'nearest', inline: 'nearest',
