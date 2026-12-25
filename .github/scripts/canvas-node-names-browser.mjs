@@ -6,6 +6,20 @@ const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 export async function exerciseCanvasNodeNames(browser, { url, projectRoot }, locale = 'en-US') {
   const zh = locale === 'zh-CN';
   const page = await makeIsolatedPage(browser, url, { locale, viewport: { width: 1480, height: 940 } });
+  // Fit is an asynchronous XYFlow animation, even with CSS reduced motion.
+  // The product writes its viewport on onMoveEnd; observe that exact receipt
+  // rather than treating two paints during the animation as completion.
+  await page.addInitScript(() => {
+    window.qaCanvasNamesFitReceipts = [];
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      const result = setItem.call(this, key, value);
+      if (key === 'orkeva.canvas.viewport.v1:qa-canvas-names-task') {
+        window.qaCanvasNamesFitReceipts.push(JSON.parse(value));
+      }
+      return result;
+    };
+  });
   const writes = [], errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const initial = await page.request.get(url + '/api/settings');
@@ -58,8 +72,16 @@ export async function exerciseCanvasNodeNames(browser, { url, projectRoot }, loc
     if (!(await row.isVisible())) await button(sidebar, project.name).click();
     await row.click();
     for (const node of nodes) await card(node.id).waitFor();
+    const receiptCount = await page.evaluate(() => window.qaCanvasNamesFitReceipts.length);
     await button(page, zh ? '适应视图' : 'Fit view').click();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.waitForFunction(count => {
+      const receipt = window.qaCanvasNamesFitReceipts.slice(count).at(-1);
+      const viewport = document.querySelector('.react-flow__viewport');
+      if (!receipt || !viewport) return false;
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(viewport).transform);
+      return Math.abs(matrix.a - receipt.zoom) < 0.002 &&
+        Math.abs(matrix.e - receipt.x) < 0.002 && Math.abs(matrix.f - receipt.y) < 0.002;
+    }, receiptCount);
     // Read the real AX node corresponding to each actual focusable React Flow
     // wrapper (not a synthetic wrapper or the nested action group).
     const cdp = await page.context().newCDPSession(page);
@@ -95,10 +117,39 @@ export async function exerciseCanvasNodeNames(browser, { url, projectRoot }, loc
         await page.mouse.move(1, 1);
         const tooltip = page.locator('[role="tooltip"]').filter({ hasText: label });
         await tooltip.waitFor({ state: 'hidden' });
-        await opener.hover();
+        // Use the painted center, not locator.hover()'s implicit scrollIntoView:
+        // React Flow immediately reverses native scroll, so a pointer that hit
+        // during that transient scroll can legitimately leave on the next frame.
+        const element = await opener.elementHandle();
+        const ready = await page.waitForFunction(async button => {
+          const sample = () => {
+            const root = button.closest('.react-flow');
+            if (!root || !button.isConnected || root.scrollLeft !== 0 || root.scrollTop !== 0) return null;
+            const rect = button.getBoundingClientRect();
+            const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+            if (!rect.width || !rect.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight ||
+                !button.contains(document.elementFromPoint(x, y))) return null;
+            return { x, y, width: rect.width, height: rect.height, transform: getComputedStyle(root.querySelector('.react-flow__viewport')).transform };
+          };
+          const first = sample();
+          if (!first) return false;
+          await new Promise(requestAnimationFrame);
+          const second = sample();
+          if (!second || first.transform !== second.transform ||
+              ['x', 'y', 'width', 'height'].some(key => Math.abs(first[key] - second[key]) >= 0.1)) return false;
+          return second;
+        }, element);
+        const center = await ready.jsonValue();
+        await ready.dispose();
+        const stillHits = () => page.evaluate(({ element, center }) =>
+          element.isConnected && element.contains(document.elementFromPoint(center.x, center.y)), { element, center });
+        assert(await stillHits(), 'stable pointer center must hit the exact named workbench opener');
+        await page.mouse.move(center.x, center.y);
         await tooltip.waitFor();
         assert.equal(await tooltip.count(), 1);
         assert.equal(await tooltip.textContent(), label);
+        assert(await stillHits(), 'tooltip was observed after the actual pointer left its opener');
+        await element.dispose();
         // Enter must use the native button, open the exact owning workbench
         // and never execute the dormant terminal or select a similarly named node.
         // Traverse the real controls of the currently focused wrapper using
