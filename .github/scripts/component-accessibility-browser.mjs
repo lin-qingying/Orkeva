@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { exerciseComposerModeReceipt } from './composer-mode-receipt-browser.mjs';
 import { exerciseComposerReasoning } from './composer-reasoning-browser.mjs';
 import { exerciseInlineCommit } from './inline-commit-browser.mjs';
@@ -524,7 +526,18 @@ export async function exerciseComponentAccessibility(browser, { url, projectRoot
       narrow => exerciseNarrowTouchWorkbench(narrow, { url, project }));
     await exerciseWinningShortcutPresentation(page);
     await exerciseTransactionalControls(browser, { url, project, usePage });
-    await exerciseComposerModeReceipt(browser, { url, project, usePage });
+    // These six persisted synthetic tasks must not displace the earlier
+    // Action buttons QA task from the intentionally six-item recent list.
+    // The mode test still uses a real separately registered local project.
+    const modeRoot = join(alternateProjectRoot, 'isolated mode receipt fixtures');
+    await mkdir(modeRoot);
+    const modeFixture = await page.request.post(url + '/api/projects', { data: {
+      repoPath: modeRoot, name: 'Component mode receipt isolated fixture',
+    } });
+    assert(modeFixture.ok(), await modeFixture.text());
+    const { project: modeProject } = await modeFixture.json();
+    assert.notEqual(modeProject.id, project.id);
+    await exerciseComposerModeReceipt(browser, { url, project: modeProject, usePage });
     await exerciseComposerReasoning(browser, { url, usePage });
     await usePage(browser, url, desktop, renamePage => exerciseInlineCommit(renamePage, { url, project }));
   });

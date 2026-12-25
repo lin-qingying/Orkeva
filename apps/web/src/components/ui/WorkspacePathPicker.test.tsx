@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkspacePickerResponse } from '@orkeva/shared';
 import { shortcutKeyFromEvent, type ShortcutEventKey } from '../../subsystems/keybindings/input-engine';
-import { WorkspacePathPicker, mergeWorkspacePickerPage, workspacePickerHistory, workspacePickerLocationReady, workspacePickerMayFocusResults, workspacePickerMove, workspacePickerSelection, workspacePickerTarget } from './WorkspacePathPicker';
+import { WorkspacePathPicker, workspacePickerActiveIndex, mergeWorkspacePickerPage, workspacePickerHistory, workspacePickerLocationReady, workspacePickerMayFocusResults, workspacePickerMove, workspacePickerSelection, workspacePickerTarget } from './WorkspacePathPicker';
 
 vi.mock('./Dialog', () => ({
   Dialog: ({ open, ariaLabel, children }: { open: boolean; ariaLabel: string; children: ReactNode }) =>
@@ -56,6 +56,15 @@ describe('workspace path picker model', () => {
   });
 
   it('moves the active option with a single listbox keyboard stop', () => {
+    const rows = [{ path: '/a' }, { path: '/b' }];
+    expect(workspacePickerActiveIndex([], null)).toBe(-1);
+    for (const highlight of [null, '/filtered-out']) {
+      const active = workspacePickerActiveIndex(rows, highlight);
+      expect(active).toBe(0);
+      expect(workspacePickerMove(active, rows.length, 'ArrowDown')).toBe(1);
+      expect(workspacePickerMove(active, rows.length, 'ArrowUp')).toBe(0);
+    }
+    expect(workspacePickerActiveIndex(rows, '/b')).toBe(1);
     expect(workspacePickerMove(-1, 4, 'ArrowDown')).toBe(0);
     expect(workspacePickerMove(-1, 4, 'ArrowUp')).toBe(3);
     expect(workspacePickerMove(3, 4, 'ArrowDown')).toBe(3);

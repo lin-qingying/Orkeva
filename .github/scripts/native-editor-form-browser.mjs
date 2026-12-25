@@ -98,15 +98,27 @@ async function registration(page, url) {
 async function nodeCreation(page, url) {
   const tasks = await page.request.get(url + '/api/tasks');
   assert(tasks.ok(), await tasks.text());
-  const task = (await tasks.json()).tasks.find(item => item.title === 'Action buttons QA task');
+  const { tasks: taskList } = await tasks.json();
+  const task = taskList.find(item => item.title === 'Action buttons QA task');
   assert(task, 'the earlier real action-browser gate must own this synthetic canvas');
   const projects = await page.request.get(url + '/api/projects');
   assert(projects.ok(), await projects.text());
   const project = (await projects.json()).projects.find(item => item.id === task.projectId);
   assert(project, 'synthetic canvas fixture is missing its local project');
   const sidebar = page.locator('#workbench-sidebar');
+  const ranked = taskList.filter(item => item.projectId === project.id && !item.archived)
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+  const rank = ranked.findIndex(item => item.id === task.id);
+  assert(rank >= 0 && rank < 6, 'Action buttons QA task was displaced from the project recent list: rank ' +
+    (rank + 1) + '/' + ranked.length + '; ' + JSON.stringify(ranked.map(item => item.title)));
+  const projectRow = button(sidebar, project.name);
+  await projectRow.waitFor();
+  const expanded = await projectRow.getAttribute('aria-expanded');
+  assert(['true', 'false'].includes(expanded), 'fixture project is not a real expandable Sidebar row');
+  if (expanded === 'false') await projectRow.click();
+  assert.equal(await projectRow.getAttribute('aria-expanded'), 'true');
   const taskRow = button(sidebar, task.title);
-  if (!(await taskRow.isVisible())) await button(sidebar, project.name).click();
+  await taskRow.waitFor();
   await taskRow.click();
 
   await withInterceptedCreates(page, url, '/api/tasks/' + encodeURIComponent(task.id) + '/nodes',

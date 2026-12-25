@@ -204,16 +204,18 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const guardTaskVisit = (taskId: string) => {
-    const visit = useGraphStore.getState().getTaskVisit();
+    const initial = useGraphStore.getState();
+    const visit = initial.getTaskVisit();
+    const createdAt = initial.activeTask?.createdAt;
     return () => {
       const state = useGraphStore.getState();
-      return state.activeTaskId === taskId && state.getTaskVisit() === visit;
+      return state.activeTaskId === taskId && state.activeTask?.createdAt === createdAt && state.getTaskVisit() === visit;
     };
   };
 
   const handleSend = async (payload: ComposerSubmitPayload) => {
     const targetTaskId = activeTaskId;
-    if (!targetTaskId) return;
+    if (!targetTaskId) return false;
     const isCurrent = guardTaskVisit(targetTaskId);
     setSendingMessage(true);
     setAtBottom(true);
@@ -222,6 +224,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       if (isCurrent() && res.messages) {
         replaceMessages(res.messages, res.chatRevision);
       }
+      return true;
     } catch (err) {
       if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
       throw err;

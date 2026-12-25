@@ -9,6 +9,7 @@ interface ConfirmDialogProps {
   confirmLabel: string;
   cancelLabel: string;
   danger?: boolean;
+  returnFocus?: HTMLElement | null;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -19,13 +20,13 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   cancelLabel,
-  danger = false,
+  danger = false, returnFocus,
   onConfirm,
   onClose,
 }: ConfirmDialogProps) {
   const descriptionId = useId();
   return (
-    <Dialog open={open} onClose={onClose} title={title} descriptionId={descriptionId} maxWidthClass="max-w-[400px]">
+    <Dialog open={open} onClose={onClose} returnFocus={returnFocus} title={title} descriptionId={descriptionId} maxWidthClass="max-w-[400px]">
       <div className="p-5">
         <p id={descriptionId} className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
         <div className="mt-5 flex justify-end gap-2">

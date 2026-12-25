@@ -16,6 +16,7 @@ import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownershi
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
+import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
@@ -294,7 +295,7 @@ try {
     await exerciseWorkspacePickerShortcuts(page, { visits, requests });
     await exerciseWorkspacePickerAffordances(page, { url, visits, requests });
     for (const locale of ['en-US', 'zh-CN']) {
-      for (const scenario of ['selection', 'pagination', 'retry']) {
+      for (const scenario of ['selection', 'pagination', 'retry', 'cursor', 'folder-cursor']) {
         await exercisePickerSelectionState(browser, { url }, { locale, scenario });
       }
     }
@@ -358,6 +359,7 @@ try {
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
+    await exerciseComposerDraftOwner(browser, { url });
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });

@@ -65,6 +65,12 @@ export function mergeWorkspacePickerPage(previous: Listing, page: Listing): List
   return { ...page, entries: [...entries.values()], truncated: page.truncated || previous.truncated };
 }
 
+/** One focused row for navigation, activation, visual highlight and aria-activedescendant.
+ * The first available row has keyboard focus, not an implicit selection. */
+export function workspacePickerActiveIndex(entries: readonly { path: string }[], highlightedPath: string | null): number {
+  return entries.length ? Math.max(0, entries.findIndex(entry => entry.path === highlightedPath)) : -1;
+}
+
 export function workspacePickerMove(current: number, count: number, key: string): number {
   if (!count) return -1;
   switch (key) {
@@ -197,10 +203,9 @@ function WorkspacePathPickerSession({
   const searchAvailable = Boolean(listing && !navigationLoading && !addressUnresolved && !view.error);
   const canConfirm = locationReady && !choosing;
   const entries = navigationLoading ? [] : listing?.entries ?? [];
-  const activeIndex = entries.findIndex(entry => entry.path === highlight);
-  const activeEntry = activeIndex >= 0 ? entries[activeIndex] : undefined;
-  const keyboardActiveIndex = Math.max(0, activeIndex);
-  const activeOptionId = entries.length ? id + '-entry-' + keyboardActiveIndex : undefined;
+  const activeIndex = workspacePickerActiveIndex(entries, highlight);
+  const activeEntry = entries[activeIndex];
+  const activeOptionId = activeEntry ? id + '-entry-' + activeIndex : undefined;
   const selectedEntry = entries.find(entry => entry.path === singleSelection);
   const target = locationReady && !multiple ? workspacePickerTarget(mode, listing?.path, address, selectedEntry) : undefined;
   const paths = multiple && locationReady && onSelectMany ? many.map(entry => entry.path) : target ? [target] : [];
@@ -284,13 +289,13 @@ function WorkspacePathPickerSession({
     lastRevealedHighlight.current = highlight;
     const box = scroller.current;
     const row = activeOptionId && box?.ownerDocument.getElementById(activeOptionId);
-    if (!box || !row || activeIndex < 0) return;
+    if (!box || !row || !highlight || activeEntry?.path !== highlight) return;
     const bounds = box.getBoundingClientRect();
     const rowBounds = row.getBoundingClientRect();
     const bodyTop = bounds.top + (box.querySelector('[data-picker-table-header]')?.getBoundingClientRect().height ?? 0);
     if (rowBounds.top < bodyTop) box.scrollTop += rowBounds.top - bodyTop;
     else if (rowBounds.bottom > bounds.bottom) box.scrollTop += rowBounds.bottom - bounds.bottom;
-  }, [activeIndex, activeOptionId, busy, view.error, highlight]);
+  }, [activeEntry?.path, activeOptionId, busy, view.error, highlight]);
 
   const close = () => {
     selectionSerial.current += 1;
@@ -440,10 +445,10 @@ function WorkspacePathPickerSession({
       setHighlight(next.path);
       return;
     }
-    if (multiple && !rangeAnchor.current) rangeAnchor.current = (activeEntry ?? entries[0])?.path;
+    if (multiple && !rangeAnchor.current) rangeAnchor.current = activeEntry?.path;
     selectEntry(next, multiple ? 'range' : 'replace');
   };
-  const listEntry = () => activeEntry ?? entries[0];
+  const listEntry = () => activeEntry;
   shortcutHandlers.current = {
     isEnabled(action) {
       if (addressComposing.current || composingEnter.current) return false;
@@ -670,7 +675,7 @@ function WorkspacePathPickerSession({
                 {entries.map((entry, index) => {
                   const selected = multiple ? selectedPaths.has(entry.path) : entry.path === singleSelection && mode === 'file' && entry.kind === 'file';
                   const eligible = entry.kind === mode;
-                  const keyboardActive = index === keyboardActiveIndex;
+                  const keyboardActive = index === activeIndex;
                   const { Icon, color, ext } = entryAppearance(entry);
                   const kind = entry.kind === 'directory' ? t('workspacePicker.folder') :
                     ext ? t('workspacePicker.extension', { ext: ext.toUpperCase() }) : t('workspacePicker.file');

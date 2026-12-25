@@ -37,7 +37,8 @@ export async function exercisePickerSelectionState(browser, { url }, { locale = 
           if (body.offset) failPage = false; else failInitial = false;
           return route.fulfill({ status: 503, json: { error: 'Synthetic unavailable' } });
         }
-        const rows = body.mode === 'file' ? Array.from({ length: body.offset ? 20 : 100 }, (_, i) => entry((body.offset ?? 0) + i + 1)) : [];
+        const rows = body.mode === 'file' ? Array.from({ length: body.offset ? 20 : 100 }, (_, i) => entry((body.offset ?? 0) + i + 1))
+          : scenario === 'folder-cursor' ? [1, 2, 3].map(n => ({ name: 'folder-' + n, path: root + '/folder-' + n, kind: 'directory', hidden: false })) : [];
         return route.fulfill({ json: { status: 'listing', path: root, parentPath: null, breadcrumbs: [], locations: [],
           entries: rows, nextOffset: body.mode === 'file' && !body.offset ? 100 : null, truncated: false } });
       }
@@ -68,6 +69,32 @@ export async function exercisePickerSelectionState(browser, { url }, { locale = 
       await focused(page, list);
       return { dialog, list };
     };
+    if (scenario === 'cursor' || scenario === 'folder-cursor') {
+      // The row named to assistive technologies must be the same row moved by the first key.
+      const directory = scenario === 'folder-cursor';
+      const { dialog, list } = directory ? await (async () => {
+        await button(page, t.add).click();
+        const dialog = page.getByRole('dialog', { name: t.folder, exact: true });
+        const list = dialog.getByRole('listbox');
+        await list.getByRole('option', { name: 'folder-1', exact: true }).waitFor();
+        await focused(page, list);
+        return { dialog, list };
+      })() : await openFile();
+      const checkActive = async n => {
+        const row = list.getByRole('option', { name: directory ? 'folder-' + n : name(n), exact: true });
+        assert.equal(await list.getAttribute('aria-activedescendant'), await row.getAttribute('id'));
+        await focused(page, list);
+      };
+      await checkActive(1);
+      assert.equal(await list.getByRole('option', { selected: true }).count(), 0, 'initial focus is not a selection');
+      await page.keyboard.press('ArrowDown'); await checkActive(2);
+      await page.keyboard.press('ArrowUp'); await checkActive(1);
+      await page.keyboard.press('ArrowUp'); await checkActive(1);
+      await page.keyboard.press('End'); await checkActive(directory ? 3 : 100);
+      await page.keyboard.press('Home'); await checkActive(1);
+      assert.equal(selectCount(), 0, 'movement must not accept the file');
+      await button(dialog, t.cancel).click();
+    }
     if (scenario === 'selection') {
       const { dialog, list } = await openFile();
       const first = list.getByRole('option', { name: name(1), exact: true });

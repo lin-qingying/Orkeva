@@ -129,7 +129,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   const handleSubmit = async (payload: ComposerSubmitPayload) => {
-    if (submittingRef.current || !ensureProject()) return;
+    if (submittingRef.current || !ensureProject()) return false;
     abandonBlankOpening();
     submittingRef.current = true;
     setSendingMessage(true);
@@ -186,6 +186,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           setSendingMessage(false);
         }
       }
+      return true;
     } catch (err) {
       setSendingMessage(false);
       notify(err instanceof Error ? err.message : 'Failed to start task', { kind: 'error' });

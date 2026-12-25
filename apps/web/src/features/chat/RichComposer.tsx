@@ -1,5 +1,5 @@
 import { AssetImage } from '../../components/ui/AssetImage';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { ChatAttachment, Project, TaskSummary, ToolNodeKind } from '@orkeva/shared';
 import {
@@ -32,6 +32,7 @@ import { stopPopupEvent, useComboboxResults } from '../../components/ui/combobox
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { plainEditorEnterDecision, useEditorComposition } from '../../components/ui/editor-composition';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ExecutionModeFeedback } from '../../components/ui/ExecutionModeFeedback';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
@@ -44,13 +45,14 @@ import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
-import { captureChatNode, resolveChatNode, remainingDraftAttachments, type ChatNodeReference } from './chat-node-reference';
+import { captureChatNode, resolveChatNode } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
+import { createComposerDrafts, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint } from './composer-draft';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
 import './composer-controls.css';
 
-export type ComposerModeHint = 'explore' | 'image_gen' | 'write' | 'review';
+export type { ComposerModeHint } from './composer-draft';
 
 interface ExecutionModeOption {
   id: 'autopilot' | 'plan_first';
@@ -262,7 +264,7 @@ export interface ComposerSubmitPayload {
 interface RichComposerProps {
   projectId: string | null;
   // Undefined for new tasks; null while an existing task is loading.
-  taskModel?: Pick<TaskSummary, 'id' | 'projectId' | 'model'> | null;
+  taskModel?: Pick<TaskSummary, 'id' | 'projectId' | 'model' | 'createdAt'> | null;
   taskProject?: Project | null;
   onProjectChange?: (projectId: string) => void;
   onAddProject?: (trigger: HTMLButtonElement | null) => void;
@@ -274,10 +276,18 @@ interface RichComposerProps {
   onOpenCanvas?: () => void;
   onSpawnToolNode?: (toolKind: ToolNodeKind) => void;
   onStop?: () => void;
-  onSubmit: (payload: ComposerSubmitPayload) => Promise<void> | void;
+  onSubmit: (payload: ComposerSubmitPayload) => Promise<boolean>;
 }
 
-export function RichComposer({
+export function RichComposer(props: RichComposerProps) {
+  const [localDrafts] = useState(createComposerDrafts);
+  const visit = useGraphStore(s => s.getTaskVisit());
+  const owner = props.taskModel ? taskComposerOwner(props.taskModel) : props.taskModel === null ? 'loading:' + visit : 'welcome';
+  return <OwnedRichComposer key={owner} {...props} owner={owner}
+    drafts={props.taskModel ? taskComposerDrafts : localDrafts} />;
+}
+
+function OwnedRichComposer({
   projectId,
   taskModel,
   taskProject = null,
@@ -291,8 +301,8 @@ export function RichComposer({
   onOpenCanvas,
   onSpawnToolNode,
   onStop,
-  onSubmit,
-}: RichComposerProps) {
+  onSubmit, owner, drafts,
+}: RichComposerProps & {owner: string; drafts: ComposerDrafts}) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -317,8 +327,16 @@ export function RichComposer({
   const sending = useGraphStore((s) => s.sendingMessage);
   const setFilePreview = useLayoutStore((s) => s.setFilePreview);
 
-  const activeProject: Project | undefined = projects.find((p) => p.id === projectId);
-  const [nodeReference, setNodeReference] = useState<ChatNodeReference | null>(null);
+  const contextProjectId = taskModel ? taskModel.projectId : projectId;
+  const activeProject: Project | undefined = projects.find(p => p.id === contextProjectId)
+    ?? (taskProject?.id === contextProjectId ? taskProject : undefined);
+  const [nodeReference, setNodeReference] = useComposerField(drafts, owner, 'nodeReference');
+  useLayoutEffect(() => {
+    if (drafts.reconcileProject(owner, contextProjectId)) {
+      notify(isZh ? '项目已更改，已移除原项目的文件引用。' : 'Project changed; references to files in the former project were removed.',
+        { kind: 'warning', announce: true });
+    }
+  }, [owner, drafts, contextProjectId, isZh, notify]);
   const nodeScope = { activeTaskId, graph, loadingTask, visit };
   const offered = size === 'compact' && taskModel?.id === activeTaskId
     ? captureChatNode(nodeScope, selectedNodeId) : null;
@@ -335,12 +353,14 @@ export function RichComposer({
     };
     check();
     return useGraphStore.subscribe(check);
-  }, [nodeReference]);
+  }, [nodeReference, setNodeReference]);
 
-  const [value, setValue] = useState('');
-  const [pickedModel, setPickedModel] = useState<{ scope: string; value: string }>();
-  const [reasoningEffort, setReasoningEffort] = useState('');
-  const [modeHint, setModeHint] = useState<ComposerModeHint | null>(null);
+  const [value, setValue] = useComposerField(drafts, owner, 'value');
+  const [pickedModel, setPickedModel] = useComposerField(drafts, owner, 'pickedModel');
+  const [reasoningEffort, setReasoningEffort] = useComposerField(drafts, owner, 'reasoningEffort');
+  const [modeHint, setModeHint] = useComposerField(drafts, owner, 'modeHint');
+  const readPending = useCallback(() => drafts.get(owner).pending, [drafts, owner]);
+  const draftPending = useSyncExternalStore(drafts.subscribe, readPending, readPending);
 
   // Portal-positioned dropdowns (zero CSS transform conflict!)
   const projectMenuId = useId();
@@ -360,7 +380,7 @@ export function RichComposer({
   const [plusQuery, setPlusQuery] = useState('');
   const plusDialogId = useId();
 
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachments, setAttachments] = useComposerField(drafts, owner, 'attachments');
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const chooser = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => {
@@ -390,17 +410,39 @@ export function RichComposer({
   const projectBtnRef = useRef<HTMLButtonElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
 
+  const lastStarterSeq = useRef<number | undefined>(undefined);
+  const selectStarterEnd = useRef(false);
+  const [starterIntent, setStarterIntent] = useState<{
+    text: string; revision: number; selection: [number, number, 'forward' | 'backward' | 'none'];
+  } | null>(null);
   useEffect(() => {
-    if (!externalDraft) return;
+    if (!externalDraft || externalDraft.seq === lastStarterSeq.current) return;
+    lastStarterSeq.current = externalDraft.seq;
+    const current = drafts.get(owner);
+    const el = textareaRef.current;
+    if (current.value.length > 0) {
+      setStarterIntent({
+        text: externalDraft.text, revision: current.revision.value,
+        selection: [el?.selectionStart ?? current.value.length, el?.selectionEnd ?? current.value.length, el?.selectionDirection ?? 'none'],
+      });
+      return;
+    }
     setValue(externalDraft.text);
-    setTimeout(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(el.value.length, el.value.length);
-      }
-    }, 20);
-  }, [externalDraft?.seq]);
+    const from = el?.ownerDocument.activeElement;
+    const frame = requestAnimationFrame(() => {
+      if (!el?.isConnected || textareaRef.current !== el || (el.ownerDocument.activeElement !== from &&
+          el.ownerDocument.activeElement !== el && el.ownerDocument.activeElement !== el.ownerDocument.body)) return;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [externalDraft, drafts, owner, setValue]);
+  useLayoutEffect(() => {
+    if (!selectStarterEnd.current) return;
+    selectStarterEnd.current = false;
+    const el = textareaRef.current;
+    el?.setSelectionRange(el.value.length, el.value.length);
+  }, [value]);
 
   const modelProject = taskModel
     ? resolveTaskProject(taskModel.projectId, taskProject, projects.find((p) => p.id === taskModel.projectId))
@@ -423,6 +465,7 @@ export function RichComposer({
   }, [activeModelMeta]);
 
   useEffect(() => {
+    if (loadingModelContext || !activeModelMeta) return;
     if (effortLevels.length === 0) {
       if (reasoningEffort) setReasoningEffort('');
       return;
@@ -434,7 +477,7 @@ export function RichComposer({
           : effortLevels[Math.floor(effortLevels.length / 2)]!;
       setReasoningEffort(preferred);
     }
-  }, [activeModelMeta?.defaultEffort, effortLevels, reasoningEffort]);
+  }, [activeModelMeta, effortLevels, reasoningEffort, loadingModelContext, setReasoningEffort]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -491,8 +534,8 @@ export function RichComposer({
 
         if (signal?.aborted) return;
         let assetUrl = dataUrl;
-        if (activeTaskId) {
-          const res = await apiClient.uploadTaskAsset(activeTaskId, {
+        if (taskModel?.id) {
+          const res = await apiClient.uploadTaskAsset(taskModel.id, {
             dataUrl,
             fileName: file.name,
             mimeType: mime,
@@ -544,7 +587,7 @@ export function RichComposer({
     } catch {
       if (!signal?.aborted) notify(isZh ? '附件读取失败' : 'Failed to attach file', { kind: 'error' });
     }
-  }, [activeTaskId, isZh, notify]);
+  }, [taskModel?.id, isZh, notify, setAttachments]);
 
   const runFileChoice = useCallback(async (consume: (signal: AbortSignal) => Promise<void>) => {
     if (chooser.current) return;
@@ -568,7 +611,9 @@ export function RichComposer({
         : (isZh ? '无法选择文件' : 'Could not choose a file'), { kind: 'error' });
       return;
     }
-    await Promise.all(result.files.map(file => attachLocalFile(file, signal)));
+    // Once the browser grants a File, its pending read belongs to this draft
+    // even if the same task's drawer is moved/hidden before it completes.
+    await Promise.all(result.files.map(file => attachLocalFile(file)));
   }), [attachLocalFile, isZh, notify, runFileChoice, t]);
 
   // Extensible scrollable `+` menu items (currently: Add Image & Add File; more tools plug in seamlessly)
@@ -722,62 +767,47 @@ export function RichComposer({
   };
 
   const handleAddRepoFile = (relPath: string) => {
-    setAttachments(prev => prev.some(a => a.kind === 'file' && a.value === relPath) ? prev :
-      [...prev, { kind: 'file', label: relPath, value: relPath }]);
+    if (!contextProjectId) return;
+    setAttachments(prev => prev.some(a => a.kind === 'file' && a.value === relPath && a.draftProjectId === contextProjectId) ? prev :
+      [...prev, { kind: 'file', label: relPath, value: relPath, draftProjectId: contextProjectId }]);
     setFileQuery('');
   };
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
-  const canSend = modeState.phase === 'ready' && !sending && (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
+  const canSend = modeState.phase === 'ready' && taskModel !== null && !sending && !draftPending &&
+    (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     const currentMode = useSettingsStore.getState().executionMode;
     if (!canSend || currentMode.phase !== 'ready' || currentMode.value !== executionMode) return;
     const state = useGraphStore.getState();
     if (state.sendingMessage) return;
-    if (taskModel && (state.activeTaskId !== taskModel.id || state.getTaskVisit() !== visit)) return;
-    const explicitNode = resolveChatNode({ ...state, visit: state.getTaskVisit() }, nodeReference);
-    if (nodeReference && !explicitNode) {
+    if (taskModel && (state.activeTaskId !== taskModel.id || state.activeTask?.createdAt !== taskModel.createdAt ||
+        state.activeTask.projectId !== contextProjectId || state.getTaskVisit() !== visit)) return;
+    const current = drafts.get(owner);
+    const explicitNode = resolveChatNode({ ...state, visit: state.getTaskVisit() }, current.nodeReference);
+    if (current.nodeReference && !explicitNode) {
       setNodeReference(null);
       return;
     }
-    const trimmed = value.trim();
-    const prevValue = value;
-    const prevAttachments = attachments;
-    const prevModeHint = modeHint;
-    const payload: ComposerSubmitPayload = {
-      content: trimmed || (isZh ? '请结合我附带的素材进行分析。' : 'Analyze the attached items.'),
-      model: activeModelMeta?.value ?? '',
-      reasoningEffort: reasoningEffort || undefined,
-      executionMode: currentMode.value,
-      modeHint: modeHint ?? undefined,
-      attachments,
-      ...(explicitNode && { selectedNodeId: explicitNode.id }),
-    };
-    const sameVisit = () => {
-      const now = useGraphStore.getState();
-      return !taskModel || (now.activeTaskId === taskModel.id && now.getTaskVisit() === visit);
-    };
-    // A referenced draft stays visible until success; a failure needs no rollback.
-    // Ordinary task chat keeps its existing optimistic clear.
-    const emptyAttachments: ChatAttachment[] = [];
-    if (!explicitNode) {
-      setValue('');
-      setAttachments(emptyAttachments);
-      setModeHint(null);
-    }
+    if (drafts.reconcileProject(owner, contextProjectId)) return;
+    const submitted = drafts.begin(owner);
+    if (!submitted) return;
+    let accepted = false;
     try {
-      await onSubmit(payload);
-      if (explicitNode && sameVisit()) {
-        setValue(current => current === prevValue ? '' : current);
-        setAttachments(current => remainingDraftAttachments(current, prevAttachments));
-        setModeHint(current => current === prevModeHint ? null : current);
-        setNodeReference(current => current === nodeReference ? null : current);
-      }
+      const payload: ComposerSubmitPayload = {
+        content: submitted.value.trim() || (isZh ? '请结合我附带的素材进行分析。' : 'Analyze the attached items.'),
+        model: activeModelMeta?.value ?? '',
+        reasoningEffort: submitted.reasoningEffort || undefined,
+        executionMode: currentMode.value,
+        modeHint: submitted.modeHint ?? undefined,
+        attachments: payloadAttachments(submitted.attachments),
+        ...(explicitNode && { selectedNodeId: explicitNode.id }),
+      };
+      accepted = await onSubmit(payload);
     } catch {
-      if (explicitNode || !sameVisit()) return;
-      setValue(current => current === '' ? prevValue : current);
-      setAttachments(current => current === emptyAttachments ? prevAttachments : current);
-      setModeHint(current => current ?? prevModeHint);
+      // The submitting view reports its own failure. The exact draft remains.
+    } finally {
+      drafts.finish(owner, submitted, accepted);
     }
   };
 
@@ -1165,7 +1195,7 @@ export function RichComposer({
                     <button
                       type="button"
                       onClick={() => {
-                        if (activeProject && att.kind === 'file' && !att.content) {
+                        if (activeProject && att.kind === 'file' && att.draftProjectId === activeProject.id) {
                           setFilePreview({ projectId: activeProject.id, path: att.value });
                         }
                       }}
@@ -1185,7 +1215,7 @@ export function RichComposer({
           <textarea
             ref={textareaRef}
             value={value}
-            readOnly={sending && Boolean(nodeReference)}
+            readOnly={taskModel === null || ((sending || draftPending) && Boolean(nodeReference))}
             onChange={(e) => setValue(e.target.value)}
             {...composerComposition.bindings}
             onKeyDown={handleKeyDown}
@@ -1423,6 +1453,26 @@ export function RichComposer({
           </div>
         </div>, document.body,
       )}
+      {starterIntent && <ConfirmDialog open
+        title={isZh ? '替换当前草稿？' : 'Replace current draft?'}
+        description={isZh ? '此操作将替换已输入的文本。附件、模型及思考强度将保留。'
+          : 'This replaces the text you entered. Attachments, model and reasoning effort are kept.'}
+        cancelLabel={t('common.cancel')} confirmLabel={isZh ? '替换文本' : 'Replace text'}
+        returnFocus={textareaRef.current}
+        onConfirm={() => {
+          if (drafts.get(owner).revision.value !== starterIntent.revision) {
+            notify(isZh ? '草稿已更改，未替换文本。' : 'The draft changed; its text was not replaced.', { kind: 'warning', announce: true });
+            return;
+          }
+          if (drafts.get(owner).value !== starterIntent.text) {
+            selectStarterEnd.current = true;
+            setValue(starterIntent.text);
+          }
+        }}
+        onClose={() => {
+          if (drafts.get(owner).revision.value === starterIntent.revision) textareaRef.current?.setSelectionRange(...starterIntent.selection);
+          setStarterIntent(null);
+        }} />}
     </div>
   );
 }
