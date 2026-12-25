@@ -1,4 +1,5 @@
 import { sessionFetch } from './local-session';
+import { readMcpCatalogSnapshot } from './mcp-tool-catalog';
 import { reviewDocumentStartError } from './review-document-start-error';
 import {
   CHAT_TASK_INSTANCE_CHANGED, ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
@@ -489,49 +490,11 @@ export const apiClient = {
       }`,
     ),
 
-  // Built-in & External MCP Tools Catalog
+  // Both reads and deliberate reconnects publish the same complete catalog.
   listBuiltinTools: () =>
-    request<{
-      tools: Array<{
-        name: string;
-        category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
-        permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
-        description: string;
-        descriptionZh: string;
-        source?: 'builtin' | 'mcp';
-        serverName?: string;
-      }>;
-      mcpServers?: Array<{
-        id: string;
-        name: string;
-        enabled: boolean;
-        status: 'connected' | 'connecting' | 'disconnected' | 'error';
-        toolCount: number;
-        tools: string[];
-        error?: string;
-      }>;
-    }>('/api/tools'),
+    request<unknown>('/api/tools').then(readMcpCatalogSnapshot),
   reloadMcpServers: () =>
-    request<{
-      tools: Array<{
-        name: string;
-        category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
-        permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
-        description: string;
-        descriptionZh: string;
-        source?: 'builtin' | 'mcp';
-        serverName?: string;
-      }>;
-      mcpServers: Array<{
-        id: string;
-        name: string;
-        enabled: boolean;
-        status: 'connected' | 'connecting' | 'disconnected' | 'error';
-        toolCount: number;
-        tools: string[];
-        error?: string;
-      }>;
-    }>('/api/tools/mcp/reload', { method: 'POST' }),
+    request<unknown>('/api/tools/mcp/reload', { method: 'POST' }).then(readMcpCatalogSnapshot),
 
   // Real Disk Storage Overview & Cleanup
   getStorageOverview: () => request<{ storage: DiskStorageOverview }>('/api/storage/overview'),

@@ -46,6 +46,7 @@ import { exerciseChatInstanceConflict } from './chat-instance-conflict-browser.m
 import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
+import { exerciseMcpCatalogOwnership } from './mcp-catalog-ownership-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseDraftAttachmentActions, exerciseMoveDestinationActions, exerciseModelEmptyActions } from './business-action-composition-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
@@ -75,6 +76,7 @@ import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownersh
 import { exerciseProviderResourceLoading } from './provider-resource-loading-browser.mjs';
 import { exerciseProviderTemplateActions } from './provider-template-actions-browser.mjs';
 import { exerciseProviderEnabledOwnership } from './provider-enabled-ownership-browser.mjs';
+import { exerciseProviderDeleteOwnership } from './provider-delete-ownership-browser.mjs';
 import { exerciseModelCurrency } from './model-currency-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
@@ -485,8 +487,10 @@ try {
     await exerciseProviderResourceLoading(browser, { url });
     await exerciseProviderTemplateActions(browser, { url });
     await exerciseProviderEnabledOwnership(browser, { url });
+    await exerciseProviderDeleteOwnership(browser, { url });
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseMcpCatalogOwnership(browser, { url }, locale);
     await exerciseModelPricing(browser, { url });
     await exerciseModelPricingResetTargets(browser, { url });
     await exerciseModelPricingRecovery(browser, { url });

@@ -1,8 +1,7 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { AssistantModelPoolScope, ProviderConfig, ProviderPreset, RoleModelMapping } from '@orkeva/shared';
-import { Check, ChevronRight, KeyRound, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { Check, Plus, Server, Sparkles } from 'lucide-react';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { Dialog } from '../../components/ui/Dialog';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
@@ -13,7 +12,8 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { ProviderResourceFeedback } from '../../subsystems/providers/ProviderResourceFeedback';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
-import { ProviderEnabledControl } from './ProviderEnabledControl';
+import { ProviderRow } from './ProviderRow';
+import { providerTargetNames } from './provider-target-name';
 import { ProviderEditor } from './ProviderEditor';
 
 /** Role assignments remain editable even with no currently executable models.
@@ -53,7 +53,7 @@ export function ProvidersSection() {
   const presetRead = useProviderStore(s => s.reads.presets);
   const collectionHeading = useRef<HTMLHeadingElement>(null);
   const presetsPanel = useRef<HTMLDivElement>(null);
-  const deleteProvider = useProviderStore((s) => s.deleteProvider);
+  const targetNames = useMemo(() => providerTargetNames(providers, locale === 'zh-CN'), [providers, locale]);
 
   const settings = useSettingsStore((s) => s.settings);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
@@ -64,8 +64,8 @@ export function ProvidersSection() {
     provider: ProviderConfig;
     preset?: ProviderPreset;
     isNew: boolean;
+    targetName?: string;
   } | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState<ProviderConfig | null>(null);
 
   const startFromPreset = (preset: ProviderPreset) => {
     const newProvider: ProviderConfig = {
@@ -101,6 +101,7 @@ export function ProvidersSection() {
         provider={editing.provider}
         preset={editing.preset}
         isNew={editing.isNew}
+        targetName={editing.targetName}
         onBack={() => setEditing(null)}
         onSaved={() => setEditing(null)}
       />
@@ -143,69 +144,10 @@ export function ProvidersSection() {
         </div>
       ) : (
         <div className="space-y-2">
-          {providers.map((p) => {
-            const pickedCount = p.models.filter((m) => m.picked).length;
-            const activeKeys = p.keys.filter((k) => k.enabled && k.hasApiKey).length;
-            const endpointPreview =
-              p.endpoints[p.primaryProtocol] ||
-              p.endpoints.chat ||
-              p.endpoints.anthropic ||
-              p.endpoints.responses ||
-              p.endpoints.gemini;
-
-            return (
-              <div
-                key={p.id}
-                className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 transition hover:border-[var(--border-default)]"
-              >
-                <ActionButton label={p.name} variant="plain" icon={<ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />} iconPosition="after"
-                  type="button"
-                  onClick={() =>
-                    setEditing({
-                      provider: p,
-                      preset: presets.find((x) => x.id === p.presetId),
-                      isNew: false,
-                    })
-                  }
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-[13.5px] font-medium text-[var(--text-primary)]">
-                        {p.name}
-                      </span>
-                      <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                        {p.primaryProtocol}
-                      </span>
-                      {p.lastError && (
-                        <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] text-rose-500">
-                          {t('settings.providers.connError')}
-                        </span>
-                      )}
-                    </div>
-                    <div className="tabular-nums mt-1 flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-[var(--text-muted)]">
-                      {endpointPreview && <span className="max-w-[260px] truncate">{endpointPreview}</span>}
-                      <span className="inline-flex items-center gap-1">
-                        <KeyRound aria-hidden="true" className="h-3 w-3" />
-                        {t('settings.providers.keysCount', { active: activeKeys, total: p.keys.length })}
-                      </span>
-                      <span>
-                        {t('settings.providers.modelsCount', { picked: pickedCount, total: p.models.length })}
-                      </span>
-                    </div>
-                  </div>
-
-                </ActionButton>
-
-                <div className="flex shrink-0 items-center gap-2.5 border-l border-[var(--border-subtle)] pl-3">
-                  <ProviderEnabledControl provider={p} />
-                  <IconButton size="auto" tone="danger" label={t('settings.providers.deleteTitle', { name: p.name })}
-                    icon={<Trash2 className="h-3.5 w-3.5" />}
-                    onClick={() => setConfirmDelete(p)}
-                    className="rounded p-1" />
-                </div>
-              </div>
-            );
+          {providers.map(p => {
+            const targetName = targetNames.get(p.id) ?? p.name;
+            return <ProviderRow key={p.id} provider={p} targetName={targetName} collectionHeading={collectionHeading}
+              onEdit={() => setEditing({ provider: p, targetName, preset: presets.find(x => x.id === p.presetId), isNew: false })} />;
           })}
         </div>
       )}
@@ -389,18 +331,6 @@ export function ProvidersSection() {
         </div>
       </Dialog>
 
-      <ConfirmDialog
-        open={Boolean(confirmDelete)}
-        title={t('settings.providers.deleteTitle', { name: confirmDelete?.name ?? '' })}
-        description={t('settings.providers.deleteDesc')}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={() => {
-          if (confirmDelete) void deleteProvider(confirmDelete.id);
-        }}
-      />
     </div>
   );
 }

@@ -48,6 +48,7 @@ interface ProviderEditorProps {
   provider: ProviderConfig;
   preset?: ProviderPreset;
   isNew?: boolean;
+  targetName?: string;
   onBack: () => void;
   onSaved: (saved: ProviderConfig) => void;
 }
@@ -70,6 +71,7 @@ export function ProviderEditor({
   provider,
   preset,
   isNew = false,
+  targetName,
   onBack,
   onSaved,
 }: ProviderEditorProps) {
@@ -983,6 +985,7 @@ export function ProviderEditor({
             <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
               {creating ? t('provider.editor.newTitle') : draft.name}
             </h3>
+            {!creating && targetName && targetName !== provider.name && <p className="break-all text-[11px] text-[var(--text-muted)]">{targetName}</p>}
             {presetNote && (
               <p className="truncate text-[11.5px] text-[var(--text-muted)]">{presetNote}</p>
             )}

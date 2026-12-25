@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { McpServerConfig } from '@orkeva/shared';
 import { LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
@@ -9,29 +9,17 @@ import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
+import type { McpCatalogSnapshot } from '../../services/mcp-tool-catalog';
+import { createMcpCatalogResource } from './mcp-catalog-owner';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 
-interface ToolItem {
-  name: string;
-  category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
-  permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
-  description: string;
-  descriptionZh: string;
-  source?: 'builtin' | 'mcp';
-  serverName?: string;
-}
-
-interface McpStatusItem {
-  id: string;
-  name: string;
-  enabled: boolean;
-  status: 'connected' | 'connecting' | 'disconnected' | 'error';
-  toolCount: number;
-  tools: string[];
-  error?: string;
-}
+type ToolItem = McpCatalogSnapshot['tools'][number];
+type McpStatusItem = McpCatalogSnapshot['mcpServers'][number];
+const emptyTools: ToolItem[] = [];
+const emptyStatuses: McpStatusItem[] = [];
+const catalogResource = createMcpCatalogResource({ read: apiClient.listBuiltinTools, reconnect: apiClient.reloadMcpServers });
 
 const CATEGORY_LABELS: Record<ToolItem['category'], { zh: string; en: string }> = {
   filesystem: { zh: '文件系统与导航', en: 'Filesystem & Navigation' },
@@ -72,9 +60,12 @@ export function McpSection() {
   const settings = useSettingsStore((s) => s.settings);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
 
-  const [tools, setTools] = useState<ToolItem[]>([]);
-  const [mcpStatuses, setMcpStatuses] = useState<McpStatusItem[]>([]);
-  const [reloading, setReloading] = useState(false);
+  const catalog = useSyncExternalStore(catalogResource.subscribe, catalogResource.getSnapshot, catalogResource.getSnapshot);
+  const tools = catalog.snapshot?.tools ?? emptyTools;
+  const mcpStatuses = catalog.snapshot?.mcpServers ?? emptyStatuses;
+  const reloading = catalog.reconnecting;
+  const changingServers = catalog.configurationPending > 0;
+  const catalogRegion = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(emptyDraft);
   const [adding, setAdding] = useState(false);
   const [addFailed, setAddFailed] = useState(false);
@@ -86,59 +77,25 @@ export function McpSection() {
   const serverList = useRef<HTMLDivElement>(null);
   const addForm = useRef<HTMLFormElement>(null);
   const mounted = useRef(false);
-  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountGeneration = useRef(0);
 
   useEffect(() => {
+    const retire = catalogResource.mount();
     mounted.current = true;
+    mountGeneration.current++;
     return () => {
       mounted.current = false;
-      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+      retire();
     };
   }, []);
 
-  const refreshTools = useCallback(() => {
-    void apiClient
-      .listBuiltinTools()
-      .then((res) => {
-        setTools(res.tools);
-        if (res.mcpServers) setMcpStatuses(res.mcpServers);
-      })
-      .catch(() => {});
-  }, []);
-
-  const scheduleRefresh = useCallback(
-    (ms: number) => {
-      if (!mounted.current) return;
-      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
-      refreshTimerRef.current = setTimeout(() => {
-        refreshTimerRef.current = null;
-        refreshTools();
-      }, ms);
-    },
-    [refreshTools],
-  );
-
-  useEffect(() => {
-    refreshTools();
-  }, [refreshTools]);
-
   const handleReloadMcp = async () => {
     if (addInFlight.current || removalInFlight.current) return;
-    setReloading(true);
-    try {
-      const res = await apiClient.reloadMcpServers();
-      setTools(res.tools);
-      setMcpStatuses(res.mcpServers);
-      const okCount = res.mcpServers.filter((s) => s.status === 'connected').length;
-      notify(
-        isZh ? `MCP 服务已同步（${okCount} 个在线）` : `MCP synced (${okCount} connected)`,
-        { kind: 'info' },
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to reload MCP', { kind: 'error' });
-    } finally {
-      setReloading(false);
-    }
+    const generation = mountGeneration.current;
+    const snapshot = await catalogResource.reconnect();
+    if (!snapshot || !mounted.current || mountGeneration.current !== generation) return;
+    const okCount = snapshot.mcpServers.filter((server) => server.status === 'connected').length;
+    notify(isZh ? `MCP 服务已同步（${okCount} 个在线）` : `MCP synced (${okCount} connected)`, { kind: 'info' });
   };
 
   const groupedTools = useMemo(() => {
@@ -174,6 +131,8 @@ export function McpSection() {
     const name = submitted.name.trim();
     const command = submitted.command.trim();
     if (!current || !name || !command) return;
+    const finish = catalogResource.beginConfiguration();
+    if (!finish) return;
     addInFlight.current = true;
     setAdding(true);
     setAddFailed(false);
@@ -185,20 +144,23 @@ export function McpSection() {
       env: {},
       enabled: true,
     };
+    let accepted = false;
     try {
-      if (!(await patchSettings({ mcpServers: [...current.mcpServers, server] }))) {
+      accepted = await patchSettings({ mcpServers: [...current.mcpServers, server] });
+      if (!mounted.current) return;
+      if (!accepted) {
         setAddFailed(true);
         return;
       }
       // Clear the submitted pair only. Edits made during the request form a
       // new draft even if the user typed back to one of the original values.
       setDraft(latest => latest === submitted ? emptyDraft : latest);
-      scheduleRefresh(900);
     } catch {
-      setAddFailed(true);
+      if (mounted.current) setAddFailed(true);
     } finally {
+      finish(accepted, 900);
       addInFlight.current = false;
-      setAdding(false);
+      if (mounted.current) setAdding(false);
     }
   };
 
@@ -206,9 +168,12 @@ export function McpSection() {
     if (addInFlight.current || removalInFlight.current) return;
     const current = useSettingsStore.getState().settings;
     if (!current) return;
-    void patchSettings({ mcpServers: change(current.mcpServers) }).then(accepted => {
-      if (accepted) scheduleRefresh(refreshDelay);
-    });
+    const finish = catalogResource.beginConfiguration();
+    if (!finish) return;
+    void patchSettings({ mcpServers: change(current.mcpServers) }).then(
+      accepted => finish(accepted, refreshDelay),
+      () => finish(false, refreshDelay),
+    );
   };
   const removeServer = async (id: string, opener: HTMLButtonElement) => {
     if (addInFlight.current || removalInFlight.current) return;
@@ -216,13 +181,16 @@ export function McpSection() {
     const index = servers?.findIndex(server => server.id === id) ?? -1;
     const server = servers?.[index];
     if (!servers || !server) return;
+    const finish = catalogResource.beginConfiguration();
+    if (!finish) return;
     const removal = { server, index };
     const ownedFocus = opener.ownerDocument.activeElement === opener;
     removalInFlight.current = removal;
     setRemoving(removal);
     setRemoveFailedId(null);
+    let accepted = false;
     try {
-      const accepted = await patchSettings({ mcpServers: servers.filter(item => item.id !== id) });
+      accepted = await patchSettings({ mcpServers: servers.filter(item => item.id !== id) });
       if (!mounted.current) return;
       if (accepted) {
         const doc = opener.ownerDocument;
@@ -232,13 +200,13 @@ export function McpSection() {
           // won't turn a held Enter into another removal.
           restoreVisibleFocus(...neighbors.map(id => serverRows.current.get(id)), serverList.current, addForm.current);
         }
-        scheduleRefresh(600);
       } else {
         setRemoveFailedId(id);
       }
     } catch {
       if (mounted.current) setRemoveFailedId(id);
     } finally {
+      finish(accepted, 600);
       removalInFlight.current = null;
       if (mounted.current) setRemoving(null);
     }
@@ -262,12 +230,29 @@ export function McpSection() {
       {/* Live Built-in + MCP Tools Catalog */}
       <SectionCard
         title={
-          isZh
-            ? `可用工程工具集（${tools.length} 个已就绪）`
-            : `Available Engineering Tools (${tools.length} ready)`
+          catalog.snapshot
+            ? (isZh ? `可用工程工具集（${tools.length} 个已就绪）` : `Available Engineering Tools (${tools.length} ready)`)
+            : (isZh ? '可用工程工具集' : 'Available Engineering Tools')
         }
       >
-        <div className="space-y-4 p-4">
+        <div ref={catalogRegion} role="region" aria-label={isZh ? '工程工具列表' : 'Engineering tool catalog'} tabIndex={-1}
+          className="space-y-4 p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]">
+          {(catalog.phase === 'idle' || catalog.phase === 'loading') && <p role="status" className="text-xs text-[var(--text-secondary)]">
+            {catalog.snapshot ? (isZh ? '正在刷新工具列表…' : 'Refreshing tool catalog…') : (isZh ? '正在加载工具列表…' : 'Loading tool catalog…')}
+          </p>}
+          {catalog.phase === 'error' && <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span role="alert" className="text-rose-600 dark:text-rose-300">
+              {catalog.failure === 'reconnect'
+                ? (isZh ? '无法确认 MCP 重新连接结果。' : 'Could not confirm the MCP reconnect.')
+                : (isZh ? '无法加载工具列表。' : 'Could not load the tool catalog.')}
+              {catalog.snapshot && (isZh ? ' 已保留上次确认的工具和状态。' : ' Showing the last confirmed tools and status.')}
+            </span>
+            <ActionButton label={isZh ? '重试工具列表' : 'Retry tool catalog'} variant="ghost" size="xs" touchTarget="comfortable"
+              disabled={reloading} onClick={event => {
+                if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) catalogRegion.current?.focus({ preventScroll: true });
+                void catalogResource.read();
+              }} />
+          </div>}
           {groupedTools.map((group) => (
             <div key={group.category} className="space-y-1.5">
               <div className="text-[11px] font-medium text-[var(--text-muted)]">
@@ -334,7 +319,7 @@ export function McpSection() {
               type="submit"
               variant="primary"
               size="sm"
-              disabled={adding || Boolean(pending) || !draft.name.trim() || !draft.command.trim()} />
+              disabled={reloading || adding || Boolean(pending) || !draft.name.trim() || !draft.command.trim()} />
           </div>
           {addFailed && <p role="alert" className="text-[12px] text-rose-600 dark:text-rose-300">
             {isZh ? '无法添加 MCP 服务，已保留填写内容。请重试。' : 'Could not add the MCP server. Your draft was kept. Try again.'}
@@ -353,7 +338,7 @@ export function McpSection() {
             <ActionButton label={isZh ? '重新连接' : 'Reconnect'} icon={<RefreshCw className={`h-3 w-3 ${reloading ? 'animate-spin' : ''}`} />}
               variant="secondary"
               size="xs"
-              disabled={reloading || adding || Boolean(pending)}
+              disabled={reloading || changingServers || adding || Boolean(pending)}
               onClick={() => void handleReloadMcp()} />
           ) : undefined
         }
@@ -382,7 +367,9 @@ export function McpSection() {
                     ? { label: isZh ? '连接中…' : 'Connecting…', cls: 'bg-sky-500/12 text-sky-500' }
                     : st?.status === 'error'
                       ? { label: isZh ? '连接失败' : 'Error', cls: 'bg-rose-500/12 text-rose-500' }
-                      : { label: isZh ? '未连接' : 'Disconnected', cls: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]' };
+                      : st?.status === 'disconnected'
+                        ? { label: isZh ? '未连接' : 'Disconnected', cls: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]' }
+                        : { label: isZh ? '状态未确认' : 'Status unknown', cls: 'bg-[var(--bg-elevated)] text-[var(--text-muted)]' };
 
               return (
                 <div key={s.id} role="group" aria-label={name} tabIndex={-1}
@@ -412,7 +399,7 @@ export function McpSection() {
                     <Switch
                       aria-label={t('mcp.enableServer', { name })}
                       checked={s.enabled}
-                      disabled={adding || Boolean(pending)}
+                      disabled={reloading || adding || Boolean(pending)}
                       onChange={enabled => changeServers(servers =>
                         servers.map(x => x.id === s.id ? { ...x, enabled } : x), 900)}
                     />
@@ -421,7 +408,7 @@ export function McpSection() {
                       icon={pendingRow ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
                       aria-busy={pendingRow || undefined}
                       aria-disabled={pendingRow || undefined}
-                      disabled={adding || (Boolean(pending) && !pendingRow)}
+                      disabled={reloading || adding || (Boolean(pending) && !pendingRow)}
                       onClick={event => void removeServer(s.id, event.currentTarget)}
                       className="rounded p-1" />
                     {pendingRow && <span role="status" className="sr-only">{t('mcp.removingServer')}</span>}
