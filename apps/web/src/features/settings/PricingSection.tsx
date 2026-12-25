@@ -1,3 +1,4 @@
+import { formatModelPrice } from '../../subsystems/providers/model-price-display';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ModelPricing, ProviderConfig, ProviderModelEntry } from '@orkeva/shared';
 import { DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
@@ -339,9 +340,10 @@ export function PricingSection() {
                       const currencyChanged = restored && restored.operation.expectedCurrency !== authorityCurrency;
                       const busy = pendingRows.has(key);
                       const p = model.pricing;
-                      const sym = p?.currency === 'CNY' ? '¥' : '$';
-                      const fmt = (value?: number) => value === undefined
-                        ? '—' : `${sym}${(value * provider.priceRate).toFixed(value < 1 ? 3 : 2)}`;
+                      const fmt = (value?: number) => formatModelPrice(
+                        value === undefined ? undefined : value * provider.priceRate, p?.currency,
+                        value !== undefined && value < 1 ? 3 : 2,
+                      );
                       return (
                         <tr key={model.id} className="hover:bg-[var(--bg-hover)]">
                           <th scope="row" id={headingId} className="px-4 py-2.5 font-mono text-[11.5px] font-normal text-[var(--text-primary)]">

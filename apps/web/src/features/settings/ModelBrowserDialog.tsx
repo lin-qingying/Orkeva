@@ -1,3 +1,4 @@
+import { formatModelPrice } from '../../subsystems/providers/model-price-display';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { useMemo, useState } from 'react';
 import type { ProviderModelEntry, ProviderProbeResult } from '@orkeva/shared';
@@ -318,7 +319,7 @@ export function ModelBrowserDialog({
                           <ModelCapabilityBadges model={m} chinese={isZh} />
                           {m.pricing?.input !== undefined && m.pricing?.output !== undefined && (
                             <span className="tabular-nums font-mono opacity-85">
-                              ${m.pricing.input} / ${m.pricing.output}
+                              {formatModelPrice(m.pricing.input, m.pricing.currency)} / {formatModelPrice(m.pricing.output, m.pricing.currency)}
                             </span>
                           )}
                         </div>

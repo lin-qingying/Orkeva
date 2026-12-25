@@ -1,3 +1,4 @@
+import { formatModelPrice } from '../../subsystems/providers/model-price-display';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { useEffect, useId, useRef, useState } from 'react';
 import type {
@@ -425,10 +426,8 @@ export function ModelConfigDialog({
             </span>
             {draft.pricing?.input !== undefined || draft.pricing?.output !== undefined ? (
               <span className="font-mono">
-                {(() => {
-                  const sym = draft.pricing?.currency === 'CNY' ? '¥' : '$';
-                  return `In ${sym}${draft.pricing?.input ?? '—'} · Out ${sym}${draft.pricing?.output ?? '—'} / 1M`;
-                })()}
+                {isZh ? '输入' : 'In'} {formatModelPrice(draft.pricing?.input, draft.pricing?.currency)}
+                {' · '}{isZh ? '输出' : 'Out'} {formatModelPrice(draft.pricing?.output, draft.pricing?.currency)} / 1M
               </span>
             ) : (
               <span className="text-[var(--text-muted)]">

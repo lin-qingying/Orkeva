@@ -1,5 +1,5 @@
 import { AssetImage } from '../../components/ui/AssetImage';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowDown,
@@ -37,6 +37,8 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { formatCostUsd, formatDuration, formatTokens } from '../canvas/theme';
 import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
 import { acknowledgedHistory, captureHistoryScope, currentHistoryAction, historyLeaseKey, laterHistoryMessages, sameHistoryVisit, type HistoryScope, type HistoryActionKind } from './chat-history-action';
+import { historyEditDrafts, noHistoryEditDraft, type HistoryEdit } from './history-edit-draft';
+import { chatCardTarget } from './chat-card-target';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 
 function ThinkingDisclosure({
@@ -141,7 +143,6 @@ function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
 
 const historyLeases = createActionLeases();
 const noHistoryBusy = () => false;
-type HistoryEdit = HistoryScope & { messageId: string };
 type HistoryIntent = {
   scope: HistoryScope; kind: HistoryActionKind; messageId: string; later: number; opener: HTMLElement;
   edit?: HistoryEdit; draft?: string; attachments?: ChatMessage['attachments'];
@@ -178,13 +179,27 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const bottomRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<HistoryEdit | null>(null);
   const [historyConfirmation, setHistoryConfirmation] = useState<HistoryIntent | null>(null);
   const pendingHistory = useRef<HistoryIntent | null>(null);
   const historyKey = taskModel ? historyLeaseKey({ taskId: taskModel.id, createdAt: taskModel.createdAt }) : '';
   const historyBusy = useSyncExternalStore(historyLeases.subscribe, () => Boolean(historyKey && historyLeases.busy(historyKey)), noHistoryBusy);
   const closeHistoryConfirmation = () => { pendingHistory.current = null; setHistoryConfirmation(null); };
-  const [editDraft, setEditDraft] = useState('');
+  const historyDraft = useSyncExternalStore(historyEditDrafts.subscribe, () => historyEditDrafts.get(historyKey), noHistoryEditDraft);
+  const editing = historyDraft?.session;
+  const editDraft = historyDraft?.text ?? '';
+  const focusNewEdit = useRef<HistoryEdit | undefined>(undefined);
+  const attachEditor = useCallback((textarea: HTMLTextAreaElement | null) => {
+    const current = historyEditDrafts.get(historyKey);
+    if (!textarea || !editing || current?.session !== editing) return;
+    const { start, end, direction } = current.selection;
+    if (focusNewEdit.current === editing) {
+      focusNewEdit.current = undefined;
+      textarea.focus();
+    }
+    textarea.setSelectionRange(start, end, direction);
+    // Restore the saved selection on attachment, not on every keystroke.
+    // Drawer controls retain their own deliberate focus handoff.
+  }, [editing, historyKey]);
   const [expandedOrch, setExpandedOrch] = useState<Record<string, boolean>>({});
 
   const streamingEntries: Array<[string, StreamingChatDraft]> = Object.entries(streamingMessages);
@@ -215,9 +230,18 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const handleActionCardClick = (card: ChatActionCard) => {
-    if (activeTaskId) setForceCanvasTask(activeTaskId);
-    if (card.targetNodeIds[0]) selectNode(card.targetNodeIds[0]);
-    else if (card.targetEdgeIds[0]) selectEdge(card.targetEdgeIds[0]);
+    const state = useGraphStore.getState();
+    if (!taskModel || state.activeTaskId !== taskModel.id || state.activeTask?.createdAt !== taskModel.createdAt ||
+        state.getTaskVisit() !== chatVisit || state.loadingTask) return;
+    const graph = state.graph?.taskId === taskModel.id ? state.graph : null;
+    const target = chatCardTarget(card, graph);
+    if (card.kind === 'edge_updated' && !target) {
+      notify(isZh ? '该连线已不可用。' : 'This connection is no longer available.', { kind: 'warning', announce: true });
+      return;
+    }
+    setForceCanvasTask(taskModel.id);
+    if (target?.kind === 'node') selectNode(target.id);
+    else if (target?.kind === 'edge') selectEdge(target.id);
   };
 
   const guardTaskVisit = (taskId: string) => {
@@ -322,8 +346,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         if (isCurrent() && res.messages && res.chatRevision !== undefined &&
             res.chatRevision >= useGraphStore.getState().chatRevision) {
           replaceMessages(res.messages, res.chatRevision);
-          setEditing(current => current === intent.edit ? null : current);
         }
+        if (intent.edit) historyEditDrafts.clear(historyLeaseKey(scope), intent.edit);
       }
     } catch {
       if (isCurrent()) {
@@ -363,20 +387,28 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const handleCommitEditResend = (origMsg: ChatMessage, opener: HTMLElement) => {
     const trimmed = editDraft.trim();
     const state = useGraphStore.getState();
-    if (!trimmed || !editing || editing.messageId !== origMsg.id ||
-        !currentHistoryAction(editing, state, 'edit', origMsg.id)) return;
+    const scope = captureLiveHistory();
+    if (!trimmed || !editing || !scope || editing.messageId !== origMsg.id ||
+        editing.taskId !== scope.taskId || editing.createdAt !== scope.createdAt ||
+        editing.projectId !== scope.projectId || editing.revision !== scope.revision ||
+        !currentHistoryAction(scope, state, 'edit', origMsg.id)) return;
     const original = state.messages.find(m => m.id === origMsg.id);
     const later = laterHistoryMessages(state.messages, 'edit', origMsg.id);
     if (!original || later === undefined) return;
-    requestHistory({ scope: editing, kind: 'edit', messageId: origMsg.id, later, opener,
+    requestHistory({ scope, kind: 'edit', messageId: origMsg.id, later, opener,
       edit: editing, draft: trimmed, attachments: original.attachments });
   };
 
-  const ownsEdit = editing !== null && editing.taskId === activeTaskId &&
-    editing.createdAt === taskModel?.createdAt && editing.visit === chatVisit;
-  const staleDraft = editing !== null && (!ownsEdit || editing.projectId !== taskModel?.projectId || editing.revision !== chatRevision);
-  const detachedDraft = ownsEdit && editing !== null &&
-    !messages.some((message) => message.id === editing.messageId);
+  const ownsEdit = Boolean(editing && editing.taskId === activeTaskId && editing.createdAt === taskModel?.createdAt);
+  const staleDraft = editing !== undefined && (!ownsEdit || editing.projectId !== taskModel?.projectId || editing.revision !== chatRevision);
+  const detachedDraft = ownsEdit && editing !== undefined &&
+    !messages.some((message) => message.id === editing.messageId && message.role === 'user');
+  const saveEditSelection = (textarea: HTMLTextAreaElement) => {
+    if (!editing) return;
+    historyEditDrafts.change(historyKey, editing, textarea.value, {
+      start: textarea.selectionStart, end: textarea.selectionEnd, direction: textarea.selectionDirection,
+    });
+  };
   const renderEditor = (message?: ChatMessage) => (
     <div className="w-full max-w-[88%] space-y-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-composer)] p-3 shadow-xs">
       {(!message || staleDraft) && (
@@ -386,16 +418,18 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         </p>
       )}
       <textarea
-        autoFocus
+        ref={attachEditor}
         aria-label={isZh ? '编辑草稿' : 'Edit draft'}
         rows={3}
         disabled={sendingMessage || historyBusy}
         value={editDraft}
-        onChange={(e) => setEditDraft(e.target.value)}
+        onChange={(e) => saveEditSelection(e.currentTarget)}
+        onSelect={(e) => saveEditSelection(e.currentTarget)}
+        onBlur={(e) => saveEditSelection(e.currentTarget)}
         className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--text-primary)] outline-none"
       />
       <div className="flex justify-end gap-1.5">
-        <ActionButton label={t('common.cancel')} icon={<X className="h-3 w-3" />} variant="ghost" size="xs" disabled={sendingMessage || historyBusy} onClick={() => setEditing(null)} />
+        <ActionButton label={t('common.cancel')} icon={<X className="h-3 w-3" />} variant="ghost" size="xs" disabled={sendingMessage || historyBusy} onClick={() => { if (editing) historyEditDrafts.clear(historyKey, editing); }} />
         {message && (
           <Button
             variant="primary"
@@ -436,7 +470,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             <div className={standalone ? 'space-y-7' : 'space-y-5'}>
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
-                const isEditing = ownsEdit && editing !== null && editing.messageId === msg.id;
+                const isEditing = isUser && ownsEdit && editing !== undefined && editing.messageId === msg.id;
 
                 if (isUser) {
                   const number = ++userMessageNumber;
@@ -493,12 +527,14 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                               onClick={() => handleCopy(msg.id, msg.content)} />
                             <IconButton size="xs" visibility="contextual" label={isZh ? '编辑并重发' : 'Edit & resend'}
                               aria-label={isZh ? `编辑并重发第 ${number} 条消息` : `Edit & resend message ${number}`}
-                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || historyBusy || chatRevision < 0}
+                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || historyBusy || chatRevision < 0 || !!editing}
                               onClick={() => {
                                 const scope = captureLiveHistory();
                                 if (!scope || !currentHistoryAction(scope, useGraphStore.getState(), 'edit', msg.id)) return;
-                                setEditDraft(msg.content);
-                                setEditing({ ...scope, messageId: msg.id });
+                                const session = { taskId: scope.taskId, createdAt: scope.createdAt,
+                                  projectId: scope.projectId, revision: scope.revision, messageId: msg.id };
+                                focusNewEdit.current = session;
+                                if (!historyEditDrafts.start(historyKey, session, msg.content)) focusNewEdit.current = undefined;
                               }} />
                           </div>
                         </>

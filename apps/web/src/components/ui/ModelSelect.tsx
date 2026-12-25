@@ -49,7 +49,6 @@ export function ModelPickerPanel({
   const searchLabel = isZh ? '搜索模型' : 'Search models';
   const composition = useEditorComposition();
   const [query, setQuery] = useState('');
-  const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const configureRef = useRef<HTMLButtonElement>(null);
@@ -84,7 +83,7 @@ export function ModelPickerPanel({
 
   const flatValues = useMemo<string[]>(() => {
     const list: string[] = [];
-    if (allowUnset && !query.trim() && options.length > 0) {
+    if (allowUnset && !query.trim()) {
       list.push('');
     }
     for (const g of filteredGroups) {
@@ -93,7 +92,11 @@ export function ModelPickerPanel({
       }
     }
     return list;
-  }, [allowUnset, filteredGroups, options.length, query]);
+  }, [allowUnset, filteredGroups, query]);
+
+  const selectedIndex = flatValues.indexOf(value);
+  const [activeIdx, setActiveIdx] = useState(() => selectedIndex >= 0 ? selectedIndex : 0);
+  const unavailable = Boolean(value && !options.some(item => item.value === value));
 
   useEffect(() => {
     const idx = flatValues.indexOf(value);
@@ -156,6 +159,9 @@ export function ModelPickerPanel({
         />
       </div>
 
+      {unavailable && <p role="status" className="break-all px-3.5 py-2 text-[11.5px] text-[var(--text-muted)]">
+        {t('common.modelUnavailable', { reference: value })}
+      </p>}
       {options.length === 0 ? (
         <div className="px-3 py-5 text-center">
           <p role="status" className="text-[12px] text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
@@ -264,6 +270,8 @@ export function ModelPickerPanel({
 interface ModelSelectProps {
   value: string;
   ariaLabel?: string;
+  ariaDescribedBy?: string;
+  ariaBusy?: boolean;
   options?: CatalogModelOption[];
   onChange: (modelId: string) => void;
   allowUnset?: boolean;
@@ -277,6 +285,8 @@ interface ModelSelectProps {
 export function ModelSelect({
   value,
   ariaLabel,
+  ariaDescribedBy,
+  ariaBusy,
   options: providedOptions,
   onChange,
   allowUnset = false,
@@ -286,7 +296,7 @@ export function ModelSelect({
   variant = 'field',
   className = '',
 }: ModelSelectProps) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const isZh = locale === 'zh-CN';
   const catalog = useModelCatalog();
   const options = providedOptions ?? catalog.options;
@@ -333,25 +343,22 @@ export function ModelSelect({
     position: updatePosition, onClose: () => setOpen(false), focusOnOpen: true,
   });
 
-  const displayLabel =
-    current?.label ??
-    (allowUnset && value === '' && unsetLabel
-      ? unsetLabel
-      : isZh
-        ? '请选择模型'
-        : 'Select model');
+  const displayLabel = current?.label ?? (value
+    ? t('common.modelUnavailable', { reference: value })
+    : allowUnset ? unsetLabel ?? t('common.inherit') : isZh ? '请选择模型' : 'Select model');
 
   const isGhost = variant === 'ghost';
 
   return (
-    <div className={`relative inline-block ${className}`}>
+    <div className={`relative inline-block min-w-0 ${className}`}>
       <button
         ref={triggerRef}
         type="button"
         aria-haspopup="dialog"
         aria-label={labelledBy ? undefined : ariaLabel}
         aria-labelledby={labelledBy}
-        aria-describedby={[labelledBy || ariaLabel ? valueId : undefined, describedBy].filter(Boolean).join(' ') || undefined}
+        aria-describedby={[labelledBy || ariaLabel ? valueId : undefined, describedBy, ariaDescribedBy].filter(Boolean).join(' ') || undefined}
+        aria-busy={ariaBusy || undefined}
         aria-expanded={open}
         aria-controls={open && pos ? popoverId : undefined}
         onClick={event => {

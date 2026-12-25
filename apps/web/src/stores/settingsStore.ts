@@ -98,7 +98,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         }
         return result.settings;
       });
-      const accepted = desired === undefined || desired === settings.canvas.executionMode;
+      const modeAccepted = desired === undefined || desired === settings.canvas.executionMode;
+      const rolesAccepted = Object.entries(patch.roleModels ?? {}).every(([role, value]) =>
+        value === undefined || Object.is(settings.roleModels[role as keyof AppSettings['roleModels']], value));
+      const accepted = modeAccepted && rolesAccepted;
       // Keep newer optimistic edits visible, but still acknowledge this write.
       if (seq !== patchSeq) return accepted;
       set({ settings, readStatus: 'loaded', syncStatus: accepted ? 'saved' : 'error' });

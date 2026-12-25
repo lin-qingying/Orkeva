@@ -43,6 +43,19 @@ describe('settings store acceptance', () => {
     await expect(second).resolves.toBe(false);
     expect(useSettingsStore.getState().settings?.keybindings).toEqual(accepted.keybindings);
   });
+  it('acknowledges only the requested role leaves and rejects a weak successful receipt', async () => {
+    const authority = AppSettingsSchema.parse({ roleModels: { defaultModel: 'removed/model', assistant: 'other/model' } });
+    client.getSettings.mockResolvedValueOnce({ settings: authority });
+    await useSettingsStore.getState().loadSettings();
+    client.updateSettings.mockResolvedValueOnce({ settings: authority });
+    await expect(useSettingsStore.getState().patchSettings({ roleModels: { defaultModel: '' } })).resolves.toBe(false);
+    expect(useSettingsStore.getState()).toMatchObject({ settings: authority, syncStatus: 'error' });
+    const cleared = applySettingsPatch(authority, { roleModels: { defaultModel: '' } });
+    client.updateSettings.mockResolvedValueOnce({ settings: cleared });
+    await expect(useSettingsStore.getState().patchSettings({ roleModels: { defaultModel: '' } })).resolves.toBe(true);
+    expect(useSettingsStore.getState().settings?.roleModels).toMatchObject({ defaultModel: '', assistant: 'other/model' });
+  });
+
   it('does not substitute confirmed autopilot for a rejected plan-first choice', async () => {
     client.updateSettings.mockRejectedValueOnce(new Error('settings rejected'));
     const patch = { canvas: { executionMode: 'plan_first' as const } };

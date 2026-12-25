@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { AssistantModelPoolScope, ProviderConfig, ProviderPreset } from '@orkeva/shared';
+import { useId, useRef, useState } from 'react';
+import type { AssistantModelPoolScope, ProviderConfig, ProviderPreset, RoleModelMapping } from '@orkeva/shared';
 import { Check, ChevronRight, KeyRound, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -13,6 +13,35 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { ProviderEditor } from './ProviderEditor';
+
+/** Role assignments remain editable even with no currently executable models.
+ * Keep each receipt attached to its own role instead of treating the latest
+ * unrelated Settings save as acknowledgement of this selection. */
+function RoleModelField({ role, label, value }: { role: keyof RoleModelMapping; label: string; value: string }) {
+  const { t } = useI18n();
+  const patch = useSettingsStore(state => state.patchSettings);
+  const feedbackId = useId();
+  const owner = useRef(0);
+  const [phase, setPhase] = useState<'idle' | 'pending' | 'failed'>('idle');
+  const select = async (next: string) => {
+    if (value === next && phase !== 'failed') return;
+    const request = ++owner.current;
+    setPhase('pending');
+    const accepted = await patch({ roleModels: { [role]: next } }).catch(() => false);
+    if (request === owner.current) setPhase(accepted ? 'idle' : 'failed');
+  };
+  return <FieldRow layout="stacked" label={label} control={
+    <>
+      <ModelSelect size="sm" align="left" allowUnset
+        unsetLabel={t(role === 'defaultModel' ? 'settings.providers.roleDefaultUnset' : 'common.inherit')}
+        value={value} onChange={next => void select(next)} className="w-full"
+        ariaDescribedBy={phase === 'failed' ? feedbackId : undefined} ariaBusy={phase === 'pending'} />
+      {phase === 'failed' && <p id={feedbackId} role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
+        {t('settings.providers.roleSaveFailed')}
+      </p>}
+    </>
+  } />;
+}
 
 export function ProvidersSection() {
   const { t, locale } = useI18n();
@@ -178,40 +207,23 @@ export function ProvidersSection() {
       {settings && (
         <SectionCard title={t('settings.providers.roleModelsTitle')}>
           <div className="p-4">
-            {catalogModels.length === 0 ? (
-              <p className="text-[12px] text-[var(--text-muted)]">
+            {catalogModels.length === 0 && (
+              <p className="mb-3 text-[12px] text-[var(--text-muted)]">
                 {t('settings.providers.roleModelsEmpty')}
               </p>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {(
-                  [
-                    ['defaultModel', t('settings.providers.roleDefault')],
-                    ['assistant', t('settings.providers.roleAssistant')],
-                    ['explore', t('settings.providers.roleExplore')],
-                    ['code', t('settings.providers.roleCode')],
-                    ['verify', t('settings.providers.roleVerify')],
-                    ['fix', t('settings.providers.roleFix')],
-                  ] as const
-                ).map(([roleKey, label]) => (
-                  <FieldRow key={roleKey} layout="stacked" label={label} control={
-                    <ModelSelect
-                      size="sm"
-                      align="left"
-                      allowUnset
-                      unsetLabel={t('common.inherit')}
-                      value={settings.roleModels[roleKey]}
-                      onChange={(val) =>
-                        void patchSettings({
-                          roleModels: { [roleKey]: val },
-                        })
-                      }
-                      className="w-full"
-                    />
-                  } />
-                ))}
-              </div>
             )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {([
+                ['defaultModel', t('settings.providers.roleDefault')],
+                ['assistant', t('settings.providers.roleAssistant')],
+                ['explore', t('settings.providers.roleExplore')],
+                ['code', t('settings.providers.roleCode')],
+                ['verify', t('settings.providers.roleVerify')],
+                ['fix', t('settings.providers.roleFix')],
+              ] as const).map(([role, label]) => (
+                <RoleModelField key={role} role={role} label={label} value={settings.roleModels[role]} />
+              ))}
+            </div>
           </div>
         </SectionCard>
       )}

@@ -12,6 +12,7 @@ import { exerciseComponentAccessibility } from './component-accessibility-browse
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseCanvasNodeNames } from './canvas-node-names-browser.mjs';
+import { exerciseCanvasDropContract } from './canvas-drop-contract-browser.mjs';
 import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownership-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
@@ -30,6 +31,7 @@ import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
 import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactHttpAcknowledgement, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
 import { exerciseConversationHistoryConfirmation } from './conversation-history-confirmation-browser.mjs';
+import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
@@ -50,17 +52,20 @@ import { exerciseShortcutConflictTruthfulness } from './shortcut-conflict-truthf
 import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
+import { exerciseRoleModelRecovery } from './role-model-recovery-browser.mjs';
 import { exerciseDetachedProviderRate, exerciseProviderGeneralPricingIsolation, exerciseProviderRate } from './provider-rate-browser.mjs';
 import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProviderEditorNestedDraft, exerciseProviderEditorRawValidation, exerciseProviderEditorLifetime, exerciseProviderPasswordTargets } from './provider-editor-save-browser.mjs';
 import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownership-browser.mjs';
+import { exerciseModelCurrency } from './model-currency-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
 import { exerciseAssistantDrawerFocus } from './assistant-drawer-focus-browser.mjs';
 import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs';
 import { exercisePaneSizing } from './pane-sizing-browser.mjs';
+import { exerciseDocumentLocale } from './document-locale-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
@@ -373,6 +378,7 @@ try {
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasNodeNames(browser, { url, projectRoot: latest }, locale);
+    for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasDropContract(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseCheckpointRestoreOwnership(browser, { url, projectRoot: latest }, locale);
     await exerciseToolWorkbenchStdinOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
@@ -392,6 +398,7 @@ try {
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseConversationHistoryConfirmation(browser, { url, projectRoot: latest });
+    await exerciseHistoryEditOwnership(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
@@ -404,6 +411,7 @@ try {
     await exerciseTitleBarHitTargets(browser, { url });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseDocumentLocale(browser, { url }, locale);
     await exerciseSettingsCloseScope(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exercisePaneSizing(browser, { url, projectRoot: latest }, locale);
     await exerciseGraphlessWorkbenchActions(browser, { url, projectRoot: latest });
@@ -424,6 +432,7 @@ try {
     await exerciseDialogTabVisibility(browser, { url });
     await exerciseProviderModelActions(browser, { url });
     await exerciseProviderDiscoveryOwnership(browser, { url });
+    await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
     await exerciseModelPricing(browser, { url });
     await exerciseModelPricingResetTargets(browser, { url });
@@ -443,6 +452,7 @@ try {
     await exerciseSidebarActionNames(browser, { url });
     await exerciseSelectAnchor(browser, { url });
     await exerciseModelSelectAnchor(browser, { url });
+    await exerciseRoleModelRecovery(browser, { url });
     await exerciseKeybindingNativeActivation(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) {
       for (const scenario of ['plain', 'ime', 'custom-left', 'custom-ctrl', 'reverse', 'capture', 'picker']) {

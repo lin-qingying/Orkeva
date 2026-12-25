@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { hasOpenDialogs } from '../../components/ui/dialog-layer';
 import {
   ContextMenu, contextMenuOpening, dismissContextMenu, isContextMenuKey,
   type ContextMenuGroup, type ContextMenuItem, type ContextMenuOpening,
@@ -52,15 +53,16 @@ import { CanvasWorkspace } from './CanvasWorkspace';
 import { CanvasZoomActions } from './CanvasZoomActions';
 import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
 import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
-import { didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope } from './canvas-inspector-placement';
+import { didInspectorVisitChange, inspectorPlacementScope, type InspectorPlacement } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
+import { canvasFileDropPolicy, carriesCanvasFiles, containsDroppedDirectory, prepareCanvasDrop, canvasDropErrorMessage } from './canvas-file-drop';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { NodeComposerDialog } from './NodeComposerDialog';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
 import { canvasNodeTargetName } from './node-action-target';
-import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from './canvas-task-visit';
+import { captureCanvasTaskSession, captureCanvasTaskVisit, isCurrentCanvasTaskSession, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from './canvas-task-visit';
 import { OrkevaNodeRouter, type SemanticFlowNode } from './nodes/OrkevaNodeRouter';
 import { ToolWorkbenchDialog } from './ToolWorkbenchDialog';
 import {
@@ -607,34 +609,61 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     graph?.status === 'planning' ||
     (activeTaskId != null && planningPendingTaskId === activeTaskId);
 
-  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>, useDefaultPos = false) => {
+  const dropPolicy = (e: React.DragEvent<HTMLDivElement>, placement: 'canvas' | InspectorPlacement) =>
+    e.defaultPrevented ? 'native' : canvasFileDropPolicy(e.currentTarget, e.target, carriesCanvasFiles(e.dataTransfer),
+      placement, hasOpenDialogs());
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>, placement: 'canvas' | InspectorPlacement = 'canvas') => {
+    const policy = dropPolicy(e, placement);
+    if (policy === 'native') return;
     e.preventDefault();
-    if (!activeTaskId) return;
-    const files = Array.from(e.dataTransfer.files ?? []);
-    if (files.length === 0) return;
+    if (policy === 'block-file') e.dataTransfer.dropEffect = 'none';
+  };
+
+  const handleDropFiles = async (e: React.DragEvent<HTMLDivElement>, useDefaultPos = false,
+    placement: 'canvas' | InspectorPlacement = 'canvas') => {
+    const policy = dropPolicy(e, placement);
+    if (policy === 'native') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (policy !== 'canvas') return;
+    const origin = captureCanvasTaskSession(useGraphStore.getState());
+    if (!origin || origin.taskId !== activeTaskId) return;
+    const current = () => {
+      const route = useLayoutStore.getState().route;
+      return route.kind === 'task' && route.taskId === origin.taskId && isCurrentCanvasTaskSession(origin, useGraphStore.getState());
+    };
+    if (!current()) return;
+    const files = Array.from(e.dataTransfer.files);
+    const reject = (reason: Parameters<typeof canvasDropErrorMessage>[0]) =>
+      notify(canvasDropErrorMessage(reason, isZh), { kind: 'error', announce: true });
+    if (containsDroppedDirectory(e.dataTransfer)) { reject('invalid-selection'); return; }
+    if (!files.length) return;
 
     const dropFlowPos = useDefaultPos
       ? { x: 160, y: 180 }
       : screenToFlowPosition({ x: e.clientX, y: e.clientY });
-    for (let i = 0; i < Math.min(files.length, 4); i++) {
-      const f = files[i]!;
-      const mime = f.type || 'application/octet-stream';
+    const prepared = await prepareCanvasDrop(files);
+    if (!current()) return;
+    if ('reason' in prepared) { reject(prepared.reason); return; }
+
+    for (let i = 0; i < prepared.files.length; i++) {
+      if (!current()) return;
+      const { file: f, mime, text } = prepared.files[i]!;
       const isImg = mime.startsWith('image/');
       const isVid = mime.startsWith('video/');
       const isAud = mime.startsWith('audio/');
-      const isText = mime.startsWith('text/') || /\.(md|txt|json|ts|tsx|js|py)$/i.test(f.name);
 
       try {
-        if (isText) {
-          const text = await f.text();
-          await apiClient.createNode(activeTaskId, {
+        if (text !== undefined) {
+          await apiClient.createNode(origin.taskId, {
             title: f.name,
             type: 'artifact',
             nodeKind: 'artifact',
             position: { x: dropFlowPos.x + i * 40, y: dropFlowPos.y + i * 40 },
             artifactEntity: {
               kind: 'document',
-              content: text.slice(0, 40_000),
+              content: text,
               fileName: f.name,
               mimeType: mime,
               revisions: [
@@ -643,7 +672,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                   version: 1,
                   createdAt: Date.now(),
                   editedBy: 'user',
-                  content: text.slice(0, 40_000),
+                  content: text,
                 },
               ],
               activeVersion: 1,
@@ -656,12 +685,14 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
             reader.onerror = () => reject(new Error('File read failed'));
             reader.readAsDataURL(f);
           });
-          const { asset } = await apiClient.uploadTaskAsset(activeTaskId, {
+          if (!current()) return;
+          const { asset } = await apiClient.uploadTaskAsset(origin.taskId, {
             dataUrl,
             fileName: f.name,
             mimeType: mime,
           });
-          await apiClient.createNode(activeTaskId, {
+          if (!current()) return;
+          await apiClient.createNode(origin.taskId, {
             title: f.name,
             type: 'artifact',
             nodeKind: 'artifact',
@@ -685,9 +716,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
             },
           });
         }
-        notify(`${isZh ? '已拖入素材节点' : 'Dropped asset'}: ${f.name}`, { kind: 'success' });
-      } catch (err) {
-        notify(err instanceof Error ? err.message : 'Upload failed', { kind: 'error' });
+        if (current()) notify(`${isZh ? '已拖入素材节点' : 'Dropped asset'}: ${f.name}`, { kind: 'success', announce: true });
+      } catch {
+        if (current()) notify(`${isZh ? '无法导入文件' : 'Could not import file'}: ${f.name}`, { kind: 'error', announce: true });
       }
     }
   };
@@ -697,10 +728,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       <div
         ref={containerRef}
         data-canvas-workspace-surface
-        onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-        }}
-        onDrop={(e) => void handleDropFiles(e, true)}
+        onDragOver={e => handleDragOver(e)}
+        onDrop={e => void handleDropFiles(e, true)}
         className="relative flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] px-6 text-center"
       >
         {graph?.planningError && (
@@ -809,15 +838,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const inspector = (
     <div
       className="h-full"
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-      }}
-      onDrop={(event) => {
-        const behavior = followInspectorFileDrop(inspectorPlacement,
-          event.dataTransfer.types.includes('Files') || event.dataTransfer.files.length > 0);
-        if (behavior === 'canvas') void handleDropFiles(event, false);
-        else if (behavior === 'block-file') event.preventDefault();
-      }}
+      onDragOver={event => handleDragOver(event, inspectorPlacement)}
+      onDrop={event => void handleDropFiles(event, false, inspectorPlacement)}
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
         scheduleInspectionFocusReturn(event.target);
@@ -843,10 +865,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       onPointerDownCapture={(event) => {
         if (event.isPrimary) lastPointer.current = event.pointerId;
       }}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) e.preventDefault();
-      }}
-      onDrop={(e) => void handleDropFiles(e, false)}
+      onDragOver={e => handleDragOver(e)}
+      onDrop={e => void handleDropFiles(e, false)}
       data-canvas-node-interaction=""
       onKeyDownCapture={(event) => {
         const target = event.target;

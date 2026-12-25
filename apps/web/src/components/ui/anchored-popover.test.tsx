@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { plainPopoverKey } from './anchored-popover';
 import { FieldControlLabelContext } from './field-control-labels';
-import { ModelPickerPanel } from './ModelSelect';
+import { ModelPickerPanel, ModelSelect } from './ModelSelect';
 import { Select } from './Select';
 import type { CatalogModelOption } from '../../subsystems/providers/useModelCatalog';
 
@@ -52,5 +52,21 @@ describe('anchored popup keyboard and names', () => {
     expect(markup).toContain('role="option" aria-selected="true" tabindex="-1"');
     expect(markup).toContain('role="option" aria-selected="false" tabindex="-1"');
     expect(markup).toContain('Fixture Models');
+  });
+
+  it('keeps unknown saved references distinct from an unset optional or ordinary model picker', () => {
+    const missing = 'deleted-provider/previous-model';
+    const markup = renderToStaticMarkup(<ModelSelect value={missing} options={[]} allowUnset onChange={vi.fn()} />);
+    expect(markup).toContain(missing);
+    const absent = renderToStaticMarkup(<ModelSelect value="" options={[]} allowUnset unsetLabel="Explicitly clear" onChange={vi.fn()} />);
+    expect(absent).toContain('Explicitly clear');
+    expect(absent).not.toContain(missing);
+    const allowed = renderToStaticMarkup(<ModelPickerPanel value={missing} options={[]} allowUnset unsetLabel="Explicitly clear" onSelect={vi.fn()} />);
+    expect(allowed).toContain(missing);
+    expect(allowed).toContain('Explicitly clear');
+    expect(allowed.match(/role="option"/g)).toHaveLength(1);
+    const required = renderToStaticMarkup(<ModelPickerPanel value={missing} options={[]} onSelect={vi.fn()} />);
+    expect(required).toContain(missing);
+    expect(required).not.toContain('role="option"');
   });
 });
