@@ -12,6 +12,7 @@ import { canonicalGestureExpression, parseGestureExpression } from '../../subsys
 import { isDefinitelySystemReserved } from '../../subsystems/keybindings/candidate-selection';
 import { KEYBINDING_DEFINITIONS } from '../../subsystems/keybindings/registry';
 import { shortcutPlatform } from '../../subsystems/keybindings/runtime';
+import { bindingComboForPlatform, editBindingCombo } from '../../subsystems/keybindings/keymap';
 import { suspendWorkbenchShortcutInput } from '../../subsystems/keybindings/recording';
 import { ShortcutCaptureField } from './ShortcutCaptureField';
 import { bindingOverlaps, validCondition } from './keybinding-settings-model';
@@ -81,7 +82,9 @@ export function BindingEditor({
   const pickerId = useId();
   const footer = useRef<HTMLElement>(null);
   const hiddenTail = useRef<string[]>([]);
-  const [steps, setSteps] = useState(() => shortcutEditorSteps(initial.combo));
+  const platform = shortcutPlatform();
+  const initialGesture = bindingComboForPlatform(initial, platform);
+  const [steps, setSteps] = useState(() => shortcutEditorSteps(initialGesture));
   const [raw, setRaw] = useState<string>();
   const [when, setWhen] = useState(initial.when ?? '');
   const [scope, setScope] = useState(initial.scope);
@@ -101,6 +104,11 @@ export function BindingEditor({
   const visibleSteps = fromRaw ? shortcutEditorSteps(fromRaw) : steps;
   const ready = raw !== undefined ? fromRaw || null : shortcutEditorExpression(steps);
   const displayExpression = raw ?? (steps.length === 1 ? steps[0] : 'Seq:' + steps.join('>>')) ?? '';
+  // An existing binding may be intentionally unbound here and still active elsewhere.
+  // Metadata remains editable without creating a new shortcut on this platform.
+  const canPreserveBlank = initialGesture === '' && displayExpression === '' &&
+    (Boolean(initial.combo) || Object.values(initial.platformCombos ?? {}).some(Boolean));
+  const canSave = ready !== null || canPreserveBlank;
   const proposedScope = shortcutEditorScope(initial.commandId, scope);
   const validScope = /^[A-Za-z_][A-Za-z0-9._-]{0,119}$/.test(proposedScope);
   const numericPriority = Number(priority);
@@ -120,18 +128,15 @@ export function BindingEditor({
       (zh ? '参数必须是有效的 JSON。' : 'Arguments must be valid JSON.') : undefined;
   const reserved = Boolean(ready && isDefinitelySystemReserved(ready));
   const proposed: KeymapBinding = {
-    ...initial,
-    combo: ready ?? '',
+    ...editBindingCombo(initial, platform, ready ?? ''),
     when: when.trim() || undefined,
     scope: proposedScope,
     priority: numericPriority,
     args: parsedArgs,
     allowWhileTyping: typing,
     allowWithModal: pickerCommand || modal,
-    platformCombos: initial.platformCombos?.[shortcutPlatform()] ?
-      { ...initial.platformCombos, [shortcutPlatform()]: ready ?? '' } : initial.platformCombos,
   };
-  const overlaps = ready && !error ? bindingOverlaps(proposed, siblings) : [];
+  const overlaps = ready && !error ? bindingOverlaps({ ...proposed, combo: ready }, siblings) : [];
   const exact = overlaps.filter(hit => hit.type === 'exact');
   const hasAssignedShortcut = overlaps.some(hit => hit.type === 'exact' || hit.type === 'conditional');
   const replaceable = exact.every(hit => canReplace?.(hit.id) ?? true) ? exact.map(hit => hit.id) : [];
@@ -200,7 +205,7 @@ export function BindingEditor({
     setSteps(next.length ? next : ['']);
   };
   const save = async (disableIds: string[] = []) => {
-    if (!ready || error || reserved || savingRequest.current) return;
+    if (!canSave || error || reserved || savingRequest.current) return;
     savingRequest.current = true;
     setSaving(true);
     setFailed(false);
@@ -218,7 +223,7 @@ export function BindingEditor({
   const secondLabel = zh ? '第二次按下' : 'Second stroke';
   const accept = () => {
     if (error || reserved) return;
-    if (!ready) {
+    if (!canSave) {
       const missing = visibleSteps.findIndex(step => !step);
       if (missing >= 0) captureFields.current[missing]?.focus({ preventScroll: true });
       return;
@@ -366,7 +371,7 @@ export function BindingEditor({
           variant="primary" data-shortcut-keep={exact.length > 0 ? "" : undefined}
           className="relative" fixedShortcut={acceptingField !== null && !exact.length && !saving ? fixedBindingEditorConfirmation : undefined}
           hintMode="always" hintPlacement="above-end" hintVariant="compact"
-          disabled={!ready || Boolean(error) || reserved || saving} onClick={() => void save()}>
+          disabled={!canSave || Boolean(error) || reserved || saving} onClick={() => void save()}>
           {saving ? (zh ? '保存中' : 'Saving…') : exact.length ? (zh ? '同时保留' : 'Keep both') : (zh ? '确定' : 'OK')}
         </ActionButton>
       </footer>

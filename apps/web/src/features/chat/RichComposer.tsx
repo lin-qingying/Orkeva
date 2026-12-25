@@ -32,6 +32,7 @@ import { stopPopupEvent, useComboboxResults } from '../../components/ui/combobox
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { plainEditorEnterDecision, useEditorComposition } from '../../components/ui/editor-composition';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
+import { ExecutionModeFeedback } from '../../components/ui/ExecutionModeFeedback';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -305,7 +306,8 @@ export function RichComposer({
   const loadingSettings = useSettingsStore((s) => s.loading);
   const loadingProjects = useProjectStore((s) => s.loading);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
-  const executionMode = settings?.canvas.executionMode ?? 'autopilot';
+  const modeState = useSettingsStore(s => s.executionMode);
+  const executionMode = 'value' in modeState ? modeState.value : undefined;
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const graph = useGraphStore((s) => s.graph);
@@ -647,7 +649,6 @@ export function RichComposer({
   };
 
   const setExecutionMode = (next: 'autopilot' | 'plan_first') => {
-    if (!settings) return;
     void patchSettings({ canvas: { executionMode: next } });
   };
 
@@ -660,7 +661,9 @@ export function RichComposer({
 
   const activeModeOption =
     EXECUTION_MODES.find((m) => m.id === executionMode) ?? EXECUTION_MODES[0]!;
-  const ActiveModeIcon = activeModeOption.icon;
+  const ActiveModeIcon = executionMode ? activeModeOption.icon : Compass;
+  const modeLabel = executionMode ? (isZh ? activeModeOption.labelZh : activeModeOption.labelEn)
+    : (isZh ? '执行模式未确认' : 'Execution mode unconfirmed');
 
   const slashMatches = useMemo(() => {
     if (!value.startsWith('/') || value.includes(' ') || value.includes('\n')) return [];
@@ -725,9 +728,10 @@ export function RichComposer({
   };
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
-  const canSend = !sending && (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
+  const canSend = modeState.phase === 'ready' && !sending && (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
-    if (!canSend) return;
+    const currentMode = useSettingsStore.getState().executionMode;
+    if (!canSend || currentMode.phase !== 'ready' || currentMode.value !== executionMode) return;
     const state = useGraphStore.getState();
     if (state.sendingMessage) return;
     if (taskModel && (state.activeTaskId !== taskModel.id || state.getTaskVisit() !== visit)) return;
@@ -744,7 +748,7 @@ export function RichComposer({
       content: trimmed || (isZh ? '请结合我附带的素材进行分析。' : 'Analyze the attached items.'),
       model: activeModelMeta?.value ?? '',
       reasoningEffort: reasoningEffort || undefined,
-      executionMode,
+      executionMode: currentMode.value,
       modeHint: modeHint ?? undefined,
       attachments,
       ...(explicitNode && { selectedNodeId: explicitNode.id }),
@@ -1049,7 +1053,8 @@ export function RichComposer({
                 <ActionButton
                   type="button"
                   variant="plain"
-                  label={isZh ? activeModeOption.labelZh : activeModeOption.labelEn}
+                  label={modeLabel}
+                  aria-busy={modeState.phase === 'loading' || modeState.phase === 'saving' || undefined}
                   tooltip={false}
                   touchTarget="comfortable"
                   description={isZh ? '执行模式' : 'Execution mode'}
@@ -1077,7 +1082,7 @@ export function RichComposer({
                   }`}
                 >
                   <ActiveModeIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
-                  <span>{isZh ? activeModeOption.labelZh : activeModeOption.labelEn}</span>
+                  <span>{modeLabel}</span>
                   <ChevronDown aria-hidden="true"
                     className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
                       modeMenuOpen ? 'rotate-180' : ''
@@ -1194,6 +1199,7 @@ export function RichComposer({
             }`}
           />
 
+          <ExecutionModeFeedback />
           {/* Attachments, flexible model controls, and a protected submit slot. */}
           <div className="orkeva-composer-controls mt-2.5">
             {/* Left: Extensible Scrollable `+` Button */}
@@ -1319,7 +1325,6 @@ export function RichComposer({
             description: isZh ? option.descZh : option.descEn,
             icon: <option.icon className="h-3.5 w-3.5" strokeWidth={1.85} />,
             checked: option.id === executionMode,
-            disabled: !settings,
             onSelect: () => setExecutionMode(option.id),
           }))} />,
         document.body,

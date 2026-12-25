@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { EdgePayloadMode } from '@orkeva/shared';
 import { Plus, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
+import { ExecutionModeFeedback } from '../../components/ui/ExecutionModeFeedback';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
@@ -23,6 +24,7 @@ export function CanvasExecutionSection() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const settings = useSettingsStore((s) => s.settings);
+  const modeState = useSettingsStore(s => s.executionMode);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
   const [newPattern, setNewPattern] = useState('');
   const [maxFixDraft, setMaxFixDraft] = useState(String(settings?.guardrails.maxAutoFixRounds ?? 3));
@@ -129,14 +131,14 @@ export function CanvasExecutionSection() {
               : 'Autopilot executes waves continuously; Plan-First pauses for your review before running'
           }
           control={
-            <SegmentedControl<'autopilot' | 'plan_first'>
-              value={c.executionMode ?? 'autopilot'}
-              onChange={(executionMode) => patchCanvas({ executionMode })}
+            <div className="flex min-w-0 flex-col items-end gap-1"><SegmentedControl<'autopilot' | 'plan_first' | ''>
+              value={'value' in modeState ? modeState.value ?? '' : ''}
+              onChange={(executionMode) => { if (executionMode) patchCanvas({ executionMode }); }}
               options={[
                 { value: 'autopilot', label: isZh ? '自动推进' : 'Autopilot' },
                 { value: 'plan_first', label: isZh ? '先审图再执行' : 'Plan-First' },
               ]}
-            />
+            /><ExecutionModeFeedback /></div>
           }
         />
 

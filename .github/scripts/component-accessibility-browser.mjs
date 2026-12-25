@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { exerciseComposerModeReceipt } from './composer-mode-receipt-browser.mjs';
 import { exerciseComposerReasoning } from './composer-reasoning-browser.mjs';
 import { exerciseInlineCommit } from './inline-commit-browser.mjs';
 import { exerciseTransactionalControls } from './transactional-controls-browser.mjs';
@@ -523,6 +524,7 @@ export async function exerciseComponentAccessibility(browser, { url, projectRoot
       narrow => exerciseNarrowTouchWorkbench(narrow, { url, project }));
     await exerciseWinningShortcutPresentation(page);
     await exerciseTransactionalControls(browser, { url, project, usePage });
+    await exerciseComposerModeReceipt(browser, { url, project, usePage });
     await exerciseComposerReasoning(browser, { url, usePage });
     await usePage(browser, url, desktop, renamePage => exerciseInlineCommit(renamePage, { url, project }));
   });

@@ -16,7 +16,7 @@ import { KEYBINDING_DEFINITIONS, KEYBINDING_PRESETS } from '../../subsystems/key
 import { canonicalGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
 import {
-  EMPTY_KEYMAP, MAX_KEYMAP_IMPORT_BYTES, exportKeymap, importKeymap, resolveKeymap, upsertKeymapPatch, resetKeymapPatch,
+  EMPTY_KEYMAP, MAX_KEYMAP_IMPORT_BYTES, exportKeymap, importKeymap, bindingComboForPlatform, resolveKeymapDefinitions, upsertKeymapPatch, resetKeymapPatch,
 } from '../../subsystems/keybindings/keymap';
 import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands } from '../../subsystems/keybindings/runtime';
 import { BindingCaptureButton } from './BindingCaptureButton';
@@ -127,7 +127,8 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     settings: map, legacy: settings.keybindings, workspaceId: workspaceId ?? undefined, platform, platformPatches: shortcutPlatformPatches(),
     pluginPatches: extensions.pluginPatches, temporaryPatches: extensions.temporaryPatches,
   };
-  const effective = resolveKeymap(keymapInput);
+  const definitions = resolveKeymapDefinitions(keymapInput);
+  const effective = definitions.map(binding => ({ ...binding, combo: bindingComboForPlatform(binding, platform) }));
   const { baseBindings, inheritedIds } = resolveKeybindingEditLayer(keymapInput, layer);
   const catalogById = new Map(catalog.map(c => [c.id, c]));
   const defaults = new Map<string, typeof KEYBINDING_DEFINITIONS[number]>(KEYBINDING_DEFINITIONS.map(d => [d.id, d]));
@@ -153,9 +154,9 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     const binding = { id: def.id, commandId: def.id, scope: def.scope, combo: '', allowWhileTyping: def.allowWhileTyping, allowWithModal: def.allowWithModal };
     rows.set(binding.id, rowFor(binding, 'unbound', def.defaultCombo));
   }
-  for (const binding of baseBindings) rows.set(binding.id, rowFor({ ...binding, combo: '' }, 'unbound', binding.combo));
+  for (const binding of baseBindings) rows.set(binding.id, rowFor({ ...binding, combo: '', platformCombos: undefined }, 'unbound', binding.combo));
   for (const p of [...map.user, ...(activeProfile?.patches ?? []), ...(map.workspaces.find(w => w.workspaceId === workspaceId)?.patches ?? [])]) {
-    if (p.op === 'bind') rows.set(p.binding.id, rowFor({ ...p.binding, combo: '' }, 'unbound', p.binding.platformCombos?.[platform] ?? p.binding.combo));
+    if (p.op === 'bind') rows.set(p.binding.id, rowFor({ ...p.binding, combo: '', platformCombos: undefined }, 'unbound', bindingComboForPlatform(p.binding, platform)));
   }
   for (const binding of effective) rows.set(binding.id, rowFor(binding, binding.source));
   for (const macro of map.macros ?? []) {
@@ -285,7 +286,10 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const openEditor = (row: Row, alternative = false, fromDetails = false) => {
     if (!row.editable) return;
     if (fromDetails) setSheet(null); else rememberLauncher();
-    setEditor(alternative ? { ...row.binding, id: 'binding.' + crypto.randomUUID(), combo: '', platformCombos: undefined } : { ...row.binding });
+    // The row shows an effective platform gesture; the editor needs the persisted fallback.
+    const definition = definitions.find(binding => binding.id === row.binding.id);
+    setEditor(alternative ? { ...row.binding, id: 'binding.' + crypto.randomUUID(), combo: '', platformCombos: undefined } :
+      { ...row.binding, combo: definition?.combo ?? row.binding.combo });
   };
   const dismissMenu = (restoreFocus?: boolean) => {
     if (restoreFocus) restoreVisibleFocus(menu?.anchor.focus, search.current);

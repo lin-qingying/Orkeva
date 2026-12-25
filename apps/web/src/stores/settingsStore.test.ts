@@ -43,4 +43,72 @@ describe('settings store acceptance', () => {
     await expect(second).resolves.toBe(false);
     expect(useSettingsStore.getState().settings?.keybindings).toEqual(accepted.keybindings);
   });
+  it('does not substitute confirmed autopilot for a rejected plan-first choice', async () => {
+    client.updateSettings.mockRejectedValueOnce(new Error('settings rejected'));
+    const patch = { canvas: { executionMode: 'plan_first' as const } };
+    const pending = useSettingsStore.getState().patchSettings(patch);
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'saving', value: 'plan_first' });
+    await expect(pending).resolves.toBe(false);
+    expect(useSettingsStore.getState().settings?.canvas.executionMode).toBe('autopilot');
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'failed', value: 'plan_first' });
+    client.updateSettings.mockResolvedValueOnce({ settings: applySettingsPatch(original, { locale: 'zh-CN' }) });
+    await useSettingsStore.getState().patchSettings({ locale: 'zh-CN' });
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'failed', value: 'plan_first' });
+    client.updateSettings.mockResolvedValueOnce({ settings: applySettingsPatch(original, patch) });
+    await expect(useSettingsStore.getState().patchSettings(patch)).resolves.toBe(true);
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'ready', value: 'plan_first' });
+  });
+
+  it('keeps a newer mode intention while its older request settles', async () => {
+    let rejectOld: (err: Error) => void = () => {};
+    let finish: (result: unknown) => void = () => {};
+    client.updateSettings.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const first = useSettingsStore.getState().patchSettings({ canvas: { executionMode: 'plan_first' } });
+    const second = useSettingsStore.getState().patchSettings({ canvas: { executionMode: 'autopilot' } });
+    await Promise.resolve();
+    rejectOld(new Error('503'));
+    await expect(first).resolves.toBe(false);
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'saving', value: 'autopilot' });
+    finish({ settings: original });
+    await expect(second).resolves.toBe(true);
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'ready', value: 'autopilot' });
+  });
+
+  it('represents initial unavailability and shares one explicit retry read', async () => {
+    useSettingsStore.setState({ settings: null, executionMode: { phase: 'unknown' }, readStatus: 'idle' });
+    client.getSettings.mockRejectedValueOnce(new Error('503'));
+    await useSettingsStore.getState().loadSettings();
+    expect(useSettingsStore.getState()).toMatchObject({ executionMode: { phase: 'read-error' }, readStatus: 'error' });
+    const actual = applySettingsPatch(original, { canvas: { executionMode: 'plan_first' } });
+    client.getSettings.mockResolvedValueOnce({ settings: actual });
+    const retry = useSettingsStore.getState().loadSettings();
+    const concurrent = useSettingsStore.getState().loadSettings();
+    expect(retry).toBe(concurrent);
+    await retry;
+    expect(useSettingsStore.getState()).toMatchObject({ executionMode: { phase: 'ready', value: 'plan_first' }, readStatus: 'loaded' });
+    expect(client.getSettings).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not treat a mismatched successful response as receipt of a mode selection', async () => {
+    client.updateSettings.mockResolvedValueOnce({ settings: original });
+    await expect(useSettingsStore.getState().patchSettings({ canvas: { executionMode: 'plan_first' } })).resolves.toBe(false);
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'failed', value: 'plan_first' });
+  });
+
+  it('reset receipts cannot override a newer mode change queued behind them', async () => {
+    let finish: (result: unknown) => void = () => {};
+    client.resetSettings.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const reset = useSettingsStore.getState().resetSettings();
+    const patch = { canvas: { executionMode: 'plan_first' as const } };
+    client.updateSettings.mockResolvedValueOnce({ settings: applySettingsPatch(original, patch) });
+    const selected = useSettingsStore.getState().patchSettings(patch);
+    await Promise.resolve();
+    finish({ settings: original });
+    await reset;
+    expect(useSettingsStore.getState().executionMode).not.toEqual({ phase: 'ready', value: 'autopilot' });
+    await expect(selected).resolves.toBe(true);
+    expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'ready', value: 'plan_first' });
+  });
+
 });

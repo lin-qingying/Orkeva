@@ -65,15 +65,31 @@ function replaceCombos(combos?: Readonly<Partial<Record<string, string>>>): Keym
   });
 }
 
-export function resolveKeymap(input: ResolveKeymapInput = {}): EffectiveKeybinding[] {
-  const { legacy, workspaceId, settings = EMPTY_KEYMAP, platform = currentPlatform() } = input;
+/** Read a platform's gesture without losing explicitly unbound overrides. */
+export function bindingComboForPlatform(binding: KeymapBinding, platform: KeymapPlatform): string {
+  return binding.platformCombos?.[platform] ?? binding.combo;
+}
+
+/**
+ * Change the exact editable slot. A fallback is shared across platforms; a
+ * platform entry (including an empty one) owns only that platform's gesture.
+ */
+export function editBindingCombo(binding: KeymapBinding, platform: KeymapPlatform, combo: string): KeymapBinding {
+  if (binding.platformCombos?.[platform] !== undefined) {
+    return { ...binding, platformCombos: { ...binding.platformCombos, [platform]: combo } };
+  }
+  return { ...binding, combo };
+}
+
+/** Resolve the winning layer while retaining the persisted fallback combo. */
+export function resolveKeymapDefinitions(input: ResolveKeymapInput = {}): EffectiveKeybinding[] {
+  const { legacy, workspaceId, settings = EMPTY_KEYMAP } = input;
   const profile = settings.profiles.find(({ id }) => id === settings.activeProfileId);
   const preset = KEYBINDING_PRESETS.find(({ id }) => id === (profile?.presetId ?? settings.presetId));
   const workspace = settings.workspaces.find((entry) => entry.workspaceId === workspaceId);
   const effective = new Map<string, EffectiveKeybinding>();
   const set = (binding: KeymapBinding, source: KeymapSource) => {
-    const combo = binding.platformCombos?.[platform] ?? binding.combo;
-    effective.set(binding.id, { ...binding, combo, source, sourceRank: SOURCES.indexOf(source) });
+    effective.set(binding.id, { ...binding, source, sourceRank: SOURCES.indexOf(source) });
   };
   const apply = (patches: readonly KeymapPatch[] | undefined, source: KeymapSource) => {
     for (const patch of patches ?? []) {
@@ -92,6 +108,11 @@ export function resolveKeymap(input: ResolveKeymapInput = {}): EffectiveKeybindi
   apply(workspace?.patches, 'workspace');
   apply(input.temporaryPatches, 'temporary');
   return [...effective.values()];
+}
+
+export function resolveKeymap(input: ResolveKeymapInput = {}): EffectiveKeybinding[] {
+  const platform = input.platform ?? currentPlatform();
+  return resolveKeymapDefinitions(input).map(binding => ({ ...binding, combo: bindingComboForPlatform(binding, platform) }));
 }
 
 export function keymapPatchId(patch: KeymapPatch): string {
@@ -135,7 +156,7 @@ function validateConfiguredBindings(settings: KeymapSettings, validators: Keymap
   };
   const validateCombo = (combo: string): string => {
     const normalized = normalize(combo);
-    if (!normalized) throw new Error('Invalid shortcut');
+    if (normalized === null || (normalized === '' && combo !== '')) throw new Error('Invalid shortcut');
     return normalized;
   };
   const patches = (list: KeymapPatch[]): KeymapPatch[] => list.map((patch) => {

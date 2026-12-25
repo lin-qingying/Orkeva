@@ -31,6 +31,7 @@ import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
+import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-browser.mjs';
 import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
@@ -382,6 +383,7 @@ try {
     await exerciseSelectAnchor(browser, { url });
     await exerciseModelSelectAnchor(browser, { url });
     await exerciseKeybindingNativeActivation(browser, { url });
+    await exerciseKeymapPlatformRoundtrip(browser, { url });
     await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });
     assert.deepEqual(pageErrors, []);
