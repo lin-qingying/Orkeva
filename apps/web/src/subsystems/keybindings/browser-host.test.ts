@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { allowRepeatedButtonClick, suppressRepeatedButtonClick } from '../../components/ui/native-activation';
-import { attachBrowserShortcuts } from './browser-host';
+import { attachBrowserShortcuts, deferUnclaimedKeyboardActivation } from './browser-host';
 import { hasFilePickerNativeActivation } from './file-picker-native-input';
 import type { EffectiveKeybinding } from './keymap';
 import { isShortcutCaptureActive, setShortcutCaptureActive, suspendWorkbenchShortcutInput } from './recording';
@@ -48,6 +48,55 @@ function setup(bindings: EffectiveKeybinding[]) {
 afterEach(() => { vi.useRealTimers(); });
 
 describe('browser shortcut adapter', () => {
+  it('runs a local one-event fallback only after actual shortcut arbitration, never for a prefix or protected event', () => {
+    const { send, stop, executed, update, doc } = setup([binding('enter', 'Enter'), binding('sequence', 'Seq:Space>>F8')]);
+    const local = vi.fn();
+    const prepare = (event: KeyboardEvent) => deferUnclaimedKeyboardActivation(event, () => { event.preventDefault(); local(); });
+    try {
+      expect(send('Enter', { code: 'Enter' }, 'keydown', prepare)).toBe(true);
+      send('Enter', { code: 'Enter' }, 'keyup');
+      expect(send(' ', { code: 'Space' }, 'keydown', prepare)).toBe(true);
+      send(' ', { code: 'Space' }, 'keyup');
+      expect(send('F8', { code: 'F8' })).toBe(true);
+      expect(executed).toEqual(['enter', 'sequence']); expect(local).not.toHaveBeenCalled();
+      expect(send('F7', { code: 'F7' }, 'keydown', prepare)).toBe(true);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(send('F7', { code: 'F7', isComposing: true }, 'keydown', prepare)).toBe(false);
+      doc.dispatchEvent(new Event('compositionstart'));
+      expect(send('F7', { code: 'F7' }, 'keydown', prepare)).toBe(false);
+      doc.dispatchEvent(new Event('compositionend'));
+      update({ protectedInput: true });
+      expect(send('F7', { code: 'F7' }, 'keydown', prepare)).toBe(false);
+      update({ protectedInput: false });
+      expect(send('F7', { code: 'F7' }, 'keydown', event => { prepare(event); event.preventDefault(); })).toBe(true);
+      expect(local).toHaveBeenCalledTimes(1);
+    } finally { stop(); }
+  });
+
+  it('preserves only exact active release/repeat gestures ahead of local default activation', () => {
+    const { send, stop, executed, update } = setup([
+      binding('release', 'Up:Enter'), binding('repeat', 'Repeat:Space'), binding('modified', 'Up:Ctrl+F7'),
+    ]);
+    const fallback = vi.fn();
+    const prepare = (event: KeyboardEvent) => deferUnclaimedKeyboardActivation(event, () => { event.preventDefault(); fallback(); });
+    try {
+      expect(send('Enter', { code: 'Enter' }, 'keydown', prepare)).toBe(true);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(send('Enter', { code: 'Enter' }, 'keyup')).toBe(true);
+      expect(send(' ', { code: 'Space' }, 'keydown', prepare)).toBe(true);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(send(' ', { code: 'Space', repeat: true }, 'keydown', prepare)).toBe(true);
+      send(' ', { code: 'Space' }, 'keyup');
+      expect(executed).toEqual(['release','repeat']);
+      expect(send('F7', { code: 'F7' }, 'keydown', prepare)).toBe(true);
+      expect(fallback).toHaveBeenCalledTimes(1);
+      send('F7', { code: 'F7' }, 'keyup');
+      update({ scopes: ['canvas'] }); // No global candidate in this actual scope.
+      expect(send('Enter', { code: 'Enter' }, 'keydown', prepare)).toBe(true);
+      expect(fallback).toHaveBeenCalledTimes(2);
+    } finally { stop(); }
+  });
+
   it('dispatches matched chords and leaves normal browser/component input alone', () => {
     const { send, stop, executed, update } = setup([binding('sidebar', 'Mod+B'), binding('bare', 'K'), binding('tab', 'Tab')]);
     expect(send('b', { code: 'KeyB', ctrlKey: true })).toBe(true);

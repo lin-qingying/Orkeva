@@ -70,7 +70,10 @@ describe('current connection details', () => {
     const html = renderEdge('context', undefined, locale);
     const toggle = switchTag(html);
     const nameId = attribute(toggle, 'aria-labelledby');
-    expect(html).toContain(`role="region" aria-label="${region}"`);
+    const regions = (html.match(/<div\b[^>]*>/g) ?? []).filter(tag =>
+      attribute(tag, 'role') === 'region' && attribute(tag, 'aria-label') === region);
+    expect(regions).toHaveLength(1);
+    expect(attribute(regions[0]!, 'tabindex')).toBe('-1');
     expect(toggle).toContain('aria-checked="true"');
     expect(nameId).toBeTruthy();
     expect(html).toContain(`<span id="${nameId}" class="sr-only">${enable}</span>`);

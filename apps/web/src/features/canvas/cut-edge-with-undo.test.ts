@@ -1,8 +1,9 @@
 import { GraphSchema } from '@orkeva/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useLayoutStore } from '../../stores/layoutStore';
 import { useGraphStore } from '../../stores/graphStore';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
-import { captureEdgeHistoryVisit, cutEdgeWithUndo, recordCreatedEdgeUndo } from './cut-edge-with-undo';
+import { captureEdgeHistoryVisit, cutEdgeWithUndo, executeEdgeCut, recordCreatedEdgeUndo } from './cut-edge-with-undo';
 
 const sessionFetch = vi.hoisted(() => vi.fn<typeof fetch>());
 vi.mock('../../services/local-session', () => ({ sessionFetch }));
@@ -20,13 +21,16 @@ function show(locked = true) {
         } } : {}),
       },
     ],
-    edges: [{ id: 'old', source: 'document', target: 'review', payloadMode: 'full' }],
+    edges: [{ id: 'old', source: 'document', target: 'review', payloadMode: 'full', enabled: false, label: 'Original label' }],
   });
+  useLayoutStore.getState().setRoute({ kind: 'task', taskId: 'task' });
   useGraphStore.setState({ graph, activeTaskId: 'task', loadingTask: false, selectedEdgeId: 'old', undoStack: [], redoStack: [] });
   return graph;
 }
 
 const reply = (body: object, status = 200) => sessionFetch.mockResolvedValueOnce(Response.json(body, { status }));
+const restored = (id: string) => ({ edge: { id, source: 'document', target: 'review', payloadMode: 'full', edgeKind: 'context', enabled: false, label: 'Original label' } });
+const createBody = JSON.stringify({ source: 'document', target: 'review', payloadMode: 'full', edgeKind: 'context', label: 'Original label', enabled: false, expectedGraph: { graphId: 'graph', graphCreatedAt: 4 } });
 const paths = () => sessionFetch.mock.calls.map(([url, options]) => [url, options?.method, options?.body]);
 const cut = (locked = true) => {
   const g = show(locked);
@@ -52,7 +56,7 @@ describe('Undo entries for fixed Review edges', () => {
     expect(await state().undoCanvas()).toBe('Cut');
     expect(await state().redoCanvas()).toBe('Cut');
     expect(paths()).toEqual([
-      ['/api/tasks/task/edges/old', 'DELETE', undefined],
+      ['/api/tasks/task/edges/old?graphId=graph&graphCreatedAt=4', 'DELETE', undefined],
       ['/api/tasks/task/edges/locked-review-undo', 'POST', '{"token":"first"}'],
       ['/api/tasks/task/edges/locked-review-undo', 'POST', '{"token":"second"}'],
     ]);
@@ -73,13 +77,13 @@ describe('Undo entries for fixed Review edges', () => {
     reply({ ok: true });
     await cut(false);
     expect(state().undoStack[0]?.edgeHistoryMode).toBe('unlocked-only');
-    reply({ edge: { id: 'recreated' } }, 201);
+    reply(restored('recreated'), 201);
     reply({ ok: true });
     expect(await state().undoCanvas()).toBe('Cut');
     expect(await state().redoCanvas()).toBe('Cut');
     expect(paths()).toEqual([
-      ['/api/tasks/task/edges/old', 'DELETE', undefined],
-      ['/api/tasks/task/edges', 'POST', '{"source":"document","target":"review","payloadMode":"full","edgeKind":"context"}'],
+      ['/api/tasks/task/edges/old?graphId=graph&graphCreatedAt=4', 'DELETE', undefined],
+      ['/api/tasks/task/edges', 'POST', createBody],
       ['/api/tasks/task/edges/recreated?history=unlocked&graphId=graph&graphCreatedAt=4', 'DELETE', undefined],
     ]);
   });
@@ -97,7 +101,7 @@ describe('Undo entries for fixed Review edges', () => {
   it('retires an old cut Redo when the server finds that the ordinary restoration is now fixed', async () => {
     reply({ ok: true });
     await cut(false);
-    reply({ edge: { id: 'restored-then-fixed' } }, 201);
+    reply(restored('restored-then-fixed'), 201);
     expect(await state().undoCanvas()).toBe('Cut');
     reply({ code: 'locked-review-edge-changed', error: 'review fixed elsewhere' }, 409);
     await expect(state().redoCanvas()).rejects.toThrow('older Undo or Redo entry is no longer available');
@@ -113,14 +117,14 @@ describe('Undo entries for fixed Review edges', () => {
     const g = show(false);
     recordCreatedEdgeUndo('task', g.edges[0]!, 'Create edge', false, captureEdgeHistoryVisit('task'));
     reply({ ok: true });
-    reply({ edge: { id: 'new-ordinary' } }, 201);
+    reply(restored('new-ordinary'), 201);
     reply({ ok: true });
     expect(await state().undoCanvas()).toBe('Create edge');
     expect(await state().redoCanvas()).toBe('Create edge');
     expect(await state().undoCanvas()).toBe('Create edge');
     expect(paths()).toEqual([
       ['/api/tasks/task/edges/old?history=unlocked&graphId=graph&graphCreatedAt=4', 'DELETE', undefined],
-      ['/api/tasks/task/edges', 'POST', '{"source":"document","target":"review","payloadMode":"full","edgeKind":"context"}'],
+      ['/api/tasks/task/edges', 'POST', createBody],
       ['/api/tasks/task/edges/new-ordinary?history=unlocked&graphId=graph&graphCreatedAt=4', 'DELETE', undefined],
     ]);
   });
@@ -152,6 +156,69 @@ describe('Undo entries for fixed Review edges', () => {
     expect(state().undoStack).toEqual([newer]);
     expect(state().redoStack).toEqual([]);
     expect(sessionFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires an actual successful cut before clearing selection or creating history', async () => {
+    show(false);
+    let finish!: (result: Response) => void;
+    sessionFetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const pending = executeEdgeCut('task', 'old', 'Cut', false);
+    expect(state().selectedEdgeId).toBe('old');
+    expect(await executeEdgeCut('task', 'old', 'Cut', false)).toBe(false);
+    expect(sessionFetch).toHaveBeenCalledOnce();
+    finish(Response.json({ ok: false }));
+    await expect(pending).rejects.toThrow('Could not confirm connection removal');
+    expect(state().selectedEdgeId).toBe('old');
+    expect(state().undoStack).toEqual([]);
+    expect(useNotificationStore.getState().items).toEqual([]);
+    reply({ ok: true });
+    expect(await executeEdgeCut('task', 'old', 'Cut', false)).toBe(true);
+    expect(state().selectedEdgeId).toBeNull();
+    expect(state().undoStack).toHaveLength(1);
+  });
+
+  it('does not publish old action failure or success after another visit', async () => {
+    for (const successful of [true, false]) {
+      show(false);
+      let finish!: (result: Response) => void;
+      sessionFetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      const pending = executeEdgeCut('task', 'old', 'Cut', false);
+      state().clearActiveTask();
+      show(false);
+      finish(Response.json({ ok: successful }));
+      expect(await pending).toBe(false);
+      expect(state().selectedEdgeId).toBe('old');
+      expect(state().undoStack).toEqual([]);
+      expect(useNotificationStore.getState().items).toEqual([]);
+    }
+  });
+
+  it('does not claim Undo success or accept a different restored edge on weak 201', async () => {
+    reply({ ok: true });
+    await cut(false);
+    reply({ edge: { ...restored('wrong').edge, enabled: true } }, 201);
+    await expect(state().undoCanvas()).rejects.toThrow('Could not confirm that the connection was fully restored');
+    expect(state().undoStack).toHaveLength(1);
+    expect(state().redoStack).toEqual([]);
+    reply(restored('correct'), 201);
+    expect(await state().undoCanvas()).toBe('Cut');
+    expect(state().redoStack).toHaveLength(1);
+    reply({ ok: false });
+    await expect(state().redoCanvas()).rejects.toThrow('Could not confirm connection removal');
+    expect(state().redoStack).toHaveLength(1);
+  });
+
+  it('distinguishes stale graph history from fixed Review and retires the unusable record', async () => {
+    reply({ ok: true });
+    await cut(false);
+    reply({ code: 'canvas-edge-graph-changed', error: 'graph changed' }, 409);
+    await expect(state().undoCanvas()).rejects.toThrow('The graph changed');
+    expect(state().undoStack).toEqual([]);
+    expect(state().redoStack).toEqual([]);
+    show(false);
+    reply({ code: 'canvas-edge-graph-changed', error: 'graph changed' }, 409);
+    await expect(executeEdgeCut('task', 'old', 'Cut', false)).rejects.toThrow('No connection was removed');
+    expect(state().selectedEdgeId).toBe('old');
   });
 
   it('guards a locked receipt from a previous visit even when reopening the same task and graph', async () => {

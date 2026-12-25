@@ -124,6 +124,8 @@ export const CreateEdgeRequestSchema = z.object({
   edgeKind: EdgeKindSchema.default('context'),
   payloadMode: EdgePayloadModeSchema.default('summary'),
   label: z.string().optional(),
+  enabled: z.boolean().optional(),
+  expectedGraph: z.object({ graphId: z.string().min(1), graphCreatedAt: z.number().finite() }).optional(),
 });
 export type CreateEdgeRequest = z.infer<typeof CreateEdgeRequestSchema>;
 

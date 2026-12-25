@@ -1009,11 +1009,15 @@ export class GraphService {
 
   public cutCanvasEdge(
     taskId: string, edgeId: string, unlockedHistory?: { graphId: string | undefined; graphCreatedAt: number },
+    expectedGraph?: { graphId: string | undefined; graphCreatedAt: number },
   ):
-    { status: 'not-found' | 'conflict' } | { status: 'ok'; lockedReviewUndo?: string | null } {
+    { status: 'not-found' | 'conflict' | 'graph-changed' } | { status: 'ok'; lockedReviewUndo?: string | null } {
     const graph = this.getGraph(taskId);
     const persisted = this.graphRepo.getByTaskId(taskId);
     const edge = graph?.edges.find((item) => item.id === edgeId);
+    if (expectedGraph && (!graph || !persisted || graph.id !== expectedGraph.graphId ||
+        graph.createdAt !== expectedGraph.graphCreatedAt || persisted.id !== graph.id ||
+        persisted.createdAt !== graph.createdAt)) return { status: 'graph-changed' };
     if (!graph || !edge) return { status: unlockedHistory ? 'conflict' : 'not-found' };
     const storedEdge = persisted?.edges.find((item) => item.id === edgeId);
     if (unlockedHistory) {
@@ -1158,8 +1162,17 @@ export class GraphService {
     payloadMode: EdgePayloadMode = 'summary',
     edgeKind: EdgeKind = 'context',
     label?: string,
-  ): { edge: GraphEdge } | { error: string } {
+    enabled = true,
+    expectedGraph?: { graphId: string; graphCreatedAt: number },
+  ): { edge: GraphEdge } | { error: string; conflict?: true } {
     const graph = this.getGraph(taskId);
+    if (expectedGraph) {
+      const persisted = this.graphRepo.getByTaskId(taskId);
+      if (!graph || !persisted || graph.id !== expectedGraph.graphId || graph.createdAt !== expectedGraph.graphCreatedAt ||
+          persisted.id !== graph.id || persisted.createdAt !== graph.createdAt) {
+        return { error: 'The graph changed. No connection was created.', conflict: true };
+      }
+    }
     if (!graph) return { error: 'Task graph not found' };
     const runs = this.getRuns(taskId);
     if (!graph.nodes.some((n) => n.id === source) || !graph.nodes.some((n) => n.id === target)) {
@@ -1194,6 +1207,7 @@ export class GraphService {
       payloadMode,
       edgeKind,
       label,
+      enabled,
     );
     graph.edges.push(edge);
     const isContext = isContextEdge(edge);

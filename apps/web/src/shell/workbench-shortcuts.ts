@@ -4,9 +4,10 @@ import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
 import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
 import { graphExecutionActions, runGraphExecution } from '../features/canvas/graph-execution-actions';
 import { nodeDeleteActions } from '../features/canvas/node-delete-actions';
-import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
+import { executeEdgeCut } from '../features/canvas/cut-edge-with-undo';
+import { edgeActionKey, edgeActionLeases } from '../features/canvas/edge-action-lease';
 import {
-  DELETE_SELECTION_COMMAND_ID, isCurrentDeleteVisit, resolveDeleteSelection, type PendingNodeDelete,
+  DELETE_SELECTION_COMMAND_ID, resolveDeleteSelection, type PendingNodeDelete,
 } from '../features/canvas/delete-selection';
 import { currentChangesAvailability } from '../features/changes/changes-availability';
 import { apiClient } from '../services/api-client';
@@ -122,7 +123,7 @@ const selectedDeleteTarget = (ctx: WorkbenchShortcutContext, args?: unknown) => 
   if (!commandCanUseCanvas(ctx) || (ctx.via === 'shortcut' &&
       (ctx.modal || ctx.typing || ctx.protectedInput || args !== undefined))) return null;
   const target = resolveDeleteSelection(layoutState().route, graphState(), args);
-  return target?.kind === 'node' && nodeDeleteActions.isPending(target) ? null : target;
+  return target && (target.kind === 'node' ? nodeDeleteActions.isPending(target) : edgeActionLeases.busy(edgeActionKey(target, target.edge.id))) ? null : target;
 };
 
 export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelete: (value: PendingNodeDelete | null) => void) {
@@ -192,12 +193,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
           pendingDelete(target);
           return;
         }
-        await cutEdgeWithUndo(target.taskId, target.edge.id, target.edge, t('canvas.cutEdge'), locale === 'zh-CN');
-        const current = graphState();
-        if (isCurrentDeleteVisit(layoutState().route, current, target) && current.selectedEdgeId === target.edge.id) {
-          current.selectEdge(null);
-        }
-        notify(t('canvas.edgeDisconnected'));
+        await executeEdgeCut(target.taskId, target.edge.id, t('canvas.cutEdge'), locale === 'zh-CN');
       },
     });
     add('closeOverlay', {

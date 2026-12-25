@@ -53,6 +53,7 @@ import type {
 } from '@orkeva/shared';
 
 export class LockedReviewEdgeConflict extends Error {}
+export class CanvasEdgeGraphChanged extends Error {}
 const apiPricingFailureReasons = [
   'pricing_conflict', 'catalog_pricing_unavailable', 'model_pricing_not_found', 'invalid_model_pricing',
 ] as const;
@@ -101,6 +102,7 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
       throw new LockedReviewEdgeConflict(data.error);
     }
     const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    if (res.status === 409 && data?.code === 'canvas-edge-graph-changed') throw new CanvasEdgeGraphChanged(message);
     if (res.status === 409 && data?.code === CHAT_TASK_INSTANCE_CHANGED) throw new ChatTaskInstanceChangedError(message);
     if (res.status === 409 && data?.code === 'provider_rate_conflict') {
       const current = ProviderRateMutationResponseSchema.safeParse(data.current);
@@ -251,10 +253,11 @@ export const apiClient = {
     target: string,
     payloadMode: EdgePayloadMode = 'summary',
     edgeKind: EdgeKind = 'context',
+    options?: { label?: string; enabled?: boolean; expectedGraph?: OrdinaryEdgeHistoryScope },
   ) =>
     request<{ edge: GraphEdge }>(`/api/tasks/${encodeURIComponent(taskId)}/edges`, {
       method: 'POST',
-      body: JSON.stringify({ source, target, payloadMode, edgeKind }),
+      body: JSON.stringify({ source, target, payloadMode, edgeKind, ...options }),
     }),
   updateEdge: (
     taskId: string,
@@ -265,9 +268,10 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     ),
-  deleteEdge: (taskId: string, edgeId: string, history?: OrdinaryEdgeHistoryScope) => {
-    const query = history ? `?${new URLSearchParams({ history: 'unlocked', graphId: history.graphId,
-      graphCreatedAt: String(history.graphCreatedAt) })}` : '';
+  deleteEdge: (taskId: string, edgeId: string, history?: OrdinaryEdgeHistoryScope, expectedGraph?: OrdinaryEdgeHistoryScope) => {
+    const scope = history ?? expectedGraph;
+    const query = scope ? `?${new URLSearchParams({ ...(history ? { history: 'unlocked' } : {}), graphId: scope.graphId,
+      graphCreatedAt: String(scope.graphCreatedAt) })}` : '';
     return request<{ ok: boolean; lockedReviewUndo?: string | null }>(
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}${query}`, { method: 'DELETE' },
     );

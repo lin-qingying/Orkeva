@@ -25,7 +25,7 @@ import {
 import { reconcileArtifactGraphNode } from '../features/canvas/nodes/artifact-save-acknowledgement';
 import { reconcileDecisionGraphNode } from '../features/canvas/nodes/canvas-decision-choice';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
-import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
+import { apiClient, CanvasEdgeGraphChanged, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useSettingsStore } from './settingsStore';
 import { useLayoutStore } from './layoutStore';
@@ -244,7 +244,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       });
       return committed && isCurrentCanvasTaskVisit(origin, get()) ? entry.label : null;
     } catch (error) {
-      if (entry.edgeHistoryMode && error instanceof LockedReviewEdgeConflict) discard();
+      if (entry.edgeHistoryMode && (error instanceof LockedReviewEdgeConflict || error instanceof CanvasEdgeGraphChanged)) discard();
       if (!isCurrentCanvasTaskVisit(origin, get())) return null;
       throw error;
     } finally {

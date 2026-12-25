@@ -212,8 +212,13 @@ export function createTaskRoutes(
       parsed.data.payloadMode,
       parsed.data.edgeKind,
       parsed.data.label,
+      parsed.data.enabled,
+      parsed.data.expectedGraph,
     );
-    if ('error' in res) return c.json({ error: res.error }, 400);
+    if ('error' in res) {
+      if (res.conflict) return c.json({ code: 'canvas-edge-graph-changed', error: res.error }, 409);
+      return c.json({ error: res.error }, 400);
+    }
     return c.json({ edge: res.edge }, 201);
   });
 
@@ -231,8 +236,12 @@ export function createTaskRoutes(
   router.delete('/:taskId/edges/:edgeId', (c) => {
     const history = c.req.query('history') === 'unlocked'
       ? { graphId: c.req.query('graphId'), graphCreatedAt: Number(c.req.query('graphCreatedAt')) } : undefined;
-    const cut = graphService.cutCanvasEdge(c.req.param('taskId'), c.req.param('edgeId'), history);
+    const explicitGraph = !history && (c.req.query('graphId') !== undefined || c.req.query('graphCreatedAt') !== undefined)
+      ? { graphId: c.req.query('graphId'), graphCreatedAt: Number(c.req.query('graphCreatedAt')) } : undefined;
+    const cut = graphService.cutCanvasEdge(c.req.param('taskId'), c.req.param('edgeId'), history, explicitGraph);
     if (cut.status === 'not-found') return c.json({ error: 'Edge not found' }, 404);
+    if (cut.status === 'graph-changed') return c.json({ code: 'canvas-edge-graph-changed',
+      error: 'The graph changed. No connection was removed.' }, 409);
     if (cut.status !== 'ok') return c.json({
       code: 'locked-review-edge-changed',
       error: 'The fixed Review edge changed. Nothing was cut. Refresh the canvas and try again.',

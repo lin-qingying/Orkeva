@@ -1,8 +1,8 @@
-import { useSyncExternalStore, type ComponentProps } from 'react';
+import type { ComponentProps } from 'react';
 import type { GraphEdge, EdgePayloadMode, EdgeKind } from '@orkeva/shared';
 import { Switch } from '../../components/ui/Switch';
 import { ActionButton } from '../../components/ui/ActionButton';
-import { createActionLeases } from '../../components/ui/action-leases';
+import { edgeActionLeases as leases, edgeActionKey as leaseKey, useEdgeActionPending } from './edge-action-lease';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
@@ -13,10 +13,8 @@ import { EDGE_KIND_META, EDGE_KINDS, EDGE_MODE_META, EDGE_MODES } from './theme'
 
 type Field = 'payloadMode' | 'edgeKind' | 'enabled';
 type Patch = Partial<Pick<GraphEdge, Field>>;
-const leases = createActionLeases();
 const value = (edge: GraphEdge, field: Field) => field === 'enabled' ? edge.enabled !== false : field === 'edgeKind' ? edge.edgeKind ?? 'context' : edge.payloadMode;
 const sameEdge = (a: GraphEdge | undefined, b: GraphEdge) => !!a && a.id === b.id && a.source === b.source && a.target === b.target;
-const leaseKey = (visit: CanvasTaskVisit, edgeId: string) => JSON.stringify([visit.taskId, visit.graphId, visit.graphCreatedAt, edgeId]);
 const openingKey = (visit: CanvasTaskVisit, edgeId: string) => JSON.stringify([leaseKey(visit, edgeId), visit.visit]);
 const current = (visit: CanvasTaskVisit) => {
   const route = useLayoutStore.getState().route;
@@ -56,7 +54,7 @@ export function useEdgeEditor(edgeId: string | undefined) {
     const visit = captureCanvasTaskVisit(s);
     return visit && edgeId ? leaseKey(visit, edgeId) : '';
   });
-  const pending = useSyncExternalStore(leases.subscribe, () => leases.busy(lease), () => false);
+  const pending = useEdgeActionPending(edgeId);
   const update = async (field: Field, patch: Patch) => {
     const state = useGraphStore.getState(), visit = captureCanvasTaskVisit(state);
     if (!visit || !edgeId || openingKey(visit, edgeId) !== key || !current(visit) || leases.busy(lease)) return;

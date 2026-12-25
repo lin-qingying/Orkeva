@@ -52,7 +52,7 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
-import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
+import { EdgeCutButton } from '../canvas/EdgeCutButton';
 import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
 import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
 import {
@@ -730,11 +730,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                               aria-label={t('inspector.edgeEnableSwitch') + ' · ' + (src?.title ?? edge.source)}
                               checked={edge.enabled !== false}
                             />
-                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')}
+                            <EdgeCutButton edgeId={edge.id} iconOnly size="auto"
                               aria-label={namedCanvasAction(t('canvas.cutEdge'), incomingActionTargets[index]!, isZh)}
-                              icon={<Trash2 className="h-3 w-3" />}
-                              onClick={() => void cutEdgeWithUndo(activeTaskId, edge.id, { ...edge }, t('canvas.cutEdge'), isZh, false)
-                                .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }))}
                               className="rounded p-1" />
                           </div>
                         </div>

@@ -252,19 +252,76 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
       await page.getByText(zh?'添加图片':'Add image',{exact:true}).click();
       await (await retiredImageChoice).setFiles({name:'retired-delayed.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5t12AAAAAASUVORK5CYII=','base64')});
       await page.waitForFunction(()=>typeof window.qaReleaseRetiredImage==='function');
+      const retiredEditor=await draft().elementHandle();
+      const stop=btn(page,zh?'停止生成':'Stop generating');
+      const retiredStop=await stop.elementHandle();
       holdReplacement=true;
       a.task={...a.task,createdAt:99,updatedAt:100};
       const oldSends=sends.length;
       const replacementRequest=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/tasks/a'&&r.method()==='GET');
       await publishTask(a);await replacementRequest;
       assert.equal(await replacementArrived.promise,99,'new summary must fetch the exact task detail');
-      await paint(page);
-      assert(await send().isDisabled(),'old draft may not submit during replacement hydration');
-      assert.equal(await draft().inputValue(),'');
-      await draft().press('Enter');await paint(page);assert.equal(sends.length,oldSends);
+      // A cold read for a replacement incarnation deliberately does not mount
+      // ConversationFeed. A disabled but mounted retired editor is NOT the contract.
+      const main=page.locator('main');
+      const loadingLabel=zh?'正在加载任务…':'Loading task…';
+      const loading=main.getByRole('status').filter({hasText:loadingLabel});
+      await loading.waitFor();await paint(page);
+      assert.equal(await loading.count(),1);
+      assert.equal(await loading.textContent(),loadingLabel);
+      assert((await main.ariaSnapshot()).includes('status: '+loadingLabel),'loading must be exposed as the localized AX status');
+      assert.equal(await main.locator('textarea,[contenteditable="true"]').count(),0);
+      assert.equal(await draft().count(),0,'no composer may mount before authoritative detail hydration');
+      assert.equal(await send().count(),0,'no Send control may mount before authoritative detail hydration');
+      assert.equal(await retiredEditor.evaluate(el=>el.isConnected),false,'retired composer must actually unmount');
+      assert.equal(await retiredStop.evaluate(el=>el.isConnected),false,'retired in-flight Stop must actually unmount');
+      assert.equal(await stop.count(),0,'the retired request cannot retain an abort control in replacement hydration');
+      // Do not manufacture focus in a nonexistent editor or arbitrary control.
+      // Exercise Enter from the genuine current loading focus and then use a
+      // real Tab to reach a persistent, visible shell control.
+      const initialFocus=await page.evaluate(()=>({
+        surface:document.activeElement===document.body?'body':document.activeElement?.tagName,
+        safe:document.activeElement===document.body||document.activeElement===document.querySelector('main')||
+          !!document.activeElement?.closest('main [role=status]'),
+      }));
+      assert(initialFocus.safe,'replacement hydration moved focus to an unrelated editor or action');
+      const beforeLoading={sends:sends.length,created:created.length,pickers:pickerCalls.length,writes:writes.length};
+      await page.keyboard.press('Enter');await paint(page);
+      assert.deepEqual({sends:sends.length,created:created.length,pickers:pickerCalls.length,writes:writes.length},beforeLoading,
+        'Enter at the actual loading focus must not submit, create, pick files or mutate');
+      assert.equal(sends.length,oldSends);
+      assert(await loading.isVisible(),'Enter must not leave the exact pending task');
+      assert.equal(await draft().count(),0);assert.equal(await send().count(),0);
+      // The first native Tab can reach a transient notification's Close button.
+      // Continue the actual keyboard traversal until a persistent sidebar or
+      // titlebar control owns focus; do not depend on the toast lifetime.
+      let focusTarget=null;
+      for(let step=0;step<30;step++){
+        await page.keyboard.press('Tab');
+        focusTarget=await page.evaluate(()=>{
+          const el=document.activeElement;
+          return {
+            label:el?.getAttribute('aria-label')||el?.textContent?.trim()||el?.tagName,
+            valid:el instanceof HTMLElement&&el!==document.body&&el.isConnected&&el.tabIndex>=0&&
+              !!el.closest('#workbench-sidebar,header.orkeva-titlebar')&&el.getClientRects().length>0&&
+              !el.closest('[hidden],[inert]')&&
+              !el.matches('textarea,input,[contenteditable="true"],[role=textbox],:disabled,[aria-disabled=true]'),
+          };
+        });
+        if(focusTarget.valid)break;
+      }
+      assert(focusTarget?.valid,'Tab from loading must reach a persistent visible shell control, never an unavailable editor');
+      const loadingFocus=await page.evaluateHandle(()=>document.activeElement);
+      assert.deepEqual({sends:sends.length,created:created.length,pickers:pickerCalls.length,writes:writes.length},beforeLoading);
+      assert(await loading.isVisible());
       const replacementDetail=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks/a'&&r.request().method()==='GET');
-      replacementReceipt.resolve();await replacementDetail;
-      await btn(page,'Bravo').waitFor();
+      replacementReceipt.resolve();assert((await replacementDetail).ok());
+      await btn(page,'Bravo').waitFor();await draft().waitFor();
+      await loading.waitFor({state:'hidden'});
+      assert(await loadingFocus.evaluate(el=>el.isConnected&&document.activeElement===el),
+        'authoritative hydration must not steal focus from a persistent shell control');
+      await loadingFocus.dispose();
+      console.log('Cold replacement hydration',locale,{initialFocus:initialFocus.surface,tabFocus:focusTarget.label,retained:true,status:loadingLabel});
       assert.equal(await draft().inputValue(),'');assert(await send().isDisabled());
       assert.equal(await retiredAttachment.count(),0);
       await draft().fill('New instance independent draft');

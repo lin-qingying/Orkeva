@@ -8,15 +8,14 @@ import {
   type Edge,
   type EdgeProps,
 } from '@xyflow/react';
-import { Trash2 } from 'lucide-react';
 import type { EdgeKind, EdgePayloadMode, GraphEdge } from '@orkeva/shared';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { EdgePayloadModeChoices } from './EdgeControls';
+import { useEdgePointerPress } from './use-edge-pointer-press';
 import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
-import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { computeFloatingEdgeParams } from './floating-edge-math';
-import { cutEdgeWithUndo } from './cut-edge-with-undo';
+import { EdgeCutButton } from './EdgeCutButton';
 import { ReviewDocumentEdgeBadge, ReviewDocumentEdgeRail } from './ReviewDocumentEdgeBadge';
 import type { ReviewDocumentEdgePresentation } from './review-document-edge-presentation';
 import { EDGE_KIND_META, EDGE_MODE_META, formatTokens, NODE_TYPE_META } from './theme';
@@ -49,6 +48,7 @@ export const ContextEdge = memo(function ContextEdge({
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const [hovered, setHovered] = useState(false);
+  const pointerPress = useEdgePointerPress(id, source, target);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -78,13 +78,11 @@ export const ContextEdge = memo(function ContextEdge({
   const srcInternal = useInternalNode(source);
   const dstInternal = useInternalNode(target);
 
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const commandTargetsThisEdge = useGraphStore((s) => s.selectedEdgeId === id);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const pillRef = useRef<HTMLButtonElement>(null);
   const pillHostRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-  const notify = useNotificationStore((s) => s.notify);
 
   const edge = data?.edge;
   const reviewDocument = data?.reviewDocument;
@@ -206,24 +204,14 @@ export const ContextEdge = memo(function ContextEdge({
     : edge?.label || (edgeKind === 'context' ? t(`edge.mode.${mode}`) : isZh ? EDGE_KIND_META[edgeKind].labelZh : EDGE_KIND_META[edgeKind].labelEn);
   const markerId = `orkeva-arrow-${edgeKind}-${id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
-  const handleDelete = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setModeMenuOpen(false);
-    if (!activeTaskId) return;
-    const snap = edge ? { ...edge } : null;
-    void cutEdgeWithUndo(activeTaskId, id, snap, t('canvas.cutEdge'), isZh)
-      .then(() => notify(t('canvas.cutEdge')))
-      .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }));
-    selectEdge(null);
-  };
-
   return (
     <g
       onMouseEnter={enterHover}
       onMouseLeave={leaveHover}
+      onPointerDown={pointerPress.begin}
       onClick={(e) => {
         e.stopPropagation();
-        selectEdge(id);
+        if (pointerPress.ownsClick(e)) selectEdge(id);
       }}
       className="cursor-pointer"
     >
@@ -337,7 +325,7 @@ export const ContextEdge = memo(function ContextEdge({
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              pointerEvents: 'all',
+              pointerEvents: pointerPress.pressing ? 'none' : 'all',
             }}
             className="nodrag nopan z-30 flex flex-col items-center"
             onMouseEnter={enterHover}
@@ -367,18 +355,18 @@ export const ContextEdge = memo(function ContextEdge({
               )}
 
               {(hovered || selected) && (
-                <IconButton
+                <EdgeCutButton
+                  edgeId={id}
+                  iconOnly
                   size="xs"
-                  tone="danger"
                   commandId="deleteEdge"
                   scope="canvas"
                   shortcutDisabled={!commandTargetsThisEdge}
                   hintPlacement="above-end"
                   hintVariant="compact"
-                  label={t('canvas.cutEdge')}
-                  icon={<Trash2 className="h-2.5 w-2.5" />}
+                  iconClassName="h-2.5 w-2.5"
                   className="ml-0.5"
-                  onClick={handleDelete}
+                  onActivate={() => setModeMenuOpen(false)}
                 />
               )}
             </div>

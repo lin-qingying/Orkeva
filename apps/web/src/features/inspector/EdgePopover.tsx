@@ -1,16 +1,15 @@
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from '../canvas/review-document-edge-presentation';
-import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
-import { useId, useMemo } from 'react';
+import { EdgeCutButton } from '../canvas/EdgeCutButton';
+import { useId, useMemo, type Ref, type KeyboardEvent } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
 import { isContextEdge } from '@orkeva/shared';
-import { ArrowRight, Trash2, X } from 'lucide-react';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { ArrowRight, X } from 'lucide-react';
+import { IconButton } from '../../components/ui/ActionButton';
 import { EdgeEnabledSwitch, EdgeKindChoices, EdgePayloadModeChoices } from '../canvas/EdgeControls';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
-import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgeBindingPreview } from './EdgeBindingPreview';
 import { EdgeEndpointNavigation } from './EdgeEndpointNavigation';
 import { VerifyReviewShadow } from './VerifyReviewShadow';
@@ -20,10 +19,14 @@ import {
   NODE_TYPE_META,
 } from '../canvas/theme';
 
-export function EdgePopover({ canvasSize }: { canvasSize: { width: number; height: number } }) {
+export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose, onEscapeKey }: {
+  canvasSize: { width: number; height: number };
+  focusTargetRef?: Ref<HTMLDivElement>;
+  onBeforeKeyboardClose?: (target: EventTarget | null) => void;
+  onEscapeKey?: (event: KeyboardEvent<HTMLDivElement>) => void;
+}) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const notify = useNotificationStore((s) => s.notify);
   const viewport = useViewport();
   const enableLabelId = useId();
   const contextNoticeId = useId();
@@ -81,17 +84,10 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const rawTop = openBelow ? midY + 14 : midY - popH - 14;
   const top = Math.max(12, Math.min(rawTop, canvasSize.height - popH - 62));
 
-  const handleDelete = () => {
-    const snap = { ...edge };
-    selectEdge(null);
-    void cutEdgeWithUndo(activeTaskId, snap.id, snap, t('canvas.cutEdge'), isZh)
-      .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }));
-  };
-
   return (
     <div
-      role="region"
-      aria-label={t('inspector.edgeDetails')}
+      role="region" tabIndex={-1} ref={focusTargetRef}
+      aria-label={t('inspector.edgeDetails')} onKeyDown={onEscapeKey}
       style={{ left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
       onClick={(e) => e.stopPropagation()}
       className="orkeva-dialog-in absolute z-30 flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]"
@@ -113,7 +109,10 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
             aria-describedby={contextNotice ? contextNoticeId : undefined}
           />
           <IconButton size="auto" label={t('inspector.closeEdgeDetails')} icon={<X className="h-3.5 w-3.5" />}
-            onClick={() => selectEdge(null)}
+            onClick={event => {
+              if (event.detail === 0 && document.activeElement === event.currentTarget) onBeforeKeyboardClose?.(event.currentTarget);
+              selectEdge(null);
+            }}
             className="rounded p-1" />
         </div>
       </div>
@@ -169,7 +168,7 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           labels={{ group: t('inspector.edgeEndpoints'), source: t('inspector.viewSource'), target: t('inspector.viewTarget') }}
           selectNode={selectNode}
         />
-        <ActionButton label={t('canvas.cutEdge')} icon={<Trash2 className="h-3 w-3" />} variant="danger" size="xs" onClick={handleDelete} />
+        <EdgeCutButton edgeId={edge.id} size="xs" />
       </div>
     </div>
   );

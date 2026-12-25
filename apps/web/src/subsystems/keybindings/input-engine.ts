@@ -43,6 +43,7 @@ export interface InputEngineOptions {
 
 export interface InputEngine {
   handle(event: InputEvent, bindings: readonly InputBinding[]): InputResult;
+  ownsDeferredActivation(event: Extract<InputEvent, { kind: 'key' }>): boolean;
   advance(now: number, bindings: readonly InputBinding[]): InputResult;
   cancel(): void;
 }
@@ -506,6 +507,17 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   }
   return {
     handle,
+    /** A locally fallback-activated control must not move focus away from an
+     * exact, currently eligible release/repeat candidate on its first press.
+     * Use the compiled active program and the real held-key set, not a scan
+     * of configured gestures or tokens from unrelated modifiers/scopes. */
+    ownsDeferredActivation(event: Extract<InputEvent, { kind: 'key' }>) {
+      if (event.phase !== 'down' || event.repeat || sequence || hold) return false;
+      const current = pressed.get(shortcutKeyEventId(event));
+      if (!current) return false;
+      const keys = active();
+      return Boolean(phaseCandidate('up', current, keys) || phaseCandidate('repeat', current, keys));
+    },
     advance(now, bindings) {
       ensureProgram(bindings);
       return result(false, flush(now));

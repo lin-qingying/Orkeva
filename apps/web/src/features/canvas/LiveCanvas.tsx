@@ -1,3 +1,6 @@
+import { deferUnclaimedKeyboardActivation } from '../../subsystems/keybindings/browser-host';
+import { canvasEdgeTargetNames, edgeInspectionAriaDescriptions, edgeOriginInCanvas, isCanvasEdgeWrapper, isPlainEdgeInspectionKey } from './edge-inspection-key';
+import { isProtectedEditorKey } from '../../components/ui/editor-composition';
 import './canvas-controls.css';
 import { captureBoxMoveDrag, completedBoxMoves, isCurrentBoxMoveDrag, type BoxMoveDrag } from './box-move-drag';
 import { boxedMoveNodeIds, type BoxMoveSelection } from './box-move-selection';
@@ -137,6 +140,12 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const containerRef = useRef<HTMLDivElement>(null);
   const nodeInspectionRef = useRef<HTMLDivElement>(null);
+  const edgeInspectionRef = useRef<HTMLDivElement>(null);
+  const edgeInspection = useRef<{
+    visit: CanvasTaskVisit; edgeId: string; origin: SVGGElement;
+    awaitingFocus: boolean; closingFocus?: Element;
+  } | null>(null);
+  const [focusedEdgeId, setFocusedEdgeId] = useState<string | null>(null);
   const modelRepairDraftReader = useRef<ReadInspectorDraft | null>(null);
   const keyboardInspection = useRef<{
     taskId: string;
@@ -303,6 +312,47 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       keyboardInspection.current = null;
     };
   }, []);
+  // Edge keyboard inspection focuses the actual product inspector, not
+  // XYFlow's internal uncontrolled selection. Return only on an explicit
+  // keyboard dismissal and only while that exact visit/focus still owns it.
+  useLayoutEffect(() => {
+    const request = edgeInspection.current;
+    if (!request) return;
+    const current = useGraphStore.getState(), route = useLayoutStore.getState().route;
+    if (route.kind !== 'task' || route.taskId !== request.visit.taskId ||
+        !isCurrentCanvasTaskVisit(request.visit, current) || !graph?.edges.some(edge => edge.id === request.edgeId)) {
+      edgeInspection.current = null; return;
+    }
+    if (selectedEdgeId === request.edgeId && request.awaitingFocus) {
+      request.awaitingFocus = false;
+      edgeInspectionRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (selectedEdgeId === request.edgeId) return;
+    edgeInspection.current = null;
+    if (!request.closingFocus || selectedEdgeId || selectedNodeId || !request.origin.isConnected ||
+        request.origin.getAttribute('data-id') !== request.edgeId || !document.hasFocus() ||
+        document.visibilityState !== 'visible' ||
+        (document.activeElement !== request.closingFocus && document.activeElement !== document.body)) return;
+    const canvasBounds = containerRef.current?.getBoundingClientRect();
+    if (canvasBounds && getComputedStyle(request.origin).visibility === 'visible' &&
+        edgeOriginInCanvas(request.origin.getBoundingClientRect(), canvasBounds)) request.origin.focus({ preventScroll: true });
+  }, [activeTaskId, taskVisit, loadingTask, graph, selectedEdgeId, selectedNodeId]);
+
+  const prepareEdgeFocusReturn = (target: EventTarget | null) => {
+    const request = edgeInspection.current;
+    if (!request || request.edgeId !== selectedEdgeId || !(target instanceof Node) ||
+        !edgeInspectionRef.current?.contains(target) || !document.activeElement) return;
+    request.closingFocus = document.activeElement;
+    // Escape may be configured for another command. Do not arm a future
+    // unrelated dismissal if this particular keyboard event didn't close it.
+    window.setTimeout(() => {
+      if (edgeInspection.current === request && useGraphStore.getState().selectedEdgeId === request.edgeId) {
+        delete request.closingFocus;
+      }
+    }, 0);
+  };
+
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const setNodeUserPosition = useGraphStore((s) => s.setNodeUserPosition);
   const flushPersistedPositions = useGraphStore((s) => s.flushPersistedPositions);
@@ -421,6 +471,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const flowEdges: ContextFlowEdge[] = useMemo(() => {
     if (!graph) return [];
+    const edgeNames = canvasEdgeTargetNames(graph, isZh);
     return graph.edges.map((e) => {
       let highlightState: ContextFlowEdgeData['highlightState'] = 'normal';
       if (selectedEdgeId === e.id) highlightState = 'selected';
@@ -444,8 +495,36 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         source: e.source,
         target: e.target,
         selected: e.id === selectedEdgeId,
-        ...(reviewLabel && { ariaLabel: isZh ? `从 ${e.source} 到 ${e.target} 的连线；${reviewLabel}`
-          : `Edge from ${e.source} to ${e.target}; ${reviewLabel}` }),
+        ariaLabel: edgeNames.get(e.id) + (reviewLabel ? (isZh ? '；' : '; ') + reviewLabel : ''),
+        domAttributes: {
+          'aria-current': selectedEdgeId === e.id ? 'true' : undefined,
+          onKeyDown: event => {
+            // XYFlow's documented domAttributes overrides its built-in
+            // onKeyDown, which only writes internal selection. Use our one
+            // visible graph selection instead, after registered shortcuts.
+            const target = event.currentTarget;
+            if (target !== event.target || !isCanvasEdgeWrapper(target) ||
+                document.activeElement !== target || !event.nativeEvent.isTrusted ||
+                !isPlainEdgeInspectionKey(event.nativeEvent)) return;
+            const visit = captureCanvasTaskVisit(useGraphStore.getState());
+            if (!visit || visit.taskId !== graph.taskId || visit.graphId !== graph.id ||
+                visit.graphCreatedAt !== graph.createdAt || visit.visit !== taskVisit) return;
+            const native = event.nativeEvent;
+            deferUnclaimedKeyboardActivation(native, () => {
+              const current = useGraphStore.getState(), route = useLayoutStore.getState().route;
+              if (document.activeElement !== target || !target.isConnected || route.kind !== 'task' ||
+                  route.taskId !== visit.taskId || !isCurrentCanvasTaskVisit(visit, current) ||
+                  !current.graph?.edges.some(edge => edge.id === e.id && edge.source === e.source && edge.target === e.target)) return;
+              native.preventDefault();
+              if (native.repeat) return;
+              keyboardInspection.current = null;
+              setPaneCreateMenu(null); setNodeMenu(null);
+              edgeInspection.current = { visit, edgeId: e.id, origin: target, awaitingFocus: current.selectedEdgeId !== e.id };
+              if (current.selectedEdgeId === e.id) edgeInspectionRef.current?.focus({ preventScroll: true });
+              else selectEdge(e.id);
+            });
+          },
+        },
         data: {
           edge: e,
           ...(reviewDocument && { reviewDocument }),
@@ -457,7 +536,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         },
       };
     });
-  }, [graph, activeTaskId, selectedEdgeId, selectedNodeId, upstreamChain, nodesById, pulsingEdges, staleEdges, isZh]);
+  }, [graph, activeTaskId, selectedEdgeId, selectedNodeId, upstreamChain, nodesById, pulsingEdges, staleEdges, isZh, taskVisit, selectEdge]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange<SemanticFlowNode>[]) => {
@@ -901,7 +980,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       ref={containerRef}
       data-canvas-workspace-surface
       role="region" aria-label={isZh ? '画布' : 'Canvas'} tabIndex={0}
+      onFocusCapture={event => setFocusedEdgeId(isCanvasEdgeWrapper(event.target) ? event.target.getAttribute('data-id') : null)}
+      onBlurCapture={event => setFocusedEdgeId(isCanvasEdgeWrapper(event.relatedTarget) ? event.relatedTarget.getAttribute('data-id') : null)}
       onPointerDownCapture={(event) => {
+        edgeInspection.current = null;
         if (event.isPrimary) lastPointer.current = event.pointerId;
       }}
       onDragOver={e => handleDragOver(e)}
@@ -1070,7 +1152,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         defaultViewport={{ x: 64, y: 96, zoom: 0.9 }}
         proOptions={{ hideAttribution: true }}
         deleteKeyCode={null}
-        ariaLabelConfig={nodeInspectionAriaLabels[locale]}
+        // Space is pan activation everywhere except the real focused edge,
+        // where it is a local inspection key after shortcut arbitration.
+        panActivationKeyCode={focusedEdgeId && graph?.edges.some(edge => edge.id === focusedEdgeId) ? null : 'Space'}
+        ariaLabelConfig={{ ...nodeInspectionAriaLabels[locale], 'edge.a11yDescription.default': edgeInspectionAriaDescriptions[locale] }}
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1.15} color="var(--canvas-dot)" />
         {canvasSettings?.showMiniMap !== false && (
@@ -1201,7 +1286,11 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         <CanvasZoomActions />
       </div>
 
-      <EdgePopover canvasSize={canvasSize} />
+      <EdgePopover canvasSize={canvasSize} focusTargetRef={edgeInspectionRef} onBeforeKeyboardClose={prepareEdgeFocusReturn}
+        onEscapeKey={event => {
+          if (event.key === 'Escape' && !event.repeat && !event.defaultPrevented && !isProtectedEditorKey(event.nativeEvent) &&
+              !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) prepareEdgeFocusReturn(event.target);
+        }} />
       <NodeComposerDialog />
       <ToolWorkbenchDialog />
 

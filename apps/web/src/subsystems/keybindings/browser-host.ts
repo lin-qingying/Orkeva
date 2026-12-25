@@ -68,6 +68,14 @@ function flags(e: KeyboardEvent | MouseEvent) {
   };
 }
 
+// Local non-native controls may ask the existing key dispatcher to perform a
+// default action only after the actual shortcut engine has declined the event.
+// A weak token follows one native event; no listener, redispatch or delay.
+const localActivationFallbacks = new WeakMap<KeyboardEvent, () => void>();
+export function deferUnclaimedKeyboardActivation(event: KeyboardEvent, activate: () => void) {
+  if (!event.defaultPrevented && event.type === 'keydown') localActivationFallbacks.set(event, activate);
+}
+
 export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => void {
   const { win } = options;
   const doc = win.document;
@@ -138,6 +146,7 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
           { ...item, reason: result.pending ? 'eligible; input pending' : 'eligible; different gesture' }),
       });
     }
+    return !result.consumed && result.matched.length === 0 && !result.pending;
   }
 
   function executeResult(result: InputResult, frame: BrowserContext, active: readonly EffectiveKeybinding[]) {
@@ -148,15 +157,22 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
   }
 
   const keyboard = (e: KeyboardEvent) => {
+    const fallback = localActivationFallbacks.get(e);
+    localActivationFallbacks.delete(e);
     const unsafe = e.isComposing || e.keyCode === 229 || e.key === 'Dead' || e.key === 'Process' || e.key === 'Unidentified';
     if (unsafe || e.getModifierState('AltGraph')) { reset(); return; }
     // Only the shared Button's native-click veto may coexist with an explicit
     // Repeat binding; input already owned by other components is still out.
     if (e.defaultPrevented && !takeSuppressedButtonClick(e)) { reset(); return; }
-    process(e, {
-      kind: 'key', phase: e.type === 'keydown' ? 'down' : 'up', at: now(),
+    const shortcut = {
+      kind: 'key' as const, phase: e.type === 'keydown' ? 'down' as const : 'up' as const, at: now(),
       key: e.key, code: e.code, location: e.location, repeat: e.repeat, ...flags(e),
-    });
+    };
+    const unclaimed = process(e, shortcut);
+    if (unclaimed && fallback && !e.defaultPrevented) {
+      if (input.ownsDeferredActivation(shortcut)) e.preventDefault();
+      else fallback();
+    }
   };
   const mouse = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button === 0) return;
