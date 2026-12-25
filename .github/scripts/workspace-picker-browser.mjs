@@ -48,6 +48,7 @@ import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.m
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseMcpCatalogOwnership } from './mcp-catalog-ownership-browser.mjs';
+import { exerciseStorageOwnership } from './storage-ownership-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseDraftAttachmentActions, exerciseMoveDestinationActions, exerciseModelEmptyActions } from './business-action-composition-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
@@ -94,6 +95,7 @@ import { exerciseNodeDeleteOwnership } from './node-delete-ownership-browser.mjs
 import { exerciseGraphCommandOwnership } from './graph-command-ownership-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
+import { exerciseCreateFormPending } from './create-form-pending-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exerciseTaskLifecycleOwnership } from './task-lifecycle-ownership-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
@@ -444,6 +446,7 @@ try {
     await exerciseHistoryEditOwnership(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseCreateFormPending(browser, { url }, locale);
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) {
       const config = { url, projectRoot: latest };
@@ -493,6 +496,7 @@ try {
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseMcpCatalogOwnership(browser, { url }, locale);
+    for (const locale of ['en-US', 'zh-CN']) await exerciseStorageOwnership(browser, { url }, locale);
     await exerciseModelPricing(browser, { url });
     await exerciseModelPricingResetTargets(browser, { url });
     await exerciseModelPricingRecovery(browser, { url });

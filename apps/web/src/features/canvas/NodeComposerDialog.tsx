@@ -1,4 +1,4 @@
-import { EditorForm } from '../../components/ui/EditorForm';
+import { EditorForm, EditorCreationStatus, useEditorSubmission } from '../../components/ui/EditorForm';
 import { localToolExample } from '../../services/tool-example';
 import { useId, useState } from 'react';
 import type {
@@ -17,7 +17,6 @@ import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore, type NodeComposerRequest } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
-import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { NodeRoleIcon } from './nodes/NodePrimitives';
 import {
   captureCanvasTaskSession,
@@ -80,7 +79,6 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
   const selectionGroupId = useId();
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const notify = useNotificationStore(s => s.notify);
 
   const graph = useGraphStore(s => s.graph);
   const closeNodeComposer = useGraphStore(s => s.closeNodeComposer);
@@ -98,7 +96,9 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
   const [artifactKind, setArtifactKind] = useState<ArtifactEntityKind>('document');
   const [decisionOptionsRaw, setDecisionOptionsRaw] = useState(() => isZh ? '方案 A\n方案 B' : 'Option A\nOption B');
   const [autoRun, setAutoRun] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const submission = useEditorSubmission();
+  const submitting = submission.pending;
+  const [error, setError] = useState<string | null>(null);
 
   const parentNode =
     req.mode === 'append' ? graph?.nodes.find((n) => n.id === req.parentNodeId) : undefined;
@@ -125,7 +125,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
     e.preventDefault();
     const cleanTitle = title.trim();
     const cleanPrompt = prompt.trim();
-    if (!cleanTitle || (isProcess && !cleanPrompt) || submitting) return;
+    if (!cleanTitle || (isProcess && !cleanPrompt) || submission.isPending()) return;
 
     const opening = useGraphStore.getState();
     // The first standalone node can create the graph itself. A nonempty or
@@ -196,7 +196,8 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
         : apiClient.createNode(origin.taskId, { ...fields, position: req.position });
     };
 
-    setSubmitting(true);
+    if (!submission.begin()) return;
+    setError(null);
     try {
       const { node } = await create(true);
       let latest = useGraphStore.getState();
@@ -244,10 +245,10 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
       const latest = useGraphStore.getState();
       if (latest.nodeComposerRequest === req && isCurrentCanvasTaskSession(origin, latest) &&
           (!hasGraphOrigin(origin) || isCurrentCanvasTaskVisit(origin, latest))) {
-        notify(err instanceof Error ? err.message : 'Failed to create node', { kind: 'error' });
+        setError(err instanceof Error ? err.message : (isZh ? '无法创建节点。' : 'Failed to create node'));
       }
     } finally {
-      setSubmitting(false);
+      submission.finish();
     }
   };
 
@@ -266,7 +267,8 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
       }
       maxWidthClass="max-w-[560px]"
     >
-      <EditorForm onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
+      <EditorCreationStatus pending={submitting} dismissible />
+      <EditorForm pending={submitting} onSubmit={(e) => void handleSubmit(e)} className="max-h-[82vh] space-y-4 overflow-y-auto p-5">
         {/* Coding-First Universal 4-Family Node Type Picker */}
         <div role="group" aria-label={isZh ? '节点类型' : 'Node type'}
           className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5">
@@ -280,9 +282,9 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
                   const m = NODE_TYPE_META[nt];
                   const active = nodeType === nt;
                   return (
-                    <Button key={nt} variant="plain" type="button" aria-pressed={active}
+                    <Button key={nt} variant="plain" type="button" disabled={submitting} aria-pressed={active}
                       onClick={() => handleSelectType(nt)}
-                      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      className={`inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
                         active
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -301,14 +303,14 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
         </div>
 
         <FieldRow layout="stacked" label={isZh ? '节点标题' : 'Title'} control={
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+          <Input readOnly={submitting} value={title} onChange={(e) => setTitle(e.target.value)} />
         } />
 
         {isTool && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FieldRow layout="stacked" label={isZh ? '软件工具类型' : 'Software tool'} control={
               <Select
-                value={toolKind}
+                disabled={submitting} value={toolKind}
                 onChange={(v) => setToolKind(v as ToolNodeKind)}
                 options={[
                   { value: 'terminal', label: isZh ? '实时终端 (Terminal)' : 'Terminal' },
@@ -329,7 +331,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
                     : isZh ? '目标 URL（可选）' : 'Target URL'
               } control={
                 <Input
-                  mono
+                  mono readOnly={submitting}
                   value={toolTarget}
                   onChange={(e) => setToolTarget(e.target.value)}
                   placeholder={
@@ -348,7 +350,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
         {isArtifact && (
           <FieldRow layout="stacked" label={isZh ? '实体内容类型' : 'Artifact kind'} control={
             <Select
-              value={artifactKind}
+              disabled={submitting} value={artifactKind}
               onChange={(v) => setArtifactKind(v as ArtifactEntityKind)}
               options={[
                 { value: 'document', label: isZh ? '文档 / 大纲 / 正文 (Markdown)' : 'Document (Markdown)' },
@@ -361,7 +363,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
 
         {isDecision && (
           <FieldRow layout="stacked" label={isZh ? '候选方案（每行一个）' : 'Options (one per line)'} control={
-            <Textarea rows={3} value={decisionOptionsRaw} onChange={(e) => setDecisionOptionsRaw(e.target.value)} />
+            <Textarea readOnly={submitting} rows={3} value={decisionOptionsRaw} onChange={(e) => setDecisionOptionsRaw(e.target.value)} />
           } />
         )}
 
@@ -375,7 +377,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
           } control={
             <Textarea
               data-dialog-initial-focus
-              rows={4}
+              rows={4} readOnly={submitting}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
               placeholder={
@@ -400,9 +402,9 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
               </span>
               <div className="flex flex-wrap gap-1">
                 {EDGE_KINDS.map((k) => (
-                  <Button key={k} variant="plain" type="button" aria-pressed={edgeKind === k}
+                  <Button key={k} variant="plain" type="button" disabled={submitting} aria-pressed={edgeKind === k}
                     onClick={() => setEdgeKind(k)}
-                    className={`cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                    className={`cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
                       edgeKind === k
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)]'
@@ -419,9 +421,9 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
               </span>
               <div className="flex flex-wrap gap-1">
                 {EDGE_MODES.map((m) => (
-                  <Button key={m} variant="plain" type="button" aria-pressed={payloadMode === m}
+                  <Button key={m} variant="plain" type="button" disabled={submitting} aria-pressed={payloadMode === m}
                     onClick={() => setPayloadMode(m)}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                    className={`inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
                       payloadMode === m
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)]'
@@ -452,14 +454,15 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
                   : 'Leave off to keep pending while wiring edges'}
               </div>
             </div>
-            <Switch checked={autoRun} onChange={setAutoRun}
+            <Switch disabled={submitting} checked={autoRun} onChange={setAutoRun}
               aria-labelledby={autoRunFieldId + '-label'} aria-describedby={autoRunFieldId + '-description'} />
           </div>
         )}
 
+        {error && <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-200">{error}</div>}
         <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
           <Button variant="ghost" size="sm" onClick={closeNodeComposer}>
-            {t('common.cancel')}
+            {t(submitting ? 'common.close' : 'common.cancel')}
           </Button>
           <Button
             variant="primary"

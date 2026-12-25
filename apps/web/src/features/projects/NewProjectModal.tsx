@@ -1,5 +1,5 @@
 import { ActionButton } from '../../components/ui/ActionButton';
-import { EditorForm } from '../../components/ui/EditorForm';
+import { EditorForm, EditorCreationStatus, useEditorSubmission } from '../../components/ui/EditorForm';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { Project } from '@orkeva/shared';
 import { FolderOpen } from 'lucide-react';
@@ -66,6 +66,7 @@ export function NewProjectModal() {
         const registration = useProjectRegistrationStore.getState();
         if (registration.request?.id !== request.id) return;
         registration.dismiss(request.id);
+        notify(project.name, { kind: 'success' });
         if (request.scope) request.scope.onCreated(project);
         else {
           clearActiveTask();
@@ -87,21 +88,20 @@ interface NewProjectDialogProps {
 /** The registered path comes from the chooser; changing it uses the same validated picker. */
 export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initialPath }: NewProjectDialogProps) {
   const { t } = useI18n();
-  const notify = useNotificationStore(s => s.notify);
   const createProject = useProjectStore(s => s.createProject);
   const fieldId = useId();
-  const submittingRef = useRef(false);
+  const submission = useEditorSubmission();
+  const submitting = submission.pending;
   const [repoPath, setRepoPath] = useState(initialPath);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [submitting, setSubmitting] = useState(false);
   const chooser = useRef<AbortController | null>(null);
   const [choosing, setChoosing] = useState(false);
   useEffect(() => () => { chooser.current?.abort(); }, []);
   const [error, setError] = useState<string | null>(null);
 
   const dismiss = () => {
-    if (submittingRef.current) return;
+    if (submission.isPending()) return;
     const selection = chooser.current;
     if (selection) {
       // A reselect must be cancellable from this form without discarding the draft.
@@ -111,7 +111,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
     } else onClose();
   };
   const chooseAgain = async (anchor: HTMLButtonElement) => {
-    if (submittingRef.current || chooser.current) return;
+    if (submission.isPending() || chooser.current) return;
     const request = new AbortController();
     chooser.current = request;
     setChoosing(true);
@@ -133,9 +133,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   };
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submittingRef.current || !repoPath || chooser.current) return;
-    submittingRef.current = true;
-    setSubmitting(true);
+    if (!repoPath || chooser.current || !submission.begin()) return;
     setError(null);
     try {
       const project = await createProject({
@@ -144,21 +142,20 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
         description: description.trim() || undefined,
       });
       onCreated(project);
-      notify(project.name, { kind: 'success' });
     } catch (err) {
       setError(err instanceof Error ? err.message : t('project.createFailed'));
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
+      submission.finish();
     }
   };
 
   return (
     <Dialog open={open} onClose={dismiss} onEscape={event => { if (!event.repeat) dismiss(); }}
       title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
-      closeLabel={t('common.close')} returnFocus={returnFocus} description={t('project.newDesc')}
+      dismissDisabled={submitting} closeLabel={t('common.close')} returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
-      <EditorForm onSubmit={handleSubmit} aria-busy={submitting} className="space-y-4 p-5">
+      <EditorCreationStatus pending={submitting} />
+      <EditorForm onSubmit={handleSubmit} pending={submitting} className="space-y-4 p-5">
         <div>
           <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
@@ -176,14 +173,14 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
             <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.nameLabel')}
             </label>
-            <Input id={fieldId + '-name'} data-dialog-initial-focus="" value={name}
+            <Input id={fieldId + '-name'} data-dialog-initial-focus="" value={name} readOnly={submitting}
               onChange={e => setName(e.target.value)} placeholder={t('project.namePlaceholder')} />
           </div>
           <div>
             <label htmlFor={fieldId + '-desc'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.descLabel')}
             </label>
-            <Input id={fieldId + '-desc'} value={description} onChange={e => setDescription(e.target.value)}
+            <Input id={fieldId + '-desc'} value={description} readOnly={submitting} onChange={e => setDescription(e.target.value)}
               placeholder={t('project.descPlaceholder')} />
           </div>
         </div>

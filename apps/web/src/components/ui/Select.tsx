@@ -20,6 +20,7 @@ interface SelectProps {
   ariaLabel?: string;
   emptyAction?: { label: string; onClick: () => void };
   onChange: (value: string) => void;
+  disabled?: boolean;
   prefix?: ReactNode;
   size?: 'xs' | 'sm';
   align?: 'left' | 'right';
@@ -28,13 +29,15 @@ interface SelectProps {
 
 export function Select({
   value, options, placeholder = 'Select…', ariaLabel, emptyAction, onChange, prefix,
-  size = 'sm', align = 'left', className = '',
+  size = 'sm', align = 'left', className = '', disabled = false,
 }: SelectProps) {
   const id = useId();
   const listId = id + '-choices';
   const valueId = id + '-value';
   const { labelledBy, describedBy } = useFieldControlLabels();
-  const [open, setOpen] = useState(false);
+  const [opened, setOpen] = useState(false);
+  const open = opened && !disabled;
+  useLayoutEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   const [activeValue, setActiveValue] = useState<string>();
   const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -66,23 +69,25 @@ export function Select({
   }, [open, Boolean(pos), activeIndex, listId, options.length]);
 
   const launch = (index = Math.max(selectedIndex, 0)) => {
+    if (disabled) return;
     trigger.current?.focus({ preventScroll: true });
     setPos(null);
     setActiveValue(options[index]?.value);
     setOpen(true);
   };
-  const choose = (next: string) => { if (popup.close(true)) onChange(next); };
+  const choose = (next: string) => { if (!disabled && popup.close(true)) onChange(next); };
   const advance = (delta: number, index: number) => options.length ? (index + delta + options.length) % options.length : -1;
 
   return (
     <div className={'relative inline-block ' + className}>
-      <button ref={trigger} type="button" role="combobox" aria-haspopup="listbox"
+      <button ref={trigger} type="button" role="combobox" disabled={disabled} aria-haspopup="listbox"
         aria-label={labelledBy ? undefined : ariaLabel} aria-labelledby={labelledBy}
         aria-describedby={[labelledBy || ariaLabel ? valueId : undefined, describedBy].filter(Boolean).join(' ') || undefined}
         aria-expanded={open} aria-controls={open && pos ? listId : undefined}
         aria-activedescendant={open && pos && options[activeIndex] ? optionId(activeIndex) : undefined}
         onClick={() => { if (open) popup.close(true); else launch(); }}
         onKeyDown={event => {
+          if (disabled) return;
           const native = event.nativeEvent;
           if (!plainPopoverKey(native) || (event.shiftKey && event.key !== 'Tab')) return;
           if (event.key === 'Tab' && open && popup.ownsKey(native)) {
@@ -110,7 +115,7 @@ export function Select({
             else emptyActionRef.current?.focus();
           }
         }}
-        className={`flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+        className={`flex w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
           open ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
             : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
         } ${size === 'xs' ? 'h-7 px-2.5 text-[11.5px]' : 'h-8 px-2.5 text-[12px]'}`}

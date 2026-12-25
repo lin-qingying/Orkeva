@@ -1,7 +1,41 @@
-import { useEffect, useRef, type ComponentPropsWithRef } from 'react';
+import { useEffect, useRef, useState, type ComponentPropsWithRef } from 'react';
+import { useI18n } from '../../subsystems/i18n';
 import { isProtectedEditorKey } from './editor-composition';
 
-type EditorFormProps = ComponentPropsWithRef<'form'>;
+type EditorFormProps = ComponentPropsWithRef<'form'> & { pending?: boolean };
+
+/**
+ * Explicit single-flight ownership for a form whose successful receipt closes
+ * the submitted draft. The ref claims synchronously, before the next render.
+ * Keep editable text read-only (not disabled) to retain focus/caret and allow
+ * copying; disable mutable selection controls until the exact request settles.
+ */
+export function useEditorSubmission() {
+  const active = useRef(false);
+  const [pending, setPending] = useState(false);
+  return {
+    pending,
+    isPending: () => active.current,
+    begin: () => {
+      if (active.current) return false;
+      active.current = true;
+      setPending(true);
+      return true;
+    },
+    finish: () => {
+      active.current = false;
+      setPending(false);
+    },
+  };
+}
+
+/** Keep the live status outside the aria-busy form so it can be announced. */
+export function EditorCreationStatus({ pending, dismissible = false }: { pending: boolean; dismissible?: boolean }) {
+  const { t } = useI18n();
+  return pending ? <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[12px] text-[var(--text-secondary)]">
+    {t(dismissible ? 'common.creatingContinues' : 'common.creating')}
+  </div> : null;
+}
 
 /**
  * Native form semantics, but never interpret an IME candidate confirmation
@@ -10,7 +44,7 @@ type EditorFormProps = ComponentPropsWithRef<'form'>;
  */
 export function EditorForm({
   onSubmit, onKeyDownCapture, onCompositionStartCapture, onCompositionEndCapture,
-  onBlurCapture, onPointerDownCapture, ...props
+  onBlurCapture, onPointerDownCapture, pending = false, ...props
 }: EditorFormProps) {
   const composing = useRef<EventTarget | null>(null);
   const protectedEnter = useRef(false);
@@ -23,7 +57,7 @@ export function EditorForm({
   };
   useEffect(() => () => clearTimeout(resetTimer.current), []);
 
-  return <form {...props}
+  return <form {...props} aria-busy={pending || props['aria-busy'] || undefined}
     onCompositionStartCapture={event => {
       if (event.target instanceof Node && event.currentTarget.contains(event.target)) composing.current = event.target;
       onCompositionStartCapture?.(event);
@@ -65,7 +99,7 @@ export function EditorForm({
     }}
     onSubmit={event => {
       if (event.target !== event.currentTarget) return;
-      if (protectedEnter.current || composing.current) {
+      if (pending || protectedEnter.current || composing.current) {
         event.preventDefault();
         return;
       }

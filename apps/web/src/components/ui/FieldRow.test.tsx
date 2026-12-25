@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Input, Textarea } from './Input';
 import { FieldRow } from './SectionCard';
+import { Select } from './Select';
+import { EditorForm } from './EditorForm';
 import { Switch } from './Switch';
 
 function labelReferences(html: string) {
@@ -32,6 +34,17 @@ describe('visible settings field label and description', () => {
     expect(references.label).toBeDefined();
     expect(references.description).toBeUndefined();
     expect(html).toContain('id="' + references.label + '"');
+  });
+
+  it('uses native disabled selection and read-only text semantics in a pending editor', () => {
+    const html = renderToStaticMarkup(<EditorForm pending>
+      <FieldRow label="Choice" control={<Select disabled value="a" options={[{value:'a',label:'A'}]} onChange={() => {}} />} />
+      <Input readOnly value="Submitted draft" /><Textarea readOnly value="Memo" />
+    </EditorForm>);
+    expect(html).toMatch(/<form[^>]*aria-busy="true"/);
+    expect(html).toMatch(/<button[^>]*role="combobox"[^>]*disabled=""[^>]*aria-expanded="false"/);
+    expect(html).toMatch(/<input[^>]*readOnly=""[^>]*value="Submitted draft"/);
+    expect(html).toMatch(/<textarea[^>]*readOnly=""/);
   });
 
   it('does not override an explicit name on a contained control', () => {

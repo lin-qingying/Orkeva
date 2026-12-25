@@ -1,5 +1,6 @@
 import { sessionFetch } from './local-session';
 import { readMcpCatalogSnapshot } from './mcp-tool-catalog';
+import { readStorageOverview, readStorageCleanup, readStorageFolderOpen, type DisposableStorageCategory } from './storage-snapshot';
 import { reviewDocumentStartError } from './review-document-start-error';
 import {
   CHAT_TASK_INSTANCE_CHANGED, ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
@@ -13,7 +14,6 @@ import type {
   CreateProjectRequest,
   CreateTaskRequest,
   DecisionState,
-  DiskStorageOverview,
   EdgeKind,
   EdgePayloadMode,
   GraphEdge,
@@ -39,7 +39,6 @@ import type {
   RegenerateChatMessageRequest,
   SendChatMessageRequest,
   SetReviewDocumentInputRequest,
-  StorageCategoryId,
   TaskDetailResponse,
   TaskSummary,
   ToolNodeConfig,
@@ -497,11 +496,11 @@ export const apiClient = {
     request<unknown>('/api/tools/mcp/reload', { method: 'POST' }).then(readMcpCatalogSnapshot),
 
   // Real Disk Storage Overview & Cleanup
-  getStorageOverview: () => request<{ storage: DiskStorageOverview }>('/api/storage/overview'),
-  cleanStorageCategory: (category: StorageCategoryId) =>
-    request<{ freedBytes: number; overview: DiskStorageOverview }>(
+  getStorageOverview: () => request<unknown>('/api/storage/overview').then(readStorageOverview),
+  cleanStorageCategory: (category: DisposableStorageCategory) =>
+    request<unknown>(
       `/api/storage/clean/${encodeURIComponent(category)}`,
       { method: 'POST' },
-    ),
-  openStorageFolder: () => request<{ ok: boolean }>('/api/storage/open-folder', { method: 'POST' }),
+    ).then(readStorageCleanup),
+  openStorageFolder: () => request<unknown>('/api/storage/open-folder', { method: 'POST' }).then(readStorageFolderOpen),
 };
