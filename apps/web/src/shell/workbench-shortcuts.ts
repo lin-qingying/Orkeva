@@ -169,8 +169,8 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
       execute: () => { const taskId = graphState().activeTaskId; if (taskId) return apiClient.stopGraph(taskId); },
     }, t('titlebar.stop'));
     add('autoLayout', {
-      isEnabled: ctx => commandCanUseCanvas(ctx) && Boolean(graphState().graph?.nodes.length),
-      execute: () => graphState().runAutoLayout(true),
+      isEnabled: ctx => commandCanUseCanvas(ctx) && graphState().canRunExplicitAutoLayout(),
+      execute: () => graphState().runExplicitAutoLayout(),
     });
     add(DELETE_SELECTION_COMMAND_ID, {
       isEnabled: (ctx, args) => selectedDeleteTarget(ctx, args) !== null,

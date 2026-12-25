@@ -24,7 +24,6 @@ import {
   AlertTriangle,
   Crosshair,
   GitBranch,
-  LayoutGrid,
   Loader2,
   Play,
   Plus,
@@ -51,6 +50,8 @@ import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from '../insp
 import { OpenChatAction } from '../chat/OpenChatAction';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import { CanvasZoomActions } from './CanvasZoomActions';
+import { AutoLayoutAction } from './AutoLayoutAction';
+import { useExplicitAutoLayoutFit } from './use-explicit-auto-layout-fit';
 import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
 import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
 import { didInspectorVisitChange, inspectorPlacementScope, type InspectorPlacement } from './canvas-inspector-placement';
@@ -114,10 +115,11 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
-  const { setCenter, getZoom, fitView, setViewport, screenToFlowPosition } =
+  const { setCenter, getZoom, setViewport, screenToFlowPosition } =
     useReactFlow();
 
   const flowStore = useStoreApi<SemanticFlowNode, ContextFlowEdge>();
+  useExplicitAutoLayoutFit();
   const marquee = useRef<{
     opening: BoxMoveSelection;
     pointerId: number | null;
@@ -579,11 +581,6 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         setPlanningPending(null);
       }
     }
-  };
-
-  const handleAutoLayout = async () => {
-    await runAutoLayout(true);
-    setTimeout(() => void fitView({ padding: 0.2, duration: 300 }), 60);
   };
 
   const nodeContextMenuItems: ContextMenuItem[] = useMemo(() => {
@@ -1051,7 +1048,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
           setPaneCreateMenu(null);
         }}
         onMoveStart={(evt) => {
-          if (evt && followActive) setFollowActive(false);
+          if (evt) {
+            useGraphStore.getState().cancelExplicitAutoLayoutFit();
+            if (followActive) setFollowActive(false);
+          }
         }}
         onMoveEnd={(_, viewport) => {
           saveViewport(activeTaskId, viewport);
@@ -1176,12 +1176,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
         <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <ActionButton commandId="autoLayout" scope="canvas" label={t('canvas.layout')} variant="ghost" size="xs"
-          touchTarget="comfortable" shortcutDisabled={!graph?.nodes.length}
-          onClick={() => void handleAutoLayout()} hintPlacement="above-end" className="relative">
-          <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t('canvas.layout')}</span>
-        </ActionButton>
+        <AutoLayoutAction />
 
         <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 

@@ -11,6 +11,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { exerciseComponentAccessibility } from './component-accessibility-browser.mjs';
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
+import { exerciseExplicitAutoLayoutEntries } from './explicit-auto-layout-browser.mjs';
 import { exerciseCanvasNodeNames } from './canvas-node-names-browser.mjs';
 import { exerciseCanvasDropContract } from './canvas-drop-contract-browser.mjs';
 import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownership-browser.mjs';
@@ -365,6 +366,7 @@ try {
     }
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseExplicitAutoLayoutEntries(browser, { url, projectRoot: latest }, locale);
     await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
     await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest });
     await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });

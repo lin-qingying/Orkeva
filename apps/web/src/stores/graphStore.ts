@@ -16,12 +16,18 @@ import { retainedBoxMoveSelection, type BoxMoveSelection } from '../features/can
 import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit, type CanvasTaskVisit } from '../features/canvas/canvas-task-visit';
 import { createDragPositionNotice } from '../features/canvas/drag-position-notice';
 import { computeElkLayout } from '../features/canvas/layout';
+import {
+  createLayoutPositionWrites, currentExplicitAutoLayout, currentExplicitAutoLayoutFit,
+  explicitAutoLayoutBusy, remainingLayoutPositions, sameLayoutPosition,
+  type AutoLayoutOperation, type AutoLayoutFit, type LayoutPositions,
+} from '../features/canvas/explicit-auto-layout';
 import { reconcileArtifactGraphNode } from '../features/canvas/nodes/artifact-save-acknowledgement';
 import { reconcileDecisionGraphNode } from '../features/canvas/nodes/canvas-decision-choice';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
 import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useSettingsStore } from './settingsStore';
+import { useLayoutStore } from './layoutStore';
 
 export type InspectorTab = 'context' | 'stream' | 'artifact';
 
@@ -95,6 +101,8 @@ interface GraphWorkspaceState {
   // Layout & Camera
   layoutPositions: Record<string, Position>;
   userPositions: Record<string, Position>;
+  explicitAutoLayout: AutoLayoutOperation | null;
+  explicitAutoLayoutFit: AutoLayoutFit | null;
   followActive: boolean;
   lastActiveNodeId: string | null;
 
@@ -135,6 +143,11 @@ interface GraphWorkspaceState {
   setNodeUserPosition: (nodeId: string, pos: Position, dragging?: boolean) => void;
   flushPersistedPositions: () => void;
   runAutoLayout: (resetUserPositions?: boolean) => Promise<void>;
+  canRunExplicitAutoLayout: () => boolean;
+  runExplicitAutoLayout: () => Promise<void>;
+  retryExplicitAutoLayoutSave: () => Promise<void>;
+  consumeExplicitAutoLayoutFit: (fit: AutoLayoutFit) => boolean;
+  cancelExplicitAutoLayoutFit: () => void;
   setSendingMessage: (sending: boolean) => void;
   setPlanningPending: (taskId: string | null) => void;
   replaceMessages: (messages: ChatMessage[], revision?: number) => void;
@@ -291,6 +304,79 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     });
   };
 
+  const positionWrites = createLayoutPositionWrites<{ ok: boolean }>();
+  const graphWriteKey = (taskId: string, graph: Graph | null) => JSON.stringify([taskId, graph?.id, graph?.createdAt]);
+  const onTaskRoute = (taskId: string) => {
+    const route = useLayoutStore.getState().route;
+    return route.kind === 'task' && route.taskId === taskId;
+  };
+  const ownsExplicit = (operation: AutoLayoutOperation) => {
+    const state = get();
+    return state.explicitAutoLayout?.id === operation.id && isCurrentCanvasTaskVisit(operation.origin, state) &&
+      onTaskRoute(operation.origin.taskId);
+  };
+  const batchFor = (positions: LayoutPositions) => Object.entries(positions).map(([nodeId, pos]) => ({
+    nodeId, x: pos.x, y: pos.y, userPositioned: false,
+  }));
+  const sameLayoutBasis = (before: GraphWorkspaceState, after: GraphWorkspaceState) => {
+    const original = before.graph, current = after.graph;
+    if (!original || !current || original.nodes.length !== current.nodes.length || original.edges.length !== current.edges.length) return false;
+    const nodes = new Map(current.nodes.map(node => [node.id, node]));
+    const edges = new Map(current.edges.map(edge => [edge.id, edge]));
+    return original.nodes.every(node => {
+      const next = nodes.get(node.id);
+      return next?.type === node.type &&
+        sameLayoutPosition(before.layoutPositions[node.id] ?? node.position, after.layoutPositions[node.id] ?? next.position);
+    }) && original.edges.every(edge => {
+      const next = edges.get(edge.id);
+      return next?.source === edge.source && next.target === edge.target;
+    });
+  };
+  const calculateLayout = async (resetUserPositions: boolean, sequence: number) => {
+    const start = get();
+    if (!start.graph || !start.graph.nodes.length) return;
+    const origin = captureCanvasTaskVisit(start);
+    const positions = await computeElkLayout(start.graph.nodes, start.graph.edges,
+      resetUserPositions ? {} : start.userPositions, !resetUserPositions,
+      useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal');
+    const latest = get();
+    if (layoutSeq !== sequence || !origin || !isCurrentCanvasTaskVisit(origin, latest)) return;
+    const userPositions = resetUserPositions ? {} : latest.userPositions;
+    return { origin, positions, userPositions, layoutPositions: resetUserPositions ? positions : { ...positions, ...userPositions } };
+  };
+  const persistExplicit = async (operation: AutoLayoutOperation) => {
+    if (!operation.positions || !ownsExplicit(operation)) return;
+    const origin = operation.origin;
+    try {
+      const receipt = await positionWrites(graphWriteKey(origin.taskId, get().graph), true, async () => {
+        // A queued reset can only save still-owned positions. A subsequent
+        // drag supersedes its own nodes and writes after this barrier.
+        if (!ownsExplicit(operation)) return;
+        const batch = batchFor(remainingLayoutPositions(origin, operation.positions!, get()));
+        if (!batch.length) return { ok: true };
+        return apiClient.updateNodePositions(origin.taskId, batch);
+      });
+      if (!ownsExplicit(operation)) return;
+      if (receipt?.ok === true) set({ explicitAutoLayout: null });
+      else set({ explicitAutoLayout: { ...operation, phase: 'save-error', retrying: false } });
+    } catch {
+      if (ownsExplicit(operation)) set({ explicitAutoLayout: { ...operation, phase: 'save-error', retrying: false } });
+    }
+  };
+
+  // A route can leave and return before an async layout settles without
+  // changing the store's loaded graph. Retire this user operation on the
+  // actual departure; selecting the same current task is not a departure.
+  useLayoutStore.subscribe((state, previous) => {
+    if (state.route === previous.route) return;
+    const operation = get().explicitAutoLayout;
+    const fit = get().explicitAutoLayoutFit;
+    const origin = operation?.origin ?? fit?.origin;
+    if (!origin || state.route.kind === 'task' && state.route.taskId === origin.taskId) return;
+    if (operation?.phase === 'arranging') layoutSeq++;
+    set({ explicitAutoLayout: null, explicitAutoLayoutFit: null });
+  });
+
   const schedulePositionPersist = (nodeId: string) => {
     dirtyNodePosIds.add(nodeId);
     if (persistPosTimer) clearTimeout(persistPosTimer);
@@ -322,6 +408,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
 
     layoutPositions: {},
     userPositions: {},
+    explicitAutoLayout: null,
+    explicitAutoLayoutFit: null,
     followActive: true,
     lastActiveNodeId: null,
 
@@ -675,6 +763,19 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     setFollowActive: (followActive) => set({ followActive }),
 
     setNodeUserPosition: (nodeId, pos, dragging) => {
+      // An actual newer position change owns the canvas over an earlier
+      // explicit reset, including its computation, retry and pending fit.
+      const before = get();
+      const operation = currentExplicitAutoLayout(before);
+      const prior = before.layoutPositions[nodeId] ?? before.graph?.nodes.find(n => n.id === nodeId)?.position;
+      if (!sameLayoutPosition(prior, pos) && (operation || currentExplicitAutoLayoutFit(before))) {
+        if (operation?.phase === 'arranging') {
+          layoutSeq++;
+          set({ explicitAutoLayout: null, explicitAutoLayoutFit: null });
+        } else {
+          set({ explicitAutoLayoutFit: null });
+        }
+      }
       // React Flow also sends position changes for resize handles. Only track
       // the pointer-drag movement and its final position for this feedback.
       if (dragging === true || (dragging === false && movingNodes.has(nodeId))) {
@@ -721,45 +822,90 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       dirtyDragScopes.clear();
       if (batch.length > 0) {
         const finish = watchDragSave(activeTaskId, dragged);
-        void apiClient.updateNodePositions(activeTaskId, batch).then(() => finish(false), (error) => finish(true, error));
+        void positionWrites(graphWriteKey(activeTaskId, graph), false, () => {
+          const latest = get();
+          // A delayed ordinary write may not target a known replacement
+          // graph that reused the same task ID.
+          if (latest.activeTaskId === activeTaskId && latest.graph && graph &&
+              (latest.graph.id !== graph.id || latest.graph.createdAt !== graph.createdAt)) return Promise.resolve(undefined);
+          return apiClient.updateNodePositions(activeTaskId, batch);
+        }).then(() => finish(false), (error) => finish(true, error));
       }
     },
 
     runAutoLayout: async (resetUserPositions = false) => {
+      // Startup, topology and spacing layouts keep their legacy semantics:
+      // no user transaction, progress, retry or camera movement.
       const state = get();
-      if (!state.graph || state.graph.nodes.length === 0) return;
-      const targetTaskId = state.activeTaskId;
-      const mySeq = ++layoutSeq;
-      const spacing = useSettingsStore.getState().settings?.canvas.layoutSpacing ?? 'normal';
-      const nextUserPositions = resetUserPositions ? {} : state.userPositions;
-      const positions = await computeElkLayout(
-        state.graph.nodes,
-        state.graph.edges,
-        nextUserPositions,
-        !resetUserPositions,
-        spacing,
-      );
-      // Abort stale layout results if user switched tasks or triggered a newer layout
-      const latest = get();
-      if (latest.activeTaskId !== targetTaskId || layoutSeq !== mySeq) return;
-      const mergedUserPos = resetUserPositions ? {} : latest.userPositions;
-      const mergedLayout = resetUserPositions
-        ? positions
-        : { ...positions, ...mergedUserPos };
-      set({ layoutPositions: mergedLayout, userPositions: mergedUserPos });
-
-      // Persist clean reset positions when user explicitly invokes Auto Layout
-      if (resetUserPositions && targetTaskId) {
-        const batch = Object.entries(positions).map(([nodeId, pos]) => ({
-          nodeId,
-          x: pos.x,
-          y: pos.y,
-          userPositioned: false,
-        }));
-        if (batch.length > 0) {
-          void apiClient.updateNodePositions(targetTaskId, batch).catch(() => {});
-        }
+      if (!state.graph?.nodes.length) return;
+      const explicit = currentExplicitAutoLayout(state);
+      if (explicit?.phase === 'arranging') set({ explicitAutoLayout: null, explicitAutoLayoutFit: null });
+      const result = await calculateLayout(resetUserPositions, ++layoutSeq);
+      if (!result) return;
+      set({ layoutPositions: result.layoutPositions, userPositions: result.userPositions });
+      if (resetUserPositions) {
+        const batch = batchFor(result.positions);
+        const current = get();
+        if (batch.length) void positionWrites(graphWriteKey(result.origin.taskId, current.graph), false, () =>
+          isCurrentCanvasTaskVisit(result.origin, get())
+            ? apiClient.updateNodePositions(result.origin.taskId, batch) : Promise.resolve(undefined)).catch(() => {});
       }
+    },
+
+    canRunExplicitAutoLayout: () => {
+      const state = get();
+      const origin = captureCanvasTaskVisit(state);
+      return Boolean(origin && onTaskRoute(origin.taskId) && state.graph?.nodes.length &&
+        !explicitAutoLayoutBusy(currentExplicitAutoLayout(state)));
+    },
+    runExplicitAutoLayout: async () => {
+      if (!get().canRunExplicitAutoLayout()) return;
+      const start = get();
+      const origin = captureCanvasTaskVisit(start)!;
+      const operation: AutoLayoutOperation = { origin, id: ++layoutSeq, phase: 'arranging', fitAllowed: true };
+      set({ explicitAutoLayout: operation, explicitAutoLayoutFit: null });
+      try {
+        const result = await calculateLayout(true, operation.id);
+        if (!ownsExplicit(operation)) return;
+        if (!result || !sameLayoutBasis(start, get())) {
+          set({ explicitAutoLayout: null });
+          return;
+        }
+        if (get().graph!.nodes.some(node => {
+          const position = result.positions[node.id];
+          return !position || !Number.isFinite(position.x) || !Number.isFinite(position.y);
+        }) || Object.keys(result.positions).length !== get().graph!.nodes.length) throw new Error('Incomplete arrangement');
+        // The deliberate reset supersedes older debounced positions. Already
+        // sent ordinary saves are ordered before this reset by positionWrites.
+        if (persistPosTimer) { clearTimeout(persistPosTimer); persistPosTimer = null; }
+        dirtyNodePosIds.clear();
+        dirtyDragScopes.clear();
+        const saving: AutoLayoutOperation = { ...get().explicitAutoLayout!, phase: 'saving', positions: result.positions };
+        set({ layoutPositions: result.layoutPositions, userPositions: result.userPositions, explicitAutoLayout: saving,
+          explicitAutoLayoutFit: saving.fitAllowed ? { origin, positions: result.positions } : null });
+        await persistExplicit(saving);
+      } catch {
+        if (ownsExplicit(operation)) set({ explicitAutoLayout: { ...operation, phase: 'arrange-error' } });
+      }
+    },
+    retryExplicitAutoLayoutSave: async () => {
+      const operation = currentExplicitAutoLayout(get());
+      if (operation?.phase !== 'save-error' || !onTaskRoute(operation.origin.taskId)) return;
+      const saving: AutoLayoutOperation = { ...operation, phase: 'saving', retrying: true };
+      set({ explicitAutoLayout: saving });
+      await persistExplicit(saving);
+    },
+    consumeExplicitAutoLayoutFit: fit => {
+      if (currentExplicitAutoLayoutFit(get()) !== fit || !onTaskRoute(fit.origin.taskId)) return false;
+      set({ explicitAutoLayoutFit: null });
+      return true;
+    },
+    cancelExplicitAutoLayoutFit: () => {
+      const state = get();
+      const operation = currentExplicitAutoLayout(state);
+      if (operation?.fitAllowed && operation.phase === 'arranging') {
+        set({ explicitAutoLayout: { ...operation, fitAllowed: false }, explicitAutoLayoutFit: null });
+      } else if (state.explicitAutoLayoutFit) set({ explicitAutoLayoutFit: null });
     },
 
     applyEvent: (event) => {
