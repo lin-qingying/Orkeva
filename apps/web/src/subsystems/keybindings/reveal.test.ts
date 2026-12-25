@@ -131,8 +131,8 @@ describe('held physical key hint matching', () => {
     expect(getHeldShortcutMatch(combo, [shift, alt])).toEqual([0, 1]);
     expect(getHeldShortcutMatch(combo, [alt, shift])).toEqual([0, 1]);
     expect(getHeldShortcutMatch(combo, [shift, alt, arrow])).toEqual([0, 1, 2]);
-    expect(getHeldShortcutMatch(combo, [alt, arrow])).toBeNull();
-    expect(getHeldShortcutMatch(combo, [arrow])).toBeNull();
+    expect(getHeldShortcutMatch(combo, [alt, arrow])).toEqual([1, 2]);
+    expect(getHeldShortcutMatch(combo, [arrow])).toEqual([2]);
     expect(getHeldShortcutMatch(combo, [physical('Control', 'ControlLeft'), alt])).toBeNull();
   });
 
@@ -142,10 +142,21 @@ describe('held physical key hint matching', () => {
     const combo = 'Ctrl+RightCtrl+Enter';
     expect(getHeldShortcutMatch(combo, [rightCtrl])).toEqual([1]);
     expect(getHeldShortcutMatch(combo, [rightCtrl, leftCtrl])).toEqual([0, 1]);
-    expect(getHeldShortcutMatch(combo, [leftCtrl, physical('Enter', 'Enter')])).toBeNull();
+    expect(getHeldShortcutMatch(combo, [leftCtrl, physical('Enter', 'Enter')])).toEqual([0, 2]);
     expect(getHeldShortcutMatch('Alt+Shift+ArrowLeft', [physical('Alt', 'AltRight'), physical('Shift', 'ShiftRight')]))
       .toEqual([0, 1]);
     expect(getHeldShortcutMatch('Alt+Code:ShiftRight+ArrowLeft', [physical('Shift', 'ShiftLeft')])).toBeNull();
+  });
+
+  it('does not advertise a mixed hold whose last remaining completion key is a modifier', () => {
+    const alt = physical('Alt', 'AltLeft'), j = physical('j', 'KeyJ'), k = physical('k', 'KeyK');
+    expect(getHeldShortcutMatch('Alt+J', [j])).toEqual([1]);
+    expect(getHeldShortcutMatch('Seq:Alt+J>>K', [j])).toEqual([1]);
+    expect(getHeldShortcutMatch('Hold:500:Alt+J', [j])).toBeNull();
+    expect(getHeldShortcutMatch('Hold:500:Alt+J', [j, alt])).toBeNull();
+    expect(getHeldShortcutMatch('Hold:500:Alt+J', [alt, j])).toEqual([0, 1]);
+    expect(getHeldShortcutMatch('Hold:500:Alt+J+K', [j])).toEqual([1]);
+    expect(getHeldShortcutMatch('Hold:500:Alt+J+K', [j, alt, k])).toEqual([0, 1, 2]);
   });
 
   it('distinguishes physical positions, numpad, extra keys and repeats from ordinary prefixes', () => {

@@ -1,7 +1,7 @@
 import { isDefinitelySystemReserved, selectShortcutBindings } from './candidate-selection';
 import { filePickerNativeGesture } from './file-picker-native-input';
 import { FILE_PICKER_SCOPE, isFilePickerShortcut } from './file-picker-shortcut-definitions';
-import { parseGestureExpression } from './gesture-expression';
+import { gestureConflictKind, isGestureModifier, parseGestureExpression, type GestureExpression } from './gesture-expression';
 import { shortcutTokenCoverage, type ShortcutEventKey, type ShortcutTokenCoverage } from './input-engine';
 import { getHeldShortcutMatch } from './reveal';
 import type { EffectiveKeybinding } from './keymap';
@@ -43,6 +43,98 @@ function fullyCovered(broad: GestureShape, narrow: GestureShape) {
   });
 }
 
+type Projection = {
+  binding: EffectiveKeybinding;
+  rank: number;
+  gesture: GestureExpression;
+  shape: GestureShape;
+};
+function project(binding: EffectiveKeybinding, rank: number, platform: Platform, matched?: readonly number[]): Projection | undefined {
+  const gesture = parseGestureExpression(binding.combo);
+  const projected = shape(binding.combo, platform, matched);
+  return gesture && projected ? { binding, rank, gesture, shape: projected } : undefined;
+}
+function firstChord(gesture: GestureExpression) {
+  return gesture.kind === 'sequence' ? gesture.steps[0]!.canonical :
+    gesture.kind === 'tap' ? gesture.token : gesture.chord.canonical;
+}
+function coversFirstChord(broad: Projection, narrow: Projection): boolean {
+  return broad.shape.steps[0]!.length === narrow.shape.steps[0]!.length &&
+    fullyCovered({ ...broad.shape, steps: [broad.shape.steps[0]!] }, { ...narrow.shape, steps: [narrow.shape.steps[0]!] });
+}
+function hasPossibleSequencePeer(candidate: Projection, peers: readonly Projection[], platform: Platform) {
+  return peers.some(peer => peer.gesture.kind === 'sequence' &&
+    gestureConflictKind(firstChord(peer.gesture), firstChord(candidate.gesture), platform) !== null);
+}
+function mixedModifierChord(gesture: GestureExpression) {
+  return 'chord' in gesture && gesture.chord.tokens.some(isGestureModifier) &&
+    gesture.chord.tokens.some(token => !isGestureModifier(token));
+}
+
+/**
+ * Mirror the engine's phase arbitration, but prove total shadowing by
+ * directional coverage rather than guessing a layout or hiding a partially
+ * reachable command. Hold anchors ordinary bases (or all members of an
+ * all-modifier chord); a down chord may still complete with a modifier last.
+ */
+function phaseShadowed(candidate: Projection, peers: readonly Projection[], platform: Platform, completedBaseLast = false): boolean {
+  if (candidate.gesture.kind === 'hold') {
+    return peers.some(peer => peer !== candidate &&
+      (peer.gesture.kind === 'sequence' ||
+        peer.rank < candidate.rank && (peer.gesture.kind === 'down' || peer.gesture.kind === 'hold')) && coversFirstChord(peer, candidate));
+  }
+  if (candidate.gesture.kind !== 'down') return false;
+  return peers.some(peer => peer.rank < candidate.rank && peer.gesture.kind === 'hold' &&
+    coversFirstChord(peer, candidate) &&
+    // A modifier can still complete a mixed chord for the direct binding.
+    // If modifiers are already held and only bases remain, this specific
+    // held-key projection no longer has that alternative.
+    (!mixedModifierChord(peer.gesture) ||
+      candidate.shape.steps[0]!.length > 0 && peer.shape.steps[0]!.every(({ token }) => !isGestureModifier(token)) ||
+      completedBaseLast && peer.shape.steps[0]!.length === 0)) && !hasPossibleSequencePeer(candidate, peers, platform);
+}
+
+export type ShortcutQualification = 'order' | 'release' | 'modifierLast' | 'baseLast' | 'phase';
+const byQualification = new WeakMap<DisplayIndex, ReadonlyMap<string, readonly ShortcutQualification[]>>();
+export function shortcutQualifications(index: DisplayIndex, binding: EffectiveKeybinding) {
+  return byQualification.get(index)?.get(binding.id) ?? [];
+}
+function registerQualifications(index: DisplayIndex, ranked: Candidates, platform: Platform) {
+  const projections = ranked.flatMap((binding, rank) => {
+    const candidate = project(binding, rank, platform);
+    return candidate ? [candidate] : [];
+  });
+  const qualifications = new Map<string, readonly ShortcutQualification[]>();
+  for (const candidate of projections) {
+    const notes = new Set<ShortcutQualification>();
+    const gesture = candidate.gesture;
+    if (gesture.kind === 'hold' && mixedModifierChord(gesture)) notes.add('baseLast');
+    for (const peer of projections) {
+      if (peer === candidate) continue;
+      const possibleOrder = gesture.kind === 'down' && peer.gesture.kind === 'down' &&
+        gesture.chord.tokens.length > peer.gesture.chord.tokens.length;
+      const possibleRelease = gesture.kind === 'up' && peer.gesture.kind === 'sequence';
+      const possiblePhase = (gesture.kind === 'down' && peer.gesture.kind === 'hold' && peer.rank < candidate.rank) ||
+        gesture.kind === 'hold' && (peer.gesture.kind === 'sequence' ||
+          peer.rank < candidate.rank && (peer.gesture.kind === 'down' || peer.gesture.kind === 'hold'));
+      if (!possibleOrder && !possibleRelease && !possiblePhase) continue;
+      const relation = gestureConflictKind(candidate.binding.combo, peer.binding.combo, platform);
+      if (relation === 'order' && gesture.kind === 'down' && peer.gesture.kind === 'down' &&
+          gesture.chord.tokens.length > peer.gesture.chord.tokens.length) notes.add('order');
+      if (relation === 'release' && gesture.kind === 'up' && peer.gesture.kind === 'sequence') notes.add('release');
+      if (relation === 'phase' && peer.rank < candidate.rank) {
+        if (gesture.kind === 'down' && peer.gesture.kind === 'hold') {
+          notes.add(mixedModifierChord(peer.gesture) && !hasPossibleSequencePeer(candidate, projections, platform)
+            ? 'modifierLast' : 'phase');
+        } else if (gesture.kind === 'hold' && (peer.gesture.kind === 'down' || peer.gesture.kind === 'hold')) notes.add('phase');
+      }
+      if (relation === 'phase' && gesture.kind === 'hold' && peer.gesture.kind === 'sequence') notes.add('phase');
+    }
+    if (notes.size) qualifications.set(candidate.binding.id, [...notes]);
+  }
+  byQualification.set(index, qualifications);
+}
+
 function displayable(binding: EffectiveKeybinding, platform: Platform) {
   const gesture = parseGestureExpression(binding.combo);
   if (!gesture || isDefinitelySystemReserved(binding.combo, platform) || (binding.scope === FILE_PICKER_SCOPE) !== isFilePickerShortcut(binding.commandId)) return false;
@@ -71,16 +163,20 @@ export function viableShortcutBindings(frame: ShortcutPresentationFrame,
   isEnabled: (binding: EffectiveKeybinding, context: WorkbenchShortcutContext) => boolean): Candidates {
   const platform = frame.context.values.platform === 'mac' ? 'mac' : 'other';
   const { active } = selectShortcutBindings(frame.bindings, frame.context, binding => isEnabled(binding, frame.context));
+  const projections = active.flatMap((binding, rank) => {
+    const candidate = displayable(binding, platform) ? project(binding, rank, platform) : undefined;
+    return candidate ? [candidate] : [];
+  });
   const seen = new Map<string, GestureShape[]>();
-  return active.filter(binding => {
-    if (!displayable(binding, platform)) return false;
-    const gesture = shape(binding.combo, platform)!;
+  return projections.filter(candidate => {
+    if (phaseShadowed(candidate, projections, platform)) return false;
+    const gesture = candidate.shape;
     const peers = seen.get(gesture.family) ?? [];
     if (peers.some(prior => fullyCovered(prior, gesture))) return false;
     peers.push(gesture);
     seen.set(gesture.family, peers);
     return true;
-  });
+  }).map(candidate => candidate.binding);
 }
 
 const byCatalog = new WeakMap<Candidates, Map<Platform, DisplayIndex>>();
@@ -102,6 +198,7 @@ export function shortcutPresentationIndex(frame: ShortcutPresentationFrame,
   const configured = configuredShortcutIndex(frame.catalog ?? frame.bindings, platform);
   const ranked = viableShortcutBindings(frame, isEnabled);
   const active = byCommand(ranked);
+  registerQualifications(active, ranked, platform);
   return { configured, active, discovery: discovery ?? active, ranked };
 }
 
@@ -119,10 +216,15 @@ export function projectHeldShortcutBindings(ranked: Candidates, held: readonly S
   if (heldCache?.ranked === ranked && heldCache.held === held && heldCache.platform === platform) return heldCache.result;
   const groups = new Map<string, { binding: EffectiveKeybinding; matched: readonly number[] }[]>();
   const seen = new Map<string, GestureShape[]>();
-  for (const binding of ranked) {
+  const projections = ranked.flatMap((binding, rank) => {
     const matched = getHeldShortcutMatch(binding.combo, held);
-    if (!matched) continue;
-    const remainder = shape(binding.combo, platform, matched)!;
+    if (!matched) return [];
+    const candidate = project(binding, rank, platform, matched);
+    return candidate ? [{ ...candidate, matched }] : [];
+  });
+  for (const candidate of projections) {
+    if (phaseShadowed(candidate, projections, platform, held.at(-1)?.modifier === null)) continue;
+    const { binding, matched, shape: remainder } = candidate;
     const peers = seen.get(remainder.family) ?? [];
     if (peers.some(prior => fullyCovered(prior, remainder))) continue;
     peers.push(remainder);

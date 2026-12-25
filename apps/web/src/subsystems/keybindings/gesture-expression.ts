@@ -154,7 +154,7 @@ export function parseGestureExpression(raw: string): GestureExpression | null {
 export function canonicalGestureExpression(raw: string): string | null {
   return raw === '' ? '' : parseGestureExpression(raw)?.canonical ?? null;
 }
-export type GestureConflictKind = 'exact' | 'prefix' | 'layout';
+export type GestureConflictKind = 'exact' | 'prefix' | 'layout' | 'order' | 'phase' | 'release';
 
 type TokenOverlap = 'exact' | 'layout';
 type Platform = 'mac' | 'other';
@@ -190,8 +190,8 @@ function overlap(a: string, b: string, platform: Platform): TokenOverlap | null 
   return null;
 }
 
-function chordOverlap(a: readonly string[], b: readonly string[], platform: Platform): TokenOverlap | null {
-  if (a.length !== b.length) return null;
+function chordSubset(a: readonly string[], b: readonly string[], platform: Platform): TokenOverlap | null {
+  if (a.length > b.length) return null;
   function pair(index: number, used: number): TokenOverlap | null {
     if (index >= a.length) return 'exact';
     let possible: TokenOverlap | null = null;
@@ -210,15 +210,32 @@ function chordOverlap(a: readonly string[], b: readonly string[], platform: Plat
   return pair(0, 0);
 }
 
+function chordOverlap(a: readonly string[], b: readonly string[], platform: Platform): TokenOverlap | null {
+  return a.length === b.length ? chordSubset(a, b, platform) : null;
+}
+
 /** Detect semantic collisions without assuming the user's active keyboard layout. */
 export function gestureConflictKind(a: string, b: string, platform: Platform): GestureConflictKind | null {
   const x = parseGestureExpression(a);
   const y = parseGestureExpression(b);
   if (!x || !y) return null;
   if (x.kind === 'up' || y.kind === 'up' || x.kind === 'repeat' || y.kind === 'repeat') {
+    if (x.kind === 'up' && y.kind === 'sequence' || y.kind === 'up' && x.kind === 'sequence') {
+      const release = x.kind === 'up' ? x : y;
+      const sequence = x.kind === 'sequence' ? x : y;
+      if (release.kind !== 'up' || sequence.kind !== 'sequence') return null;
+      const overlap = chordOverlap(release.chord.tokens, sequence.steps[0]!.tokens, platform);
+      return overlap === 'exact' ? 'release' : overlap;
+    }
     return x.kind === y.kind && 'chord' in x && 'chord' in y
       ? chordOverlap(x.chord.tokens, y.chord.tokens, platform)
       : null;
+  }
+  if (x.kind === 'down' && y.kind === 'down' && x.chord.tokens.length !== y.chord.tokens.length) {
+    const [shorter, longer] = x.chord.tokens.length < y.chord.tokens.length
+      ? [x.chord.tokens, y.chord.tokens] : [y.chord.tokens, x.chord.tokens];
+    const overlap = chordSubset(shorter, longer, platform);
+    return overlap === 'exact' ? 'order' : overlap;
   }
   const steps = (expr: typeof x | typeof y): readonly (readonly string[])[] => {
     if (expr.kind === 'sequence') return expr.steps.map((step) => step.tokens);
@@ -234,9 +251,9 @@ export function gestureConflictKind(a: string, b: string, platform: Platform): G
     if (match === 'layout') layout = true;
   }
   if (layout) return 'layout';
-  if (ax.length !== by.length) return 'prefix';
   if (x.kind === 'hold' || y.kind === 'hold') {
-    return x.kind === 'hold' && y.kind === 'hold' && x.ms === y.ms ? 'exact' : 'prefix';
+    return x.kind === 'hold' && y.kind === 'hold' && x.ms === y.ms ? 'exact' : 'phase';
   }
+  if (ax.length !== by.length) return 'prefix';
   return 'exact';
 }

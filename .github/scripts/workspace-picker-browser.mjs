@@ -35,9 +35,12 @@ import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
 import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } from './keybinding-native-activation-browser.mjs';
+import { exerciseEditorNativeKeys } from './editor-native-keys-browser.mjs';
+import { exerciseKeybindingCaptureSave } from './keybinding-capture-save-browser.mjs';
 import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-browser.mjs';
 import { exerciseShortcutChordRoundtrip } from './shortcut-chord-roundtrip-browser.mjs';
 import { exerciseShortcutEscapeContinuation } from './shortcut-escape-continuation-browser.mjs';
+import { exerciseShortcutConflictTruthfulness } from './shortcut-conflict-truthfulness-browser.mjs';
 import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
@@ -409,9 +412,16 @@ try {
     await exerciseSelectAnchor(browser, { url });
     await exerciseModelSelectAnchor(browser, { url });
     await exerciseKeybindingNativeActivation(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const scenario of ['plain', 'ime', 'custom-left', 'custom-ctrl', 'reverse', 'capture', 'picker']) {
+        await exerciseEditorNativeKeys(browser, { url }, { locale, scenario });
+      }
+    }
     await exerciseKeymapPlatformRoundtrip(browser, { url });
     await exerciseShortcutChordRoundtrip(browser, { url });
     await exerciseShortcutEscapeContinuation(browser, { url });
+    await exerciseShortcutConflictTruthfulness(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseKeybindingCaptureSave(browser, { url }, { locale });
     await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });
     assert.deepEqual(pageErrors, []);

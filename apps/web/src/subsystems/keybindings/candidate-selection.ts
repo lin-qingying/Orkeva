@@ -1,6 +1,7 @@
 import { compileWhen } from './context';
 import type { ShortcutCandidateTrace } from './diagnostics';
 import { filePickerNativeGesture } from './file-picker-native-input';
+import { nativeEditorGesture } from './native-editor-input';
 import { FILE_PICKER_SCOPE } from './file-picker-shortcut-definitions';
 import { gestureConflictKind, isGestureModifier, parseGestureExpression } from './gesture-expression';
 import type { EffectiveKeybinding } from './keymap';
@@ -11,7 +12,7 @@ const reservedCache = new Map<string, boolean>();
 
 function printableToken(token: string): boolean {
   return Array.from(token).length === 1 || protectedFields.has(token) ||
-    /^Code:(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|Space|Equal|Minus|BracketLeft|BracketRight|Slash|Comma|Period|Quote|Backquote|Backslash|Semicolon)$/.test(token) ||
+    /^Code:(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|NumpadEnter|Backspace|Delete|Enter|Tab|Space|Equal|Minus|BracketLeft|BracketRight|Slash|Comma|Period|Quote|Backquote|Backslash|Semicolon)$/.test(token) ||
     /^Numpad(?:[0-9]|Enter|Add|Subtract|Multiply|Divide|Decimal|Equal)$/.test(token);
 }
 
@@ -76,7 +77,7 @@ export function selectShortcutBindings(
     else if (pickerScope && filePickerNativeGesture(binding.combo, {
       typing: ctx.typing, activation: ctx.filePickerNativeActivation === true,
     }, platform)) reason = 'native picker input';
-    else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo))) reason = 'text input owns this key';
+    else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo) || nativeEditorGesture(binding.combo, platform))) reason = 'text input owns this key';
     else if (ctx.modal && sequenceNeedsNativeEscape(binding.combo)) reason = 'native dialog Escape';
     else if (ctx.modal && !binding.allowWithModal && !pickerScope && !['modal', 'settings'].includes(binding.scope)) reason = 'modal owns input';
     else if (!binding.combo) reason = 'unbound';

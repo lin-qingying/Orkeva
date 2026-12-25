@@ -4,6 +4,7 @@ import { selectShortcutBindings } from './candidate-selection';
 import { areShortcutDiagnosticsEnabled, publishShortcutDiagnostics } from './diagnostics';
 import { gestureConflictKind } from './gesture-expression';
 import { filePickerNativeKey } from './file-picker-native-input';
+import { nativeEditorKey } from './native-editor-input';
 import { createInputEngine, type InputEvent as ShortcutInputEvent, type InputResult } from './input-engine';
 import type { EffectiveKeybinding } from './keymap';
 import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended } from './recording';
@@ -92,9 +93,10 @@ export function attachBrowserShortcuts(options: BrowserShortcutOptions): () => v
     const started = now();
     const focus = shortcutFocusedElement(event, doc);
     const frame = options.snapshot(focus);
-    if (frame.context.filePickerSessionId !== undefined && shortcut?.kind === 'key' && filePickerNativeKey(shortcut, {
-      typing: frame.context.typing, activation: frame.context.filePickerNativeActivation === true,
-    })) {
+    if (shortcut?.kind === 'key' && (frame.context.typing && nativeEditorKey(shortcut, options.platform) ||
+      frame.context.filePickerSessionId !== undefined && filePickerNativeKey(shortcut, {
+        typing: frame.context.typing, activation: frame.context.filePickerNativeActivation === true,
+      }, options.platform))) {
       reset(); return;
     }
     if (frame.context.protectedInput) {

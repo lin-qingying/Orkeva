@@ -275,7 +275,8 @@ export function invalidateShortcutPresentation() {
       next = shortcutPresentationIndex(activeFrame, (binding, context) =>
         shortcutCommands.isEnabled(binding.commandId, context, binding.args), searching ? lastWorkbenchIndex : undefined);
       if (!searching && !frame.context.protectedInput && !protectedFrame) {
-        lastWorkbenchIndex = sameDisplayIndex(next.active, lastWorkbenchIndex) ? lastWorkbenchIndex : next.active;
+        // Keep the projection's current phase/order qualifications with its index.
+        lastWorkbenchIndex = next.active;
       }
     }
     if (sameDisplayIndex(next.active, displaySnapshot.active) &&

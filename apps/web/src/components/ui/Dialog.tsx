@@ -56,6 +56,8 @@ type DialogProps = DialogName & {
   maxWidthClass?: string;
   children: ReactNode;
   closeLabel?: string;
+  /** A pending non-cancellable action retains modal ownership without advertising dismissal. */
+  dismissDisabled?: boolean;
   /** System context name for modal-specific command eligibility, not a user-facing label. */
   focusScopeName?: string;
   nested?: boolean;
@@ -81,6 +83,7 @@ export function Dialog({
   hideHeader = false,
   ariaLabel,
   closeLabel,
+  dismissDisabled = false,
   focusScopeName,
   nested = false,
   returnFocus,
@@ -211,8 +214,8 @@ export function Dialog({
       queueMicrotask(restoreAfterRemoval);
     };
   }, [id, open, focusScopeName, parentScope, presentation, panelFocusTarget]);
-  const handlers = useRef({ onClose, onEscape, delegateEscape });
-  handlers.current = { onClose, onEscape, delegateEscape };
+  const handlers = useRef({ onClose, onEscape, delegateEscape, dismissDisabled });
+  handlers.current = { onClose, onEscape, delegateEscape, dismissDisabled };
   useImperativeHandle(layerRef, () => ({
     isTopmost: () => ownsDialogEscape(id),
     handoffReturnFocus: () => {
@@ -244,7 +247,7 @@ export function Dialog({
         // Recording a shortcut owns Escape (cancel recording), not dialog closing.
         const current = handlers.current;
         if (isShortcutCaptureActive() || current.delegateEscape) return;
-        if (!consumeOwnedEscape(e)) return;
+        if (!consumeOwnedEscape(e) || current.dismissDisabled) return;
         if (current.onEscape) current.onEscape(e);
         else current.onClose();
       }
@@ -274,7 +277,7 @@ export function Dialog({
         const completedBackdropPress = backdropPointer.current !== null;
         backdropPointer.current = null;
         // Keep the workbench inert for the complete pointer gesture.
-        if (completedBackdropPress && e.target === e.currentTarget && ownsDialogEscape(id)) onClose();
+        if (!dismissDisabled && completedBackdropPress && e.target === e.currentTarget && ownsDialogEscape(id)) onClose();
       }}
     >
       <div
@@ -310,7 +313,7 @@ export function Dialog({
                 </p>
               )}
             </div>
-            <IconButton label={closeLabel ?? t('common.close')} size="xs"
+            <IconButton label={closeLabel ?? t('common.close')} size="xs" disabled={dismissDisabled}
               icon={<X className="h-4 w-4" />} onClick={onClose} />
           </div>
         )}

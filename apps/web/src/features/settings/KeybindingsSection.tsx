@@ -5,6 +5,7 @@ import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
+import { useEditorComposition } from '../../components/ui/editor-composition';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useGraphStore } from '../../stores/graphStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -114,6 +115,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     request?.abort();
   }, [workspaceId]);
   const search = useRef<HTMLInputElement>(null);
+  const searchComposition = useEditorComposition();
   const tree = useRef<KeybindingTreeHandle>(null);
   const launcher = useRef<HTMLElement | null>(null);
   const interval = settings.keybindingTapIntervalMs;
@@ -390,8 +392,9 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         <input ref={search} className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]"
           type="text" aria-label={t('kb.search')} placeholder={t('settings.keybindings.searchPlaceholder')} value={query}
           onChange={e => setSearch(e.target.value)}
+          {...searchComposition.bindings}
           onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
+            if (e.defaultPrevented || searchComposition.isProtected(e) || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
             if (e.key === 'ArrowDown') { e.preventDefault(); tree.current?.focusSelection(); }
           }} />
         {query && <IconButton label={t('kb.clearSearch')} icon={<X size={13} />} onClick={() => { setSearch(''); search.current?.focus(); }} />}

@@ -98,6 +98,7 @@ export function BindingEditor({
   const [saving, setSaving] = useState(false);
   const [acceptingField, setAcceptingField] = useState<number | null>(null);
   const savingRequest = useRef(false);
+  const mounted = useRef(false);
   const [failed, setFailed] = useState(false);
 
   const fromRaw = raw === undefined ? undefined : canonicalGestureExpression(raw.trim());
@@ -147,6 +148,10 @@ export function BindingEditor({
 
   // This modal isolates workbench commands even while the fields are only previews.
   useLayoutEffect(suspendWorkbenchShortcutInput, []);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useLayoutEffect(() => {
     if (pendingFocus.current === null) return;
@@ -210,12 +215,14 @@ export function BindingEditor({
     setSaving(true);
     setFailed(false);
     try {
-      if (await onSave(proposed, disableIds)) onClose();
+      const accepted = await onSave(proposed, disableIds);
+      if (!mounted.current) return;
+      if (accepted) onClose();
       else setFailed(true);
-    } catch { setFailed(true); }
+    } catch { if (mounted.current) setFailed(true); }
     finally {
       savingRequest.current = false;
-      setSaving(false);
+      if (mounted.current) setSaving(false);
     }
   };
 
@@ -239,7 +246,7 @@ export function BindingEditor({
       <div className="min-w-0">
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_2rem] gap-1">
           {enabled ? <ShortcutCaptureField ref={element => { captureFields.current[index] = element; }}
-            label={label} value={visibleSteps[index] ?? ''} interval={interval}
+            label={label} value={visibleSteps[index] ?? ''} interval={interval} disabled={saving}
             physical={physical} allowRepeat={index === 0 && !secondEnabled} showStatus
             onAcceptAvailableChange={available => setAcceptingField(current => available ? index : current === index ? null : current)}
             onCapture={value => change(index, value)} onAccept={accept} onCancel={close} /> :
@@ -272,12 +279,13 @@ export function BindingEditor({
 
   return (
     <Dialog open onClose={dismiss} onEscape={close} ariaLabel={title} closeLabel={t('common.close')}
-      nested returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
+      nested dismissDisabled={saving} returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
       <div className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto px-5 py-3.5">
         <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px] outline-none">
           <span className="font-medium text-[var(--text-primary)]">{commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}</span>
           <span className="text-[var(--text-muted)]">{zh ? '在 ' + (commandGroup || groupFor(initial)) + ' 中' : 'in ' + (commandGroup || groupFor(initial))}</span>
         </p>
+        <fieldset disabled={saving} className="min-w-0 border-0 p-0">
         <div className="space-y-2">
           {renderStroke(0, firstLabel)}
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
@@ -306,7 +314,8 @@ export function BindingEditor({
               const group = groupFor(binding);
               const relation = hit.type === 'exact' ? null : hit.type === 'layout' ?
                 (zh ? '可能的布局冲突' : 'Possible layout conflict') :
-                t(hit.type === 'prefix' ? 'kb.conflictPrefix' : 'kb.conflictConditional');
+                t(hit.type === 'prefix' ? 'kb.conflictPrefix' : hit.type === 'order' ? 'kb.conflictOrder' :
+                  hit.type === 'phase' ? 'kb.conflictPhase' : hit.type === 'release' ? 'kb.conflictRelease' : 'kb.conflictConditional');
               return <li key={hit.id} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[11.5px] leading-4.5">
                 <span className="text-[var(--text-primary)]">{nameFor(binding)}</span>
                 <span className="text-[var(--text-muted)]">{group}</span>
@@ -359,7 +368,9 @@ export function BindingEditor({
             </div>
           </div>}
         </div>
+        </fieldset>
       </div>
+      {saving && <span role="status" className="sr-only">{t('common.saving')}</span>}
       <footer ref={footer} className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/35 px-5 py-3">
         <Button variant="ghost" onClick={dismiss} disabled={saving}>{t('common.cancel')}</Button>
         {replaceable.length > 0 && <Button disabled={saving || reserved} onClick={() => void save(replaceable)} title={t('kb.conflictReplace')}>

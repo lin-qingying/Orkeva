@@ -1,5 +1,5 @@
 import type { KeymapBinding, KeymapPatch, KeymapSettings } from '@orkeva/shared';
-import { gestureConflictKind } from '../../subsystems/keybindings/gesture-expression';
+import { gestureConflictKind, type GestureConflictKind } from '../../subsystems/keybindings/gesture-expression';
 import { isMacPlatform } from '../../subsystems/keybindings/registry';
 import { compileWhen, whenOverlap } from '../../subsystems/keybindings/context';
 
@@ -32,7 +32,7 @@ export function matchesSearch(query: string, fields: readonly (string | undefine
   const text = fields.filter(Boolean).join(' ').toLowerCase();
   return tokens.every(token => text.includes(token));
 }
-export interface Overlap { id: string; type: 'exact' | 'prefix' | 'conditional' | 'layout' }
+export interface Overlap { id: string; type: GestureConflictKind | 'conditional' }
 
 const outsideSettings = new Set(['global', 'window', 'application', 'canvas', 'workspace', 'component', 'assistant', 'terminal']);
 

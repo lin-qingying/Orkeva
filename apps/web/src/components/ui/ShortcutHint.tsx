@@ -1,5 +1,5 @@
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react';
-import { useI18n } from '../../subsystems/i18n';
+import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 import { isGestureModifier, parseGestureExpression } from '../../subsystems/keybindings/gesture-expression';
 import type { EffectiveKeybinding } from '../../subsystems/keybindings/keymap';
 import { describeGestureLabel, formatComboLabel } from '../../subsystems/keybindings/label';
@@ -8,7 +8,7 @@ import { useHeldShortcutKeys } from '../../subsystems/keybindings/reveal';
 import {
   invalidateShortcutPresentation, useShortcutPresentation,
 } from '../../subsystems/keybindings/runtime';
-import { projectHeldShortcutBindings } from '../../subsystems/keybindings/shortcut-presentation';
+import { projectHeldShortcutBindings, shortcutQualifications, type ShortcutQualification } from '../../subsystems/keybindings/shortcut-presentation';
 import { Kbd, type KbdVariant } from './Kbd';
 import { describeShortcutTrigger } from './shortcut-trigger-props';
 
@@ -33,9 +33,10 @@ export function shortcutAriaKeyshortcuts(combo: string, platform: 'mac' | 'other
 }
 
 /** The same semantic tokens, stages and phases in grouped hints or individual editor caps. */
-export function ShortcutKeycap({ combo, className, variant, matched, layout = 'grouped' }: {
+export function ShortcutKeycap({ combo, className, variant, matched, layout = 'grouped', qualification }: {
   combo: string; className?: string; variant?: KbdVariant; matched?: readonly number[];
   layout?: 'grouped' | 'individual';
+  qualification?: string;
 }) {
   const { t } = useI18n();
   const gesture = describeGestureLabel(combo, t);
@@ -55,6 +56,7 @@ export function ShortcutKeycap({ combo, className, variant, matched, layout = 'g
       })}
     </Fragment>)}
     {gesture.phaseBadge && <span className={['ml-1 text-[10px]', individual && 'max-w-full whitespace-normal [overflow-wrap:anywhere]', dim].filter(Boolean).join(' ')}>{gesture.phaseBadge}</span>}
+    {qualification && <span className="ml-1 text-[10px]">{qualification}</span>}
   </>;
   return individual
     ? <span className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5 whitespace-nowrap ${className ?? ''}`} title={gesture.label}>{content}</span>
@@ -88,11 +90,23 @@ export function shortcutHintPlacementClass(placement?: ShortcutHintPlacement, co
 }
 
 type BadgeStyle = { className?: string; variant?: KbdVariant };
-type BadgeProps = BadgeStyle & { reserve: EffectiveKeybinding; positioned?: boolean };
+type BadgeProps = BadgeStyle & { reserve: EffectiveKeybinding; positioned?: boolean; reserveQualification?: string };
+
+const qualificationKeys: Record<ShortcutQualification, readonly [TranslationKey, TranslationKey]> = {
+  order: ['kb.qualificationOrder', 'kb.qualificationOrderShort'],
+  release: ['kb.qualificationRelease', 'kb.qualificationReleaseShort'],
+  modifierLast: ['kb.qualificationModifierLast', 'kb.qualificationModifierLastShort'],
+  baseLast: ['kb.qualificationBaseLast', 'kb.qualificationBaseLastShort'],
+  phase: ['kb.qualificationPhase', 'kb.qualificationPhaseShort'],
+};
+type QualificationIndex = ReadonlyMap<string, readonly EffectiveKeybinding[]>;
+function qualificationText(index: QualificationIndex, binding: EffectiveKeybinding, t: ReturnType<typeof useI18n>['t'], compact: boolean) {
+  return shortcutQualifications(index, binding).map(note => t(qualificationKeys[note][compact ? 1 : 0])).join('; ');
+}
 
 function ShortcutBadge({
-  reserve, active, className = '', variant, matched, visible, positioned,
-}: BadgeProps & { active?: EffectiveKeybinding; matched?: readonly number[]; visible: boolean }) {
+  reserve, active, className = '', variant, matched, visible, positioned, qualification, reserveQualification,
+}: BadgeProps & { active?: EffectiveKeybinding; matched?: readonly number[]; visible: boolean; qualification?: string }) {
   const binding = active ?? reserve;
   const alternate = binding.combo !== reserve.combo;
   const surface = useRef<HTMLSpanElement>(null);
@@ -112,7 +126,7 @@ function ShortcutBadge({
     fitEdge();
     window.addEventListener('resize', fitEdge);
     return () => { window.removeEventListener('resize', fitEdge); node.style.transform = ''; };
-  }, [positioned, visible, binding.combo, className]);
+  }, [positioned, visible, binding.combo, className, qualification, reserveQualification]);
   const fitLine = positioned
     ? 'max-w-full h-auto! flex-wrap whitespace-normal! [overflow-wrap:anywhere] ' + (variant === 'compact' ? 'min-h-4' : 'min-h-[18px]')
     : undefined;
@@ -129,25 +143,26 @@ function ShortcutBadge({
     {/* Anchored hints are already outside layout. Size them from the actual
         gesture, never from a possibly shorter, invisible primary binding. */}
     {positioned || !alternate
-      ? <ShortcutKeycap combo={binding.combo} variant={variant} matched={matched} className={fitLine} />
+      ? <ShortcutKeycap combo={binding.combo} variant={variant} matched={matched} className={fitLine} qualification={active ? qualification : reserveQualification} />
       : <span className="relative inline-flex">
-        <ShortcutKeycap combo={reserve.combo} variant={variant} className="invisible" />
+        <ShortcutKeycap combo={reserve.combo} variant={variant} className="invisible" qualification={reserveQualification} />
         <ShortcutKeycap combo={binding.combo} variant={variant}
-          className="absolute right-0 top-0 z-10 w-max" matched={matched} />
+          className="absolute right-0 top-0 z-10 w-max" matched={matched} qualification={qualification} />
       </span>}
   </span>;
 }
 
 const noCandidates: readonly EffectiveKeybinding[] = [];
 
-function HeldShortcutBadge({ ranked, commandId, scope, platform, ...props }: BadgeProps & {
-  ranked: readonly EffectiveKeybinding[]; commandId: string; scope?: string; platform: 'mac' | 'other';
+function HeldShortcutBadge({ ranked, commandId, scope, platform, activeIndex, ...props }: BadgeProps & {
+  ranked: readonly EffectiveKeybinding[]; commandId: string; scope?: string; platform: 'mac' | 'other'; activeIndex: QualificationIndex;
 }) {
   const held = useHeldShortcutKeys();
+  const { t } = useI18n();
   const candidate = projectHeldShortcutBindings(ranked, held, platform).get(commandId)
     ?.find(({ binding }) => !scope || binding.scope === scope);
   return candidate
-    ? <ShortcutBadge {...props} active={candidate.binding} matched={candidate.matched} visible />
+    ? <ShortcutBadge {...props} active={candidate.binding} matched={candidate.matched} qualification={qualificationText(activeIndex, candidate.binding, t, true)} visible />
     : <ShortcutBadge {...props} visible={false} />;
 }
 
@@ -183,17 +198,21 @@ export function ShortcutAffordance({
   const discover = mode === 'always';
   const scoped = (bindings: readonly EffectiveKeybinding[] | undefined) => scope && bindings
     ? bindings.filter(binding => binding.scope === scope) : bindings ?? noCandidates;
-  const alternatives = scoped((discover ? presentation.discovery : presentation.active).get(commandId));
+  const index = discover ? presentation.discovery : presentation.active;
+  const alternatives = scoped(index.get(commandId));
   const reserve = disabled ? undefined : scoped(presentation.configured.get(commandId))[0] ?? alternatives[0];
   const binding = disabled ? undefined : alternatives[0];
-  const shortcutLabel = binding ? formatComboLabel(binding.combo, t) : undefined;
-  const aria = binding ? shortcutAriaKeyshortcuts(binding.combo, platform) : undefined;
+  const qualification = binding ? qualificationText(index, binding, t, false) : '';
+  const reserveQualification = reserve ? qualificationText(index, reserve, t, true) : '';
+  const shortcutLabel = binding ? [formatComboLabel(binding.combo, t), qualification].filter(Boolean).join('; ') : undefined;
+  // ARIA's single-chord syntax cannot express the reported order or wait.
+  const aria = binding && !qualification ? shortcutAriaKeyshortcuts(binding.combo, platform) : undefined;
   const triggerProps = describeShortcutTrigger(label, shortcutLabel, aria, description, {
     title, tooltip, shortcutCaption: t('kb.shortcutColumn'),
   });
   const hintClass = [shortcutHintPlacementClass(placement, constraint), className].filter(Boolean).join(' ');
   const hint = discover
-    ? binding && <ShortcutBadge reserve={binding} positioned={Boolean(placement)} className={hintClass} variant={variant} visible />
-    : reserve && <HeldShortcutBadge reserve={reserve} ranked={presentation.ranked} commandId={commandId} scope={scope} platform={platform} positioned={Boolean(placement)} className={hintClass} variant={variant} />;
+    ? binding && <ShortcutBadge reserve={binding} positioned={Boolean(placement)} className={hintClass} variant={variant} reserveQualification={reserveQualification} visible />
+    : reserve && <HeldShortcutBadge reserve={reserve} ranked={presentation.ranked} activeIndex={index} reserveQualification={reserveQualification} commandId={commandId} scope={scope} platform={platform} positioned={Boolean(placement)} className={hintClass} variant={variant} />;
   return children({ triggerProps, hint });
 }

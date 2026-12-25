@@ -95,7 +95,14 @@ export function getHeldShortcutMatch(combo: string, keys: readonly ShortcutEvent
 
   const modifierCount = tokens.filter(isGestureModifier).length;
   const heldModifierCount = keys.filter(key => key.modifier !== null).length;
-  if (heldModifierCount > modifierCount || keys.length > heldModifierCount && heldModifierCount !== modifierCount) return null;
+  if (heldModifierCount > modifierCount) return null;
+  if (gesture.kind === 'hold' && modifierCount > 0 && modifierCount < tokens.length) {
+    // Unlike down/sequence matching, hold still starts on an ordinary base.
+    // Once all its bases are down, a missing modifier cannot start the timer.
+    const basesHeld = keys.length - heldModifierCount;
+    if (basesHeld === tokens.length - modifierCount &&
+        (heldModifierCount < modifierCount || keys.at(-1)?.modifier !== null)) return null;
+  }
 
   const specificity = (index: number) => /^(?:Code:|Left|Right|Numpad)/.test(tokens[index]!) ? 1 : 0;
   const indices = tokens.map((_, i) => i).sort((a, b) => specificity(b) - specificity(a));

@@ -3,7 +3,7 @@ import { selectShortcutBindings } from './candidate-selection';
 import { createInputEngine, shortcutKeyFromEvent, shortcutTokenCoverage, type InputEvent } from './input-engine';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
-import { projectHeldShortcutBindings, shortcutPresentationIndex, viableShortcutBindings } from './shortcut-presentation';
+import { projectHeldShortcutBindings, shortcutPresentationIndex, shortcutQualifications, viableShortcutBindings } from './shortcut-presentation';
 
 const context: WorkbenchShortcutContext = {
   values: { platform: 'linux' }, scopes: ['global'], typing: false,
@@ -123,11 +123,71 @@ describe('dispatch-faithful shortcut presentation', () => {
     expect(projectHeldShortcutBindings(ranked, [ctrl], 'other').has('left')).toBe(false);
   });
 
-  it('preserves ambiguous layout, different phases and intentionally shared sequence prefixes', () => {
+  it('preserves ambiguous layout, reachable phases and intentionally shared sequence prefixes', () => {
     const bindings = ['Ctrl+K','Ctrl+Code:KeyK','Seq:Ctrl+K>>X','Up:Ctrl+K','Repeat:Ctrl+K','Hold:450:Ctrl+K']
       .map((combo, i) => global(String(i), combo));
-    expect(viableShortcutBindings({context,bindings},enabled)).toEqual(bindings);
+    expect(viableShortcutBindings({context,bindings},enabled)).toEqual(bindings.slice(0, -1)); // sequence owns the hold's starter
     const exact = [global('same1','Seq:Alt+Mod+K>>X',10),global('same2','Seq:Ctrl+Alt+K>>X',5)];
     expect(viableShortcutBindings({context,bindings:exact},enabled)).toEqual([exact[0]]);
   });
+
+  it('hides an unreachable lower-priority Hold while retaining a genuinely reachable modifier-last direct chord', () => {
+    const direct = global('direct', 'Alt+J', 500);
+    const holdLow = global('hold', 'Hold:500:Alt+J', 1);
+    const alt = shortcutKeyFromEvent({ key: 'Alt', code: 'AltLeft' }, false);
+    const j = shortcutKeyFromEvent({ key: 'j', code: 'KeyJ' }, false);
+    let display = shortcutPresentationIndex({context, bindings:[direct, holdLow]}, enabled);
+    expect(display.ranked).toEqual([direct]);
+    expect(display.configured.get('hold')).toEqual([holdLow]);
+    expect(projectHeldShortcutBindings(display.ranked, [alt], 'other').has('hold')).toBe(false);
+    display = shortcutPresentationIndex({context, bindings:[direct, holdLow]}, binding => binding !== direct);
+    expect(display.ranked).toEqual([holdLow]);
+
+    const holdHigh = {...holdLow, priority: 999};
+    display = shortcutPresentationIndex({context, bindings:[direct, holdHigh]}, enabled);
+    expect(display.ranked).toEqual([holdHigh, direct]);
+    expect(shortcutQualifications(display.active, direct)).toEqual(['modifierLast']);
+    expect(shortcutQualifications(display.active, holdHigh)).toEqual(['baseLast']);
+    expect(projectHeldShortcutBindings(display.ranked, [alt], 'other').has('direct')).toBe(false);
+    expect(projectHeldShortcutBindings(display.ranked, [alt, j], 'other').has('direct')).toBe(false);
+    expect(projectHeldShortcutBindings(display.ranked, [j], 'other').has('direct')).toBe(true);
+    expect(projectHeldShortcutBindings(display.ranked, [j, alt], 'other').has('direct')).toBe(true);
+    const tap = (key: string, code: string, at: number, altKey = false): InputEvent => ({kind:'key',phase:'down',at,key,code,altKey});
+    expect(actual([direct, holdHigh], [tap('j', 'KeyJ', 0), tap('Alt', 'AltLeft', 1, true)])).toEqual([direct.id]);
+    expect(actual([direct, holdHigh], [tap('Alt', 'AltLeft', 0, true), tap('j', 'KeyJ', 1, true)])).toEqual([]);
+  });
+
+  it('proves total shadowing only with directional coverage and preserves a potential sequence fallback', () => {
+    const direct = global('direct', 'J+K', 20);
+    const hold = global('hold', 'Hold:500:J+K', 100);
+    expect(viableShortcutBindings({context, bindings:[direct, hold]},enabled)).toEqual([hold]);
+    const sequence = global('sequence', 'Seq:J+K>>F8', 1);
+    expect(viableShortcutBindings({context, bindings:[direct, hold, sequence]},enabled)).toEqual([direct, sequence]);
+    const physical = global('physical', 'Hold:500:LeftAlt+J', 100);
+    const logical = global('logical', 'Alt+J', 20);
+    const left = shortcutKeyFromEvent({key:'Alt',code:'AltLeft'},false);
+    const right = shortcutKeyFromEvent({key:'Alt',code:'AltRight'},false);
+    const display = shortcutPresentationIndex({context,bindings:[physical,logical]},enabled);
+    expect(display.ranked).toEqual([physical, logical]);
+    expect(projectHeldShortcutBindings(display.ranked,[left],'other').has('logical')).toBe(false);
+    expect(projectHeldShortcutBindings(display.ranked,[right],'other').has('logical')).toBe(true);
+    const layout = global('layout', 'Hold:500:Alt+Code:KeyJ', 1);
+    expect(viableShortcutBindings({context,bindings:[logical,layout]},enabled)).toEqual([logical,layout]);
+  });
+
+  it('qualifies only an active order or sequence-wait dependency, not a disjoint candidate', () => {
+    const shorter = global('shorter', 'J');
+    const longer = global('longer', 'J+K');
+    const sequence = global('sequence','Seq:F8>>F9');
+    const release = global('release','Up:F8');
+    const frame = {context,bindings:[shorter,longer,sequence,release]};
+    const active = shortcutPresentationIndex(frame, enabled);
+    expect(active.ranked).toHaveLength(4);
+    expect(shortcutQualifications(active.active,longer)).toEqual(['order']);
+    expect(shortcutQualifications(active.active,release)).toEqual(['release']);
+    const without = shortcutPresentationIndex(frame,binding => binding !== shorter && binding !== sequence);
+    expect(shortcutQualifications(without.active,longer)).toEqual([]);
+    expect(shortcutQualifications(without.active,release)).toEqual([]);
+  });
+
 });
