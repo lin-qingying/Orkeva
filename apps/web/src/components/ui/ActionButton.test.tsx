@@ -15,6 +15,17 @@ describe('shared action buttons', () => {
     expect(html).toMatch(/<span aria-hidden="true"[^>]*><svg/);
   });
 
+  it('owns visible text, decorative icon and hover metadata without native title or fake shortcuts', () => {
+    const before = renderToStaticMarkup(<ActionButton label="Open project" icon={<svg role="img" />} />);
+    expect(before).toMatch(/<span aria-hidden="true"[^>]*><svg[^>]*><\/svg><\/span><span>Open project<\/span>/);
+    expect(before).toContain('data-tooltip-content="Open project"');
+    expect(before).not.toMatch(/\stitle=|aria-keyshortcuts|<kbd/);
+    expect(before.match(/>Open project</g)).toHaveLength(1);
+    const after = renderToStaticMarkup(<ActionButton label="Details" icon={<svg />} iconPosition="after" aria-expanded={false}>Show details</ActionButton>);
+    expect(after).toMatch(/Show details<span aria-hidden="true"[^>]*><svg/);
+    expect(after).toContain('aria-expanded="false"');
+  });
+
   it('preserves custom layout, base interaction classes, danger tone, and disabled/pressed state', () => {
     const html = renderToStaticMarkup(<IconButton label="Hidden items" disabled aria-pressed={false}
       size="auto" tone="danger" className="absolute right-0 h-5 w-6" icon={<svg />} />);

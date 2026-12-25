@@ -20,6 +20,19 @@ const projects = [
   project('c', 'Notes', 'C:\\Documents\\Notes'),
 ];
 
+// Inspect the native creation action, not incidental text-node placement:
+// a shared ActionButton decorates its visible label and hides the adjacent icon.
+function expectCreationAction(html: string, label: string) {
+  const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+    .filter(([, attributes]) => attributes!.includes('data-tooltip-content="' + label + '"'));
+  expect(buttons).toHaveLength(1);
+  const [, attributes, contents] = buttons[0]!;
+  expect(attributes).toContain('type="button"');
+  expect(attributes).not.toContain('role="option"');
+  expect(contents!.replace(/<[^>]+>/g, '')).toBe(label);
+  expect(contents).toMatch(/<span\b[^>]*aria-hidden="true"[^>]*><svg\b/);
+}
+
 describe('composer project picker', () => {
   it('filters case-insensitively by words in names, paths and branches with duplicate names distinguished by path', () => {
     expect(composerProjectOptions(projects, '  OrkEVA FIX ').map(({ project, pathLabel }) => [project.id, pathLabel]))
@@ -40,7 +53,7 @@ describe('composer project picker', () => {
     expect(html).toContain('aria-activedescendant="project-picker-list-b"');
     expect(html).toMatch(/id="project-picker-list-b" type="button" role="option" aria-selected="true"/);
     expect(html.match(/role="option" aria-selected="(?:true|false)" tabindex="-1"/g)).toHaveLength(3);
-    expect(html).toContain('New project</button>');
+    expectCreationAction(html, 'New project');
   });
 
   it('keeps project creation visible in the Chinese empty state', () => {
@@ -49,7 +62,7 @@ describe('composer project picker', () => {
       onSelect={vi.fn()} onCreate={vi.fn()} ownsKey={() => true} onTabBoundary={vi.fn()} />);
     expect(html).toContain('placeholder="搜索项目"');
     expect(html).toContain('暂无项目');
-    expect(html).toContain('新建项目</button>');
+    expectCreationAction(html, '新建项目');
     expect(html).not.toContain('aria-activedescendant');
   });
 });

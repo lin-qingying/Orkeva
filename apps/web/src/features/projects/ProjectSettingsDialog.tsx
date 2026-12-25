@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useId, useRef, useState, useSyncExternalStore } from 'react';
 import type { Project } from '@orkeva/shared';
 import { ExternalLink, FileText, FolderGit2, GitBranch } from 'lucide-react';
@@ -123,15 +124,11 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
                 )}
               </span>
             )}
-            <Button
+            <ActionButton label={t('common.openInIde')} icon={<ExternalLink className="h-3 w-3" />}
               variant="secondary"
               size="xs"
               className="ml-auto"
-              onClick={() => platformBridge.openInExternalIde(project.repoPath)}
-            >
-              <ExternalLink className="h-3 w-3" />
-              <span>{t('common.openInIde')}</span>
-            </Button>
+              onClick={() => platformBridge.openInExternalIde(project.repoPath)} />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -197,15 +194,11 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
             ) : (
               <div className="space-y-1.5">
                 {project.detectedDocs.map((doc) => (
-                  <button
+                  <ActionButton label={doc} variant="plain" icon={<FileText className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
                     key={doc}
                     type="button"
                     onClick={() => setFilePreview({ projectId: project.id, path: doc })}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-                  >
-                    <FileText className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    <span>{doc}</span>
-                  </button>
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
                 ))}
               </div>
             )}

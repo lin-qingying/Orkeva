@@ -29,6 +29,7 @@ import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.mjs';
+import { exerciseVisibleIconActions } from './visible-icon-action-browser.mjs';
 import { exerciseTooltipHitTesting } from './tooltip-hit-testing-browser.mjs';
 import { exerciseSearchEverywhere, exerciseShortSearchEverywhere, exerciseSearchCommandEligibility } from './search-everywhere-browser.mjs';
 import { exerciseNativeButtonActivation } from './native-button-activation-browser.mjs';
@@ -367,6 +368,8 @@ try {
     await exerciseShortcutAlternatePaint(browser, { url });
     await exerciseShortcutGestureLabels(browser, { url });
     await exerciseShortcutGestureLabels(browser, { url }, 'zh-CN');
+    await exerciseVisibleIconActions(browser, { url, projectRoot: latest });
+    await exerciseVisibleIconActions(browser, { url, projectRoot: latest }, 'zh-CN');
     await exerciseNumpadShortcutDecision(browser, { url });
     await exerciseTitleBarHitTargets(browser, { url });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });

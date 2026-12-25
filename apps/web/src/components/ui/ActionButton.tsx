@@ -11,8 +11,12 @@ import './action-button.css';
 
 type Trigger = ReturnType<typeof describeShortcutTrigger>;
 
-export interface ActionButtonProps extends Omit<ButtonProps, 'title'> {
+export interface ActionButtonProps extends Omit<ButtonProps, 'title' | 'children'> {
   label: string;
+  /** Ordinary labeled actions may supply a decorative icon without composing it in feature JSX. */
+  icon?: ReactNode;
+  iconPosition?: 'before' | 'after';
+  children?: ReactNode;
   commandId?: string;
   scope?: string;
   fixedShortcut?: FixedEditorShortcut;
@@ -33,7 +37,7 @@ export interface ActionButtonProps extends Omit<ButtonProps, 'title'> {
 
 /** The action owns one native button; tooltip and shortcuts are internal composition. */
 export function ActionButton({
-  label, commandId, scope, fixedShortcut, tooltip = true, description, disabled, shortcutDisabled,
+  label, icon, iconPosition = 'before', commandId, scope, fixedShortcut, tooltip = true, description, disabled, shortcutDisabled,
   hintClassName, hintPlacement, hintConstraint, hintVariant, hintMode, trailing, trailingClassName, trailingFirst, touchTarget, className,
   onPointerEnter, onPointerLeave, onFocus, onBlur, iconOnly, children, ...props
 }: ActionButtonProps) {
@@ -54,7 +58,10 @@ export function ActionButton({
         onPointerLeave={e => { onPointerLeave?.(e); leave?.(e); }}
         onFocus={e => { onFocus?.(e); focus?.(e); }}
         onBlur={e => { onBlur?.(e); blur?.(e); }}>
-        {children}{trailingClassName && (hint || trailing) ? <span className={trailingClassName}>{tail}</span> : tail}
+        {iconPosition === 'before' && icon ? iconGlyph(icon) : null}
+        {children === undefined ? (!iconOnly && <span>{label}</span>) : children}
+        {iconPosition === 'after' && icon ? iconGlyph(icon) : null}
+        {trailingClassName && (hint || trailing) ? <span className={trailingClassName}>{tail}</span> : tail}
       </Button>
     );
     return <Tooltip content={title ?? ''} decorative disabled={disabled}>{button}</Tooltip>;
@@ -76,7 +83,7 @@ export function ActionButton({
   }), hint);
 }
 
-export type IconButtonProps = Omit<ActionButtonProps, 'children' | 'size' | 'iconOnly'> & {
+export type IconButtonProps = Omit<ActionButtonProps, 'children' | 'size' | 'iconOnly' | 'icon' | 'iconPosition'> & {
   icon: ReactNode;
   size?: NonNullable<ButtonProps['size']>;
   /** Show all the time on touch/hybrid; on mouse, reveal from a ContextActionGroup. */
@@ -86,7 +93,7 @@ export type IconButtonProps = Omit<ActionButtonProps, 'children' | 'size' | 'ico
 
 const iconSize = { xs: 'size-6 rounded-md', sm: 'size-7 rounded-md', md: 'size-8 rounded-lg', auto: 'rounded-md' };
 const iconSurface = 'inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors';
-const iconGlyph = (icon: ReactNode) => <span aria-hidden="true" className="inline-flex items-center justify-center">{icon}</span>;
+const iconGlyph = (icon: ReactNode) => <span aria-hidden="true" className="inline-flex shrink-0 items-center justify-center">{icon}</span>;
 const iconTone = {
   neutral: 'text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-hover)] enabled:hover:text-[var(--text-primary)]',
   accent: 'text-[var(--accent)] enabled:hover:bg-[var(--accent-soft)]',

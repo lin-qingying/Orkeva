@@ -1,7 +1,7 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { AppSettings, ProxyMode } from '@orkeva/shared';
 import { CheckCircle2, Globe, RefreshCw, XCircle } from 'lucide-react';
-import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { useFieldControlLabels } from '../../components/ui/field-control-labels';
@@ -203,17 +203,17 @@ export function NetworkSection() {
                   placeholder={t('settings.network.probePlaceholder')}
                 />
               </div>
-              <Button type="button" variant="secondary" size="sm"
-                aria-label={t('settings.network.probeBtn')}
-                aria-disabled={probing || undefined} aria-busy={probing || undefined}
-                onClick={() => void probe.run()}>
-                {probing ? (
+              <ActionButton label={t('settings.network.probeBtn')} icon={probing ? (
                   <RefreshCw aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
                 ) : (
                   <Globe aria-hidden="true" className="h-3.5 w-3.5" />
-                )}
+                )} type="button" variant="secondary" size="sm"
+                aria-label={t('settings.network.probeBtn')}
+                aria-disabled={probing || undefined} aria-busy={probing || undefined}
+                onClick={() => void probe.run()}>
+
                 <span>{probing ? t('settings.network.probing') : t('settings.network.probeBtn')}</span>
-              </Button>
+              </ActionButton>
             </div>}
           />
           {probeResult && (

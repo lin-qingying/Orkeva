@@ -5,8 +5,7 @@ import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
 import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
 import { ArrowRight, Trash2, X } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
-import { Button } from '../../components/ui/Button';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -244,10 +243,7 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
           labels={{ group: t('inspector.edgeEndpoints'), source: t('inspector.viewSource'), target: t('inspector.viewTarget') }}
           selectNode={selectNode}
         />
-        <Button variant="danger" size="xs" onClick={handleDelete}>
-          <Trash2 className="h-3 w-3" />
-          <span>{t('canvas.cutEdge')}</span>
-        </Button>
+        <ActionButton label={t('canvas.cutEdge')} icon={<Trash2 className="h-3 w-3" />} variant="danger" size="xs" onClick={handleDelete} />
       </div>
     </div>
   );

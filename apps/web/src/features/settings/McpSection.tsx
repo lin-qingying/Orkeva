@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { McpServerConfig } from '@orkeva/shared';
 import { LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { disambiguateActionTargets } from '../../components/ui/action-target-names';
 import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
-import { Button } from '../../components/ui/Button';
 import { EditorForm } from '../../components/ui/EditorForm';
 import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
@@ -331,15 +330,11 @@ export function McpSection() {
                 placeholder="npx -y @modelcontextprotocol/server-..."
               />
             } />
-            <Button
+            <ActionButton label={t('common.add')} icon={<Plus aria-hidden="true" className="h-3.5 w-3.5" />}
               type="submit"
               variant="primary"
               size="sm"
-              disabled={adding || Boolean(pending) || !draft.name.trim() || !draft.command.trim()}
-            >
-              <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-              <span>{t('common.add')}</span>
-            </Button>
+              disabled={adding || Boolean(pending) || !draft.name.trim() || !draft.command.trim()} />
           </div>
           {addFailed && <p role="alert" className="text-[12px] text-rose-600 dark:text-rose-300">
             {isZh ? '无法添加 MCP 服务，已保留填写内容。请重试。' : 'Could not add the MCP server. Your draft was kept. Try again.'}
@@ -355,15 +350,11 @@ export function McpSection() {
         }
         action={
           servers.length > 0 ? (
-            <Button
+            <ActionButton label={isZh ? '重新连接' : 'Reconnect'} icon={<RefreshCw className={`h-3 w-3 ${reloading ? 'animate-spin' : ''}`} />}
               variant="secondary"
               size="xs"
               disabled={reloading || adding || Boolean(pending)}
-              onClick={() => void handleReloadMcp()}
-            >
-              <RefreshCw className={`h-3 w-3 ${reloading ? 'animate-spin' : ''}`} />
-              <span>{isZh ? '重新连接' : 'Reconnect'}</span>
-            </Button>
+              onClick={() => void handleReloadMcp()} />
           ) : undefined
         }
       >

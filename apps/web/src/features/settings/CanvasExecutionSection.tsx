@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { EdgePayloadMode } from '@orkeva/shared';
 import { Plus, X } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { ExecutionModeFeedback } from '../../components/ui/ExecutionModeFeedback';
-import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -249,10 +248,7 @@ export function CanvasExecutionSection() {
               onCommit={handleAddPattern}
               placeholder={isZh ? '新增拦截命令片段（如 git reset --hard）' : 'Add pattern (e.g. git reset --hard)'}
             />
-            <Button variant="secondary" size="sm" onClick={handleAddPattern}>
-              <Plus className="h-3.5 w-3.5" />
-              <span>{isZh ? '添加' : 'Add'}</span>
-            </Button>
+            <ActionButton label={isZh ? '添加' : 'Add'} icon={<Plus className="h-3.5 w-3.5" />} variant="secondary" size="sm" onClick={handleAddPattern} />
           </div>
         </div>
       </SectionCard>

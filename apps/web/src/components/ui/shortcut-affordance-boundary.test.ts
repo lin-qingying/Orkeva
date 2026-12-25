@@ -26,7 +26,7 @@ function sourceFiles(dir = sourceRoot): string[] {
   });
 }
 
-type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'local-icon-button' | 'fixed-props-spread' |
+type ViolationKind = 'wrapped-button' | 'raw-icon-action' | 'raw-labeled-glyph-action' | 'local-icon-button' | 'fixed-props-spread' |
   'manually-declared-shortcut' | 'raw-command-action' | 'missing-icon-label' | 'erases-icon-focus' |
   'missing-icon-tooltip' | 'transparent-hit-target' | 'local-touch-target-policy';
 type Violation = { line: number; kind: ViolationKind };
@@ -172,6 +172,18 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     return declaration ? resolveStatic(declaration, seen) : value;
   }
 
+  // Filtering a static catalogue changes membership but not an entry's shape.
+  // Do not treat map/flatMap or arbitrary calls as transparent transforms.
+  function staticCatalogue(value: ts.Expression, depth = 0): ts.Expression | undefined {
+    if (depth > 16) return undefined;
+    const expression = resolveStatic(value);
+    if (expression && ts.isCallExpression(expression) &&
+        ts.isPropertyAccessExpression(expression.expression) && expression.expression.name.text === 'filter') {
+      return staticCatalogue(expression.expression.expression, depth + 1);
+    }
+    return expression;
+  }
+
   function isImportedGlyph(spelling: string): boolean {
     const name = unalias(spelling);
     const [owner, member] = name.split('.');
@@ -202,8 +214,21 @@ function auditActionButtons(path: string, contents: string): Violation[] {
         const part = parameter.elements.find(item => ts.isIdentifier(item.name) && item.name.text === binding);
         property = part?.propertyName?.getText(file).replace(/['"]/g, '') ?? (part ? direct : undefined);
       }
+      // Tuple catalogues (e.g. [id, displayName, Glyph]) have the same
+      // decorative glyph ownership as object catalogues.
+      const tupleIndex = ts.isArrayBindingPattern(parameter) && !member
+        ? parameter.elements.findIndex(element => ts.isBindingElement(element) && ts.isIdentifier(element.name) && element.name.text === binding) : -1;
+      if (tupleIndex >= 0) {
+        const catalog = staticCatalogue(call.expression.expression);
+        return !!catalog && ts.isArrayLiteralExpression(catalog) && catalog.elements.length > 0 &&
+          catalog.elements.every(element => {
+            const row = resolveStatic(element);
+            return !!row && ts.isArrayLiteralExpression(row) && !!row.elements[tupleIndex] &&
+              isImportedGlyph(row.elements[tupleIndex]!.getText(file));
+          });
+      }
       if (!property) continue;
-      const catalog = resolveStatic(call.expression.expression);
+      const catalog = staticCatalogue(call.expression.expression);
       return !!catalog && ts.isArrayLiteralExpression(catalog) && catalog.elements.length > 0 &&
         catalog.elements.every(element => {
           const entry = resolveStatic(element);
@@ -255,6 +280,37 @@ function auditActionButtons(path: string, contents: string): Violation[] {
     return 'text';
   };
 
+  // Text beside an imported glyph is still an action; the shared button
+  // owns its icon's decorative semantics, keyboard and tooltip composition.
+  function hasGlyph(node: ts.Node): boolean {
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const opening = ts.isJsxElement(node) ? node.openingElement : node;
+      if (isImportedGlyph(opening.tagName.getText(file)) || mappedGlyph(opening.tagName)) return true;
+      return ts.isJsxElement(node) && node.children.some(hasGlyph);
+    }
+    if (ts.isJsxFragment(node)) return node.children.some(hasGlyph);
+    if (ts.isJsxExpression(node)) return !!node.expression && hasGlyph(node.expression);
+    if (ts.isConditionalExpression(node)) return hasGlyph(node.whenTrue) || hasGlyph(node.whenFalse);
+    if (ts.isParenthesizedExpression(node)) return hasGlyph(node.expression);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return hasGlyph(node.right);
+    return false;
+  }
+
+  // Native composite primitives own focus, selection and keyboard routing;
+  // their items/triggers are not ordinary hover-tooltip action buttons.
+  // Exemption is limited to those components *and* their real role/owner props.
+  function specializedSelector(opening: ts.JsxOpeningLikeElement): boolean {
+    const attr = (name: string) => opening.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.getText(file) === name);
+    const role = stringLiteral(attrValue(attr('role')));
+    if (path === 'components/ui/MenuSurface.tsx') return Boolean(attr('role') && attr('data-menu-item') && attr('tabIndex'));
+    if (['components/ui/ModelSelect.tsx', 'components/ui/Select.tsx', 'features/chat/ComposerProjectPicker.tsx'].includes(path) &&
+        role === 'option') return Boolean(attr('aria-selected') && attr('tabIndex') && attr('onMouseDown'));
+    if (['components/ui/Select.tsx', 'components/ui/ModelSelect.tsx', 'features/chat/ReasoningEffortPicker.tsx'].includes(path)) {
+      return Boolean(attr('aria-haspopup') && attr('aria-expanded') && attr('aria-controls') && attr('onKeyDown'));
+    }
+    return false;
+  }
+
   function visit(node: ts.Node, tooltip = false, affordance = false, hiddenSurface = false) {
     if (ts.isFunctionDeclaration(node) || ts.isVariableDeclaration(node)) {
       const name = node.name;
@@ -276,6 +332,7 @@ function auditActionButtons(path: string, contents: string): Violation[] {
         if (tooltip || affordance) add(opening, 'wrapped-button');
         if (raw && ts.isJsxElement(node) && node.children.some(child => visual(child) === 'glyph') &&
             !node.children.some(child => visual(child) === 'text')) add(opening, 'raw-icon-action');
+        else if (raw && ts.isJsxElement(node) && !specializedSelector(opening) && node.children.some(hasGlyph)) add(opening, 'raw-labeled-glyph-action');
         if (attr('aria-keyshortcuts') && !(path.endsWith('ShortcutCaptureField.tsx') && attr('data-shortcut-capture'))) {
           add(opening, 'manually-declared-shortcut');
         }
@@ -407,6 +464,11 @@ describe('shared shortcut presentation', () => {
     ['const props = { "aria-keyshortcuts": "Control+Enter" }; <button {...props}>Run</button>', 'fixed-props-spread'],
     ['<button aria-keyshortcuts="Control+Enter">Run</button>', 'manually-declared-shortcut'],
     ['import { X as CloseGlyph } from "lucide-react"; <button>{open ? <CloseGlyph /> : null}</button>', 'raw-icon-action'],
+    ['import { X } from "lucide-react"; <button><X />Close</button>', 'raw-labeled-glyph-action'],
+    ['import { X } from "lucide-react"; <Button><span><X />Close</span></Button>', 'raw-labeled-glyph-action'],
+    ['import { X } from "lucide-react"; [{ label: "Close", icon: X }].filter(x => x.label).map(item => { const Glyph = item.icon; return <button><Glyph /><span>{item.label}</span></button>; });', 'raw-labeled-glyph-action'],
+    ['import { X } from "lucide-react"; ([[1, "Close", X]] as const).map(([id, label, Icon]) => <button key={id}><Icon />{label}</button>)', 'raw-labeled-glyph-action'],
+    ['import * as Icons from "lucide-react"; <button><Icons.X /><span>Close</span></button>', 'raw-labeled-glyph-action'],
     ['<button onClick={() => invokeShortcutCommand("newTask")}>New task</button>', 'raw-command-action'],
     ['<IconButton icon={<svg />} />', 'missing-icon-label'],
     ['<IconButton label="Close" icon={<svg />} data-action-touch-target="compact" />', 'local-touch-target-policy'],
@@ -437,13 +499,15 @@ describe('shared shortcut presentation', () => {
     const source = `import { Info } from 'lucide-react';
       <><ShortcutAffordance>{({ triggerProps }) => <input {...triggerProps} />}</ShortcutAffordance>
       <Tooltip content="Model capability"><span><Info /></span></Tooltip>
-      <button role="option"><Info />Local project</button>
       <button><TextBearingIcon /></button>
       <ActionButton label="Run" fixedShortcut={fixedEditorConfirmation}>Run</ActionButton>
       <button onClick={() => lookupCommand("other")}>Not a dispatch</button>
-      <button><Info /><span className="inline sm:hidden">Details</span></button>
+      <ActionButton label="Details" icon={<Info />} />
       <div className="opacity-0 pointer-events-none"><a href="/report.svg" download>File</a></div>
       <ContextActionGroup><IconButton label="Open" icon={<Info />} visibility="contextual" /></ContextActionGroup></>`;
     expect(auditActionButtons('features/probe.tsx', source)).toEqual([]);
+    const native = `import { Info } from 'lucide-react'; <button role="option" aria-selected={true} tabIndex={-1} onMouseDown={keepFocus}><Info aria-hidden />Local project</button>`;
+    expect(auditActionButtons('components/ui/Select.tsx', native)).toEqual([]);
+    expect(auditActionButtons('features/probe.tsx', native).map(item => item.kind)).toContain('raw-labeled-glyph-action');
   });
 });

@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useEffect, useId, useRef, useState } from 'react';
 import type {
   InputModality,
@@ -53,15 +54,15 @@ function ModelOptionChip({ text, label, pressed, onClick, mono, removable }: {
   removable?: boolean;
 }) {
   return (
-    <Button variant="plain" aria-label={label} aria-pressed={pressed} onClick={onClick}
+    <ActionButton label={label ?? text} icon={removable && <X aria-hidden="true" className="h-2.5 w-2.5" />} iconPosition="after" variant="plain" aria-label={label} aria-pressed={pressed} onClick={onClick}
       className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 transition ${mono ? 'font-mono text-[11px]' : 'text-[11.5px]'} ${
         pressed
           ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
       }`}>
       <span>{text}</span>
-      {removable && <X aria-hidden="true" className="h-2.5 w-2.5" />}
-    </Button>
+
+    </ActionButton>
   );
 }
 
@@ -211,10 +212,7 @@ export function ModelConfigDialog({
               </span>
             )}
           </div>
-          <Button variant="secondary" size="xs" disabled={lookingUp} onClick={() => void handleLookupCatalog()}>
-            <RefreshCw className={`h-3 w-3 ${lookingUp ? 'animate-spin' : ''}`} />
-            <span>{isZh ? '从目录自动匹配元数据' : 'Match from catalog'}</span>
-          </Button>
+          <ActionButton label={isZh ? '从目录自动匹配元数据' : 'Match from catalog'} icon={<RefreshCw className={`h-3 w-3 ${lookingUp ? 'animate-spin' : ''}`} />} variant="secondary" size="xs" disabled={lookingUp} onClick={() => void handleLookupCatalog()} />
         </div>
 
         {/* Identity & Protocol */}
@@ -348,10 +346,7 @@ export function ModelConfigDialog({
                   onCommit={addCustomEffort}
                   placeholder={isZh ? '自定义强度标识（如 ultra）' : 'Custom effort level (e.g. ultra)'}
                 />
-                <Button variant="secondary" size="sm" onClick={addCustomEffort}>
-                  <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-                  <span>{isZh ? '添加档位' : 'Add'}</span>
-                </Button>
+                <ActionButton label={isZh ? '添加档位' : 'Add'} icon={<Plus aria-hidden="true" className="h-3.5 w-3.5" />} variant="secondary" size="sm" onClick={addCustomEffort} />
               </div>
             } />
 
@@ -440,18 +435,14 @@ export function ModelConfigDialog({
               </span>
             )}
           </div>
-          <Button
+          <ActionButton label={isZh ? '前往模型定价管理' : 'Manage pricing'} icon={<DollarSign aria-hidden="true" className="h-3 w-3" />}
             variant="ghost"
             size="xs"
             aria-haspopup={hasUnappliedChanges ? 'dialog' : undefined}
             onClick={() => {
               if (hasUnappliedChanges) setConfirmPricing(true);
               else navigateToPricing();
-            }}
-          >
-            <DollarSign aria-hidden="true" className="h-3 w-3" />
-            <span>{isZh ? '前往模型定价管理' : 'Manage pricing'}</span>
-          </Button>
+            }} />
         </div>
 
         {testResult && (
@@ -478,10 +469,7 @@ export function ModelConfigDialog({
       </div>
 
       <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
-        <Button variant="secondary" size="sm" disabled={testing} onClick={() => void handleTest()}>
-          <Play className="h-3 w-3" />
-          <span>{testing ? (isZh ? '正在探测…' : 'Testing…') : isZh ? '测试此模型' : 'Test model'}</span>
-        </Button>
+        <ActionButton label={testing ? (isZh ? '正在探测…' : 'Testing…') : isZh ? '测试此模型' : 'Test model'} icon={<Play className="h-3 w-3" />} variant="secondary" size="sm" disabled={testing} onClick={() => void handleTest()} />
 
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={onClose}>

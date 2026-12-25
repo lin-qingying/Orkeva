@@ -436,17 +436,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         <div className="flex items-center gap-1.5">
           {!isGoal && (
             <>
-              <Button
+              <ActionButton label={node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')} icon={<Play className="h-3 w-3" />}
                 variant={node.status === 'pending' ? 'primary' : 'secondary'}
                 size="xs"
-                onClick={() => void handleRerunWithFlush()}
-              >
-                <Play className="h-3 w-3" />
-                <span>
-                  {node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')}
-                </span>
-              </Button>
-              <Button
+                onClick={() => void handleRerunWithFlush()} />
+              <ActionButton label={t('canvas.fork')} icon={<GitBranch className="h-3 w-3" />}
                 variant="secondary"
                 size="xs"
                 onClick={() =>
@@ -455,11 +449,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     .catch((err) =>
                       notify(err instanceof Error ? err.message : 'Fork failed', { kind: 'error' }),
                     )
-                }
-              >
-                <GitBranch className="h-3 w-3" />
-                <span>{t('canvas.fork')}</span>
-              </Button>
+                } />
             </>
           )}
           <ActionButton
@@ -619,19 +609,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         {node.meta.worktreePath}
                       </div>
                     </div>
-                    <Button
+                    <ActionButton label={node.meta.worktreeApplied
+                          ? t('canvas.worktreeApplied')
+                          : t('canvas.applyWorktree')} icon={<GitMerge className="h-3 w-3" />}
                       variant={node.meta.worktreeApplied ? 'secondary' : 'primary'}
                       size="xs"
                       disabled={applyingWorktree || node.status === 'running' || node.meta.worktreeApplied}
-                      onClick={() => void handleApplyWorktree()}
-                    >
-                      <GitMerge className="h-3 w-3" />
-                      <span>
-                        {node.meta.worktreeApplied
-                          ? t('canvas.worktreeApplied')
-                          : t('canvas.applyWorktree')}
-                      </span>
-                    </Button>
+                      onClick={() => void handleApplyWorktree()} />
                   </div>
                 )}
 
@@ -997,15 +981,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 </div>
 
                 {(node.nodeKind === 'tool' || node.toolConfig) && (
-                  <Button
+                  <ActionButton label={isZh ? '打开交互工作台' : 'Open interactive workbench'} icon={<Terminal className="h-3.5 w-3.5" />}
                     variant="primary"
                     size="sm"
                     className="w-full"
-                    onClick={() => openToolWorkbench(node.id)}
-                  >
-                    <Terminal className="h-3.5 w-3.5" />
-                    <span>{isZh ? '打开交互工作台' : 'Open interactive workbench'}</span>
-                  </Button>
+                    onClick={() => openToolWorkbench(node.id)} />
                 )}
 
                 <div className="flex items-center justify-between gap-2">

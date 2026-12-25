@@ -1127,13 +1127,13 @@ export function RichComposer({
                     onClick={() => setNodeReference(null)} />
                 </span>
               ) : offeredNode && (
-                <button type="button" disabled={sending}
+                <ActionButton label={(isZh ? '引用到本条消息：' : 'Reference in this message: ') + offeredNode.title + ' (' + offeredNode.id + ')'} variant="plain" icon={<Layers className="h-3 w-3" />} type="button" disabled={sending}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
                   onClick={() => setNodeReference(offered)}>
-                  <Layers className="h-3 w-3" />
+
                   <span>{isZh ? '引用到本条消息：' : 'Reference in this message:'}</span>
                   <span className="max-w-[180px] truncate" title={offeredNode.id}>{offeredNode.title} ({offeredNode.id})</span>
-                </button>
+                </ActionButton>
               )}
 
               {activeHintMeta && ActiveHintIcon && (

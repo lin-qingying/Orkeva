@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { EditorForm } from '../../components/ui/EditorForm';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { Project } from '@orkeva/shared';
@@ -166,10 +167,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
             <div className="min-w-[min(100%,11rem)] flex-1">
               <Input id={fieldId + '-path'} mono value={repoPath} readOnly title={repoPath} />
             </div>
-            <Button type="button" size="md" onClick={event => void chooseAgain(event.currentTarget)} disabled={submitting || choosing}>
-              <FolderOpen size={14} aria-hidden />
-              {t('project.chooseFolder')}
-            </Button>
+            <ActionButton label={t('project.chooseFolder')} icon={<FolderOpen size={14} aria-hidden />} type="button" size="md" onClick={event => void chooseAgain(event.currentTarget)} disabled={submitting || choosing} />
           </div>
         </div>
 

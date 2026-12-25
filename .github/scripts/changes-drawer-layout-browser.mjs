@@ -57,6 +57,11 @@ export async function exerciseChangesDrawerLayout(browser, { url, projectRoot },
       await drawer.getByText('synthetic-diff.txt', { exact: true }).waitFor();
       await paint(page);
       await focused(page, close);
+      for (const [label, control] of [[text.ide, ide], [text.repo, button(drawer, text.repo)]]) {
+        assert.equal(await control.getAttribute('data-tooltip-content'), label, 'labeled icon must share the button tooltip');
+        assert(await control.locator('svg').evaluate(svg => !!svg.closest('[aria-hidden="true"]')), 'decorative icon must stay out of the accessible name');
+      }
+      assert.equal(await button(drawer, text.repo).getAttribute('aria-pressed'), 'true');
       for (const control of [close, ide, button(drawer, text.refresh), button(drawer, text.repo)]) {
         const hit = await hitSamples(control);
         assert.equal(hit.hits, 9, 'unreachable changes action ' + await control.getAttribute('aria-label') + ': ' + JSON.stringify(hit));

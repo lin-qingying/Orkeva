@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Folder, FolderOpen, HardDrive, LoaderCircle } from 'lucide-react';
 import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
@@ -93,15 +94,13 @@ function InteractiveSession({ session }: { session: ChooserSession }) {
           <p>{t(supported ? 'fileChooser.grantDesc' : 'fileChooser.grantUnsupported')}</p>
         </div>
         {session.grantFailed && <div role="alert" className="text-[12px] text-rose-600 dark:text-rose-300">{t('fileChooser.grantError')}</div>}
-        {supported && <Button data-dialog-initial-focus="" variant="secondary" disabled={session.granting}
-          onClick={() => grantBrowserFolder(session)}><Folder size={14} aria-hidden />{t('fileChooser.grantFolder')}</Button>}
+        {supported && <ActionButton label={t('fileChooser.grantFolder')} icon={<Folder size={14} aria-hidden />} data-dialog-initial-focus="" variant="secondary" disabled={session.granting}
+          onClick={() => grantBrowserFolder(session)} />}
       </div>
       <footer className="flex flex-wrap justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
         <Button variant="ghost" onClick={close}>{t('common.cancel')}</Button>
-        <Button {...(!supported ? { 'data-dialog-initial-focus': '' } : {})} variant={supported ? 'secondary' : 'primary'}
-          disabled={session.granting} onClick={() => startSystemFiles(session)}>
-          <HardDrive size={14} aria-hidden />{t('fileChooser.useSystem')}
-        </Button>
+        <ActionButton label={t('fileChooser.useSystem')} icon={<HardDrive size={14} aria-hidden />} {...(!supported ? { 'data-dialog-initial-focus': '' } : {})} variant={supported ? 'secondary' : 'primary'}
+          disabled={session.granting} onClick={() => startSystemFiles(session)} />
       </footer>
     </Dialog>;
   }
@@ -127,9 +126,7 @@ function InteractiveSession({ session }: { session: ChooserSession }) {
       returnFocus={session.anchor} nested={session.nested} requestPicker={grantedSource.request}
       selectionError={fileError ? t(fileError === 'too-large' ? 'fileChooser.tooLarge'
         : fileError === 'too-many' ? 'fileChooser.tooMany' : 'fileChooser.invalidSelection') : undefined}
-      sourceNotice={<Button size="xs" variant="ghost" onClick={() => { setFileError(undefined); changeGrantedFolder(session); }}>
-        <FolderOpen size={13} aria-hidden />{t('fileChooser.changeFolder')}
-      </Button>} />;
+      sourceNotice={<ActionButton label={t('fileChooser.changeFolder')} icon={<FolderOpen size={13} aria-hidden />} size="xs" variant="ghost" onClick={() => { setFileError(undefined); changeGrantedFolder(session); }} />} />;
   }
 
   if (request.kind === 'open-files') return null;

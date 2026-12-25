@@ -301,10 +301,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             placeholder={isZh ? '输入命令（例如 pnpm dev 或 pnpm test）' : 'Command (e.g. pnpm dev)'}
           />
         } />
-        <Button variant="primary" size="sm" disabled={running} onClick={() => void persistAndRun({ command })}>
-          <Play className="h-3.5 w-3.5" />
-          <span>{snap?.status === 'running' ? (isZh ? '重启' : 'Restart') : isZh ? '运行' : 'Run'}</span>
-        </Button>
+        <ActionButton label={snap?.status === 'running' ? (isZh ? '重启' : 'Restart') : isZh ? '运行' : 'Run'} icon={<Play className="h-3.5 w-3.5" />} variant="primary" size="sm" disabled={running} onClick={() => void persistAndRun({ command })} />
         {snap?.status === 'running' && (
           <ActionButton label={isZh ? '停止' : 'Stop'} tooltip={false} variant="danger" size="sm"
             aria-busy={stop.pending || undefined} aria-disabled={stop.pending || undefined}
@@ -453,15 +450,11 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             </button>
           </div>
 
-          <Button
+          <ActionButton label={isZh ? '刷新探测' : 'Reload'} icon={<RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />}
             variant="secondary"
             size="sm"
             disabled={running}
-            onClick={() => commitBrowserUrl()}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />
-            <span>{isZh ? '刷新探测' : 'Reload'}</span>
-          </Button>
+            onClick={() => commitBrowserUrl()} />
         </div>
 
         {renderRuntimeFeedback()}
@@ -544,7 +537,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         <FieldRow layout="stacked" label={isZh ? '请求地址' : 'Request URL'} className="flex-1" control={
           <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder={localToolExample()} />
         } />
-        <Button
+        <ActionButton label={running ? (isZh ? '请求中…' : 'Sending…') : isZh ? '发送请求' : 'Send'} icon={<Send className="h-3.5 w-3.5" />}
           variant="primary"
           size="sm"
           disabled={running}
@@ -566,11 +559,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
               return;
             }
             void persistAndRun({ method, url, headers: parsedHeaders, body: reqBody });
-          }}
-        >
-          <Send className="h-3.5 w-3.5" />
-          <span>{running ? (isZh ? '请求中…' : 'Sending…') : isZh ? '发送请求' : 'Send'}</span>
-        </Button>
+          }} />
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">

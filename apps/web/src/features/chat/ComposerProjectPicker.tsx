@@ -1,5 +1,6 @@
 import { ProjectListFeedback } from '../projects/ProjectListFeedback';
 import { useProjectStore } from '../../stores/projectStore';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Project } from '@orkeva/shared';
 import { Check, Folder, Plus, Search } from 'lucide-react';
@@ -159,11 +160,8 @@ export function ComposerProjectPicker({
         </div>}
       </div>
       <div className="shrink-0 border-t border-[var(--border-subtle)] p-1">
-        <button ref={create} type="button" onClick={onCreate}
-          className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]">
-          <Plus size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
-          {zh ? '新建项目' : 'New project'}
-        </button>
+        <ActionButton label={zh ? '新建项目' : 'New project'} variant="plain" icon={<Plus size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />} ref={create} type="button" onClick={onCreate}
+          className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]" />
       </div>
     </div>
   );

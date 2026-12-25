@@ -649,7 +649,7 @@ export function Sidebar() {
           {projects.map((proj) => {
             const isCurrent = movingTask?.projectId === proj.id;
             return (
-              <button
+              <ActionButton label={proj.name} variant="plain" aria-pressed={isCurrent}
                 key={proj.id}
                 type="button"
                 onClick={() => {
@@ -674,7 +674,7 @@ export function Sidebar() {
                 }`}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                   <span className="truncate font-medium">{proj.name}</span>
                 </span>
                 {isCurrent && (
@@ -682,7 +682,7 @@ export function Sidebar() {
                     ✓
                   </span>
                 )}
-              </button>
+              </ActionButton>
             );
           })}
           <button

@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import type { AssistantModelPoolScope, ProviderConfig, ProviderPreset } from '@orkeva/shared';
 import { Check, ChevronRight, KeyRound, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
-import { Button } from '../../components/ui/Button';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
 import { ModelSelect } from '../../components/ui/ModelSelect';
@@ -85,10 +84,7 @@ export function ProvidersSection() {
             {t('settings.providers.subtitle')}
           </p>
         </div>
-        <Button variant="primary" size="sm" onClick={() => setPresetDialogOpen(true)}>
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t('settings.providers.add')}</span>
-        </Button>
+        <ActionButton label={t('settings.providers.add')} icon={<Plus className="h-3.5 w-3.5" />} variant="primary" size="sm" onClick={() => setPresetDialogOpen(true)} />
       </div>
 
       {providers.length === 0 ? (
@@ -100,15 +96,11 @@ export function ProvidersSection() {
           <p className="mx-auto mt-1 max-w-[380px] text-[12px] text-[var(--text-muted)]">
             {t('settings.providers.emptyDesc')}
           </p>
-          <Button
+          <ActionButton label={t('settings.providers.addFirst')} icon={<Plus className="h-3.5 w-3.5" />}
             variant="secondary"
             size="sm"
             className="mt-4"
-            onClick={() => setPresetDialogOpen(true)}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t('settings.providers.addFirst')}</span>
-          </Button>
+            onClick={() => setPresetDialogOpen(true)} />
         </div>
       ) : (
         <div className="space-y-2">
@@ -127,7 +119,7 @@ export function ProvidersSection() {
                 key={p.id}
                 className="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 transition hover:border-[var(--border-default)]"
               >
-                <button
+                <ActionButton label={p.name} variant="plain" icon={<ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />} iconPosition="after"
                   type="button"
                   onClick={() =>
                     setEditing({
@@ -155,7 +147,7 @@ export function ProvidersSection() {
                     <div className="tabular-nums mt-1 flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-[var(--text-muted)]">
                       {endpointPreview && <span className="max-w-[260px] truncate">{endpointPreview}</span>}
                       <span className="inline-flex items-center gap-1">
-                        <KeyRound className="h-3 w-3" />
+                        <KeyRound aria-hidden="true" className="h-3 w-3" />
                         {t('settings.providers.keysCount', { active: activeKeys, total: p.keys.length })}
                       </span>
                       <span>
@@ -163,8 +155,8 @@ export function ProvidersSection() {
                       </span>
                     </div>
                   </div>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                </button>
+
+                </ActionButton>
 
                 <div className="flex shrink-0 items-center gap-2.5 border-l border-[var(--border-subtle)] pl-3">
                   <Switch
@@ -309,7 +301,7 @@ export function ProvidersSection() {
                       {catalogModels.map((opt) => {
                         const selected = settings.assistantRouting.customModelPool.includes(opt.value);
                         return (
-                          <button
+                          <ActionButton label={opt.label + ' · ' + opt.providerName} variant="plain" aria-pressed={selected} icon={selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
                             key={opt.value}
                             type="button"
                             onClick={() => {
@@ -327,10 +319,10 @@ export function ProvidersSection() {
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                             }`}
                           >
-                            {selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+
                             <span>{opt.label}</span>
                             <span className="text-[9.5px] opacity-65">{opt.providerName}</span>
-                          </button>
+                          </ActionButton>
                         );
                       })}
                     </div>

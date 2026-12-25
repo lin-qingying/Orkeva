@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useEffect, useState } from 'react';
 import type { DiskStorageOverview, StorageCategoryId } from '@orkeva/shared';
 import { FolderOpen, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
@@ -83,11 +84,8 @@ export function StorageSection() {
           </div>
 
           <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" disabled={scanning} onClick={() => void scan()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
-              <span>{t('settings.storage.rescan')}</span>
-            </Button>
-            <Button
+            <ActionButton label={t('settings.storage.rescan')} icon={<RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" disabled={scanning} onClick={() => void scan()} />
+            <ActionButton label={t('settings.storage.openFolder')} icon={<FolderOpen className="h-3.5 w-3.5" />}
               variant="secondary"
               size="sm"
               onClick={() =>
@@ -98,11 +96,7 @@ export function StorageSection() {
                       kind: 'error',
                     }),
                   )
-              }
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              <span>{t('settings.storage.openFolder')}</span>
-            </Button>
+              } />
           </div>
         </div>
 
@@ -174,17 +168,11 @@ export function StorageSection() {
                   {formatBytes(cat.bytes)}
                 </span>
                 {cat.cleanable && cleanupId && (
-                  <Button
+                  <ActionButton label={isCleaning ? t('settings.storage.cleaning') : t('settings.storage.clean')} icon={<Trash2 className="h-3 w-3" />}
                     variant="secondary"
                     size="xs"
                     disabled={cleaningId !== null || cat.bytes === 0}
-                    onClick={() => void handleClean(cleanupId)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    <span>
-                      {isCleaning ? t('settings.storage.cleaning') : t('settings.storage.clean')}
-                    </span>
-                  </Button>
+                    onClick={() => void handleClean(cleanupId)} />
                 )}
               </div>
             </div>

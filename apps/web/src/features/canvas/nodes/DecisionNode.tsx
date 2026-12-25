@@ -2,8 +2,7 @@ import { EditorForm } from '../../../components/ui/EditorForm';
 import { useId, useState } from 'react';
 import type { GraphNode } from '@orkeva/shared';
 import { Check, GitFork, Send } from 'lucide-react';
-import { IconButton } from '../../../components/ui/ActionButton';
-import { Button } from '../../../components/ui/Button';
+import { ActionButton, IconButton } from '../../../components/ui/ActionButton';
 import { useI18n } from '../../../subsystems/i18n';
 import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import { customDecisionChoice, isRecordedDecision } from './canvas-decision-choice';
@@ -89,7 +88,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
               const describedBy = [opt.recommended ? description + '-recommended' : undefined,
                 opt.description ? description : undefined].filter(Boolean).join(' ') || undefined;
               return (
-                <Button
+                <ActionButton label={opt.label} icon={selected && <Check aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />} iconPosition="after"
                   key={opt.id}
                   type="button"
                   variant="plain"
@@ -119,8 +118,8 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
                       </div>
                     )}
                   </div>
-                  {selected && <Check aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
-                </Button>
+
+                </ActionButton>
               );
             })}
           </div>

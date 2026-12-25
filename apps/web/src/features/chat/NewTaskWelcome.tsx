@@ -239,7 +239,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
         {/* Quiet Monochrome Workspace Starter Pills */}
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-1.5">
           {dirtyCount > 0 && (
-            <button
+            <ActionButton label={isZh ? `审查改动 (${dirtyCount})` : `Review diff (${dirtyCount})`} variant="plain" icon={<FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
               type="button"
               onClick={() =>
                 injectPrompt(
@@ -248,16 +248,10 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                     : 'Review all uncommitted changes in this repository for bugs and edge cases.',
                 )
               }
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-            >
-              <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>
-                {isZh ? `审查改动 (${dirtyCount})` : `Review diff (${dirtyCount})`}
-              </span>
-            </button>
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
           )}
 
-          <button
+          <ActionButton label={isZh ? '梳理项目架构' : 'Explore codebase'} variant="plain" icon={<Compass className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
             onClick={() =>
               injectPrompt(
@@ -266,13 +260,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                   : 'Explore and map the repository architecture, core directories, and main flow.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <Compass className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '梳理项目架构' : 'Explore codebase'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
-          <button
+          <ActionButton label={isZh ? '补充并运行测试' : 'Write & verify tests'} variant="plain" icon={<FlaskConical className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
             onClick={() =>
               injectPrompt(
@@ -281,13 +271,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                   : 'Audit test coverage, add unit tests for core modules, and verify them.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <FlaskConical className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '补充并运行测试' : 'Write & verify tests'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
-          <button
+          <ActionButton label={isZh ? '启动服务与预览' : 'Run & preview'} variant="plain" icon={<Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
             onClick={() =>
               injectPrompt(
@@ -296,11 +282,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                   : 'Create a live terminal node to start the dev server and connect a browser preview node.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '启动服务与预览' : 'Run & preview'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
           <ActionButton label={openCanvasLabel} tooltip={false} variant="plain" size="xs"
             aria-busy={blankBusy || undefined} aria-disabled={blankBusy || undefined}

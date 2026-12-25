@@ -25,7 +25,7 @@ import { Button } from '../../components/ui/Button';
 import { Disclosure } from '../../components/ui/Disclosure';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
-import { ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore';
@@ -325,10 +325,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--text-primary)] outline-none"
       />
       <div className="flex justify-end gap-1.5">
-        <Button variant="ghost" size="xs" disabled={sendingMessage} onClick={() => setEditing(null)}>
-          <X className="h-3 w-3" />
-          <span>{t('common.cancel')}</span>
-        </Button>
+        <ActionButton label={t('common.cancel')} icon={<X className="h-3 w-3" />} variant="ghost" size="xs" disabled={sendingMessage} onClick={() => setEditing(null)} />
         {message && (
           <Button
             variant="primary"
@@ -395,7 +392,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                       className="h-16 w-16 rounded-xl border border-[var(--border-default)] object-cover"
                                     />
                                   ) : (
-                                    <button
+                                    <ActionButton label={att.label} variant="plain" icon={<Paperclip className="h-2.5 w-2.5" />}
                                       key={`${att.value}-${i}`}
                                       type="button"
                                       onClick={() => {
@@ -411,11 +408,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                           }
                                         }
                                       }}
-                                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                    >
-                                      <Paperclip className="h-2.5 w-2.5" />
-                                      <span>{att.label}</span>
-                                    </button>
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
                                   ),
                                 )}
                               </div>
@@ -524,7 +517,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     {msg.actionCards.length > 0 && (
                       <div className="space-y-1.5 pt-1">
                         {msg.actionCards.map((card) => (
-                          <button
+                          <ActionButton label={card.title} variant="plain" icon={<ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition group-hover/card:text-[var(--text-primary)]" />} iconPosition="after"
                             key={card.id}
                             type="button"
                             onClick={() => handleActionCardClick(card)}
@@ -533,9 +526,9 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                             <div className="flex min-w-0 items-center gap-2.5">
                               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent)]">
                                 {card.kind === 'node_forked' ? (
-                                  <GitBranch className="h-3.5 w-3.5" />
+                                  <GitBranch aria-hidden="true" className="h-3.5 w-3.5" />
                                 ) : (
-                                  <Layers className="h-3.5 w-3.5" />
+                                  <Layers aria-hidden="true" className="h-3.5 w-3.5" />
                                 )}
                               </span>
                               <div className="min-w-0">
@@ -547,8 +540,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                 </div>
                               </div>
                             </div>
-                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition group-hover/card:text-[var(--text-primary)]" />
-                          </button>
+
+                          </ActionButton>
                         ))}
                       </div>
                     )}
@@ -640,17 +633,13 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             standalone ? 'bottom-[136px]' : 'bottom-[110px]'
           }`}
         >
-          <button
+          <ActionButton label={isZh ? '回到底部' : 'Jump to bottom'} variant="plain" icon={<ArrowDown className="h-3 w-3" />}
             type="button"
             onClick={() => {
               setAtBottom(true);
               bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
             }}
-            className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]"
-          >
-            <ArrowDown className="h-3 w-3" />
-            <span>{isZh ? '回到底部' : 'Jump to bottom'}</span>
-          </button>
+            className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
         </div>
       )}
 

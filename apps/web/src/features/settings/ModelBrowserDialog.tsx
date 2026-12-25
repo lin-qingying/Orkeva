@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useMemo, useState } from 'react';
 import type { ProviderModelEntry, ProviderProbeResult } from '@orkeva/shared';
 import {
@@ -144,10 +145,7 @@ export function ModelBrowserDialog({
               ]}
             />
 
-            <Button variant="secondary" size="sm" disabled={fetching} onClick={() => void onRefresh()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />
-              <span>{fetching ? (isZh ? '拉取中…' : 'Fetching…') : isZh ? '重新拉取' : 'Refresh'}</span>
-            </Button>
+            <ActionButton label={fetching ? (isZh ? '拉取中…' : 'Fetching…') : isZh ? '重新拉取' : 'Refresh'} icon={<RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" disabled={fetching} onClick={() => void onRefresh()} />
           </div>
 
           {/* Capability & Maker Filter Row */}
@@ -163,7 +161,7 @@ export function ModelBrowserDialog({
               ).map(([cap, label, Icon]) => {
                 const active = capFilters.has(cap);
                 return (
-                  <button
+                  <ActionButton label={label} variant="plain" aria-pressed={active} icon={<Icon className="h-3 w-3" />}
                     key={cap}
                     type="button"
                     onClick={() => toggleCap(cap)}
@@ -173,9 +171,9 @@ export function ModelBrowserDialog({
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    <Icon className="h-3 w-3" />
+
                     <span>{label}</span>
-                  </button>
+                  </ActionButton>
                 );
               })}
             </div>
@@ -265,7 +263,7 @@ export function ModelBrowserDialog({
                 const isAdded = addedModelIds.has(m.id);
                 const ctx = formatCtx(m.limit.context);
                 return (
-                  <button
+                  <ActionButton label={m.id} variant="plain" aria-pressed={isAdded} tooltip={false}
                     key={m.id}
                     type="button"
                     onClick={() =>
@@ -285,7 +283,7 @@ export function ModelBrowserDialog({
                             : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
                         }`}
                       >
-                        <Check className="h-3 w-3 stroke-[3]" />
+                        <Check aria-hidden="true" className="h-3 w-3 stroke-[3]" />
                       </span>
 
                       <div className="min-w-0 flex-1">
@@ -332,7 +330,7 @@ export function ModelBrowserDialog({
                         {isZh ? '已选' : 'Selected'}
                       </span>
                     )}
-                  </button>
+                  </ActionButton>
                 );
               })}
 

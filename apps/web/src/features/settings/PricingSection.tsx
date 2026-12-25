@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ModelPricing, ProviderConfig, ProviderModelEntry } from '@orkeva/shared';
 import { DollarSign, RefreshCw, RotateCcw } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { disambiguateActionTargets } from '../../components/ui/action-target-names';
 import { focusWithinSurface, restoreVisibleFocus, revealWithinSurface } from '../../components/ui/focus-visibility';
 import { Button } from '../../components/ui/Button';
@@ -294,10 +294,7 @@ export function PricingSection() {
           </div>
         </div>
 
-        <Button variant="secondary" size="sm" disabled={syncing} onClick={() => void handleSync()}>
-          <RefreshCw aria-hidden className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          <span>{syncing ? (isZh ? '同步中…' : 'Syncing…') : isZh ? '立即同步最新价格' : 'Sync latest pricing'}</span>
-        </Button>
+        <ActionButton label={syncing ? (isZh ? '同步中…' : 'Syncing…') : isZh ? '立即同步最新价格' : 'Sync latest pricing'} icon={<RefreshCw aria-hidden className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" disabled={syncing} onClick={() => void handleSync()} />
       </div>
 
       {providers.length === 0 ? (

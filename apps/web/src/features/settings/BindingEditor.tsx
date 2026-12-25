@@ -317,10 +317,10 @@ export function BindingEditor({
         </section>}
         {(error || failed) && <p role="alert" className="mt-3 text-[12px] text-rose-500">{error || t('kb.saveFailed')}</p>}
         <div className="mt-3 border-t border-[var(--border-subtle)] pt-2">
-          <Button variant="plain" type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
+          <ActionButton label={zh ? '高级' : 'Advanced'} icon={<ChevronRight size={13} aria-hidden className={showAdvanced ? 'rotate-90' : ''} />} variant="plain" type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
             className="inline-flex items-center gap-1.5 rounded text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
-            <ChevronRight size={13} aria-hidden className={showAdvanced ? 'rotate-90' : ''} />{zh ? '高级' : 'Advanced'}{!showAdvanced && visibleSteps.length > 2 && <span className="text-[var(--text-muted)]">· +{visibleSteps.length - 2}</span>}
-          </Button>
+            {zh ? '高级' : 'Advanced'}{!showAdvanced && visibleSteps.length > 2 && <span className="text-[var(--text-muted)]">· +{visibleSteps.length - 2}</span>}
+          </ActionButton>
           {showAdvanced && <div className="mt-3 space-y-3 text-[12px]">
             <div className="space-y-2">
               {visibleSteps.slice(2).map((_step, index) => (
@@ -332,9 +332,7 @@ export function BindingEditor({
                     className="h-6 px-2" />
                 </div>
               ))}
-              {visibleSteps.length >= 2 && visibleSteps.length < MAX_STROKES && <Button size="xs" variant="ghost" disabled={!canAdd} onClick={addStroke}>
-                <Plus size={13} aria-hidden="true" />{zh ? '添加后续按键' : 'Add another stroke'}
-              </Button>}
+              {visibleSteps.length >= 2 && visibleSteps.length < MAX_STROKES && <ActionButton label={zh ? '添加后续按键' : 'Add another stroke'} icon={<Plus size={13} aria-hidden="true" />} size="xs" variant="ghost" disabled={!canAdd} onClick={addStroke} />}
             </div>
             <label className="grid gap-1">{t('kb.combo')}
               <input className={compactFieldClassName('font-mono')} value={displayExpression} maxLength={256} title={t('kb.grammar')}

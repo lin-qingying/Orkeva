@@ -23,7 +23,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { useTrackedState } from '../../components/ui/use-tracked-state';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -466,14 +466,10 @@ export function ProviderEditor({
           } />
 
         <div>
-          <button
+          <ActionButton label={t('provider.editor.moreEndpoints')} variant="plain" aria-expanded={moreEndpointsOpen} icon={moreEndpointsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             type="button"
             onClick={() => setMoreEndpointsOpen((v) => !v)}
-            className="flex cursor-pointer items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {moreEndpointsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            <span>{t('provider.editor.moreEndpoints')}</span>
-          </button>
+            className="flex cursor-pointer items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
 
           {moreEndpointsOpen && (
             <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -518,10 +514,7 @@ export function ProviderEditor({
                 ]}
               />
             )}
-            <Button variant="secondary" size="xs" onClick={addKeyAccount}>
-              <Plus className="h-3 w-3" />
-              <span>{t('provider.editor.addKey')}</span>
-            </Button>
+            <ActionButton label={t('provider.editor.addKey')} icon={<Plus className="h-3 w-3" />} variant="secondary" size="xs" onClick={addKeyAccount} />
           </div>
         </div>
 
@@ -627,18 +620,7 @@ export function ProviderEditor({
                 {t('common.clear')}
               </Button>
             )}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={fetching}
-              onClick={() => {
-                if (discoveredCatalog.length > 0) setBrowserOpen(true);
-                else void handleFetchModels(true);
-              }}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />
-              <span>
-                {fetching
+            <ActionButton label={fetching
                   ? t('provider.editor.fetching')
                   : discoveredCatalog.length > 0
                     ? isZh
@@ -646,9 +628,14 @@ export function ProviderEditor({
                       : `Browse models (${discoveredCatalog.length})`
                     : isZh
                       ? '拉取并选择上游模型'
-                      : 'Fetch & pick models'}
-              </span>
-            </Button>
+                      : 'Fetch & pick models'} icon={<RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />}
+              variant="secondary"
+              size="sm"
+              disabled={fetching}
+              onClick={() => {
+                if (discoveredCatalog.length > 0) setBrowserOpen(true);
+                else void handleFetchModels(true);
+              }} />
           </div>
         </div>
 
@@ -711,7 +698,7 @@ export function ProviderEditor({
                             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-default)]'
                         }`}
                       >
-                        <Button
+                        <ActionButton label={primaryLabel} tooltip={false}
                           variant="plain"
                           aria-pressed={m.picked}
                           aria-label={primaryLabel}
@@ -737,7 +724,7 @@ export function ProviderEditor({
                                   : 'border-[var(--border-strong)] bg-transparent text-transparent'
                               }`}
                             >
-                              <Check className="h-2.5 w-2.5 stroke-[3]" />
+                              <Check aria-hidden="true" className="h-2.5 w-2.5 stroke-[3]" />
                             </span>
                           </Tooltip>
 
@@ -753,7 +740,7 @@ export function ProviderEditor({
                             </Tooltip>
                           )}
                           <ModelCapabilityBadges model={m} chinese={isZh} decorative />
-                        </Button>
+                        </ActionButton>
 
                         <div className="ml-auto flex shrink-0 items-center gap-1">
                           <IconButton size="xs" touchTarget="comfortable" aria-haspopup="dialog"
@@ -792,18 +779,14 @@ export function ProviderEditor({
 
       {/* 4. Advanced Proxy, Concurrency, Extra Body & Headers */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <button
-          type="button"
-          onClick={() => setAdvancedOpen((v) => !v)}
-          className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-[12.5px] font-medium text-[var(--text-primary)]"
-        >
-          <span>{t('provider.editor.advanced')}</span>
-          {advancedOpen ? (
+        <ActionButton label={t('provider.editor.advanced')} variant="plain" aria-expanded={advancedOpen} icon={advancedOpen ? (
             <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
           ) : (
             <ChevronRight className="h-4 w-4 text-[var(--text-muted)]" />
-          )}
-        </button>
+          )} iconPosition="after"
+          type="button"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-[12.5px] font-medium text-[var(--text-primary)]" />
 
         {advancedOpen && (
           <div className="space-y-3.5 border-t border-[var(--border-subtle)] p-4">

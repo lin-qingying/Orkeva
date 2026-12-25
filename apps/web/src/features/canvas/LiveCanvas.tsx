@@ -740,7 +740,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 : 'Add a node, drop files/images directly onto the canvas, or open Chat to orchestrate.'}
             </p>
             <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-              <Button
+              <ActionButton label={t('canvas.addNode')} icon={<Plus className="h-3.5 w-3.5" />}
                 variant="primary"
                 size="sm"
                 onClick={() =>
@@ -749,11 +749,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                     position: { x: 140, y: 200 },
                     defaultType: 'code',
                   })
-                }
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t('canvas.addNode')}</span>
-              </Button>
+                } />
               <OpenChatAction variant="secondary" size="sm" />
             </div>
             <NodeComposerDialog />
@@ -1077,24 +1073,16 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   {graph.planningErrorCode === 'NO_MODEL_CONFIGURED' && (
-                    <Button
+                    <ActionButton label={t('composer.configureModel')} icon={<Settings2 className="h-3 w-3" />}
                       variant="primary"
                       size="xs"
-                      onClick={() => openSettings('providers')}
-                    >
-                      <Settings2 className="h-3 w-3" />
-                      <span>{t('composer.configureModel')}</span>
-                    </Button>
+                      onClick={() => openSettings('providers')} />
                   )}
-                  <Button
+                  <ActionButton label={t('canvas.retryPlanning')} icon={<RotateCcw className="h-3 w-3" />}
                     variant="secondary"
                     size="xs"
                     disabled={retryingPlan}
-                    onClick={() => void handleRetryPlanning()}
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>{t('canvas.retryPlanning')}</span>
-                  </Button>
+                    onClick={() => void handleRetryPlanning()} />
                   <OpenChatAction variant="ghost" size="xs" />
                 </div>
               </div>

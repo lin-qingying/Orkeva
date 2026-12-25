@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RefreshCw, RotateCcw, X } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Dialog } from '../../components/ui/Dialog';
@@ -116,14 +116,8 @@ export function ChangesDrawer() {
             </div>
             <div className="flex shrink-0 items-center gap-2">
               {activeProject && (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  onClick={() => platformBridge.openInExternalIde(activeProject.repoPath)}
-                >
-                  <ExternalLink aria-hidden className="h-3 w-3 shrink-0" />
-                  <span>{t('common.openInIde')}</span>
-                </Button>
+                <ActionButton label={t('common.openInIde')} icon={<ExternalLink className="h-3 w-3 shrink-0" />}
+                  variant="secondary" size="xs" onClick={() => platformBridge.openInExternalIde(activeProject.repoPath)} />
               )}
               <IconButton
                 size="sm"
@@ -151,7 +145,7 @@ export function ChangesDrawer() {
             const Icon = item.icon;
             const active = visibleTab === item.id;
             return (
-              <Button
+              <ActionButton label={item.label} icon={<Icon className="h-3.5 w-3.5" />}
                 key={item.id}
                 variant="plain"
                 aria-pressed={active}
@@ -162,12 +156,11 @@ export function ChangesDrawer() {
                     : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
                 <span>{item.label}</span>
                 {active && (
-                  <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />
+                  <span aria-hidden="true" className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />
                 )}
-              </Button>
+              </ActionButton>
             );
           })}
           {visibleTab === 'repo_git' && activeProject && !repoProblem && (
@@ -271,15 +264,11 @@ export function ChangesDrawer() {
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
-                      <Button
+                      <ActionButton label={t('changes.restoreCheckpoint')} icon={<RotateCcw className="h-3 w-3" />}
                         variant="secondary"
                         size="xs"
                         disabled={restoring}
-                        onClick={() => setPendingRestoreNodeId(n.id)}
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>{t('changes.restoreCheckpoint')}</span>
-                      </Button>
+                        onClick={() => setPendingRestoreNodeId(n.id)} />
                       <Button
                         variant="ghost"
                         size="xs"
