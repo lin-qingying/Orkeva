@@ -1,15 +1,12 @@
-import { useEffect, useState } from 'react';
 import type { EdgePayloadMode } from '@orkeva/shared';
-import { Plus, X } from 'lucide-react';
-import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { ExecutionModeFeedback } from '../../components/ui/ExecutionModeFeedback';
-import { Input } from '../../components/ui/Input';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Select } from '../../components/ui/Select';
 import { Switch } from '../../components/ui/Switch';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
+import { GuardrailRoundsField, ProtectedCommandPatterns } from './CanvasGuardrailFields';
 
 const BUDGET_PRESETS = [
   { value: '8000', label: '8,000 tokens' },
@@ -25,13 +22,6 @@ export function CanvasExecutionSection() {
   const settings = useSettingsStore((s) => s.settings);
   const modeState = useSettingsStore(s => s.executionMode);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
-  const [newPattern, setNewPattern] = useState('');
-  const [maxFixDraft, setMaxFixDraft] = useState(String(settings?.guardrails.maxAutoFixRounds ?? 3));
-
-  useEffect(() => {
-    if (settings) setMaxFixDraft(String(settings.guardrails.maxAutoFixRounds));
-  }, [settings?.guardrails.maxAutoFixRounds]);
-
   if (!settings) return null;
   const c = settings.canvas;
   const g = settings.guardrails;
@@ -40,13 +30,6 @@ export function CanvasExecutionSection() {
     void patchSettings({ canvas: next });
   const patchGuardrails = (next: Partial<typeof g>) =>
     void patchSettings({ guardrails: next });
-
-  const handleAddPattern = () => {
-    const trimmed = newPattern.trim();
-    if (!trimmed || g.blockedCommandPatterns.includes(trimmed)) return;
-    patchGuardrails({ blockedCommandPatterns: [...g.blockedCommandPatterns, trimmed] });
-    setNewPattern('');
-  };
 
   return (
     <div className="space-y-5">
@@ -188,69 +171,10 @@ export function CanvasExecutionSection() {
         <FieldRow
           label={isZh ? '测试失败自动修复最大轮次' : 'Max auto-fix rounds'}
           description={isZh ? 'Verify 失败后自动生长 Fix 节点的上限' : 'Upper bound for automatic Verify → Fix self-healing loops'}
-          control={
-            <div className="w-20">
-              <Input
-                mono
-                type="number"
-                min={1}
-                max={6}
-                value={maxFixDraft}
-                onChange={(e) => setMaxFixDraft(e.target.value)}
-                onBlur={() => {
-                  const parsed = Number(maxFixDraft);
-                  const next = Number.isFinite(parsed)
-                    ? Math.max(1, Math.min(6, Math.round(parsed)))
-                    : g.maxAutoFixRounds;
-                  setMaxFixDraft(String(next));
-                  if (next !== g.maxAutoFixRounds) patchGuardrails({ maxAutoFixRounds: next });
-                }}
-                onCommit={event => event.currentTarget.blur()}
-              />
-            </div>
-          }
+          control={id => <GuardrailRoundsField id={id} label={isZh ? '测试失败自动修复最大轮次' : 'Max auto-fix rounds'} />}
         />
 
-        <div className="space-y-2.5 px-4 py-3">
-          <div>
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-              {isZh ? '高危命令拦截模式' : 'Protected command patterns'}
-            </div>
-            <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
-              {isZh ? '命中下列关键字的 Shell 命令将触发原地轻确认' : 'Matching shell commands require inline confirmation'}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {g.blockedCommandPatterns.map((pat) => (
-              <span
-                key={pat}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
-              >
-                <span>{pat}</span>
-                <IconButton size="auto" tone="danger" label={isZh ? '移除规则 ' + pat : 'Remove pattern ' + pat}
-                  icon={<X className="h-2.5 w-2.5" />}
-                  onClick={() =>
-                    patchGuardrails({
-                      blockedCommandPatterns: g.blockedCommandPatterns.filter((x) => x !== pat),
-                    })
-                  }
-                />
-              </span>
-            ))}
-          </div>
-
-          <div className="flex gap-2">
-            <Input
-              mono
-              value={newPattern}
-              onChange={(e) => setNewPattern(e.target.value)}
-              onCommit={handleAddPattern}
-              placeholder={isZh ? '新增拦截命令片段（如 git reset --hard）' : 'Add pattern (e.g. git reset --hard)'}
-            />
-            <ActionButton label={isZh ? '添加' : 'Add'} icon={<Plus className="h-3.5 w-3.5" />} variant="secondary" size="sm" onClick={handleAddPattern} />
-          </div>
-        </div>
+        <ProtectedCommandPatterns />
       </SectionCard>
     </div>
   );

@@ -19,6 +19,45 @@ describe('settings store acceptance', () => {
     await useSettingsStore.getState().loadSettings();
   });
 
+  it('only acknowledges an exact guardrails receipt and retains actual confirmed authority on weak 200', async () => {
+    const first = { guardrails: { maxAutoFixRounds: 4 } };
+    client.updateSettings.mockResolvedValueOnce({ settings: original });
+    await expect(useSettingsStore.getState().patchSettings(first)).resolves.toBe(false);
+    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(original.guardrails);
+    const pattern = 'qa-fixture-non-executable-marker';
+    const second = { guardrails: { blockedCommandPatterns: [...original.guardrails.blockedCommandPatterns, pattern] } };
+    client.updateSettings.mockResolvedValueOnce({ settings: original });
+    await expect(useSettingsStore.getState().patchSettings(second)).resolves.toBe(false);
+    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(original.guardrails);
+    const accepted = applySettingsPatch(original, second);
+    client.updateSettings.mockResolvedValueOnce({ settings: accepted });
+    await expect(useSettingsStore.getState().patchSettings(second)).resolves.toBe(true);
+    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(accepted.guardrails);
+  });
+
+  it('refreshes the last confirmed guardrail values on an explicit settings reset', async () => {
+    const patch = { guardrails: { maxAutoFixRounds: 6 } };
+    client.updateSettings.mockResolvedValueOnce({ settings: applySettingsPatch(original, patch) });
+    await expect(useSettingsStore.getState().patchSettings(patch)).resolves.toBe(true);
+    expect(useSettingsStore.getState().confirmedGuardrails?.maxAutoFixRounds).toBe(6);
+    client.resetSettings.mockResolvedValueOnce({ settings: original });
+    await useSettingsStore.getState().resetSettings();
+    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(original.guardrails);
+  });
+
+  it('never promotes a partial guardrail response to confirmed authority and separates optimistic writes', async () => {
+    let finish!: (settings: unknown) => void;
+    client.updateSettings.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const pending = useSettingsStore.getState().patchSettings({ guardrails: { maxAutoFixRounds: 6 } });
+    expect(useSettingsStore.getState().settings?.guardrails.maxAutoFixRounds).toBe(6);
+    expect(useSettingsStore.getState().confirmedGuardrails?.maxAutoFixRounds).toBe(3);
+    await Promise.resolve();
+    finish({ settings: { ...original, guardrails: { maxAutoFixRounds: 6 } } });
+    await expect(pending).resolves.toBe(false);
+    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(original.guardrails);
+    expect(useSettingsStore.getState().settings).toEqual(original);
+  });
+
   it('does not report a rejected keymap write as saved or keep its shortcuts active', async () => {
     client.updateSettings.mockRejectedValue(new Error('settings rejected'));
     const patch = { ...original.keymap, presetId: 'vscode' as const };

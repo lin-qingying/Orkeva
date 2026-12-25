@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { applySettingsPatch, type AppSettings, type UpdateSettingsRequest } from '@orkeva/shared';
+import { applySettingsPatch, GuardrailSettingsSchema, type AppSettings, type UpdateSettingsRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
 
 export type ExecutionMode = AppSettings['canvas']['executionMode'];
@@ -11,6 +11,8 @@ export type ExecutionModeState =
 interface SettingsState {
   executionMode: ExecutionModeState;
   settings: AppSettings | null;
+  /** Last authoritative guardrails, independent of optimistic settings overlays. */
+  confirmedGuardrails: AppSettings['guardrails'] | null;
   loading: boolean;
   readStatus: 'idle' | 'loading' | 'loaded' | 'error';
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
@@ -36,6 +38,7 @@ function enqueueWrite<T>(write: () => Promise<T>): Promise<T> {
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   settings: null,
+  confirmedGuardrails: null,
   executionMode: { phase: 'unknown' },
   loading: false,
   readStatus: 'idle',
@@ -58,7 +61,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
           confirmedSettings = settings;
           const phase = get().executionMode.phase;
           set({
-            settings, loading: false, readStatus: 'loaded',
+            settings, confirmedGuardrails: settings.guardrails, loading: false, readStatus: 'loaded',
             ...(modeAttempt === modeSeq && phase !== 'failed' && phase !== 'saving' &&
               { executionMode: { phase: 'ready', value: settings.canvas.executionMode } }),
           });
@@ -88,7 +91,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     try {
       const settings = await enqueueWrite(async () => {
         const result = await apiClient.updateSettings(patch);
+        const guardrails = result.settings?.guardrails;
+        // A partial or malformed receipt must not replace confirmed protection
+        // settings, even if it happens to report HTTP 200.
+        if (patch.guardrails && (!guardrails ||
+            Object.keys(GuardrailSettingsSchema.shape).some(key => !Object.hasOwn(guardrails, key)) ||
+            !GuardrailSettingsSchema.safeParse(guardrails).success)) throw new Error('Invalid guardrail settings receipt');
         confirmedSettings = result.settings;
+        if (guardrails) set({ confirmedGuardrails: guardrails });
         const actual = result.settings.canvas.executionMode;
         if (owner !== undefined && owner === modeSeq) {
           set({ executionMode: actual === desired ? { phase: 'ready', value: actual } :
@@ -101,7 +111,13 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const modeAccepted = desired === undefined || desired === settings.canvas.executionMode;
       const rolesAccepted = Object.entries(patch.roleModels ?? {}).every(([role, value]) =>
         value === undefined || Object.is(settings.roleModels[role as keyof AppSettings['roleModels']], value));
-      const accepted = modeAccepted && rolesAccepted;
+      const guardrailsAccepted = Object.entries(patch.guardrails ?? {}).every(([field, expected]) => {
+        if (expected === undefined) return true;
+        const actual = settings.guardrails?.[field as keyof AppSettings['guardrails']];
+        return Array.isArray(expected) ? Array.isArray(actual) && actual.length === expected.length &&
+          expected.every((value, index) => value === actual[index]) : Object.is(actual, expected);
+      });
+      const accepted = modeAccepted && rolesAccepted && guardrailsAccepted;
       // Keep newer optimistic edits visible, but still acknowledge this write.
       if (seq !== patchSeq) return accepted;
       set({ settings, readStatus: 'loaded', syncStatus: accepted ? 'saved' : 'error' });
@@ -131,6 +147,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const settings = await enqueueWrite(async () => {
         const result = await apiClient.resetSettings();
         confirmedSettings = result.settings;
+        set({ confirmedGuardrails: result.settings.guardrails });
         if (owner === modeSeq) set({ executionMode: { phase: 'ready', value: result.settings.canvas.executionMode } });
         return result.settings;
       });

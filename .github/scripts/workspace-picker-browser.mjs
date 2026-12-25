@@ -27,6 +27,7 @@ import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership 
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
 import { exerciseSettingsReadRecovery } from './settings-read-recovery-browser.mjs';
 import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
+import { exerciseCanvasGuardrailDrafts } from './canvas-guardrail-drafts-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseOrdinarySendReceipt } from './ordinary-send-receipt-browser.mjs';
@@ -433,6 +434,7 @@ try {
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });
     await exerciseSettingsNumeric(browser, { url });
+    await exerciseCanvasGuardrailDrafts(browser, { url });
     await exerciseNetworkFieldOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseNetworkProbeOwnership(browser, { url });
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
