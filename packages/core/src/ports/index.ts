@@ -21,6 +21,18 @@ export interface ProjectRepository {
   delete(id: string): boolean;
 }
 
+/** Registration is the only project operation that owns physical directory identity. */
+export interface ProjectRegistrationRepository extends ProjectRepository {
+  /** Private index of physical directories, separate from the displayed repoPath. */
+  findByDirectoryIdentity(identity: WorkspaceDirectoryIdentity): Project[];
+  findLegacyByCasePath(repoPath: string): Project[];
+  listUnindexedDirectories(limit: number, afterId?: string): Project[];
+  hasDirectoryIdentity(project: Project): boolean;
+  indexDirectory(project: Project, identity: WorkspaceDirectoryIdentity): void;
+  /** Atomic insertion; false means another registration owns the path/identity. */
+  insertRegisteredProject(project: Project, identity: WorkspaceDirectoryIdentity): boolean;
+}
+
 export interface TaskListOptions {
   /** When true, return archived tasks instead of active ones. */
   archived?: boolean;
@@ -99,8 +111,15 @@ export interface GraphRepository {
   recoverInterruptedGraphs?(): number;
 }
 
+export interface WorkspaceDirectoryIdentity {
+  canonicalPath: string;
+  /** Only when the filesystem reports stable, nonzero device and file identity. */
+  fileIdentity?: string;
+}
+
 export interface WorkspaceFsPort {
   existsDirectory(dirPath: string): Promise<boolean>;
+  resolveDirectoryIdentity(dirPath: string): Promise<WorkspaceDirectoryIdentity | null>;
   listDirectory(dirPath: string, relativeSubpath?: string): Promise<DirectoryEntry[]>;
   searchFiles(rootPath: string, query: string, limit?: number): Promise<string[]>;
   detectInstructionDocs(rootPath: string): Promise<string[]>;

@@ -128,7 +128,7 @@ export const apiClient = {
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
   getProject: (id: string) => request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`),
   createProject: (body: CreateProjectRequest) =>
-    request<{ project: Project }>('/api/projects', {
+    request<unknown>('/api/projects', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

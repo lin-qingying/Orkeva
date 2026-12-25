@@ -29,6 +29,17 @@ export const CreateProjectRequestSchema = z.object({
 });
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
 
+/** Registration may discover an existing directory, not create or update a project.
+ * The resolved path preserves the selected registration spelling. Physical
+ * directory identities remain private to the server. */
+export const ProjectRegistrationResponseSchema = z.object({
+  disposition: z.enum(['created', 'existing']),
+  requestedPath: z.string().min(1),
+  resolvedPath: z.string().min(1),
+  project: ProjectSchema,
+});
+export type ProjectRegistrationResponse = z.infer<typeof ProjectRegistrationResponseSchema>;
+
 export const UpdateProjectRequestSchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().optional(),

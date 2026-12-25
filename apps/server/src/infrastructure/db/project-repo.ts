@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ProjectRepository } from '@orkeva/core';
+import type { ProjectRegistrationRepository, WorkspaceDirectoryIdentity } from '@orkeva/core';
 import type { Project } from '@orkeva/shared';
 
 interface ProjectRow {
@@ -16,7 +16,7 @@ interface ProjectRow {
   task_count?: number;
 }
 
-export class SqliteProjectRepository implements ProjectRepository {
+export class SqliteProjectRepository implements ProjectRegistrationRepository {
   constructor(private readonly db: DatabaseSync) {}
 
   public list(): Project[] {
@@ -43,12 +43,66 @@ export class SqliteProjectRepository implements ProjectRepository {
   }
 
   public getByRepoPath(repoPath: string): Project | null {
-    const sql =
-      process.platform === 'win32'
-        ? 'SELECT * FROM projects WHERE repo_path = ? COLLATE NOCASE'
-        : 'SELECT * FROM projects WHERE repo_path = ?';
-    const row = this.db.prepare(sql).get(repoPath) as unknown as ProjectRow | undefined;
+    const row = this.db.prepare(
+      `SELECT p.*,
+              (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0) AS task_count
+       FROM projects p WHERE p.repo_path = ?`,
+    ).get(repoPath) as unknown as ProjectRow | undefined;
     return row ? this.mapRow(row) : null;
+  }
+
+  public findByDirectoryIdentity(identity: WorkspaceDirectoryIdentity): Project[] {
+    const rows = this.db.prepare(
+      `SELECT p.*,
+        (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0) AS task_count
+       FROM projects p WHERE canonical_path = ? OR directory_identity = ?
+       ORDER BY created_at, id LIMIT 9`,
+    ).all(identity.canonicalPath, identity.fileIdentity ?? null) as unknown as ProjectRow[];
+    return rows.map(row => this.mapRow(row));
+  }
+
+  public findLegacyByCasePath(repoPath: string): Project[] {
+    // Only used on Windows for plausible spelling aliases, never as authority.
+    const rows = this.db.prepare(
+      `SELECT p.*,
+        (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.archived = 0) AS task_count
+       FROM projects p WHERE canonical_path IS NULL AND repo_path = ? COLLATE NOCASE LIMIT 9`,
+    ).all(repoPath) as unknown as ProjectRow[];
+    return rows.map(row => this.mapRow(row));
+  }
+
+  public listUnindexedDirectories(limit: number, afterId?: string): Project[] {
+    const sql = 'SELECT * FROM projects WHERE canonical_path IS NULL';
+    const rows = (afterId === undefined
+      ? this.db.prepare(sql + ' ORDER BY id LIMIT ?').all(limit)
+      : this.db.prepare(sql + ' AND id > ? ORDER BY id LIMIT ?').all(afterId, limit)) as unknown as ProjectRow[];
+    return rows.map(row => this.mapRow(row));
+  }
+
+  public hasDirectoryIdentity(project: Project): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM projects WHERE id = ? AND repo_path = ? AND created_at = ? AND canonical_path IS NOT NULL')
+      .get(project.id, project.repoPath, project.createdAt));
+  }
+
+  public indexDirectory(project: Project, identity: WorkspaceDirectoryIdentity): void {
+    this.db.prepare('UPDATE projects SET canonical_path = ?, directory_identity = ? WHERE id = ? AND repo_path = ? AND created_at = ?')
+      .run(identity.canonicalPath, identity.fileIdentity ?? null, project.id, project.repoPath, project.createdAt);
+  }
+
+  public insertRegisteredProject(project: Project, identity: WorkspaceDirectoryIdentity): boolean {
+    // One SQL statement atomically checks the private identity index and
+    // inserts the new record, including across two local server processes.
+    const result = this.db.prepare(
+      `INSERT OR IGNORE INTO projects (
+        id, name, repo_path, description, instructions, pinned_files_json,
+        default_model, detected_docs_json, created_at, updated_at, canonical_path, directory_identity
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM projects WHERE canonical_path = ? OR directory_identity = ?)`,
+    ).run(project.id, project.name, project.repoPath, project.description, project.instructions,
+      JSON.stringify(project.pinnedFiles), project.defaultModel, JSON.stringify(project.detectedDocs),
+      project.createdAt, project.updatedAt, identity.canonicalPath, identity.fileIdentity ?? null,
+      identity.canonicalPath, identity.fileIdentity ?? null);
+    return Number(result.changes) === 1;
   }
 
   public save(project: Project): void {
@@ -60,6 +114,8 @@ export class SqliteProjectRepository implements ProjectRepository {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
+          canonical_path = CASE WHEN projects.repo_path = excluded.repo_path THEN projects.canonical_path ELSE NULL END,
+          directory_identity = CASE WHEN projects.repo_path = excluded.repo_path THEN projects.directory_identity ELSE NULL END,
           repo_path = excluded.repo_path,
           description = excluded.description,
           instructions = excluded.instructions,

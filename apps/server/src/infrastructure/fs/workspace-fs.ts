@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { WorkspaceFsPort } from '@orkeva/core';
+import type { WorkspaceDirectoryIdentity, WorkspaceFsPort } from '@orkeva/core';
 import type { DirectoryEntry } from '@orkeva/shared';
 import { resolveWorkspacePath } from '../tools/path-guard.js';
 
@@ -29,6 +29,20 @@ export class LocalWorkspaceFs implements WorkspaceFsPort {
       return stat.isDirectory();
     } catch {
       return false;
+    }
+  }
+
+  public async resolveDirectoryIdentity(dirPath: string): Promise<WorkspaceDirectoryIdentity | null> {
+    try {
+      const canonicalPath = await fs.realpath(dirPath);
+      const stat = await fs.stat(canonicalPath, { bigint: true });
+      if (!stat.isDirectory()) return null;
+      // On case-insensitive and aliasing filesystems the device/file ID can
+      // disambiguate spelling without assuming every Windows volume folds case.
+      const fileIdentity = stat.dev !== 0n && stat.ino !== 0n ? `${stat.dev}:${stat.ino}` : undefined;
+      return { canonicalPath, fileIdentity };
+    } catch {
+      return null;
     }
   }
 

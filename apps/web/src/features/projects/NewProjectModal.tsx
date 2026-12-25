@@ -8,6 +8,9 @@ import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
+import { apiClient } from '../../services/api-client';
+import { readRegistrationProject } from '../../stores/project-registration-acknowledgement';
+import { sameProjectRecord } from '../../stores/project-update-acknowledgement';
 import { useProjectStore } from '../../stores/projectStore';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 import { chooseFile } from '../../subsystems/file-chooser';
@@ -62,11 +65,11 @@ export function NewProjectModal() {
       returnFocus={request.returnFocus}
       initialPath={request.path}
       onClose={close}
-      onCreated={(project) => {
+      onCreated={(project, disposition) => {
         const registration = useProjectRegistrationStore.getState();
         if (registration.request?.id !== request.id) return;
         registration.dismiss(request.id);
-        notify(project.name, { kind: 'success' });
+        if (disposition === 'created') notify(project.name, { kind: 'success' });
         if (request.scope) request.scope.onCreated(project);
         else {
           clearActiveTask();
@@ -80,7 +83,7 @@ export function NewProjectModal() {
 interface NewProjectDialogProps {
   open: boolean;
   onClose: () => void;
-  onCreated: (project: Project) => void;
+  onCreated: (project: Project, disposition: 'created' | 'existing') => void;
   returnFocus?: HTMLElement | null;
   initialPath: string;
 }
@@ -89,6 +92,7 @@ interface NewProjectDialogProps {
 export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initialPath }: NewProjectDialogProps) {
   const { t } = useI18n();
   const createProject = useProjectStore(s => s.createProject);
+  const acceptRegisteredProject = useProjectStore(s => s.acceptRegisteredProject);
   const fieldId = useId();
   const submission = useEditorSubmission();
   const submitting = submission.pending;
@@ -99,6 +103,8 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   const [choosing, setChoosing] = useState(false);
   useEffect(() => () => { chooser.current?.abort(); }, []);
   const [error, setError] = useState<string | null>(null);
+  const [existing, setExisting] = useState<Project | null>(null);
+  const [confirmingExisting, setConfirmingExisting] = useState(false);
 
   const dismiss = () => {
     if (submission.isPending()) return;
@@ -120,6 +126,7 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
       if (request.signal.aborted) return;
       if (result.status === 'selected') {
         setRepoPath(result.path);
+        setExisting(null);
         setError(null);
       } else if (result.status === 'error' && !result.reported) setError(t('workspacePicker.unavailable'));
     } catch {
@@ -133,18 +140,51 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
   };
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!repoPath || chooser.current || !submission.begin()) return;
+    if (existing || !repoPath || chooser.current || !submission.begin()) return;
     setError(null);
     try {
-      const project = await createProject({
+      const receipt = await createProject({
         repoPath,
         name: name.trim() || undefined,
         description: description.trim() || undefined,
       });
-      onCreated(project);
+      if (!receipt) { setError(t('project.registrationUnconfirmed')); return; }
+      if (receipt.disposition === 'existing') {
+        setExisting(receipt.project);
+        return;
+      }
+      onCreated(receipt.project, 'created');
     } catch (err) {
       setError(err instanceof Error ? err.message : t('project.createFailed'));
     } finally {
+      submission.finish();
+    }
+  };
+
+  const useExisting = async () => {
+    if (!existing || chooser.current || !submission.begin()) return;
+    setConfirmingExisting(true);
+    setError(null);
+    try {
+      const opening = useProjectStore.getState().projects.find(project => project.id === existing.id) ?? null;
+      const { project } = await apiClient.getProject(existing.id);
+      const live = readRegistrationProject(project);
+      if (!live || !sameProjectRecord(existing, live) || live.updatedAt < existing.updatedAt) {
+        setError(t('project.registrationUnconfirmed'));
+        return;
+      }
+      const accepted = acceptRegisteredProject(live, opening);
+      if (!accepted) { setError(t('project.registrationUnconfirmed')); return; }
+      if (accepted.name !== existing.name || accepted.description !== existing.description) {
+        setExisting(accepted);
+        setError(t('project.registrationChanged'));
+        return;
+      }
+      onCreated(accepted, 'existing');
+    } catch {
+      setError(t('project.registrationUnconfirmed'));
+    } finally {
+      setConfirmingExisting(false);
       submission.finish();
     }
   };
@@ -154,8 +194,9 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
       title={t('project.newTitle')} ariaLabel={t('project.newTitle')}
       dismissDisabled={submitting} closeLabel={t('common.close')} returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
-      <EditorCreationStatus pending={submitting} />
-      <EditorForm onSubmit={handleSubmit} pending={submitting} className="space-y-4 p-5">
+      <EditorCreationStatus pending={submitting && !confirmingExisting} />
+      {confirmingExisting && <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[12px] text-[var(--text-secondary)]">{t('project.registrationChecking')}</div>}
+      <EditorForm onSubmit={handleSubmit} pending={submitting} className="max-h-[calc(100dvh-9rem)] space-y-4 overflow-y-auto p-5">
         <div>
           <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
@@ -173,22 +214,31 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
             <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.nameLabel')}
             </label>
-            <Input id={fieldId + '-name'} data-dialog-initial-focus="" value={name} readOnly={submitting}
+            <Input id={fieldId + '-name'} data-dialog-initial-focus="" value={name} readOnly={submitting || Boolean(existing)}
               onChange={e => setName(e.target.value)} placeholder={t('project.namePlaceholder')} />
           </div>
           <div>
             <label htmlFor={fieldId + '-desc'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
               {t('project.descLabel')}
             </label>
-            <Input id={fieldId + '-desc'} value={description} readOnly={submitting} onChange={e => setDescription(e.target.value)}
+            <Input id={fieldId + '-desc'} value={description} readOnly={submitting || Boolean(existing)} onChange={e => setDescription(e.target.value)}
               placeholder={t('project.descPlaceholder')} />
           </div>
         </div>
 
+        {existing && <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]">
+          <p role="status" className="font-medium text-[var(--text-primary)]">{t('project.alreadyRegistered')}</p>
+          <p className="break-words text-[var(--text-primary)]">{existing.name}</p>
+          <p className="break-all font-mono text-[var(--text-muted)]">{existing.repoPath}</p>
+          {existing.description && <p className="break-words text-[var(--text-secondary)]">{existing.description}</p>}
+          <p className="text-[var(--text-muted)]">{t('project.existingDraftHint')}</p>
+        </div>}
         {error && <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-200">{error}</div>}
         <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
           <Button variant="ghost" onClick={dismiss} disabled={submitting}>{t('common.cancel')}</Button>
-          <Button variant="primary" type="submit" disabled={submitting || !repoPath || choosing}>{t('common.create')}</Button>
+          {existing
+            ? <Button variant="primary" type="button" disabled={submitting || choosing} onClick={() => void useExisting()}>{t('project.useExisting')}</Button>
+            : <Button variant="primary" type="submit" disabled={submitting || !repoPath || choosing}>{t('common.create')}</Button>}
         </div>
       </EditorForm>
     </Dialog>

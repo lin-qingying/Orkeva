@@ -48,7 +48,7 @@ export async function exerciseCreateFormPending(browser,{url},locale='en-US',{di
     if(!ok)return route.fulfill({status:409,json:{error}});
     if(p==='/api/projects'){
       const created={...project,id:'qa-create-new',name:entry.body.name,repoPath:entry.body.repoPath,description:entry.body.description,taskCount:0,createdAt:2,updatedAt:2};
-      projects.push(created);return route.fulfill({status:201,json:{project:created}});
+      projects.push(created);return route.fulfill({status:201,json:{disposition:'created',requestedPath:entry.body.repoPath,resolvedPath:entry.body.repoPath,project:created}});
     }
     const created=node('qa-create-'+request.number,entry.body.title,entry.body.type,{x:430+request.number*120,y:150});
     graph.nodes.push(created);task.nodeCount=graph.nodes.length;

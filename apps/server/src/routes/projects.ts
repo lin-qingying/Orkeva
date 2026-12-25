@@ -30,8 +30,8 @@ export function createProjectRoutes(
       return c.json({ error: 'Invalid project payload', issues: parsed.error.issues }, 400);
     }
     try {
-      const project = await projectService.createProject(parsed.data);
-      return c.json({ project }, 201);
+      const receipt = await projectService.registerProject(parsed.data);
+      return c.json(receipt, receipt.disposition === 'created' ? 201 : 200);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Failed to create project' }, 400);
     }

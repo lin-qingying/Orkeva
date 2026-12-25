@@ -102,6 +102,7 @@ import { exerciseGraphCommandOwnership } from './graph-command-ownership-browser
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
 import { exerciseCreateFormPending } from './create-form-pending-browser.mjs';
+import { exerciseProjectRegistrationDisposition } from './project-registration-disposition-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exerciseTaskLifecycleOwnership } from './task-lifecycle-ownership-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
@@ -388,6 +389,7 @@ try {
       await exercisePickerPlacesActions(browser, { url }, locale);
     }
     await exerciseNativeEditorForms(page, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseProjectRegistrationDisposition(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) {
       for (const scenario of ['archive', 'rename', 'rename-retry', 'delete', 'remove-project']) {
         await exerciseTaskLifecycleOwnership(browser, { url, projectRoot: latest }, locale, scenario);

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import type { CreateProjectRequest, Project, UpdateProjectRequest } from '@orkeva/shared';
+import type { CreateProjectRequest, Project, ProjectRegistrationResponse, UpdateProjectRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
+import { readProjectRegistrationAcknowledgement } from './project-registration-acknowledgement';
 import { readProjectUpdateAcknowledgement, sameProjectRecord } from './project-update-acknowledgement';
 
 interface ProjectState {
@@ -8,7 +9,8 @@ interface ProjectState {
   loading: boolean;
   loadStatus: 'idle' | 'loading' | 'ready' | 'error';
   loadProjects: () => Promise<Project[]>;
-  createProject: (input: CreateProjectRequest) => Promise<Project>;
+  createProject: (input: CreateProjectRequest) => Promise<ProjectRegistrationResponse | null>;
+  acceptRegisteredProject: (project: Project, opening: Project | null) => Project | null;
   updateProject: (id: string, patch: UpdateProjectRequest) => Promise<Project | null>;
   deleteProject: (id: string) => Promise<void>;
 }
@@ -51,10 +53,22 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   },
 
   createProject: async (input) => {
-    const { project } = await apiClient.createProject(input);
-    set((s) => ({
-      projects: [project, ...s.projects.filter((p) => p.id !== project.id)],
-    }));
+    const before = get().projects;
+    const receipt = readProjectRegistrationAcknowledgement(await apiClient.createProject(input), input);
+    if (!receipt) return null;
+    if (receipt.disposition === 'existing') return receipt;
+    // A new success may not reuse an ID already present before the request.
+    if (before.some(project => project.id === receipt.project.id)) return null;
+    const project = get().acceptRegisteredProject(receipt.project, null);
+    return project ? { ...receipt, project } : null;
+  },
+
+  acceptRegisteredProject: (project, opening) => {
+    const current = get().projects.find(item => item.id === project.id);
+    if ((opening && !current) || (current && !sameProjectRecord(current, project))) return null;
+    if (current && (current.updatedAt > project.updatedAt ||
+      (current.updatedAt === project.updatedAt && current !== opening))) return current;
+    set(s => ({ projects: [project, ...s.projects.filter(item => item.id !== project.id)] }));
     return project;
   },
 

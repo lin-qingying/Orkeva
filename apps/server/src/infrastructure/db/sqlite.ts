@@ -102,6 +102,16 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
   `);
 
   // Non-destructive schema migrations for existing databases
+  const projectCols = new Set((db.prepare('PRAGMA table_info(projects)').all() as unknown as { name: string }[]).map(column => column.name));
+  if (!projectCols.has('canonical_path')) db.exec('ALTER TABLE projects ADD COLUMN canonical_path TEXT NULL;');
+  if (!projectCols.has('directory_identity')) db.exec('ALTER TABLE projects ADD COLUMN directory_identity TEXT NULL;');
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_projects_canonical_path ON projects(canonical_path);
+    CREATE INDEX IF NOT EXISTS idx_projects_directory_identity ON projects(directory_identity);
+    CREATE INDEX IF NOT EXISTS idx_projects_path_case ON projects(repo_path COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_projects_unindexed ON projects(id) WHERE canonical_path IS NULL;
+  `);
+
   const graphCols = db
     .prepare('PRAGMA table_info(graphs)')
     .all() as unknown as Array<{ name: string }>;
