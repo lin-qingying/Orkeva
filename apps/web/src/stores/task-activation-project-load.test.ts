@@ -1,4 +1,4 @@
-import { TaskDetailResponseSchema, type Project } from '@orkeva/shared';
+import { ChatMessageSchema, TaskDetailResponseSchema, type Project } from '@orkeva/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from './graphStore';
@@ -9,6 +9,11 @@ const detail = (id: string, createdAt: number) => TaskDetailResponseSchema.parse
   project: null, graph: null, runs: {}, messages: [], chatRevision: 0,
 });
 const state = useGraphStore.getState;
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
 
 describe('selecting tasks and retrying the project list', () => {
   afterEach(() => {
@@ -37,6 +42,59 @@ describe('selecting tasks and retrying the project list', () => {
     await state().openTask('a'); // deliberate reload
     expect(get).toHaveBeenCalledTimes(3);
     expect(state().activeTask?.createdAt).toBe(2);
+  });
+
+  it('retires a replaced active incarnation before detail hydration and rejects late reads/events', async () => {
+    const old = detail('incarnation-retired', 10);
+    const next = detail('incarnation-retired', 20);
+    const stale = { ...old, chatRevision: 999 };
+    const pending = deferred<typeof next>();
+    const oldHistory = deferred<{ messages: ReturnType<typeof ChatMessageSchema.parse>[]; revision: number }>();
+    const get = vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValueOnce(old).mockReturnValueOnce(pending.promise);
+    vi.spyOn(apiClient, 'getChatHistory').mockReturnValueOnce(oldHistory.promise);
+    await state().activateTask(old.task);
+    state().setForceCanvasTask(old.task.id);
+    state().setPlanningPending(old.task.id);
+    const priorVisit = state().getTaskVisit();
+    const read = state().syncChatHistory();
+    state().applyEvent({ type: 'task.updated', timestamp: 20, task: next.task });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(state().getTaskVisit()).not.toBe(priorVisit);
+    expect(state().activeTask).toBeNull();
+    expect(state().loadingTask).toBe(true);
+    expect(state().forceCanvasTaskId).toBeNull();
+    expect(state().planningPendingTaskId).toBeNull();
+    state().applyEvent({ type: 'task.updated', timestamp: 99, task: old.task });
+    state().applyEvent({ type: 'chat.delta', taskId: old.task.id, messageId: 'old-socket', delta: 'old', timestamp: 10 });
+    expect(state().activeTask).toBeNull();
+    expect(state().streamingMessages).toEqual({});
+    pending.resolve(next);
+    await vi.waitFor(() => expect(state().activeTask?.createdAt).toBe(20));
+    oldHistory.resolve({ messages: [ChatMessageSchema.parse({ id: 'old', taskId: old.task.id, role: 'assistant', content: 'old', createdAt: 10 })], revision: 999 });
+    await read;
+    expect(state().messages).toEqual([]);
+    expect(state().chatRevision).toBe(0);
+    state().applyEvent({ type: 'task.updated', timestamp: 100, task: old.task });
+    get.mockResolvedValueOnce(stale);
+    await state().syncActiveTaskSilently();
+    expect(state().activeTask?.createdAt).toBe(20);
+    expect(state().chatRevision).toBe(0);
+  });
+
+  it('keeps the replacement non-actionable when detail acknowledges the retired record and retries the exact new identity', async () => {
+    const old = detail('incarnation-mismatch', 30);
+    const next = detail('incarnation-mismatch', 40);
+    const get = vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValueOnce(old).mockResolvedValueOnce(old).mockResolvedValueOnce(next);
+    await state().activateTask(old.task);
+    state().applyEvent({ type: 'task.updated', timestamp: 40, task: next.task });
+    await vi.waitFor(() => expect(state().loadingTask).toBe(false));
+    expect(state().activeTask).toBeNull();
+    expect(state().graph).toBeNull();
+    state().applyEvent({ type: 'task.updated', timestamp: 100, task: old.task });
+    expect(state().activeTask).toBeNull();
+    await state().activateTask(next.task);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(state().activeTask?.createdAt).toBe(40);
   });
 
   it('retries a failed task read even when the route did not change', async () => {

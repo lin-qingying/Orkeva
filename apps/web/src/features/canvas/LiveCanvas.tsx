@@ -143,6 +143,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const restoredViewportTaskRef = useRef<string | null>(null);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
+  const activeTask = useGraphStore((s) => s.activeTask);
+  const planningVisit = useGraphStore((s) => s.getTaskVisit());
   const canvasSettings = useSettingsStore((s) => s.settings?.canvas);
   const graph = useGraphStore((s) => s.graph);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
@@ -531,7 +533,13 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   }));
 
   const handleRetryPlanning = async () => {
-    if (!activeTaskId || !graph?.rootGoal || retryingPlan) return;
+    if (!activeTaskId || activeTask?.id !== activeTaskId || !graph?.rootGoal || retryingPlan) return;
+    const isCurrent = () => {
+      const state = useGraphStore.getState();
+      return !state.loadingTask && state.activeTaskId === activeTaskId &&
+        state.activeTask?.createdAt === activeTask.createdAt && state.getTaskVisit() === planningVisit;
+    };
+    if (!isCurrent()) return;
     setRetryingPlan(true);
     setPlanningPending(activeTaskId);
     try {
@@ -539,12 +547,15 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         content: graph.rootGoal,
         attachments: [],
         selectedNodeId: null,
+        expectedTaskCreatedAt: activeTask.createdAt,
       });
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to retry planning', { kind: 'error' });
+      if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to retry planning', { kind: 'error' });
     } finally {
-      setRetryingPlan(false);
-      setPlanningPending(null);
+      if (isCurrent()) {
+        setRetryingPlan(false);
+        setPlanningPending(null);
+      }
     }
   };
 

@@ -41,6 +41,7 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useProviderStore } from '../../stores/providerStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useTaskStore } from '../../stores/taskStore';
 import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
@@ -542,7 +543,18 @@ function OwnedRichComposer({
 
         if (signal?.aborted) return;
         let assetUrl = dataUrl;
-        if (taskModel?.id) {
+        const workspace = useGraphStore.getState();
+        const taskList = useTaskStore.getState();
+        const listed = taskList.tasks.find(task => task.id === taskModel?.id) ??
+          taskList.archivedTasks.find(task => task.id === taskModel?.id);
+        const live = workspace.activeTaskId === taskModel?.id ? workspace.activeTask : undefined;
+        const matchesIncarnation = taskModel && (
+          (live?.createdAt === taskModel.createdAt && (!listed || listed.createdAt === taskModel.createdAt)) ||
+          (workspace.activeTaskId !== taskModel.id && listed?.createdAt === taskModel.createdAt));
+        // A file already granted by the browser remains in its own draft; if
+        // the ID was superseded, keep its local bytes rather than upload them
+        // into the replacement record's assets endpoint.
+        if (taskModel?.id && matchesIncarnation) {
           const res = await apiClient.uploadTaskAsset(taskModel.id, {
             dataUrl,
             fileName: file.name,
@@ -595,7 +607,7 @@ function OwnedRichComposer({
     } catch {
       if (!signal?.aborted) notify(isZh ? '附件读取失败' : 'Failed to attach file', { kind: 'error' });
     }
-  }, [taskModel?.id, isZh, notify, setAttachments]);
+  }, [taskModel?.id, taskModel?.createdAt, isZh, notify, setAttachments]);
 
   const runFileChoice = useCallback(async (consume: (signal: AbortSignal) => Promise<void>) => {
     if (chooser.current) return;
@@ -782,13 +794,13 @@ function OwnedRichComposer({
   };
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
-  const canSend = modeState.phase === 'ready' && taskModel !== null && !sending && !draftPending &&
+  const canSend = modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending &&
     (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     const currentMode = useSettingsStore.getState().executionMode;
     if (!canSend || currentMode.phase !== 'ready' || currentMode.value !== executionMode) return;
     const state = useGraphStore.getState();
-    if (state.sendingMessage) return;
+    if (state.sendingMessage || state.loadingTask) return;
     if (taskModel && (state.activeTaskId !== taskModel.id || state.activeTask?.createdAt !== taskModel.createdAt ||
         state.activeTask.projectId !== contextProjectId || state.getTaskVisit() !== visit)) return;
     const current = drafts.get(owner);
@@ -1235,7 +1247,7 @@ function OwnedRichComposer({
           <textarea
             ref={textareaRef}
             value={value}
-            readOnly={taskModel === null || ((sending || draftPending) && Boolean(nodeReference))}
+            readOnly={taskModel === null || loadingTask || ((sending || draftPending) && Boolean(nodeReference))}
             onChange={(e) => setValue(e.target.value)}
             {...composerComposition.bindings}
             onKeyDown={handleKeyDown}

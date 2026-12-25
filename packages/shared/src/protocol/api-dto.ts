@@ -78,6 +78,8 @@ export const SendChatMessageRequestSchema = z.object({
   replaceFromMessageId: z.string().optional(),
   /** The history revision the user saw. Required for edits and regeneration. */
   expectedChatRevision: z.number().int().nonnegative().optional(),
+  /** The task instance whose draft/history authorized this request; legacy clients may omit it. */
+  expectedTaskCreatedAt: z.number().finite().optional(),
 });
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 
@@ -86,6 +88,7 @@ export const RegenerateChatMessageRequestSchema = SendChatMessageRequestSchema.p
   reasoningEffort: true,
   executionMode: true,
   expectedChatRevision: true,
+  expectedTaskCreatedAt: true,
 }).required({ expectedChatRevision: true });
 export type RegenerateChatMessageRequest = z.infer<typeof RegenerateChatMessageRequestSchema>;
 

@@ -245,12 +245,11 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const guardTaskVisit = (taskId: string) => {
-    const initial = useGraphStore.getState();
-    const visit = initial.getTaskVisit();
-    const createdAt = initial.activeTask?.createdAt;
+    const createdAt = taskModel?.createdAt;
     return () => {
       const state = useGraphStore.getState();
-      return state.activeTaskId === taskId && state.activeTask?.createdAt === createdAt && state.getTaskVisit() === visit;
+      return createdAt !== undefined && !state.loadingTask && state.activeTaskId === taskId &&
+        state.activeTask?.createdAt === createdAt && state.getTaskVisit() === chatVisit;
     };
   };
 
@@ -258,10 +257,11 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     const targetTaskId = activeTaskId;
     if (!targetTaskId) return false;
     const isCurrent = guardTaskVisit(targetTaskId);
+    if (!isCurrent()) return false;
     setSendingMessage(true);
     setAtBottom(true);
     try {
-      const res = await apiClient.sendChatMessage(targetTaskId, payload);
+      const res = await apiClient.sendChatMessage(targetTaskId, { ...payload, expectedTaskCreatedAt: taskModel!.createdAt });
       if (isCurrent() && res.messages) {
         replaceMessages(res.messages, res.chatRevision);
       }
@@ -277,19 +277,22 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const handleStop = () => {
-    if (!activeTaskId) return;
+    if (!activeTaskId || !guardTaskVisit(activeTaskId)()) return;
     void apiClient.abortChatMessage(activeTaskId).catch(() => {});
   };
 
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
     if (!activeTaskId) return;
+    const isCurrent = guardTaskVisit(activeTaskId);
+    if (!isCurrent()) return;
     try {
       const node = await spawnToolNodeOnTask(activeTaskId, toolKind, isZh);
+      if (!isCurrent()) return;
       setForceCanvasTask(activeTaskId);
       selectNode(node.id);
       openToolWorkbench(node.id);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to add tool node', { kind: 'error' });
+      if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to add tool node', { kind: 'error' });
     }
   };
 
@@ -331,7 +334,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     setAtBottom(true);
     try {
       if (intent.kind === 'regenerate') {
-        const res = await apiClient.regenerateChatMessage(scope.taskId, intent.messageId, { expectedChatRevision: scope.revision });
+        const res = await apiClient.regenerateChatMessage(scope.taskId, intent.messageId, { expectedChatRevision: scope.revision, expectedTaskCreatedAt: scope.createdAt });
         if (!acknowledgedHistory(scope, res)) throw new Error('History receipt not confirmed');
         if (isCurrent()) replaceMessages(res.messages, res.chatRevision);
       } else {
@@ -341,6 +344,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
           // An archived user message has no recorded canvas reference. Do not infer one on resend.
           replaceFromMessageId: intent.messageId,
           expectedChatRevision: scope.revision,
+          expectedTaskCreatedAt: scope.createdAt,
         });
         if (!acknowledgedHistory(scope, res)) throw new Error('History receipt not confirmed');
         if (isCurrent() && res.messages && res.chatRevision !== undefined &&
@@ -761,7 +765,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
               showModeSelector
               onSubmit={handleSend}
               onStop={handleStop}
-              onOpenCanvas={() => activeTaskId && setForceCanvasTask(activeTaskId)}
+              onOpenCanvas={() => activeTaskId && guardTaskVisit(activeTaskId)() && setForceCanvasTask(activeTaskId)}
               onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
               placeholder={
                 isZh
@@ -780,7 +784,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             showModeSelector
             onSubmit={handleSend}
             onStop={handleStop}
-            onOpenCanvas={() => activeTaskId && setForceCanvasTask(activeTaskId)}
+            onOpenCanvas={() => activeTaskId && guardTaskVisit(activeTaskId)() && setForceCanvasTask(activeTaskId)}
             onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
             placeholder={
               isZh

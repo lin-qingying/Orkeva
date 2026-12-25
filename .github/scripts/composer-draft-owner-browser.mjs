@@ -23,6 +23,9 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
     id:'draft-owner-graph',taskId:'c',title:'Canvas draft C',repoPath:project.repoPath,rootGoal:'Fixture only',nodes:[canvasNode],edges:[],createdAt:3,updatedAt:4}));
   const welcomeCreated=make('welcome-created','Synthetic created draft task');
   const tasks=[a,b,c], writes=[],sends=[],created=[],pickerCalls=[];
+  const retiredArrived=Promise.withResolvers(), retiredReceipt=Promise.withResolvers();
+  const replacementArrived=Promise.withResolvers(), replacementReceipt=Promise.withResolvers();
+  let holdReplacement=false;
   const sockets=new Set();
   const uploadArrived=Promise.withResolvers(), releaseUpload=Promise.withResolvers();
   const publishTask=async d=>{
@@ -34,6 +37,26 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
     {id:'bravo',displayName:'Bravo',source:'manual',picked:true,capabilities:{reasoning:true},reasoningConfig:{supportedEfforts:['low','medium','high'],defaultEffort:'medium'}},
     {id:'delta',displayName:'Delta',source:'manual',picked:true,capabilities:{reasoning:true},reasoningConfig:{supportedEfforts:['low','medium','high'],defaultEffort:'medium'}}]});
   await page.routeWebSocket('**/*',socket=>{sockets.add(socket);socket.onClose(()=>sockets.delete(socket));});
+  await page.addInitScript(()=>{
+    window.qaRetiredReceipt=false;
+    const actualRead=FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL=function(file){
+      if(file.name==='retired-delayed.png'){
+        window.qaReleaseRetiredImage=()=>{
+          this.addEventListener('loadend',()=>{window.qaRetiredImageDone=true;},{once:true});
+          actualRead.call(this,file);
+        };
+        return;
+      }
+      actualRead.call(this,file);
+    };
+    const nativeJson=Response.prototype.json;
+    Response.prototype.json=function(...args){
+      const result=nativeJson.apply(this,args);
+      if(this.headers.get('X-QA-Retired'))void result.then(()=>setTimeout(()=>{window.qaRetiredReceipt=true;},0));
+      return result;
+    };
+  });
   await page.route('**/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
     if(req.method()==='POST'&&path==='/api/tasks'){
@@ -49,8 +72,14 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
       return route.fulfill({json:{asset:{fileName,mimeType:'image/png',assetUrl:dataUrl}}});
     }
     if(req.method()==='POST'&&/^\/api\/tasks\/(?:[abc]|welcome-created)\/messages$/.test(path)){
-      sends.push({path,data:req.postDataJSON()});
-      // Never contact the provider. A synthetic successful response verifies draft acknowledgement.
+      const data=req.postDataJSON();sends.push({path,data});
+      // Never contact the provider. Hold an explicit old-instance request while
+      // its server identity is replaced; late old data must not touch new UI.
+      if(data.content==='Retired in-flight send'){
+        retiredArrived.resolve(data);await retiredReceipt.promise;
+        const oldMessage={id:'old-receipt',taskId:'a',role:'assistant',content:'Retired instance acknowledgement',toolSteps:[],attachments:[],actionCards:[],eventKind:'message',createdAt:2};
+        return route.fulfill({headers:{'X-QA-Retired':'1'},json:{userMessage:{},assistantMessage:oldMessage,messages:[oldMessage],chatRevision:999}});
+      }
       return route.fulfill({json:{userMessage:{},assistantMessage:{actionCards:[],content:'Synthetic acknowledgement'},messages:[],chatRevision:1}});
     }
     if(req.method()!=='GET'){writes.push(req.method()+' '+path);return route.fulfill({status:409,json:{error:'Synthetic test blocks real task writes'}});}
@@ -63,7 +92,14 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
       case '/api/providers/presets':return route.fulfill({json:{presets:[]}});
       case '/api/catalog/status':return route.fulfill({json:{status:null}});
       default:{const entry=[...tasks,welcomeCreated].find(d=>path==='/api/tasks/'+d.task.id);
-        if(entry)return route.fulfill({json:entry});
+        if(entry){
+          if(entry===a && holdReplacement){
+            const expected=entry.task.createdAt;
+            holdReplacement=false;replacementArrived.resolve(expected);
+            await replacementReceipt.promise;
+          }
+          return route.fulfill({json:entry});
+        }
         return route.fulfill({status:404,json:{}});
       }
     }
@@ -140,7 +176,7 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
       await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
       await paint(page);
       assert.equal(created.length,1);assert.equal(created[0].projectId,otherProject.id);
-      assert(sends.some(x=>x.path==='/api/tasks/welcome-created/messages'&&x.data.content==='Unsubmitted welcome text'&&x.data.attachments.length===1&&x.data.attachments.some(att=>att.label==='welcome-owned.txt'&&att.content==='welcome bytes')));
+      assert(sends.some(x=>x.path==='/api/tasks/welcome-created/messages'&&x.data.content==='Unsubmitted welcome text'&&x.data.expectedTaskCreatedAt===welcomeCreated.task.createdAt&&x.data.attachments.length===1&&x.data.attachments.some(att=>att.label==='welcome-owned.txt'&&att.content==='welcome bytes')));
     }
     assert.deepEqual(writes,[]);
     if(welcomeOnly){assert.deepEqual(errors,[]);console.log('Narrow welcome draft owner',locale,JSON.stringify({issues,created:created.length,sends:sends.length}));return issues;}
@@ -158,13 +194,13 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
     }
     await draft().fill('Only task B text');
     await send().click();await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
-    assert(sends.some(x=>x.path==='/api/tasks/b/messages'&&x.data.content==='Only task B text'));
+    assert(sends.some(x=>x.path==='/api/tasks/b/messages'&&x.data.content==='Only task B text'&&x.data.expectedTaskCreatedAt===b.task.createdAt));
     await visit(a);
     if(await draft().inputValue()!=='Only task A text')issues.push('return A did not restore its independent draft');
     // A deliberate successful send may clear its own draft.
     if(await draft().inputValue()==='Only task A text'){
       await send().click();await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
-      assert(sends.some(x=>x.path==='/api/tasks/a/messages'&&x.data.content==='Only task A text'));
+      assert(sends.some(x=>x.path==='/api/tasks/a/messages'&&x.data.content==='Only task A text'&&x.data.expectedTaskCreatedAt===a.task.createdAt));
       // Retain text/model/effort and browser-granted bytes when the actual task update moves project.
       await btn(page,'Bravo').click();await page.getByRole('dialog',{name:zh?'选择模型':'Select model',exact:true}).getByRole('option',{name:'Delta',exact:true}).click();
       await btn(page,'Delta').waitFor();
@@ -192,13 +228,70 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
       assert(await localAttachment.isVisible());
       await send().click();
       await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
-      assert(sends.some(x=>x.path==='/api/tasks/a/messages'&&x.data.content.trim()==='Keep moved task draft'&&x.data.model==='fixture/delta'
+      assert(sends.some(x=>x.path==='/api/tasks/a/messages'&&x.data.content.trim()==='Keep moved task draft'&&x.data.expectedTaskCreatedAt===a.task.createdAt&&x.data.model==='fixture/delta'
         &&x.data.reasoningEffort==='high'&&x.data.attachments.length===1&&x.data.attachments[0].label==='local-moved.txt'));
+      // Start a legitimate A receipt against its old incarnation, then type
+      // newer, unsent A content. Neither may be adopted by the replacement A.
+      await btn(page,zh?'添加素材或工具':'Add items').click();
+      const retiredChoice=page.waitForEvent('filechooser');
+      await page.getByText(zh?'添加文件':'Add file',{exact:true}).click();
+      await (await retiredChoice).setFiles({name:'retired-owned.txt',mimeType:'text/plain',buffer:Buffer.from('old instance bytes')});
+      const retiredAttachment=btn(page,zh?'移除附件：retired-owned.txt':'Remove attachment: retired-owned.txt');
+      await retiredAttachment.waitFor();
+      const oldTask={...a.task};
+      await draft().fill('Retired in-flight send');
+      const retiredRequest=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/tasks/a/messages'&&r.method()==='POST');
+      await send().click();await retiredRequest;
+      const submitted=await retiredArrived.promise;
+      assert.equal(submitted.expectedTaskCreatedAt,oldTask.createdAt);
+      assert.equal(submitted.model,'fixture/delta');assert.equal(submitted.reasoningEffort,'high');
+      assert.deepEqual(submitted.attachments.map(item=>item.label),['retired-owned.txt']);
       await draft().fill('Retired task instance draft');
+      await btn(page,zh?'添加素材或工具':'Add items').click();
+      const retiredImageChoice=page.waitForEvent('filechooser');
+      await page.getByText(zh?'添加图片':'Add image',{exact:true}).click();
+      await (await retiredImageChoice).setFiles({name:'retired-delayed.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5t12AAAAAASUVORK5CYII=','base64')});
+      await page.waitForFunction(()=>typeof window.qaReleaseRetiredImage==='function');
+      holdReplacement=true;
       a.task={...a.task,createdAt:99,updatedAt:100};
-      await publishTask(a);
+      const oldSends=sends.length;
+      const replacementRequest=page.waitForRequest(r=>new URL(r.url()).pathname==='/api/tasks/a'&&r.method()==='GET');
+      await publishTask(a);await replacementRequest;
+      assert.equal(await replacementArrived.promise,99,'new summary must fetch the exact task detail');
+      await paint(page);
+      assert(await send().isDisabled(),'old draft may not submit during replacement hydration');
+      assert.equal(await draft().inputValue(),'');
+      await draft().press('Enter');await paint(page);assert.equal(sends.length,oldSends);
+      const replacementDetail=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks/a'&&r.request().method()==='GET');
+      replacementReceipt.resolve();await replacementDetail;
       await btn(page,'Bravo').waitFor();
       assert.equal(await draft().inputValue(),'');assert(await send().isDisabled());
+      assert.equal(await retiredAttachment.count(),0);
+      await draft().fill('New instance independent draft');
+      // Complete the actual browser-granted old image read after the new
+      // incarnation is active. It must not upload bytes to the reused ID.
+      await page.evaluate(()=>window.qaReleaseRetiredImage());
+      await page.waitForFunction(()=>window.qaRetiredImageDone===true);
+      await paint(page);
+      assert.equal(await page.getByAltText('retired-delayed.png',{exact:true}).count(),0);
+      assert.deepEqual(writes,[],'retired attachment must not upload into the replacement task');
+      // An old summary and old-socket message cannot resurrect the replaced
+      // record or invalidate the new draft/model/visit.
+      for(const socket of sockets){
+        socket.send(JSON.stringify({type:'task.updated',timestamp:Date.now(),task:oldTask}));
+        socket.send(JSON.stringify({type:'chat.delta',taskId:'a',messageId:'old-delta',delta:'Retired socket draft',timestamp:oldTask.createdAt}));
+      }
+      const oldResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks/a/messages'&&r.request().method()==='POST'&&r.request().postDataJSON().content==='Retired in-flight send');
+      retiredReceipt.resolve();await oldResponse;await page.waitForFunction(()=>window.qaRetiredReceipt===true);await paint(page);
+      assert.equal(await draft().inputValue(),'New instance independent draft');
+      assert(await btn(page,'Bravo').isVisible());
+      assert.equal(await retiredAttachment.count(),0);
+      assert.equal(await page.getByText('Retired instance acknowledgement',{exact:true}).count(),0);
+      assert.equal(await page.getByText('Retired socket draft',{exact:true}).count(),0);
+      assert.equal(sends.length,oldSends,'late receipt or socket must not cause another send');
+      await send().click();await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
+      assert(sends.some(x=>x.path==='/api/tasks/a/messages'&&x.data.content==='New instance independent draft'
+        &&x.data.expectedTaskCreatedAt===99&&x.data.model==='fixture/bravo'&&x.data.attachments.length===0));
     }
     await visit(c);
     const chat=btn(page,zh?'对话':'Chat'); if(await chat.getAttribute('aria-pressed')!=='true')await chat.click();
@@ -249,7 +342,7 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
       await pendingImage.waitFor();
       await send().click();await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
       assert(sends.some(x=>x.path==='/api/tasks/c/messages'&&x.data.content==='Canvas draft must survive'
-        &&x.data.model==='fixture/delta'&&x.data.reasoningEffort==='high'&&x.data.selectedNodeId===canvasNode.id
+        &&x.data.expectedTaskCreatedAt===c.task.createdAt&&x.data.model==='fixture/delta'&&x.data.reasoningEffort==='high'&&x.data.selectedNodeId===canvasNode.id
         &&x.data.attachments.some(att=>att.label==='synthetic-draft.txt'&&att.content==='synthetic file body')
         &&x.data.attachments.some(att=>att.label==='pending-draft.png')));
       assert.equal(await attachment.count(),0);assert.equal(await reference.count(),0);
@@ -257,7 +350,7 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
     assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
     console.log('Composer draft owner',locale,JSON.stringify({issues,sends:sends.map(x=>({path:x.path,content:x.data.content}))}));
     return issues;
-  }catch(error){console.error('observed',locale,issues,await page.locator('body').innerText().catch(()=>''));throw error;}finally{releaseUpload.resolve();await page.close();}
+  }catch(error){console.error('observed',locale,issues,await page.locator('body').innerText().catch(()=>''));throw error;}finally{releaseUpload.resolve();retiredReceipt.resolve();replacementReceipt.resolve();await page.close();}
 }
 export async function exerciseComposerDraftOwner(browser,{url}){
   const issues=[];

@@ -91,11 +91,23 @@ export function DesktopShell() {
     };
   }, [loadTasks]);
 
+  // List refreshes and WS receipts both enter the same incarnation transition
+  // before a later UI event can act on the superseded active record.
+  useLayoutEffect(() => useTaskStore.subscribe(state => {
+    const workspace = useGraphStore.getState();
+    const summary = state.tasks.find(task => task.id === workspace.activeTaskId) ??
+      state.archivedTasks.find(task => task.id === workspace.activeTaskId);
+    if (summary) {
+      workspace.applyEvent({ type: 'task.updated', timestamp: summary.updatedAt, task: summary });
+    }
+  }), []);
+
   useEffect(() => {
     if (!activeTask) return;
     // The task list and the active graph have one metadata authority. HTTP
     // receipts must update the active title even without a live socket.
-    if (activeSummary && sameTaskRecord(activeSummary, activeTask) && activeSummary.updatedAt >= activeTask.updatedAt) {
+    if (activeSummary && (activeSummary.createdAt > activeTask.createdAt ||
+        sameTaskRecord(activeSummary, activeTask) && activeSummary.updatedAt >= activeTask.updatedAt)) {
       if (activeSummary !== activeTask) applyEvent({ type: 'task.updated', timestamp: activeSummary.updatedAt, task: activeSummary });
     } else upsertTaskFromEvent(activeTask);
   }, [activeTask, activeSummary, applyEvent, upsertTaskFromEvent]);

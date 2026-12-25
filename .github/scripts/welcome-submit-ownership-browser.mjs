@@ -99,7 +99,7 @@ async function exercise(browser,{url,locale}){
       assert.equal(await draft().inputValue(),'Original stale welcome');
       await btn(page,zh?'移除附件：original-stale.txt':'Remove attachment: original-stale.txt').waitFor();
       await send().click();await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
-      assert(sends.some(x=>x.id==='stale'&&x.body.content==='Original stale welcome'&&x.body.attachments[0]?.label==='original-stale.txt'));
+      assert(sends.some(x=>x.id==='stale'&&x.body.content==='Original stale welcome'&&x.body.expectedTaskCreatedAt===stale.createdAt&&x.body.attachments[0]?.label==='original-stale.txt'));
     }
     await welcome();
     await draft().fill('Original live welcome');await attach('original-live.txt');
@@ -110,6 +110,7 @@ async function exercise(browser,{url,locale}){
     await settle(create,201);
     const originalRequest=await message.arrive.promise;
     assert.equal(originalRequest.content,'Original live welcome');
+    assert.equal(originalRequest.expectedTaskCreatedAt,live.createdAt);
     assert.deepEqual(originalRequest.attachments.map(x=>x.label),['original-live.txt']);
     await waitEditable();
     if(await draft().inputValue()!=='Newer text during create')issues.push('newer welcome edits lost at deliberate task transition');
@@ -127,7 +128,7 @@ async function exercise(browser,{url,locale}){
       assert.equal(await draft().inputValue(),'Original live welcome');
       await btn(page,zh?'移除附件：original-live.txt':'Remove attachment: original-live.txt').waitFor();
       await send().click();await page.waitForFunction(()=>!document.querySelector('textarea[placeholder]')?.value);
-      const last=sends.at(-1);assert.equal(last.id,'live');assert.equal(last.body.content,'Original live welcome');
+      const last=sends.at(-1);assert.equal(last.id,'live');assert.equal(last.body.content,'Original live welcome');assert.equal(last.body.expectedTaskCreatedAt,live.createdAt);
       assert.deepEqual(last.body.attachments.map(x=>x.label),['original-live.txt']);
       // The other unsent draft is still available after retrying the original.
       const saved=btn(page,zh?'恢复保留草稿':'Restore retained draft');await saved.waitFor();await saved.click();

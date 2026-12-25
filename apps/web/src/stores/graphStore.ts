@@ -168,6 +168,11 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   let taskVisit = 0;
   let loadedVisit = -1;
   let openingCreatedAt: TaskSummary['createdAt'] | undefined;
+  // The same API ID may be observed with a later creation identity. Once
+  // superseded, pre-incarnation socket payloads are never new-task events.
+  const replacementFloors = new Map<string, number>();
+  let replacementLoadingVisit: number | undefined;
+  let replacementNeedsRefresh = false;
   let detailOrder = 0;
   const historyOrigins = new WeakMap<CanvasUndoEntry, CanvasTaskVisit>();
   let pendingHistory: { origin: CanvasTaskVisit } | null = null;
@@ -337,11 +342,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       (revision ?? -1) >= state.chatRevision ? { messages, chatRevision: revision ?? -1 } : state,
     ),
     syncChatHistory: async () => {
-      const taskId = get().activeTaskId;
-      if (!taskId) return;
+      const { activeTaskId: taskId, activeTask, loadingTask } = get();
+      const visit = taskVisit;
+      if (!taskId || loadingTask) return;
       try {
         const { messages, revision } = await apiClient.getChatHistory(taskId);
-        if (get().activeTaskId === taskId) get().replaceMessages(messages, revision);
+        const current = get();
+        if (current.activeTaskId === taskId && current.activeTask?.createdAt === activeTask?.createdAt &&
+            taskVisit === visit && !current.loadingTask) current.replaceMessages(messages, revision);
       } catch {
         // The next event or task details reload after reconnect can catch up.
       }
@@ -377,6 +385,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
 
     clearActiveTask: () => {
       taskVisit++;
+      openingCreatedAt = undefined;
+      replacementLoadingVisit = undefined;
+      replacementNeedsRefresh = false;
+      replacementFloors.clear();
       // Persist any pending dragged node positions before leaving the task
       get().flushPersistedPositions();
       if (streamRafId !== null) {
@@ -425,8 +437,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     },
 
     openTask: async (taskId, createdAt) => {
-      openingCreatedAt = createdAt;
+      const before = get();
+      const priorIdentity = before.activeTaskId === taskId ? before.activeTask?.createdAt ?? openingCreatedAt : undefined;
+      const replaced = priorIdentity !== undefined && createdAt !== undefined && createdAt > priorIdentity;
+      if (replaced) replacementFloors.set(taskId, createdAt!);
+      openingCreatedAt = createdAt ?? priorIdentity;
       const visit = ++taskVisit;
+      replacementLoadingVisit = replaced || replacementFloors.has(taskId) ? visit : undefined;
+      replacementNeedsRefresh = false;
       // Flush dragged node positions for the previous task before switching
       if (get().activeTaskId && get().activeTaskId !== taskId) {
         get().flushPersistedPositions();
@@ -451,6 +469,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         runs: {},
         loadingTask: true,
         sendingMessage: false,
+        ...(replaced ? { forceCanvasTaskId: null, planningPendingTaskId: null } : {}),
         selectedNodeId: null,
         selectedEdgeId: null,
         boxMoveSelection: null,
@@ -472,6 +491,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         const detail = await apiClient.getTaskDetail(taskId);
         // A task ID can be selected again before its old request settles.
         if (taskVisit !== visit || get().activeTaskId !== taskId) return;
+        if (detail.task.id !== taskId || (detail.graph !== null && detail.graph.taskId !== taskId) ||
+            (openingCreatedAt !== undefined && detail.task.createdAt < openingCreatedAt) ||
+            (replacementFloors.get(taskId) ?? -Infinity) > detail.task.createdAt) {
+          throw new Error('Task identity was not confirmed');
+        }
+        const receiptReplaced = openingCreatedAt !== undefined && detail.task.createdAt > openingCreatedAt;
+        if (receiptReplaced) replacementFloors.set(taskId, detail.task.createdAt);
+        openingCreatedAt = detail.task.createdAt;
 
         // Restore persisted user-dragged node positions from SQLite!
         const restoredUserPositions: Record<string, Position> = {};
@@ -487,6 +514,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         set({
           activeTask: detail.task,
           activeProject: detail.project,
+          ...(receiptReplaced ? { forceCanvasTaskId: null, planningPendingTaskId: null } : {}),
           ...((detail.chatRevision ?? -1) >= get().chatRevision
             ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
             : {}),
@@ -507,8 +535,15 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
             void get().runAutoLayout(!hasSavedPositions);
           }
         }
+        if (replacementLoadingVisit === visit) {
+          replacementLoadingVisit = undefined;
+          if (replacementNeedsRefresh) void get().syncActiveTaskSilently();
+          replacementNeedsRefresh = false;
+        }
       } catch {
         if (taskVisit === visit && get().activeTaskId === taskId) {
+          replacementLoadingVisit = undefined;
+          replacementNeedsRefresh = false;
           set({ loadingTask: false });
         }
       }
@@ -525,7 +560,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       try {
         const detail = await apiClient.getTaskDetail(taskId);
         const state = get();
-        if (taskVisit !== visit || state.activeTaskId !== taskId) return;
+        if (taskVisit !== visit || state.activeTaskId !== taskId || detail.task.id !== taskId) return;
+        const known = state.activeTask?.createdAt ?? openingCreatedAt;
+        if (known !== undefined && detail.task.createdAt !== known) {
+          if (detail.task.createdAt > known) void state.activateTask(detail.task);
+          return;
+        }
+        if ((replacementFloors.get(taskId) ?? -Infinity) > detail.task.createdAt ||
+            replacementLoadingVisit === visit) return;
 
         // Deltas already observed but not yet rendered also belong to the live state.
         const queued = loaded ? pendingStreamDeltas.filter(item => item.observed > request) : [];
@@ -723,16 +765,32 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     applyEvent: (event) => {
       const now = Date.now();
       if (event.type === 'task.updated') {
-        const active = get().activeTask;
-        if (get().activeTaskId === event.task.id && (active
-            ? active.createdAt === event.task.createdAt && active.updatedAt <= event.task.updatedAt
-            : openingCreatedAt === undefined || openingCreatedAt === event.task.createdAt)) {
+        const current = get();
+        if (current.activeTaskId !== event.task.id) return;
+        const known = current.activeTask?.createdAt ?? openingCreatedAt;
+        if (known !== undefined && event.task.createdAt > known) {
+          // A summary cannot hydrate a new task's graph/history. Synchronously
+          // retire the old visit and reload the authoritative detail instead.
+          void current.activateTask(event.task);
+          return;
+        }
+        if (current.activeTask && current.activeTask.createdAt === event.task.createdAt &&
+            current.activeTask.updatedAt <= event.task.updatedAt && current.activeTask !== event.task) {
           set({ activeTask: event.task });
+        } else if (known === undefined && current.loadingTask) {
+          openingCreatedAt = event.task.createdAt;
         }
         return;
       }
 
       if (event.taskId !== get().activeTaskId) return;
+      const floor = replacementFloors.get(event.taskId);
+      if (floor !== undefined && event.timestamp < floor) return;
+      if (replacementLoadingVisit === taskVisit) {
+        // Never stage unscoped graph/chat fragments into an unhydrated replacement.
+        replacementNeedsRefresh = true;
+        return;
+      }
 
       switch (event.type) {
         case 'chat.delta': {

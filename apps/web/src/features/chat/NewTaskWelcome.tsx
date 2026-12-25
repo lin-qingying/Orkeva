@@ -186,7 +186,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
         if (!ownsTask()) return true;
         attempted = true;
         const res = await apiClient.sendChatMessage(task.id, {
-          ...payload, attachments: hydratedAttachments, selectedNodeId: null,
+          ...payload, attachments: hydratedAttachments, selectedNodeId: null, expectedTaskCreatedAt: task.createdAt,
         });
         accepted = true;
         if (ownsTask() && res.messages) useGraphStore.getState().replaceMessages(res.messages, res.chatRevision);
