@@ -13,6 +13,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { ProviderResourceFeedback } from '../../subsystems/providers/ProviderResourceFeedback';
 import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
+import { ProviderEnabledControl } from './ProviderEnabledControl';
 import { ProviderEditor } from './ProviderEditor';
 
 /** Role assignments remain editable even with no currently executable models.
@@ -52,7 +53,6 @@ export function ProvidersSection() {
   const presetRead = useProviderStore(s => s.reads.presets);
   const collectionHeading = useRef<HTMLHeadingElement>(null);
   const presetsPanel = useRef<HTMLDivElement>(null);
-  const updateProvider = useProviderStore((s) => s.updateProvider);
   const deleteProvider = useProviderStore((s) => s.deleteProvider);
 
   const settings = useSettingsStore((s) => s.settings);
@@ -198,11 +198,7 @@ export function ProvidersSection() {
                 </ActionButton>
 
                 <div className="flex shrink-0 items-center gap-2.5 border-l border-[var(--border-subtle)] pl-3">
-                  <Switch
-                    aria-label={locale === 'zh-CN' ? '启用供应商：' + p.name : 'Enable provider: ' + p.name}
-                    checked={p.enabled}
-                    onChange={(enabled) => void updateProvider(p.id, { enabled })}
-                  />
+                  <ProviderEnabledControl provider={p} />
                   <IconButton size="auto" tone="danger" label={t('settings.providers.deleteTitle', { name: p.name })}
                     icon={<Trash2 className="h-3.5 w-3.5" />}
                     onClick={() => setConfirmDelete(p)}

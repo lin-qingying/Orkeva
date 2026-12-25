@@ -1,5 +1,7 @@
+import { deferred } from '../../test-utils/deferred';
 import { EdgeSchema } from '@orkeva/shared';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createNodeDeleteActions } from './node-delete-actions';
 import {
   canConfirmNodeDelete, DELETE_SELECTION_COMMAND_ID, resolveDeleteSelection, shouldClearDeletedNodeSelection,
   type NodeDeleteRequest, type PendingNodeDelete,
@@ -63,5 +65,37 @@ describe('shared Delete selection identity', () => {
     }
     expect(canConfirmNodeDelete({ kind: 'new_task', projectId: null }, state, target)).toBe(false);
     expect(canConfirmNodeDelete(task, { ...state, graph: { ...graph, nodes: [] } }, target)).toBe(false);
+  });
+
+  it('one confirmed node deletion survives return navigation but never clears or reports to another visit', async () => {
+    let shown = { ...state, activeTask: { id: 'task-1', createdAt: 4 } };
+    const read = () => ({ route: task, state: shown });
+    const hold = deferred<{ ok: boolean }>();
+    const remove = vi.fn().mockReturnValueOnce(hold.promise);
+    const clear = vi.fn(), report = vi.fn();
+    const owner = createNodeDeleteActions(read, remove, clear);
+    const target = resolveDeleteSelection(task, shown) as PendingNodeDelete;
+    const pending = owner.confirm(target, report);
+    expect(owner.isPending(target)).toBe(true);
+    await owner.confirm(target, report); expect(remove).toHaveBeenCalledTimes(1);
+    shown = { ...shown, getTaskVisit: () => 3, selectedNodeId: 'node-b' };
+    const revisited = resolveDeleteSelection(task, { ...shown, selectedNodeId: 'node-a' }) as PendingNodeDelete;
+    expect(owner.isPending(revisited)).toBe(true);
+    await owner.confirm(revisited, report);expect(remove).toHaveBeenCalledTimes(1);
+    hold.resolve({ ok: true });await pending;
+    expect(clear).not.toHaveBeenCalled();expect(report).not.toHaveBeenCalled();
+    expect(owner.isPending(revisited)).toBe(false);
+  });
+
+  it('weak receipt does not clear selection and exact retry can succeed', async () => {
+    const read = () => ({ route: task, state });
+    const remove = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true });
+    const clear = vi.fn(), report = vi.fn();
+    const owner = createNodeDeleteActions(read, remove, clear);
+    const target = resolveDeleteSelection(task, state) as PendingNodeDelete;
+    await owner.confirm(target, report);
+    expect(clear).not.toHaveBeenCalled();expect(report).toHaveBeenCalledExactlyOnceWith(target, false);
+    await owner.confirm(target, report);expect(clear).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenLastCalledWith(target, true);
   });
 });

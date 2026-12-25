@@ -1,3 +1,4 @@
+import { usePendingNodeDeletion } from '../canvas/node-delete-actions';
 import { ReviewProofFailureHistory } from './ReviewProofFailureHistory';
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from './review-document-start-notice';
@@ -156,6 +157,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const runs = useGraphStore((s) => s.runs);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const pendingNodeDeletion = usePendingNodeDeletion(selectedNodeId ?? undefined);
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const selectNode = useGraphStore((s) => s.selectNode);
   const reviewInputInspection = useGraphStore((s) => s.reviewInputInspection);
@@ -483,6 +485,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           {!isGoal && (
             <IconButton size="auto" tone="danger" label={t('canvas.deleteNode')} icon={<Trash2 className="h-3.5 w-3.5" />}
               commandId={inFocusModal || selectedEdgeId ? undefined : DELETE_SELECTION_COMMAND_ID} scope="canvas"
+              disabled={pendingNodeDeletion} aria-busy={pendingNodeDeletion || undefined}
               onClick={(event) => {
                 event.currentTarget.focus({ preventScroll: true });
                 void invokeShortcutCommand(DELETE_SELECTION_COMMAND_ID, {

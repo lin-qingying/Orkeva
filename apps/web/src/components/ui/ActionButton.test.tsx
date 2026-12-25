@@ -26,6 +26,19 @@ describe('shared action buttons', () => {
     expect(after).toContain('aria-expanded="false"');
   });
 
+  it('composes full hover details and accessible descriptions without changing the action name or inventing shortcuts', () => {
+    const detail = '/synthetic home/文档/complete location';
+    const plain = renderToStaticMarkup(<ActionButton label="Home" variant="plain" tooltipDetail={detail} icon={<svg />} aria-current="location" />);
+    expect(plain).toContain('data-tooltip-content="Home · ' + detail + '"');
+    expect(plain).toContain('aria-description="' + detail + '"');
+    expect(plain).toContain('aria-current="location"');
+    expect(plain).toContain('<span>Home</span>');
+    expect(plain).not.toMatch(/\stitle=|aria-keyshortcuts|<kbd/);
+    const described = renderToStaticMarkup(<ActionButton label="Home" tooltip={false} tooltipDetail={detail} description={detail} />);
+    expect(described).toContain('aria-description="' + detail + '"');
+    expect(described).not.toContain('data-tooltip-content');
+  });
+
   it('preserves custom layout, base interaction classes, danger tone, and disabled/pressed state', () => {
     const html = renderToStaticMarkup(<IconButton label="Hidden items" disabled aria-pressed={false}
       size="auto" tone="danger" className="absolute right-0 h-5 w-6" icon={<svg />} />);

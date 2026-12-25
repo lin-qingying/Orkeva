@@ -24,6 +24,8 @@ export interface ActionButtonProps extends Omit<ButtonProps, 'title' | 'children
   /** Optional 32px coarse-pointer layout; icon actions already have a 24px minimum. */
   touchTarget?: 'comfortable';
   description?: string;
+  /** Additional visible hover detail, also exposed without repeating the accessible name. */
+  tooltipDetail?: string;
   shortcutDisabled?: boolean;
   hintClassName?: string;
   hintPlacement?: ShortcutHintPlacement;
@@ -37,12 +39,13 @@ export interface ActionButtonProps extends Omit<ButtonProps, 'title' | 'children
 
 /** The action owns one native button; tooltip and shortcuts are internal composition. */
 export function ActionButton({
-  label, icon, iconPosition = 'before', commandId, scope, fixedShortcut, tooltip = true, description, disabled, shortcutDisabled,
+  label, icon, iconPosition = 'before', commandId, scope, fixedShortcut, tooltip = true, description, tooltipDetail, disabled, shortcutDisabled,
   hintClassName, hintPlacement, hintConstraint, hintVariant, hintMode, trailing, trailingClassName, trailingFirst, touchTarget, className,
   onPointerEnter, onPointerLeave, onFocus, onBlur, iconOnly, children, ...props
 }: ActionButtonProps) {
   const { t } = useI18n();
-  const accessibleDescription = description ?? props['aria-description'];
+  const accessibleDescription = [...new Set([description ?? props['aria-description'], tooltipDetail].filter(Boolean))].join('. ') || undefined;
+  const tooltipLabel = tooltipDetail ? label + ' · ' + tooltipDetail : label;
   const unavailable = disabled || props['aria-disabled'] === true || props['aria-disabled'] === 'true';
   const suppressShortcut = unavailable || shortcutDisabled;
   const render = ({ title, ...trigger }: Trigger, hint?: ReactNode) => {
@@ -67,7 +70,7 @@ export function ActionButton({
     return <Tooltip content={title ?? ''} decorative disabled={disabled}>{button}</Tooltip>;
   };
   if (commandId) return (
-    <ShortcutAffordance commandId={commandId} scope={scope} label={label} description={accessibleDescription}
+    <ShortcutAffordance commandId={commandId} scope={scope} label={tooltipLabel} description={accessibleDescription}
       tooltip={tooltip} disabled={suppressShortcut} className={hintClassName} placement={hintPlacement} constraint={hintConstraint} variant={hintVariant} mode={hintMode}>
       {({ triggerProps, hint }) => render(triggerProps, hint)}
     </ShortcutAffordance>
@@ -78,7 +81,7 @@ export function ActionButton({
   const hint = fixed && (hintMode === 'always' || fixed.matched?.length)
     ? <span aria-hidden="true" className={['pointer-events-none', shortcutHintPlacementClass(hintPlacement, hintConstraint), hintClassName].filter(Boolean).join(' ')}><ShortcutKeycap combo={fixed.combo} variant={hintVariant} matched={fixed.matched} /></span>
     : undefined;
-  return render(describeShortcutTrigger(label, shortcutLabel, fixed?.ariaKeyshortcuts, accessibleDescription, {
+  return render(describeShortcutTrigger(tooltipLabel, shortcutLabel, fixed?.ariaKeyshortcuts, accessibleDescription, {
     tooltip, shortcutCaption: t('kb.shortcutColumn'),
   }), hint);
 }

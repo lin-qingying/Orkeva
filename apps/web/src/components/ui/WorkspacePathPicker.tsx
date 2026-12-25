@@ -602,13 +602,14 @@ function WorkspacePathPickerSession({
           {listing.locations.map(location => {
             const Icon = placeIcon(location.kind);
             const selected = !navigationLoading && location.path === listing.path;
-            return <button key={location.kind + ':' + location.path} type="button" title={location.path}
-              onClick={() => navigate(location.path, true)} disabled={choosing} aria-current={selected ? 'location' : undefined}
-              className={'flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12px] hover:bg-[var(--bg-hover)] ' +
+            const label = location.name || t(locationKeys[location.kind]);
+            return <ActionButton key={location.kind + ':' + location.path} type="button" variant="plain" label={label}
+              tooltipDetail={location.path} icon={<Icon size={14} className={'shrink-0 ' + (selected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')} />}
+              touchTarget="comfortable" onClick={() => navigate(location.path, true)} disabled={choosing} aria-current={selected ? 'location' : undefined}
+              className={'flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12px] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-40 ' +
                 (selected ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>
-              <Icon size={14} aria-hidden className={'shrink-0 ' + (selected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')} />
-              <span className="max-w-32 truncate">{location.name || t(locationKeys[location.kind])}</span>
-            </button>;
+              <span className="max-w-32 truncate">{label}</span>
+            </ActionButton>;
           })}
         </nav> : null}
 

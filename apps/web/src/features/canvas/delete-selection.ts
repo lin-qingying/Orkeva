@@ -5,12 +5,13 @@ import type { MainRoute } from '../../stores/layoutStore';
 export const DELETE_SELECTION_COMMAND_ID = 'deleteEdge';
 
 export type NodeDeleteRequest = { kind: 'node'; taskId: string; nodeId: string };
-type GraphVisit = { taskId: string; graphId: string; graphCreatedAt: number; visit: number };
+type GraphVisit = { taskId: string; graphId: string; graphCreatedAt: number; visit: number; taskCreatedAt?: number };
 export type PendingNodeDelete = Readonly<NodeDeleteRequest & GraphVisit & { title: string }>;
 type SelectedEdgeDelete = GraphVisit & { kind: 'edge'; edge: GraphEdge };
 
 type DeleteWorkspaceState = {
   activeTaskId: string | null;
+  activeTask?: { id: string; createdAt: number } | null;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   graph: Pick<Graph, 'id' | 'createdAt' | 'taskId' | 'edges'> &
@@ -39,7 +40,8 @@ export function resolveDeleteSelection(route: MainRoute, state: DeleteWorkspaceS
   PendingNodeDelete | SelectedEdgeDelete | null {
   const graph = liveGraph(route, state);
   if (!graph) return null;
-  const identity = { taskId: graph.taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, visit: state.getTaskVisit() };
+  const identity = { taskId: graph.taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, visit: state.getTaskVisit(),
+    ...(state.activeTask?.id === graph.taskId ? { taskCreatedAt: state.activeTask.createdAt } : {}) };
   if (args !== undefined) {
     const request = explicitNode(args);
     if (!request || request.taskId !== graph.taskId || request.nodeId !== state.selectedNodeId || state.selectedEdgeId) return null;
@@ -54,7 +56,8 @@ export function resolveDeleteSelection(route: MainRoute, state: DeleteWorkspaceS
 export function isCurrentDeleteVisit(route: MainRoute, state: DeleteWorkspaceState, target: GraphVisit): boolean {
   const graph = liveGraph(route, state);
   return Boolean(graph && graph.taskId === target.taskId && graph.id === target.graphId &&
-    graph.createdAt === target.graphCreatedAt && state.getTaskVisit() === target.visit);
+    graph.createdAt === target.graphCreatedAt && state.getTaskVisit() === target.visit &&
+    (target.taskCreatedAt === undefined || state.activeTask?.id === target.taskId && state.activeTask.createdAt === target.taskCreatedAt));
 }
 
 export function canConfirmNodeDelete(route: MainRoute, state: DeleteWorkspaceState, target: PendingNodeDelete): boolean {

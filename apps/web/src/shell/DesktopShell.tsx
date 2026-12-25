@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
-import { canConfirmNodeDelete, shouldClearDeletedNodeSelection, type PendingNodeDelete } from '../features/canvas/delete-selection';
+import { canConfirmNodeDelete, type PendingNodeDelete } from '../features/canvas/delete-selection';
+import { confirmNodeDelete } from '../features/canvas/node-delete-actions';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
 import { clearAssistantFocusHandoff, settleAssistantFocus } from '../features/chat/assistant-view';
@@ -14,7 +15,6 @@ import { NewProjectModal } from '../features/projects/NewProjectModal';
 import { FileChooserHost } from '../subsystems/file-chooser/FileChooserHost';
 import { ProjectSettingsDialog } from '../features/projects/ProjectSettingsDialog';
 import { SettingsView } from '../features/settings/SettingsView';
-import { apiClient } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -25,7 +25,6 @@ import { useTaskStore } from '../stores/taskStore';
 import { sameTaskRecord } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { NotificationCenter } from '../subsystems/notifications/NotificationCenter';
-import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import { useThemeSynchronizer } from '../subsystems/theme';
 import { SearchEverywhere } from './SearchEverywhere';
 import { Sidebar } from './Sidebar';
@@ -75,7 +74,8 @@ export function DesktopShell() {
     s.archivedTasks.find(task => task.id === activeTaskId));
   const graph = useGraphStore((s) => s.graph);
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
-  const notify = useNotificationStore((s) => s.notify);
+  const liveDelete = useGraphStore(s => pendingDeleteNode && canConfirmNodeDelete(route, s, pendingDeleteNode) ? pendingDeleteNode : null);
+  useEffect(() => { if (pendingDeleteNode && !liveDelete) setPendingDeleteNode(null); }, [pendingDeleteNode, liveDelete]);
 
   // WS is scoped to the active task; periodic reads refresh the other summaries.
   useEffect(() => {
@@ -265,31 +265,18 @@ export function DesktopShell() {
       <ShortcutContinuationHint />
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteNode)}
+        open={Boolean(liveDelete)}
         title={t('canvas.deleteNode')}
-        description={pendingDeleteNode ? `“${pendingDeleteNode.title}” ${t('canvas.deleteNodeDesc')}` : ''}
+        description={liveDelete ? `“${liveDelete.title}” ${t('canvas.deleteNodeDesc')}` : ''}
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         danger
         onClose={() => setPendingDeleteNode(null)}
         onConfirm={() => {
-          if (!pendingDeleteNode) return;
-          const target = pendingDeleteNode;
+          if (!liveDelete) return;
+          const target = liveDelete;
           setPendingDeleteNode(null);
-          if (!canConfirmNodeDelete(useLayoutStore.getState().route, useGraphStore.getState(), target)) {
-            notify(t('canvas.nodeDeleteUnavailable'), { kind: 'error' });
-            return;
-          }
-          void apiClient
-            .deleteNode(target.taskId, target.nodeId)
-            .then(() => {
-              const current = useGraphStore.getState();
-              if (shouldClearDeletedNodeSelection(useLayoutStore.getState().route, current, target)) current.selectNode(null);
-              notify(t('canvas.nodeDeleted', { title: target.title }));
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete node', { kind: 'error' }),
-            );
+          void confirmNodeDelete(target, t('canvas.nodeDeleted', { title: target.title }), locale === 'zh-CN');
         }}
       />
     </div>

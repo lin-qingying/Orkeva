@@ -228,9 +228,11 @@ export function ProviderEditor({
     inFlightSave.current = request;
     setSaving(true);
     try {
-      // Existing rates belong to Model Pricing, not this editor's opening snapshot.
+      // Existing rates and enabled state belong to their dedicated controls,
+      // not this editor's opening snapshot (which may predate a row change).
       const configuration: Partial<ProviderConfig> = { ...merged };
       delete configuration.priceRate;
+      delete configuration.enabled;
       const modelsChanged = !equalProviderDraft(merged.models, baseline?.models);
       if (!modelsChanged) delete configuration.models;
       const saved = baseline

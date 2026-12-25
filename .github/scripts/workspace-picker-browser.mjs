@@ -12,6 +12,7 @@ import { exerciseComponentAccessibility } from './component-accessibility-browse
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseExplicitAutoLayoutEntries } from './explicit-auto-layout-browser.mjs';
+import { exerciseGuardConsentOwnership } from './guard-consent-ownership-browser.mjs';
 import { exerciseCanvasNodeNames } from './canvas-node-names-browser.mjs';
 import { exerciseCanvasDropContract } from './canvas-drop-contract-browser.mjs';
 import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownership-browser.mjs';
@@ -65,6 +66,7 @@ import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricin
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownership-browser.mjs';
 import { exerciseProviderResourceLoading } from './provider-resource-loading-browser.mjs';
+import { exerciseProviderEnabledOwnership } from './provider-enabled-ownership-browser.mjs';
 import { exerciseModelCurrency } from './model-currency-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
@@ -76,6 +78,7 @@ import { exercisePaneSizing } from './pane-sizing-browser.mjs';
 import { exerciseDocumentLocale } from './document-locale-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
+import { exerciseNodeDeleteOwnership } from './node-delete-ownership-browser.mjs';
 import { exerciseGraphCommandOwnership } from './graph-command-ownership-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
@@ -83,6 +86,7 @@ import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exerciseTaskLifecycleOwnership } from './task-lifecycle-ownership-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
 import { exercisePickerProviderStartup } from './picker-provider-startup-browser.mjs';
+import { exerciseNativePickerOwnership, exercisePickerPlacesActions } from './picker-owned-surfaces-browser.mjs';
 import { exerciseActionButtons } from './action-buttons-browser.mjs';
 import { exerciseWorkspacePickerAffordances } from './workspace-picker-affordances.mjs';
 import { exerciseWorkspacePickerShortcuts } from './workspace-picker-shortcuts.mjs';
@@ -359,6 +363,10 @@ try {
         await exercisePickerProviderStartup(browser, { url }, { locale, scenario });
       }
     }
+    for (const locale of ['en-US', 'zh-CN']) {
+      await exerciseNativePickerOwnership(browser, { url }, locale);
+      await exercisePickerPlacesActions(browser, { url }, locale);
+    }
     await exerciseNativeEditorForms(page, { url });
     for (const locale of ['en-US', 'zh-CN']) {
       for (const scenario of ['archive', 'rename', 'rename-retry', 'delete', 'remove-project']) {
@@ -376,6 +384,7 @@ try {
     }
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseGuardConsentOwnership(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseExplicitAutoLayoutEntries(browser, { url, projectRoot: latest }, locale);
     await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
     await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest });
@@ -425,6 +434,7 @@ try {
     await exerciseNumpadShortcutDecision(browser, { url });
     await exerciseTitleBarHitTargets(browser, { url });
     await exerciseGraphCommandOwnership(browser, { url, projectRoot: latest });
+    await exerciseNodeDeleteOwnership(browser, { url, projectRoot: latest });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseDocumentLocale(browser, { url }, locale);
@@ -450,6 +460,7 @@ try {
     await exerciseProviderModelActions(browser, { url });
     await exerciseProviderDiscoveryOwnership(browser, { url });
     await exerciseProviderResourceLoading(browser, { url });
+    await exerciseProviderEnabledOwnership(browser, { url });
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
     await exerciseModelPricing(browser, { url });

@@ -39,8 +39,8 @@ import {
   X,
 } from 'lucide-react';
 import type { GraphNode, NodeType } from '@orkeva/shared';
-import { IconButton } from '../../../components/ui/ActionButton';
-import { apiClient } from '../../../services/api-client';
+import { ActionButton, IconButton } from '../../../components/ui/ActionButton';
+import { useCanvasGuardConsent } from './canvas-guard-consent';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
@@ -290,42 +290,34 @@ export function ActiveToolBubble({ node }: { node: GraphNode }) {
 }
 
 export function InlineGuardStrip({ node }: { node: GraphNode }) {
-  const { t } = useI18n();
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const notify = useNotificationStore((s) => s.notify);
-  if (node.status !== 'waiting_guard' || !node.guardRequest || !activeTaskId) return null;
-  const { requestId, action, reason } = node.guardRequest;
-  const answer = (approved: boolean) =>
-    void apiClient.resolveGuard(activeTaskId, node.id, requestId, approved).catch((error) =>
-      notify(error instanceof Error ? error.message : 'Approval expired', { kind: 'error' }),
-    );
-
+  const { t, locale } = useI18n();
+  const choice = useCanvasGuardConsent(node.id, node.guardRequest);
+  if (node.status !== 'waiting_guard' || !node.guardRequest) return null;
+  const { action, reason } = node.guardRequest;
+  const zh = locale === 'zh-CN';
   return (
-    <div
-      className="mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2"
-      onClick={(e) => e.stopPropagation()}
-    >
+    <div role="group" aria-label={t('canvas.guardTitle')} className="nodrag nopan nokey mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2"
+      onClick={event => event.stopPropagation()}>
       <div className="mb-1 text-[10.5px] font-medium text-amber-500">{t('canvas.guardTitle')}</div>
       <div className="mb-2 break-all font-mono text-[10px] text-[var(--text-primary)]">
         {action}
         <div className="text-[var(--text-secondary)]">{reason}</div>
       </div>
       <div className="flex gap-1.5">
-        <button
-          type="button"
-          onClick={() => answer(true)}
-          className="flex-1 cursor-pointer rounded bg-emerald-500/20 px-2 py-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/30"
-        >
-          {t('canvas.guardAllow')}
-        </button>
-        <button
-          type="button"
-          onClick={() => answer(false)}
-          className="flex-1 cursor-pointer rounded bg-rose-500/20 px-2 py-1 text-[10.5px] font-medium text-rose-600 dark:text-rose-300 hover:bg-rose-500/30"
-        >
-          {t('canvas.guardDeny')}
-        </button>
+        {[true, false].map(approved => {
+          const label = t(approved ? 'canvas.guardAllow' : 'canvas.guardDeny');
+          return <ActionButton key={label} label={label} variant="plain" size="auto" tooltip={false}
+            aria-disabled={!choice.available || undefined} aria-busy={choice.phase === 'pending' || undefined}
+            onClick={() => { void choice.decide(approved); }}
+            className={'flex-1 cursor-pointer rounded px-2 py-1 text-[10.5px] font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ' +
+              (approved ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/30' :
+                'bg-rose-500/20 text-rose-600 dark:text-rose-300 hover:bg-rose-500/30')}>{label}</ActionButton>;
+        })}
       </div>
+      {choice.phase === 'failed' && <p role="alert" className="mt-1 text-xs">
+        {zh ? '未能确认这次选择。请核对请求后重试。' : 'Could not confirm this choice. Review the request before retrying.'}</p>}
+      {choice.phase === 'submitted' && <p role="status" className="mt-1 text-xs">
+        {zh ? '选择已提交，正在等待画布更新。' : 'Choice submitted. Waiting for the canvas to update.'}</p>}
     </div>
   );
 }

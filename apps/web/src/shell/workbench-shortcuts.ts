@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapMacro } from '@orkeva/shared';
 import { hasOpenDialogs, hasOpenPopovers, ownsDialogFocus } from '../components/ui/Dialog';
 import { graphExecutionActions, runGraphExecution } from '../features/canvas/graph-execution-actions';
+import { nodeDeleteActions } from '../features/canvas/node-delete-actions';
 import { cutEdgeWithUndo } from '../features/canvas/cut-edge-with-undo';
 import {
   DELETE_SELECTION_COMMAND_ID, isCurrentDeleteVisit, resolveDeleteSelection, type PendingNodeDelete,
@@ -120,7 +121,8 @@ const commandCanUseCanvas = (ctx: WorkbenchShortcutContext) => ctx.values.taskOp
 const selectedDeleteTarget = (ctx: WorkbenchShortcutContext, args?: unknown) => {
   if (!commandCanUseCanvas(ctx) || (ctx.via === 'shortcut' &&
       (ctx.modal || ctx.typing || ctx.protectedInput || args !== undefined))) return null;
-  return resolveDeleteSelection(layoutState().route, graphState(), args);
+  const target = resolveDeleteSelection(layoutState().route, graphState(), args);
+  return target?.kind === 'node' && nodeDeleteActions.isPending(target) ? null : target;
 };
 
 export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelete: (value: PendingNodeDelete | null) => void) {
@@ -328,6 +330,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
           subscribeFilePickerShortcutSessions(() => { reset(); invalidateShortcutPresentation(); }),
           shortcutCommands.subscribe(reset),
           graphExecutionActions.subscribe(reset),
+          nodeDeleteActions.subscribe(reset),
           useLayoutStore.subscribe((state, previous) => {
             if (state.route !== previous.route || state.settingsOpen !== previous.settingsOpen ||
               state.searchEverywhereOpen !== previous.searchEverywhereOpen || state.changesDrawerOpen !== previous.changesDrawerOpen) reset();

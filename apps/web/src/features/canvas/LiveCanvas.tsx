@@ -32,7 +32,9 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
+import { DELETE_SELECTION_COMMAND_ID } from './delete-selection';
+import { usePendingNodeDeletion } from './node-delete-actions';
+import { invokeShortcutCommand } from '../../subsystems/keybindings/runtime';
 import { hasOpenDialogs } from '../../components/ui/dialog-layer';
 import {
   ContextMenu, contextMenuOpening, dismissContextMenu, isContextMenuKey,
@@ -317,7 +319,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     taskId: string;
     graphIdentity: NodeInspectionGraphIdentity;
   }) | null>(null);
-  const [pendingDeleteNodeId, setPendingDeleteNodeId] = useState<string | null>(null);
+  const nodeMenuDeletePending = usePendingNodeDeletion(currentNodeMenu?.nodeId);
   const [retryingPlan, setRetryingPlan] = useState(false);
 
   const hasNodes = Boolean(graph && graph.nodes.length > 0);
@@ -632,11 +634,15 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         icon: <Trash2 className="h-3.5 w-3.5" />,
         danger: true,
         dividerAbove: true,
-        onSelect: () => setPendingDeleteNodeId(target.id),
+        disabled: nodeMenuDeletePending,
+        onSelect: () => {
+          if (!isCurrentCanvasTaskVisit(currentNodeMenu.visit, useGraphStore.getState())) return;
+          void invokeShortcutCommand(DELETE_SELECTION_COMMAND_ID, { args: { kind: 'node', taskId: currentNodeMenu.visit.taskId, nodeId: target.id } });
+        },
       });
     }
     return items;
-  }, [activeTaskId, currentNodeMenu, forkMenuNode, graph, isZh, nodeMenuForkPending, nodesById, openNodeComposer, t]);
+  }, [activeTaskId, currentNodeMenu, forkMenuNode, graph, isZh, nodeMenuForkPending, nodeMenuDeletePending, nodesById, openNodeComposer, t]);
 
   const isPlanning =
     graph?.status === 'planning' ||
@@ -1211,31 +1217,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         />
       )}
 
-      <ConfirmDialog
-        open={Boolean(pendingDeleteNodeId)}
-        title={t('canvas.deleteNodeTitle')}
-        description={t('canvas.deleteNodeDesc')}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setPendingDeleteNodeId(null)}
-        onConfirm={() => {
-          if (!pendingDeleteNodeId || !activeTaskId) return;
-          const targetId = pendingDeleteNodeId;
-          setPendingDeleteNodeId(null);
-          void apiClient
-            .deleteNode(activeTaskId, targetId)
-            .then(() => {
-              selectNode(null);
-              notify(t('canvas.deleteNode'), { kind: 'info' });
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete node', {
-                kind: 'error',
-              }),
-            );
-        }}
-      />
+
     </div>
   );
 

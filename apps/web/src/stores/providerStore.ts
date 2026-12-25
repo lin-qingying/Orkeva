@@ -77,9 +77,14 @@ export const initialProviderReads = (): Record<ProviderResource, ProviderReadSta
   catalog: { phase: 'idle', confirmed: false },
 });
 
+export type ProviderEnabledChange = Readonly<{ phase: 'pending' | 'failed'; value: boolean }>;
+type ProviderEnabledOwner = { value: boolean; promise: Promise<boolean> };
+
 interface ProviderState {
   providers: ProviderConfig[];
   providerRateIssues: ReadonlyMap<string, ProviderRateIssue>;
+  providerEnabledChanges: ReadonlyMap<string, ProviderEnabledChange>;
+  setProviderEnabled: (id: string, enabled: boolean) => Promise<boolean>;
   modelPricingIssues: ReadonlyMap<string, ModelPricingIssue>;
   presets: ProviderPreset[];
   catalogStatus: CatalogStatus | null;
@@ -105,6 +110,9 @@ export const useProviderStore = create<ProviderState>((set, get) => {
   const pricingRequests = new Map<string, ModelPricingOwner>();
   const rateQueues = new Map<string, RateQueue>();
   const settledRateVersions = new Map<string, number>();
+  const enabledRequests = new Map<string, ProviderEnabledOwner>();
+  const enabledVersions = new Map<string, number>();
+  let enabledVersion = 0;
   let rateVersion = 0;
   let recordVersion = 0, pricingVersion = 0, readSequence = 0;
   const recordVersions = new Map<string, number>();
@@ -113,7 +121,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
   const received: Record<ProviderResource, number> = { providers: 0, presets: 0, catalog: 0 };
   const readFlights = new Map<ProviderResource, Promise<void>>();
   let syncFlight: Promise<CatalogStatus> | undefined;
-  const readOpening = () => ({ rate: rateVersion, record: recordVersion, pricing: pricingVersion });
+  const readOpening = () => ({ rate: rateVersion, record: recordVersion, pricing: pricingVersion, enabled: enabledVersion });
   type ReadOpening = ReturnType<typeof readOpening>;
   const markRecord = (id: string) => recordVersions.set(id, ++recordVersion);
   const markPricing = (id: string, model: string) => pricingVersions.set(modelPricingRowKey(id, model), ++pricingVersion);
@@ -157,7 +165,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     return current ? { ...provider, priceRate: current.priceRate } : provider;
   };
 
-  const preserveSettledPrices = (provider: ProviderConfig, opening: ReadOpening) => {
+  const preserveSettledFields = (provider: ProviderConfig, opening: ReadOpening) => {
     const withRate = preserveSettledRate(provider, opening.rate);
     const current = get().providers.find(entry => entry.id === provider.id);
     if (!current) return withRate;
@@ -166,7 +174,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       const live = current.models.find(entry => entry.id === model.id);
       return live ? { ...model, pricing: live.pricing } : model;
     });
-    return { ...withRate, models };
+    return { ...withRate, models, ...((enabledVersions.get(provider.id) ?? 0) > opening.enabled ? { enabled: current.enabled } : {}) };
   };
 
   /** A read cannot resurrect a removed provider or roll back a newer accepted
@@ -178,7 +186,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
         const current = live.find(entry => entry.id === provider.id);
         return current ? [current] : [];
       }
-      return [preserveSettledPrices(provider, opening)];
+      return [preserveSettledFields(provider, opening)];
     });
     for (const provider of live) {
       if ((recordVersions.get(provider.id) ?? 0) > opening.record && !merged.some(entry => entry.id === provider.id)) merged.push(provider);
@@ -263,14 +271,65 @@ export const useProviderStore = create<ProviderState>((set, get) => {
   /** Removal during a write drops its transport owner. Recreating the same
    * provider/model ID later cannot inherit any old response or retry draft. */
   const replaceProviderMembership = (state: ProviderState, providers: ProviderConfig[]) => {
-    if (!pricingRequests.size && !state.modelPricingIssues.size) return { providers };
+    const liveProviders = new Set(providers.map(provider => provider.id));
+    for (const id of enabledRequests.keys()) if (!liveProviders.has(id)) enabledRequests.delete(id);
+    for (const id of enabledVersions.keys()) if (!liveProviders.has(id)) enabledVersions.delete(id);
+    const providerEnabledChanges = new Map([...state.providerEnabledChanges].filter(([id]) => liveProviders.has(id)));
+    const membership = { providers, ...(providerEnabledChanges.size !== state.providerEnabledChanges.size && { providerEnabledChanges }) };
+    if (!pricingRequests.size && !state.modelPricingIssues.size) return membership;
     const live = new Set(providers.flatMap(provider => provider.models.map(model => modelPricingRowKey(provider.id, model.id))));
     for (const key of pricingRequests.keys()) {
       if (!live.has(key)) pricingRequests.delete(key);
     }
     const modelPricingIssues = new Map([...state.modelPricingIssues].filter(([key]) => live.has(key)));
-    return modelPricingIssues.size === state.modelPricingIssues.size ? { providers } : { providers, modelPricingIssues };
+    return modelPricingIssues.size === state.modelPricingIssues.size ? membership : { ...membership, modelPricingIssues };
   };
+
+  const setEnabledChange = (id: string, issue?: ProviderEnabledChange) => {
+    set(state => {
+      if (issue ? !state.providers.some(provider => provider.id === id) : !state.providerEnabledChanges.has(id)) return state;
+      const providerEnabledChanges = new Map(state.providerEnabledChanges);
+      if (issue) providerEnabledChanges.set(id, issue);
+      else providerEnabledChanges.delete(id);
+      return { providerEnabledChanges };
+    });
+  };
+
+  function setProviderEnabled(id: string, value: boolean): Promise<boolean> {
+    const active = enabledRequests.get(id);
+    if (active) return active.value === value ? active.promise : Promise.resolve(false);
+    const provider = get().providers.find(entry => entry.id === id);
+    if (!provider) return Promise.resolve(false);
+    if (provider.enabled === value) { setEnabledChange(id); return Promise.resolve(true); }
+    let settle!: (accepted: boolean) => void;
+    const promise = new Promise<boolean>(resolve => { settle = resolve; });
+    const owner: ProviderEnabledOwner = { value, promise };
+    enabledRequests.set(id, owner);
+    setEnabledChange(id, { phase: 'pending', value });
+    void (async () => {
+      let accepted = false;
+      try {
+        const { provider: receipt } = await apiClient.updateProvider(id, { enabled: value });
+        if (receipt?.id !== id || receipt.enabled !== value) throw new Error('Provider state was not confirmed');
+        if (enabledRequests.get(id) !== owner) return;
+        set(state => {
+          if (!state.providers.some(entry => entry.id === id)) return state;
+          // This action owns only enabled, not the endpoint, model or pricing
+          // fields of the server's whole-config response.
+          enabledVersions.set(id, ++enabledVersion);
+          accepted = true;
+          return { providers: state.providers.map(entry => entry.id === id ? { ...entry, enabled: value } : entry) };
+        });
+        if (accepted) setEnabledChange(id);
+      } catch {
+        if (enabledRequests.get(id) === owner) setEnabledChange(id, { phase: 'failed', value });
+      } finally {
+        if (enabledRequests.get(id) === owner) enabledRequests.delete(id);
+        settle(accepted);
+      }
+    })();
+    return promise;
+  }
 
   const checkedCatalogStatus = (status: CatalogStatus | null) => {
     if (status === null) return null;
@@ -309,6 +368,8 @@ export const useProviderStore = create<ProviderState>((set, get) => {
   return {
     providers: [],
     providerRateIssues: new Map(),
+    providerEnabledChanges: new Map(),
+    setProviderEnabled,
     modelPricingIssues: new Map(),
     presets: [],
     catalogStatus: null,
@@ -346,7 +407,11 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     createProvider: async (input) => {
       const { provider } = await apiClient.createProvider(input);
       markRecord(provider.id);
-      set((s) => ({ providers: [...s.providers.filter(entry => entry.id !== provider.id), provider] }));
+      // A successful create is a new membership, even if an old ID is reused.
+      enabledRequests.delete(provider.id);
+      enabledVersions.delete(provider.id);
+      setEnabledChange(provider.id);
+      set((s) => replaceProviderMembership(s, [...s.providers.filter(entry => entry.id !== provider.id), provider]));
       return provider;
     },
 
@@ -354,7 +419,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       const rateOnly = patch.priceRate !== undefined && Object.keys(patch).length === 1;
       const opening = readOpening();
       const { provider } = await apiClient.updateProvider(id, patch, preserveModelPricing);
-      const refresh = patch.priceRate === undefined ? preserveSettledPrices(provider, opening) : provider;
+      const refresh = patch.priceRate === undefined ? preserveSettledFields(provider, opening) : provider;
       if (rateOnly) settledRateVersions.set(id, ++rateVersion);
       else markRecord(id);
       set(state => replaceProviderMembership(state,
@@ -476,7 +541,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       const opening = readOpening();
       const res = await apiClient.fetchProviderModels(id, override);
       if (res.provider && !override) {
-        const refresh = preserveSettledPrices(res.provider, opening);
+        const refresh = preserveSettledFields(res.provider, opening);
         markRecord(id);
         set(state => replaceProviderMembership(state, state.providers.map(p => p.id === id ? refresh : p)));
       }

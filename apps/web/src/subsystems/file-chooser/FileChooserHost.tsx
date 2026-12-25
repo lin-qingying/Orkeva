@@ -3,7 +3,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Folder, FolderOpen, HardDrive, LoaderCircle } from 'lucide-react';
 import { WorkspacePathPicker } from '../../components/ui/WorkspacePathPicker';
 import { Button } from '../../components/ui/Button';
-import { Dialog } from '../../components/ui/Dialog';
+import { Dialog, hasOpenDialogs, hasOpenPopovers } from '../../components/ui/Dialog';
+import { consumeOwnedEscape } from '../../components/ui/native-activation';
+import { isProtectedEditorKey } from '../../components/ui/editor-composition';
 import { apiClient } from '../../services/api-client';
 import { useI18n } from '../i18n';
 import { suspendWorkbenchShortcutInput } from '../keybindings/recording';
@@ -58,13 +60,43 @@ function ProviderPending({ session }: { session: ChooserSession }) {
 function NativePathPending({ session }: { session: ChooserSession }) {
   const { t } = useI18n();
   const message = t(session.request.kind === 'directory' ? 'fileChooser.waitingNativeFolder' : 'fileChooser.waitingNativeFile');
-  return (
-    <div data-workspace-native-picker-pending="" className="fixed right-4 bottom-4 z-[75] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-[12px] text-[var(--text-secondary)] shadow-lg">
-      <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />
-      <span role="status">{message}</span>
-      <Button size="xs" variant="ghost" onClick={() => cancelChoice(session)}>{t('common.cancel')}</Button>
-    </div>
-  );
+  const cancel = () => cancelChoice(session);
+  useLayoutEffect(() => {
+    const resume = suspendWorkbenchShortcutInput();
+    // The actual native window can own OS focus. On the ordinary workbench
+    // preserve the opener, but allow deliberate Escape when the browser is
+    // foreground. A nested wait instead uses the shared modal Escape owner.
+    if (session.nested) return resume;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isProtectedEditorKey(event) ||
+          event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          !isActiveChooser(session) || hasOpenDialogs() || hasOpenPopovers()) return;
+      if (consumeOwnedEscape(event)) cancelChoice(session);
+    };
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      window.removeEventListener('keydown', escape, true);
+      resume();
+    };
+  }, [session]);
+  return session.nested
+    ? <Dialog open hideHeader ariaLabel={message} nested onClose={cancel} returnFocus={session.anchor}
+        returnFocusAfterCommit maxWidthClass="max-w-[420px]">
+        <div data-workspace-native-picker-pending="" className="flex flex-col gap-3 px-5 py-4">
+          <div className="flex items-center gap-3 text-[13px] text-[var(--text-secondary)]">
+            <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />
+            <span role="status">{message}</span>
+          </div>
+          <footer className="flex justify-end border-t border-[var(--border-subtle)] pt-3">
+            <ActionButton label={t('common.cancel')} variant="secondary" data-dialog-initial-focus="" onClick={cancel} />
+          </footer>
+        </div>
+      </Dialog>
+    : <div data-workspace-native-picker-pending="" className="fixed right-4 bottom-4 z-[75] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-[12px] text-[var(--text-secondary)] shadow-lg">
+        <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />
+        <span role="status">{message}</span>
+        <ActionButton label={t('common.cancel')} size="xs" variant="ghost" onClick={cancel} />
+      </div>;
 }
 
 function InteractiveSession({ session }: { session: ChooserSession }) {
