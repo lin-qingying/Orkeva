@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { ActionButton } from '../../components/ui/ActionButton';
 import type { LocalChatAssembly, LocalResponsesAssembly, NodeInputManifest, Run } from '@orkeva/shared';
 import {
   attemptPairStillCurrent, compareAttemptInputs, isFinalRecordedAttempt, prepareAttemptPair, retireMissingAttemptPair,
@@ -107,6 +108,9 @@ export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline:
   const t = (zh: string, en: string) => isZh ? zh : en;
   const left = t('当前所选', 'Selected run');
   const right = t('另一条记录', 'Compared run');
+  const compareLabel = pair && pairCurrent
+    ? `${choice.stage === 'confirmed' ? t('收起比较', 'Hide comparison of') : t('比较', 'Compare')} ${pair.baselineId} ${t('和', 'and')} ${pair.peerId}`
+    : t('选择另一条记录后比较', 'Choose another run to compare');
   if (!isFinalRecordedAttempt(baseline) || (candidates.length === 0 && choice.stage === 'none')) return null;
   return (
     <details className="nokey space-y-2 rounded-md border border-[var(--border-subtle)] p-2" data-canvas-read-only-preview>
@@ -126,17 +130,14 @@ export function AttemptInputComparison({ baseline, attempts, isZh }: { baseline:
         ))}
       </select>
       <p>{t('只比较已保存的声明、来源和本地适配信息。不读取材料正文，不证明输入内容相同，也不证明最终送达。', 'Only saved declarations, provenance, and local adapter metadata are compared. This does not compare material text or verify input identity or delivery.')}</p>
-      <button type="button" className="break-all rounded border border-[var(--border-default)] p-1 aria-disabled:opacity-60"
+      <ActionButton label={compareLabel} variant="plain" size="auto" tooltip={false}
+        className="break-all rounded border border-[var(--border-default)] p-1 aria-disabled:opacity-60"
         aria-disabled={!pairCurrent} aria-expanded={Boolean(result)} aria-controls={result ? id + '-comparison' : undefined}
         onClick={() => {
           if (pairCurrent) setChoice((previous) => 'pair' in previous && previous.pair === pair
             ? { stage: previous.stage === 'confirmed' ? 'chosen' : 'confirmed', pair }
             : previous);
-        }}>
-        {pair && pairCurrent
-          ? <>{choice.stage === 'confirmed' ? t('收起比较', 'Hide comparison of') : t('比较', 'Compare')} {pair.baselineId} {t('和', 'and')} {pair.peerId}</>
-          : t('选择另一条记录后比较', 'Choose another run to compare')}
-      </button>
+        }} />
       {(choice.stage === 'retired' || (pair && !pairCurrent)) && (
         <p role="status">{t('所选记录缺失或已替换，请重选并确认比较。',
           'A selected record is missing or was replaced. Select and confirm again.')}</p>

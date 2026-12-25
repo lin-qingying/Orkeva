@@ -2,6 +2,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode }
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
+import { EmptyChoiceAction } from './EmptyChoiceAction';
 import { useFieldControlLabels } from './field-control-labels';
 import { consumeRepeatedNativeActivation } from './native-activation';
 
@@ -158,11 +159,8 @@ export function Select({
           </div>
           {!options.length && <div className="p-2 text-center">
             <p role="status" className="text-[11.5px] text-[var(--text-muted)]">{placeholder}</p>
-            {emptyAction && <button ref={emptyActionRef} type="button"
-              onClick={() => { if (popup.close(true)) emptyAction.onClick(); }}
-              className="mt-2 w-full cursor-pointer rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]">
-              {emptyAction.label}
-            </button>}
+            {emptyAction && <EmptyChoiceAction ref={emptyActionRef} label={emptyAction.label} layout="block"
+              onClick={() => { if (popup.close(true)) emptyAction.onClick(); }} />}
           </div>}
         </div>, document.body,
       )}

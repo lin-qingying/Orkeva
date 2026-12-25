@@ -15,7 +15,6 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Layers,
-  Paperclip,
   PenTool,
   Plus,
   Search,
@@ -53,6 +52,7 @@ import { ReasoningEffortPicker } from './ReasoningEffortPicker';
 import { createComposerDrafts, draftForTask, hasDraftContent, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint, type RetainedComposerDraft } from './composer-draft';
 import { isChatTaskInstanceConflicted, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
+import { DraftAttachmentChip } from './DraftAttachmentChip';
 import './composer-controls.css';
 
 export type { ComposerModeHint } from './composer-draft';
@@ -1238,25 +1238,11 @@ function OwnedRichComposer({
                       onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
                   </ContextActionGroup>
                 ) : (
-                  <span
-                    key={`${att.value}-${idx}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
-                  >
-                    <Paperclip className="h-3 w-3 text-[var(--text-muted)]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (activeProject && att.kind === 'file' && att.draftProjectId === activeProject.id) {
-                          setFilePreview({ projectId: activeProject.id, path: att.value });
-                        }
-                      }}
-                      className="max-w-[160px] cursor-pointer truncate hover:text-[var(--text-primary)]"
-                    >
-                      {att.label}
-                    </button>
-                    <IconButton size="xs" touchTarget="comfortable" label={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
-                      icon={<X className="size-3.5" />} onClick={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
-                  </span>
+                  <DraftAttachmentChip key={`${att.value}-${idx}`}
+                    attachment={att} projectId={activeProject?.id}
+                    removeLabel={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
+                    onPreview={setFilePreview}
+                    onRemove={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
                 ),
               )}
             </div>

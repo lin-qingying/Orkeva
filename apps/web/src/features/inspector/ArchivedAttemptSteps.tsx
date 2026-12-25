@@ -1,4 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { ActionButton } from '../../components/ui/ActionButton';
 import type { Run, RunStep } from '@orkeva/shared';
 
 type StepRow =
@@ -53,6 +54,8 @@ export function ArchivedAttemptSteps({ scope, selectedRunId, run, isZh, allowLoc
 
   const unactionable = saved.state !== 'ready';
   const local = (zh: string, en: string) => isZh ? zh : en;
+  const disclosureLabel = open ? local('收起这次执行的已存步骤', 'Hide saved steps for this run')
+    : local('查看这次执行的已存步骤', 'View saved steps for this run');
   return (
     <div
       className="nokey space-y-1 rounded-md border border-[var(--border-subtle)] p-2"
@@ -66,9 +69,12 @@ export function ArchivedAttemptSteps({ scope, selectedRunId, run, isZh, allowLoc
         toggle.current?.focus();
       }}
     >
-      <button
+      <ActionButton
         ref={toggle}
-        type="button"
+        label={disclosureLabel}
+        variant="plain"
+        size="auto"
+        tooltip={false}
         aria-expanded={open}
         aria-controls={id}
         aria-disabled={unactionable || undefined}
@@ -77,10 +83,7 @@ export function ArchivedAttemptSteps({ scope, selectedRunId, run, isZh, allowLoc
           if (identity !== null) setOpenedFor((current) => current === identity ? null : identity);
         }}
         className="break-all text-left font-medium underline underline-offset-2 aria-disabled:opacity-60"
-      >
-        {open ? local('收起这次执行的已存步骤', 'Hide saved steps for this run')
-          : local('查看这次执行的已存步骤', 'View saved steps for this run')}
-      </button>
+      />
       {unactionable && (
         <p id={id + '-status'} role="status">
           {saved.state === 'empty' ? local('这次执行没有已保存的步骤。', 'No steps were saved for this run.')

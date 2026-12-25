@@ -367,9 +367,8 @@ export function ProvidersSection() {
           </p>}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {presets.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
+            <ActionButton key={preset.id} variant="plain" size="auto" tooltip={false}
+              label={[preset.name, preset.primaryProtocol, locale === 'zh-CN' ? preset.noteZh || preset.note : preset.note].filter(Boolean).join(' ')}
               onClick={() => startFromPreset(preset)}
               className="flex cursor-pointer flex-col items-start rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3 text-left transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
             >
@@ -384,7 +383,7 @@ export function ProvidersSection() {
               <span className="mt-1 text-[11.5px] text-[var(--text-muted)]">
                 {locale === 'zh-CN' ? preset.noteZh || preset.note : preset.note}
               </span>
-            </button>
+            </ActionButton>
           ))}
           </div>
         </div>

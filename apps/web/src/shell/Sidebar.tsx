@@ -52,6 +52,7 @@ import { sameProjectRecord } from '../stores/project-update-acknowledgement';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
+import { MoveDestinationAction } from './MoveDestinationAction';
 import { sidebarTargetNames } from './sidebar-target-names';
 
 const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
@@ -443,6 +444,21 @@ export function Sidebar() {
     );
   };
 
+  const moveTaskToDestination = (projectId: string | null, name: string) => {
+    if (!movingTask) return;
+    const target = movingTask;
+    setMovingTask(null);
+    void updateTask(target.id, { projectId }, target)
+      .then(() => {
+        if (useGraphStore.getState().activeTaskId === target.id) {
+          void syncActiveTaskSilently();
+        }
+        notify(t('sidebar.movedToProject', { name }), { kind: projectId === null ? 'info' : 'success' });
+      })
+      .catch(err => notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }));
+  };
+  const currentMoveTask = movingTask && (tasks.find(task => sameTaskRecord(task, movingTask)) ?? movingTask);
+
   const isNewTaskRoute = route.kind === 'new_task';
   const projectTargets = useMemo(() => sidebarTargetNames(projects.map(project => project.name), 'project', t), [projects, t]);
 
@@ -675,68 +691,12 @@ export function Sidebar() {
         maxWidthClass="max-w-[380px]"
       >
         <div tabIndex={-1} data-dialog-initial-focus className="space-y-1.5 p-4 outline-none">
-          {projects.map((proj) => {
-            const isCurrent = movingTask?.projectId === proj.id;
-            return (
-              <ActionButton label={proj.name} variant="plain" aria-pressed={isCurrent}
-                key={proj.id}
-                type="button"
-                onClick={() => {
-                  if (!movingTask) return;
-                  const target = movingTask;
-                  setMovingTask(null);
-                  void updateTask(target.id, { projectId: proj.id }, target)
-                    .then(() => {
-                      if (useGraphStore.getState().activeTaskId === target.id) {
-                        void syncActiveTaskSilently();
-                      }
-                      notify(t('sidebar.movedToProject', { name: proj.name }), { kind: 'success' });
-                    })
-                    .catch((err) =>
-                      notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }),
-                    );
-                }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[12.5px] transition ${
-                  isCurrent
-                    ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  <span className="truncate font-medium">{proj.name}</span>
-                </span>
-                {isCurrent && (
-                  <span className="shrink-0 font-mono text-[10px] text-[var(--accent)]">
-                    ✓
-                  </span>
-                )}
-              </ActionButton>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              if (!movingTask) return;
-              const target = movingTask;
-              setMovingTask(null);
-              void updateTask(target.id, { projectId: null }, target)
-                .then(() => {
-                  if (useGraphStore.getState().activeTaskId === target.id) {
-                    void syncActiveTaskSilently();
-                  }
-                  notify(t('sidebar.movedToProject', { name: t('sidebar.unassigned') }), {
-                    kind: 'info',
-                  });
-                })
-                .catch((err) =>
-                  notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }),
-                );
-            }}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-2 text-left text-[12px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <span>{t('sidebar.unassigned')}</span>
-          </button>
+          {projects.map(proj => (
+            <MoveDestinationAction key={proj.id} projectId={proj.id} currentProjectId={currentMoveTask?.projectId}
+              label={proj.name} onSelect={moveTaskToDestination} />
+          ))}
+          <MoveDestinationAction projectId={null} currentProjectId={currentMoveTask?.projectId}
+            label={t('sidebar.unassigned')} onSelect={moveTaskToDestination} />
         </div>
       </Dialog>
 

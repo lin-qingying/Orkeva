@@ -9,6 +9,7 @@ import { useModelCatalog, type CatalogModelOption } from '../../subsystems/provi
 import { plainPopoverKey, useAnchoredPopover } from './anchored-popover';
 import { useEditorComposition } from './editor-composition';
 import { consumeRepeatedNativeActivation } from './native-activation';
+import { EmptyChoiceAction } from './EmptyChoiceAction';
 import { useFieldControlLabels } from './field-control-labels';
 
 interface ModelGroup {
@@ -173,18 +174,14 @@ export function ModelPickerPanel({
           <p role={providerRead.phase === 'error' ? 'alert' : 'status'} className="text-[12px] text-[var(--text-muted)]">
             {providerRead.phase === 'error' ? resourceLabels.error : resourceLabels.loading}
           </p>
-          {providerRead.phase === 'error' && <button ref={configureRef} type="button"
-            onClick={() => { inputRef.current?.focus(); void retryProviders('providers'); }}
-            className="mt-2.5 inline-flex cursor-pointer items-center rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent)]">{resourceLabels.retry}</button>}
+          {providerRead.phase === 'error' && <EmptyChoiceAction ref={configureRef} label={resourceLabels.retry}
+            onClick={() => { inputRef.current?.focus(); void retryProviders('providers'); }} />}
         </div>
       ) : options.length === 0 ? (
         <div className="px-3 py-5 text-center">
           <p role="status" className="text-[12px] text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
-          <button ref={configureRef} type="button"
-            onClick={() => { onConfigureClick?.(); openSettings('providers'); }}
-            className="mt-2.5 inline-flex cursor-pointer items-center rounded-lg bg-[var(--accent-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent)] transition hover:brightness-105">
-            {t('composer.configureModel')}
-          </button>
+          <EmptyChoiceAction ref={configureRef} label={t('composer.configureModel')}
+            onClick={() => { onConfigureClick?.(); openSettings('providers'); }} />
         </div>
       ) : flatValues.length === 0 && (
         <div role="status" className="px-3 py-5 text-center text-[12px] text-[var(--text-muted)]">

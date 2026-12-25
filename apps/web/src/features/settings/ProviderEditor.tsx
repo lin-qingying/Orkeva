@@ -492,14 +492,9 @@ export function ProviderEditor({
             </label>
             <div className="flex flex-wrap gap-1.5">
               {preset.regions.map((r) => (
-                <button
-                  key={r.id}
-                  type="button"
+                <ActionButton key={r.id} label={r.name} variant="plain" size="auto" tooltip={false}
                   onClick={() => handleApplyRegion(r.id)}
-                  className="cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  {r.name}
-                </button>
+                  className="cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]" />
               ))}
             </div>
           </div>

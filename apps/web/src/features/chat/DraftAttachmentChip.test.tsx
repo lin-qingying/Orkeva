@@ -1,0 +1,32 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import type { DraftAttachment } from './composer-draft';
+import { DraftAttachmentChip, draftAttachmentPreview } from './DraftAttachmentChip';
+
+const file: DraftAttachment = { kind: 'file', value: 'notes/readme.txt', label: 'readme.txt' };
+describe('draft attachment actions', () => {
+  it('previews only the current repository reference or already-granted text bytes, including empty text', () => {
+    const scoped = { ...file, draftProjectId: 'project-a' };
+    expect(draftAttachmentPreview(scoped, 'project-a')).toEqual({ projectId: 'project-a', path: file.value });
+    expect(draftAttachmentPreview(scoped, 'project-b')).toBeNull();
+    expect(draftAttachmentPreview(scoped, undefined)).toBeNull();
+    expect(draftAttachmentPreview({ ...scoped, content: 'irrelevant' }, 'project-b')).toBeNull();
+    expect(draftAttachmentPreview(file, 'project-a')).toBeNull();
+    expect(draftAttachmentPreview({ ...file, content: '' }, undefined)).toEqual({ projectId: '', path: file.label, content: '' });
+    expect(draftAttachmentPreview({ ...file, content: 'available' }, 'project-a')).toEqual({
+      projectId: 'project-a', path: file.label, content: 'available',
+    });
+    expect(draftAttachmentPreview({ ...file, kind: 'node', content: 'available' }, 'project-a')).toBeNull();
+  });
+
+  it.each([true, false])('exposes a removable chip with truthful preview action (%s)', available => {
+    const markup = renderToStaticMarkup(<DraftAttachmentChip
+      attachment={available ? { ...file, content: 'already granted' } : file} projectId="project-a"
+      removeLabel="Remove file" onRemove={vi.fn()} onPreview={vi.fn()} />);
+    expect((markup.match(/<button/g) ?? [])).toHaveLength(available ? 2 : 1);
+    expect(markup).toContain('data-tooltip-content="Remove file"');
+    expect(markup.includes('data-tooltip-content="readme.txt"')).toBe(available);
+    expect(markup.includes('aria-haspopup="dialog"')).toBe(available);
+    expect(markup).not.toContain('already granted'); // do not expose inline payload in the chip DOM
+  });
+});

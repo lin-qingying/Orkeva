@@ -35,6 +35,7 @@ import { exerciseNetworkProbeOwnership } from './network-probe-ownership-browser
 import { exerciseConversationDisclosure } from './conversation-disclosure-browser.mjs';
 import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './decision-visit-browser.mjs';
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
+import { exerciseArchivedInspectorActions } from './archived-inspector-actions-browser.mjs';
 import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactHttpAcknowledgement, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
 import { exerciseConversationHistoryConfirmation } from './conversation-history-confirmation-browser.mjs';
 import { exerciseChatInstanceConflict } from './chat-instance-conflict-browser.mjs';
@@ -42,6 +43,7 @@ import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.m
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseComposerPopovers } from './composer-popovers-browser.mjs';
+import { exerciseDraftAttachmentActions, exerciseMoveDestinationActions, exerciseModelEmptyActions } from './business-action-composition-browser.mjs';
 import { exerciseShortcutAlternatePaint } from './shortcut-alternate-paint-browser.mjs';
 import { exerciseShortcutGestureLabels } from './shortcut-gesture-label-browser.mjs';
 import { exerciseVisibleIconActions } from './visible-icon-action-browser.mjs';
@@ -67,6 +69,7 @@ import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricin
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownership-browser.mjs';
 import { exerciseProviderResourceLoading } from './provider-resource-loading-browser.mjs';
+import { exerciseProviderTemplateActions } from './provider-template-actions-browser.mjs';
 import { exerciseProviderEnabledOwnership } from './provider-enabled-ownership-browser.mjs';
 import { exerciseModelCurrency } from './model-currency-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
@@ -389,6 +392,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exerciseGuardConsentOwnership(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseExplicitAutoLayoutEntries(browser, { url, projectRoot: latest }, locale);
     await exerciseNodeFooterTargets(browser, { url, projectRoot: latest });
+    await exerciseArchivedInspectorActions(browser, { url, projectRoot: latest });
     await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest });
     await exerciseArtifactDecisionTargets(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseArtifactRevisions(browser, { url, projectRoot: latest });
@@ -429,6 +433,13 @@ try {
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });
     await exerciseComposerPopovers(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) {
+      const config = { url, projectRoot: latest };
+      await exerciseDraftAttachmentActions(browser, config, locale);
+      await exerciseMoveDestinationActions(browser, config, locale);
+      await exerciseModelEmptyActions(browser, config, locale, 'retry');
+      await exerciseModelEmptyActions(browser, config, locale, 'configure');
+    }
     await exerciseShortcutAlternatePaint(browser, { url });
     await exerciseShortcutGestureLabels(browser, { url });
     await exerciseShortcutGestureLabels(browser, { url }, 'zh-CN');
@@ -464,6 +475,7 @@ try {
     await exerciseProviderModelActions(browser, { url });
     await exerciseProviderDiscoveryOwnership(browser, { url });
     await exerciseProviderResourceLoading(browser, { url });
+    await exerciseProviderTemplateActions(browser, { url });
     await exerciseProviderEnabledOwnership(browser, { url });
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });

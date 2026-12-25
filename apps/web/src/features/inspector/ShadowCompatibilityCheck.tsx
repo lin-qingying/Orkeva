@@ -1,3 +1,4 @@
+import { ActionButton } from '../../components/ui/ActionButton';
 import { useState } from 'react';
 import {
   compareShadowJson, compareShadowRecipe, MAX_SHADOW_MESSAGE_CHARS,
@@ -73,14 +74,11 @@ export function ShadowCompatibilityCheck({ draft, isZh }: { draft: ShadowCompari
             onChange={(event) => { setJson(event.target.value); setCheckedJson(undefined); }}
           />
         </label>
-        <button
-          type="button"
-          className="rounded-md border border-[var(--border-default)] px-2 py-0.5"
+        <ActionButton label={text('检查描述（只读）', 'Check description (read-only)')} variant="plain" size="auto" tooltip={false}
+          className="rounded-md border border-[var(--border-default)] px-2 py-0.5 disabled:opacity-50"
           disabled={!json.trim()}
           onClick={() => setCheckedJson(json)}
-        >
-          {text('检查描述（只读）', 'Check description (read-only)')}
-        </button>
+        />
         {checkedJson !== undefined && <p role="status">{compatibilityText(compareShadowJson(checkedJson, draft), isZh)}</p>}
       </details>
     </section>

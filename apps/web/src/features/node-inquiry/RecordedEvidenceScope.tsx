@@ -1,4 +1,5 @@
-import { useId, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { Disclosure } from '../../components/ui/Disclosure';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
 import { savedInputProvenance } from '../inspector/saved-input-provenance';
 import { ArchivedInputExcerpts } from './ArchivedInputExcerpts';
@@ -101,7 +102,6 @@ export function recordedEvidenceNotices(view: ReturnType<typeof recordedEvidence
  * quotation preparation is its own explicit, local operation.
  */
 export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }) {
-  const id = useId();
   const [expanded, setExpanded] = useState(false);
   const [visited, setVisited] = useState(false);
   const view = useMemo(() => recordedEvidenceView(run), [run]);
@@ -113,13 +113,11 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
   return (
     <div data-recorded-attempt={run.id} data-canvas-read-only-preview
       className="nokey rounded-md border border-[var(--border-subtle)] p-2">
-      <button type="button" onClick={() => { setVisited(true); setExpanded((open) => !open); }}
-        aria-expanded={expanded} aria-controls={expanded ? id : undefined}
-        className="cursor-pointer break-all text-left font-medium underline underline-offset-2">
-        {isZh ? `${expanded ? '收起' : '查看'}执行 ${run.id} 的证据范围（只读）`
+      <Disclosure expanded={expanded} onExpandedChange={next => { setVisited(true); setExpanded(next); }}
+        headerClassName="break-all text-left font-medium underline underline-offset-2"
+        header={isZh ? `${expanded ? '收起' : '查看'}执行 ${run.id} 的证据范围（只读）`
           : `${expanded ? 'Hide' : 'View'} evidence scope for run ${run.id} (read-only)`}
-      </button>
-      {expanded && <section id={id} aria-label={isZh ? '此执行的证据范围' : 'Evidence scope for this run'}>
+        panel={<section aria-label={isZh ? '此执行的证据范围' : 'Evidence scope for this run'}>
         <p className="mt-1">
           {isZh
             ? '这里只列出本次保存且来源可核对的材料，不代表模型实际收到了什么。查看不会发送消息或启动执行。'
@@ -140,7 +138,7 @@ export function RecordedEvidenceScope({ run, isZh }: { run: Run; isZh: boolean }
           ))}
         </ul>}
         <ArchivedInputExcerpts key={JSON.stringify([run.id, run.endedAt, run.compiledContext.compiledAt])} run={run} isZh={isZh} />
-      </section>}
+      </section>} />
     </div>
   );
 }

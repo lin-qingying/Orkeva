@@ -220,15 +220,10 @@ export function ModelBrowserDialog({
                 </span>
               </span>
               {unaddedInFilter.length > 0 && unaddedInFilter.length <= 50 && (
-                <button
-                  type="button"
+                <ActionButton variant="plain" size="auto" tooltip={false}
+                  label={isZh ? `添加当前筛选全部 (${unaddedInFilter.length})` : `Add all filtered (${unaddedInFilter.length})`}
                   onClick={() => onAddBatch(unaddedInFilter)}
-                  className="cursor-pointer text-[var(--accent)] hover:underline"
-                >
-                  {isZh
-                    ? `添加当前筛选全部 (${unaddedInFilter.length})`
-                    : `Add all filtered (${unaddedInFilter.length})`}
-                </button>
+                  className="cursor-pointer text-[var(--accent)] hover:underline" />
               )}
             </div>
           )}
