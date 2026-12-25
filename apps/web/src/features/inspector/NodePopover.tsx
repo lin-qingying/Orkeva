@@ -50,7 +50,7 @@ import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
 import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
-import { namedCanvasAction } from '../canvas/node-action-target';
+import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
 import {
   EDGE_MODE_META,
   EDGE_MODES,
@@ -1061,7 +1061,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           role={focusTargetRef ? 'region' : undefined}
           aria-label={focusTargetRef ? (isZh ? '节点详情' : 'Node details') : undefined}
           tabIndex={focusTargetRef ? -1 : undefined}
-          data-node-inspector-region
+          data-node-inspector-region={node.id}
+          aria-description={focusTargetRef ? canvasNodeTargetName(graph.nodes, node, isZh) : undefined}
           style={inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: popW, height: popH } : undefined}
           onClick={(e) => e.stopPropagation()}
           className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${inspectorPlacement === 'anchored'

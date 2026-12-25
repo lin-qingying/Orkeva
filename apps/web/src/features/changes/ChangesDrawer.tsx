@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { WorkspaceGitFileChange } from '@orkeva/shared';
+import type { GraphNode, WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
@@ -13,6 +13,34 @@ import { formatCostUsd, formatTokens } from '../canvas/theme';
 import { DiffViewer } from '../inspector/DiffViewer';
 import { currentChangesAvailability, useChangesAvailability } from './changes-availability';
 import { CheckpointRestoreAction, subscribeCheckpointRestored } from './CheckpointRestoreAction';
+import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
+import { isCurrentCanvasTaskVisit, type CanvasTaskVisit } from '../canvas/canvas-task-visit';
+
+type NavigationTarget = Readonly<{ visit: CanvasTaskVisit; nodeId: string }>;
+
+function isCurrentNavigation(target: NavigationTarget) {
+  const route = useLayoutStore.getState().route;
+  const state = useGraphStore.getState();
+  return route.kind === 'task' && route.taskId === target.visit.taskId &&
+    isCurrentCanvasTaskVisit(target.visit, state) && state.graph?.nodes.some(node => node.id === target.nodeId);
+}
+
+/** Both drawer views use the same target-aware action. The short tooltip does
+ * not repeat an arbitrarily long title; the accessible name includes it all. */
+function ChangesNodeNavigationAction({ node, target, titleOnly, onNavigate }: {
+  node: GraphNode; target: string; titleOnly?: boolean; onNavigate: (nodeId: string) => void;
+}) {
+  const { t, locale } = useI18n();
+  const label = t('changes.locateNode');
+  return <ActionButton label={label} aria-label={namedCanvasAction(label, target, locale === 'zh-CN')}
+    variant={titleOnly ? 'plain' : 'ghost'} size={titleOnly ? 'auto' : 'xs'} touchTarget="comfortable"
+    className={titleOnly
+      ? 'min-w-0 cursor-pointer break-all text-left text-[13px] font-medium text-[var(--text-primary)] hover:text-[var(--accent)]'
+      : undefined}
+    onClick={() => onNavigate(node.id)}>
+    {titleOnly ? target : label}
+  </ActionButton>;
+}
 
 type RepoScope = { taskId: string; projectId: string; visit: number };
 type RepoRead = RepoScope & (
@@ -22,13 +50,33 @@ type RepoRead = RepoScope & (
 );
 
 export function ChangesDrawer() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const { taskId, graph, project: activeProject, enabled } = useChangesAvailability();
   const projectId = activeProject?.id;
   const visit = useGraphStore(state => state.getTaskVisit());
-  const selectNode = useGraphStore((s) => s.selectNode);
+  const navigation = useRef<NavigationTarget | null>(null);
+
+  const close = () => {
+    navigation.current = null;
+    setOpen(false);
+  };
+  const navigate = (nodeId: string) => {
+    if (!taskId || !graph || !useLayoutStore.getState().changesDrawerOpen) return;
+    const origin = { nodeId, visit: { taskId, visit, graphId: graph.id, graphCreatedAt: graph.createdAt } };
+    if (!isCurrentNavigation(origin)) return;
+    navigation.current = origin;
+    useGraphStore.getState().selectNode(nodeId);
+    setOpen(false);
+  };
+  const resolveExitFocus = (doc: Document) => {
+    const target = navigation.current;
+    navigation.current = null;
+    if (!target || useLayoutStore.getState().changesDrawerOpen || !isCurrentNavigation(target) ||
+        useGraphStore.getState().selectedNodeId !== target.nodeId) return null;
+    return doc.querySelector<HTMLElement>('[data-node-inspector-region="' + CSS.escape(target.nodeId) + '"]');
+  };
 
   const [tab, setTab] = useState<'graph_diff' | 'repo_git' | 'checkpoints'>('graph_diff');
   const [repoRead, setRepoRead] = useState<RepoRead | null>(null);
@@ -97,7 +145,7 @@ export function ChangesDrawer() {
 
   return (
     <Dialog open presentation="drawer" hideHeader ariaLabel={t('changes.title')}
-      onClose={() => setOpen(false)} maxWidthClass="max-w-[min(560px,92vw)]">
+      onClose={close} resolveExitFocus={resolveExitFocus} maxWidthClass="max-w-[min(560px,92vw)]">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="min-w-0 shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div className="flex min-w-0 items-start justify-between gap-3">
@@ -122,7 +170,7 @@ export function ChangesDrawer() {
                 data-dialog-initial-focus=""
                 label={t('common.close')}
                 icon={<X className="h-4 w-4" />}
-                onClick={() => setOpen(false)}
+                onClick={close}
               />
             </div>
           </div>
@@ -176,19 +224,11 @@ export function ChangesDrawer() {
                 </p>
               ) : (
                 diffNodes.map((n) => (
-                  <div key={n.id} className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectNode(n.id);
-                          setOpen(false);
-                        }}
-                        className="cursor-pointer text-[13px] font-medium text-[var(--text-primary)] hover:text-[var(--accent)]"
-                      >
-                        {n.title}
-                      </button>
-                      <span className="tabular-nums font-mono text-[11px]">
+                  <div key={JSON.stringify([visit, graph?.id, graph?.createdAt, n.id])} className="space-y-2">
+                    <div className="flex min-w-0 items-start justify-between gap-2">
+                      <ChangesNodeNavigationAction node={n} target={canvasNodeTargetName(graph?.nodes, n, locale === 'zh-CN')}
+                        titleOnly onNavigate={navigate} />
+                      <span className="shrink-0 tabular-nums font-mono text-[11px]">
                         <span className="text-emerald-500">+{n.artifact?.insertions ?? 0}</span>{' '}
                         <span className="text-rose-500">-{n.artifact?.deletions ?? 0}</span>
                       </span>
@@ -250,29 +290,21 @@ export function ChangesDrawer() {
               ) : (
                 checkpointNodes.map((n) => (
                   <div
-                    key={n.id}
-                    className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5"
+                    key={JSON.stringify([visit, graph?.id, graph?.createdAt, n.id])}
+                    className="flex min-w-0 flex-wrap items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5"
                   >
-                    <div>
-                      <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                        {n.title}
+                    <div className="min-w-0 flex-1 basis-32">
+                      <div className="break-all text-[12.5px] font-medium text-[var(--text-primary)]">
+                        {canvasNodeTargetName(graph?.nodes, n, locale === 'zh-CN')}
                       </div>
-                      <div className="mt-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                      <div className="mt-0.5 break-all font-mono text-[11px] text-[var(--text-muted)]">
                         {n.artifact?.gitCheckpoint}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <CheckpointRestoreAction node={n} icon={<RotateCcw className="h-3 w-3" />} />
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => {
-                          selectNode(n.id);
-                          setOpen(false);
-                        }}
-                      >
-                        {t('changes.locateNode')}
-                      </Button>
+                      <ChangesNodeNavigationAction node={n} target={canvasNodeTargetName(graph?.nodes, n, locale === 'zh-CN')}
+                        onNavigate={navigate} />
                     </div>
                   </div>
                 ))

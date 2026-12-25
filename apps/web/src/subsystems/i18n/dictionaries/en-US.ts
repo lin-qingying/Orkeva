@@ -279,6 +279,10 @@ export const enUS: Record<TranslationKey, string> = {
   'changes.restoreDesc': 'Files modified by this node will be restored to their pre-run content, and files created by this node will be removed.',
   'changes.restored': 'Restored {restored} files, removed {deleted} new files',
 
+  'settings.readLoading': 'Loading settings…',
+  'settings.readFailed': 'Could not load settings.',
+  'settings.refreshFailed': 'Could not refresh settings. Showing the last loaded preferences.',
+  'settings.readRetry': 'Retry loading settings',
   'settings.title': 'Settings',
   'settings.back': 'Back to workspace',
   'settings.general': 'General & Appearance',

@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import {
   AlertCircle,
   Check,
@@ -20,6 +21,7 @@ import { useLayoutStore, type SettingsSectionId } from '../../stores/layoutStore
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { CanvasExecutionSection } from './CanvasExecutionSection';
+import { SettingsReadBoundary } from './SettingsReadBoundary';
 import { GeneralSection } from './GeneralSection';
 import { KeybindingsSection } from './KeybindingsSection';
 import { McpSection } from './McpSection';
@@ -51,6 +53,7 @@ export function SettingsView() {
     { id: 'storage', label: t('settings.storage'), icon: HardDrive },
   ];
 
+  const heading = useRef<HTMLHeadingElement>(null);
   const activeNav = navItems.find((n) => n.id === section) ?? navItems[0]!;
 
   return (
@@ -62,7 +65,7 @@ export function SettingsView() {
         className="h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] outline-none">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 sm:px-6">
-            <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+            <h2 ref={heading} tabIndex={-1} className="text-[14.5px] font-semibold text-[var(--text-primary)]">
               {activeNav.label}
             </h2>
 
@@ -94,17 +97,20 @@ export function SettingsView() {
             </div>
           </header>
 
-          {section === 'providers' ? <ProvidersSection /> : (
-            <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
-              {section === 'general' && <GeneralSection />}
-              {section === 'pricing' && <PricingSection />}
-              {section === 'network' && <NetworkSection />}
-              {section === 'canvas' && <CanvasExecutionSection />}
-              {section === 'keybindings' && <KeybindingsSection />}
-              {section === 'mcp' && <McpSection />}
-              {section === 'storage' && <StorageSection />}
-            </div>
-          )}
+          <SettingsReadBoundary key={section} heading={heading}
+            required={section !== 'providers' && section !== 'pricing' && section !== 'storage'}>
+            {section === 'providers' ? <ProvidersSection /> : (
+              <div className={section === 'keybindings' ? 'min-h-0 flex-1 px-3 py-2.5 sm:px-6 sm:py-3' : 'flex-1 overflow-y-auto px-3 py-5 sm:px-6'}>
+                {section === 'general' && <GeneralSection />}
+                {section === 'pricing' && <PricingSection />}
+                {section === 'network' && <NetworkSection />}
+                {section === 'canvas' && <CanvasExecutionSection />}
+                {section === 'keybindings' && <KeybindingsSection />}
+                {section === 'mcp' && <McpSection />}
+                {section === 'storage' && <StorageSection />}
+              </div>
+            )}
+          </SettingsReadBoundary>
         </div>
       </AdaptiveNavigationLayout>
       <ConfirmDialog

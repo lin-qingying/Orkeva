@@ -20,6 +20,7 @@ import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownershi
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
+import { exerciseSettingsReadRecovery } from './settings-read-recovery-browser.mjs';
 import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
@@ -66,6 +67,7 @@ import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
 import { exerciseAssistantDrawerFocus } from './assistant-drawer-focus-browser.mjs';
 import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs';
+import { exerciseChangesNodeNavigation } from './changes-node-navigation-browser.mjs';
 import { exercisePaneSizing } from './pane-sizing-browser.mjs';
 import { exerciseDocumentLocale } from './document-locale-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
@@ -359,6 +361,7 @@ try {
       }
     }
     await exerciseSettingsTransactions(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseSettingsReadRecovery(browser, { url }, locale);
     await exerciseSearchEverywhere(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) {
       for (const scenario of ['settings', 'panel', 'search', 'search-id', 'reset']) {
@@ -429,6 +432,7 @@ try {
         for (const overflowPath of [false, true]) {
           await exerciseChangesDrawerLayout(browser, { url, projectRoot: latest }, { locale, width, overflowPath });
         }
+        await exerciseChangesNodeNavigation(browser, { url, projectRoot: latest }, { locale, width });
       }
     }
     await exerciseWorkingTreeReadiness(browser, { url, projectRoot: latest });

@@ -62,6 +62,9 @@ type DialogProps = DialogName & {
   focusScopeName?: string;
   nested?: boolean;
   returnFocus?: HTMLElement | null;
+  /** An explicit navigation may focus its current destination after this panel is removed.
+   *  A missing/ineligible destination retains the ordinary opener/fallback policy. */
+  resolveExitFocus?: (doc: Document) => HTMLElement | null;
   /** Give an explicit pending opener one paint to enable after an async controller settles. */
   returnFocusAfterCommit?: boolean;
   /** Both presentations have the same modal semantics and foreground policy. */
@@ -87,6 +90,7 @@ export function Dialog({
   focusScopeName,
   nested = false,
   returnFocus,
+  resolveExitFocus,
   returnFocusAfterCommit = false,
   presentation = 'center',
 }: DialogProps) {
@@ -95,6 +99,8 @@ export function Dialog({
   const parentScope = useContext(DialogFocusScope);
   const childScope = useMemo(() => [...parentScope, id], [id, parentScope]);
   const panelRef = useRef<HTMLDivElement>(null);
+  const exitFocus = useRef(resolveExitFocus);
+  exitFocus.current = resolveExitFocus;
   const backdropPointer = useRef<number | null>(null);
   const opening = useRef<{ panel: HTMLElement; opener: HTMLElement | null; awaitOpener: boolean; handoff?: boolean }>(null);
   const logicalFocusEvent = useRef<FocusEvent | undefined>(undefined);
@@ -193,6 +199,11 @@ export function Dialog({
         const top = topDialogFor(doc);
         if (returnLayer === null) returnLayer = top;
         else if (returnLayer !== top) return;
+        // An explicitly requested destination is eligible only after the
+        // foreground layer is gone. Never move focus that someone already owns.
+        const destination = doc.hasFocus() ? exitFocus.current?.(doc) : null;
+        if (destination && (!top || top.panel.contains(destination) || isOwnedDialogPortal(top.id, destination)) &&
+            restoreVisibleFocus(destination)) return;
         if (opener && isPresentFocusTarget(opener) &&
             (!top || top.panel.contains(opener) || isOwnedDialogPortal(top.id, opener))) {
           // A confirmed native action may temporarily be ARIA-disabled

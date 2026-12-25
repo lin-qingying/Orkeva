@@ -277,6 +277,10 @@ export const zhCN = {
   'changes.restoreDesc': '将把该节点修改过的文件还原为执行前内容，并删除该节点新创建的文件。',
   'changes.restored': '已还原 {restored} 个文件，移除 {deleted} 个新建文件',
 
+  'settings.readLoading': '正在读取设置…',
+  'settings.readFailed': '无法读取设置。',
+  'settings.refreshFailed': '无法刷新设置，当前显示上次读取的偏好。',
+  'settings.readRetry': '重新加载设置',
   'settings.title': '设置',
   'settings.back': '返回工作台',
   'settings.general': '通用与外观',

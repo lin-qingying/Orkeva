@@ -82,7 +82,7 @@ export function CheckpointRestoreAction({ node, icon }: { node: GraphNode; icon?
     route.kind === 'task' && route.taskId === taskId && !loading && !busy ? confirmation : null;
   useEffect(() => { if (confirmation && !active) setConfirmation(null); }, [confirmation, active]);
   return <>
-    <ActionButton label={label} aria-label={label} icon={icon} variant="secondary" size="xs"
+    <ActionButton label={t('changes.restoreCheckpoint')} aria-label={label} icon={icon} variant="secondary" size="xs"
       aria-busy={busy || undefined} aria-disabled={busy || undefined} className="aria-disabled:opacity-40 aria-disabled:cursor-default"
       onClick={() => {
         const origin = captureRestore(node.id, locale);

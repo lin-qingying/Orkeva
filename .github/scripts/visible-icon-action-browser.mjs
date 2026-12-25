@@ -101,7 +101,48 @@ export async function exerciseVisibleIconActions(browser, { url, projectRoot }, 
       await page.waitForFunction(({ element, source }) => new RegExp(source).test(element.value),
         { element: await draft.elementHandle(), source: expected.source });
       await draft.fill('');
+      assert.equal(await draft.inputValue(), '', 'clearing the accepted starter did not clear the editor: ' + label);
     }
+
+    // A new starter selects its caret as part of that exact rendered update,
+    // not in a stray frame after the user has begun editing the visible draft.
+    // Also cover mouse activation here (the loop above uses keyboard / touch).
+    const [editLabel, editExpected] = starters[1];
+    await btn(page, editLabel).click();
+    await page.waitForFunction(({ element, source }) => new RegExp(source).test(element.value),
+      { element: await draft.elementHandle(), source: editExpected.source });
+    await draft.press('ControlOrMeta+a');
+    const selected = await draft.inputValue();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.deepEqual(await draft.evaluate(el => [document.activeElement === el, el.selectionStart, el.selectionEnd]),
+      [true, 0, selected.length], 'a starter reset the user’s later selection');
+    await page.keyboard.press('Backspace');
+    assert.equal(await draft.inputValue(), '', 'a real select-all and Backspace must clear the accepted starter');
+
+    // A new focus target remains the owner, even if the starter was just
+    // committed. Then preserve the deliberate nonempty-draft confirmation.
+    await btn(page, editLabel).click();
+    await page.waitForFunction(({ element, source }) => new RegExp(source).test(element.value),
+      { element: await draft.elementHandle(), source: editExpected.source });
+    await activate(projectSelector);
+    await picker.waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert(await picker.evaluate(el => el.contains(document.activeElement)), 'late starter focus escaped the project picker');
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    await draft.fill('Synthetic text that must be preserved');
+    await draft.press('ControlOrMeta+a');
+    await activate(btn(page, editLabel));
+    const confirmation = page.getByRole('dialog', { name: zh ? '替换当前草稿？' : 'Replace current draft?', exact: true });
+    await confirmation.waitFor();
+    await activate(btn(confirmation, zh ? '取消' : 'Cancel'));
+    await confirmation.waitFor({ state: 'hidden' });
+    await page.waitForFunction(el => document.activeElement === el, await draft.elementHandle());
+    assert.equal(await draft.inputValue(), 'Synthetic text that must be preserved');
+    assert.deepEqual(await draft.evaluate(el => [document.activeElement === el, el.selectionStart, el.selectionEnd]),
+      [true, 0, 'Synthetic text that must be preserved'.length]);
+    await draft.fill('');
+    assert.equal(await draft.inputValue(), '');
 
     const collapse = btn(page, zh ? '展开侧边栏' : 'Expand sidebar');
     if (await collapse.isVisible()) await activate(collapse);

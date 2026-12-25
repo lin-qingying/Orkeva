@@ -422,10 +422,13 @@ function OwnedRichComposer({
 
   const lastStarterSeq = useRef<number | undefined>(undefined);
   const selectStarterEnd = useRef(false);
+  const starterFocus = useRef<{
+    element: HTMLTextAreaElement; from: Element | null; text: string; revision: number;
+  } | null>(null);
   const [starterIntent, setStarterIntent] = useState<{
     text: string; revision: number; selection: [number, number, 'forward' | 'backward' | 'none'];
   } | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!externalDraft || externalDraft.seq === lastStarterSeq.current) return;
     lastStarterSeq.current = externalDraft.seq;
     const current = drafts.get(owner);
@@ -437,22 +440,36 @@ function OwnedRichComposer({
       });
       return;
     }
+    if (el && externalDraft.text !== current.value) {
+      starterFocus.current = { element: el, from: el.ownerDocument.activeElement,
+        text: externalDraft.text, revision: current.revision.value + 1 };
+    }
     setValue(externalDraft.text);
-    const from = el?.ownerDocument.activeElement;
-    const frame = requestAnimationFrame(() => {
-      if (!el?.isConnected || textareaRef.current !== el || (el.ownerDocument.activeElement !== from &&
-          el.ownerDocument.activeElement !== el && el.ownerDocument.activeElement !== el.ownerDocument.body)) return;
-      el.focus({ preventScroll: true });
-      el.setSelectionRange(el.value.length, el.value.length);
-    });
-    return () => cancelAnimationFrame(frame);
   }, [externalDraft, drafts, owner, setValue]);
   useLayoutEffect(() => {
+    const pending = starterFocus.current;
+    if (pending) {
+      const current = drafts.get(owner);
+      // The external store may publish before the controlled input commits.
+      // Finish at that precise commit; never schedule a later frame that
+      // could reset a subsequent user's selection or steal their focus.
+      if (current.revision.value !== pending.revision) starterFocus.current = null;
+      else if (value === pending.text) {
+        starterFocus.current = null;
+        const { element: el, from } = pending;
+        const active = el.ownerDocument.activeElement;
+        if (el.isConnected && textareaRef.current === el && el.value === pending.text && !el.closest('[inert]') &&
+            active === from) {
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      }
+    }
     if (!selectStarterEnd.current) return;
     selectStarterEnd.current = false;
     const el = textareaRef.current;
     el?.setSelectionRange(el.value.length, el.value.length);
-  }, [value]);
+  }, [value, drafts, owner]);
 
   const modelProject = taskModel
     ? resolveTaskProject(taskModel.projectId, taskProject, projects.find((p) => p.id === taskModel.projectId))
