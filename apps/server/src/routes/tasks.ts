@@ -122,7 +122,7 @@ export function createTaskRoutes(
       return c.json(result);
     } catch (err) {
       if (err instanceof WorkspaceBindingError) throw err;
-      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message }, err.status);
+      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message, ...(err.code && { code: err.code }) }, err.status);
       const msg = err instanceof Error ? err.message : 'Failed to send message';
       const status = msg === 'Task not found' ? 404 : 500;
       return c.json({ error: msg }, status);
@@ -146,7 +146,7 @@ export function createTaskRoutes(
       return c.json(result);
     } catch (err) {
       if (err instanceof WorkspaceBindingError) throw err;
-      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message }, err.status);
+      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message, ...(err.code && { code: err.code }) }, err.status);
       return c.json({ error: err instanceof Error ? err.message : 'Failed to regenerate' }, 400);
     }
   });

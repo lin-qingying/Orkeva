@@ -32,6 +32,7 @@ import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './
 import { exerciseNodeFooterTargets } from './node-inspector-actions-browser.mjs';
 import { exerciseArtifactDecisionTargets, exerciseArtifactRevisions, exerciseArtifactEditorOwnership, exerciseArtifactHttpAcknowledgement, exerciseArtifactCanvasActionFeedback } from './artifact-decision-browser.mjs';
 import { exerciseConversationHistoryConfirmation } from './conversation-history-confirmation-browser.mjs';
+import { exerciseChatInstanceConflict } from './chat-instance-conflict-browser.mjs';
 import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
@@ -400,6 +401,7 @@ try {
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseConversationHistoryConfirmation(browser, { url, projectRoot: latest });
+    await exerciseChatInstanceConflict(browser, { url, projectRoot: latest });
     await exerciseHistoryEditOwnership(browser, { url, projectRoot: latest });
     await exerciseConversationCodeFences(browser, { url, projectRoot: latest });
     await exerciseNodeComposerHistory(browser, { url, projectRoot: latest });

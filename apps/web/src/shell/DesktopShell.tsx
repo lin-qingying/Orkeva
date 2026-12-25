@@ -6,6 +6,7 @@ import { canConfirmNodeDelete, shouldClearDeletedNodeSelection, type PendingNode
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
 import { clearAssistantFocusHandoff, settleAssistantFocus } from '../features/chat/assistant-view';
+import { TaskInstanceConflictNotice } from '../features/chat/TaskInstanceConflictNotice';
 import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
 import { FilePreviewModal } from '../features/projects/FilePreviewModal';
@@ -203,6 +204,7 @@ export function DesktopShell() {
           </div>
         )}
 
+        {route.kind === 'task' && <TaskInstanceConflictNotice />}
         <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (
             <NewTaskWelcome key={route.projectId ?? 'none'} initialProjectId={route.projectId} />

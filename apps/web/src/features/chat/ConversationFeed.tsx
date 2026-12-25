@@ -28,7 +28,8 @@ import { Disclosure } from '../../components/ui/Disclosure';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
-import { apiClient } from '../../services/api-client';
+import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
+import { isChatTaskInstanceConflicted, markChatTaskInstanceConflict, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -181,6 +182,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [historyConfirmation, setHistoryConfirmation] = useState<HistoryIntent | null>(null);
   const pendingHistory = useRef<HistoryIntent | null>(null);
+  const instanceBlocked = useChatTaskInstanceConflict(taskModel);
   const historyKey = taskModel ? historyLeaseKey({ taskId: taskModel.id, createdAt: taskModel.createdAt }) : '';
   const historyBusy = useSyncExternalStore(historyLeases.subscribe, () => Boolean(historyKey && historyLeases.busy(historyKey)), noHistoryBusy);
   const closeHistoryConfirmation = () => { pendingHistory.current = null; setHistoryConfirmation(null); };
@@ -257,7 +259,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     const targetTaskId = activeTaskId;
     if (!targetTaskId) return false;
     const isCurrent = guardTaskVisit(targetTaskId);
-    if (!isCurrent()) return false;
+    if (!isCurrent() || isChatTaskInstanceConflicted(taskModel)) return false;
     setSendingMessage(true);
     setAtBottom(true);
     try {
@@ -267,7 +269,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       }
       return true;
     } catch (err) {
-      if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
+      if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(taskModel!);
+      else if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
       throw err;
     } finally {
       if (isCurrent()) {
@@ -277,14 +280,14 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const handleStop = () => {
-    if (!activeTaskId || !guardTaskVisit(activeTaskId)()) return;
+    if (!activeTaskId || !guardTaskVisit(activeTaskId)() || isChatTaskInstanceConflicted(taskModel)) return;
     void apiClient.abortChatMessage(activeTaskId).catch(() => {});
   };
 
   const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
     if (!activeTaskId) return;
     const isCurrent = guardTaskVisit(activeTaskId);
-    if (!isCurrent()) return;
+    if (!isCurrent() || isChatTaskInstanceConflicted(taskModel)) return;
     try {
       const node = await spawnToolNodeOnTask(activeTaskId, toolKind, isZh);
       if (!isCurrent()) return;
@@ -297,6 +300,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const captureLiveHistory = () => {
+    if (isChatTaskInstanceConflicted(taskModel)) return undefined;
     const scope = captureHistoryScope(useGraphStore.getState());
     if (!scope || scope.taskId !== activeTaskId || scope.createdAt !== taskModel?.createdAt ||
         scope.projectId !== taskModel?.projectId || scope.visit !== chatVisit || scope.revision !== chatRevision) return undefined;
@@ -323,6 +327,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   const executeHistory = async (intent: HistoryIntent) => {
     const scope = intent.scope;
+    const taskIdentity = { id: scope.taskId, createdAt: scope.createdAt };
+    if (isChatTaskInstanceConflicted(taskIdentity)) return;
     if (!currentHistoryAction(scope, useGraphStore.getState(), intent.kind, intent.messageId)) {
       reportChangedHistory(scope);
       return;
@@ -353,8 +359,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         }
         if (intent.edit) historyEditDrafts.clear(historyLeaseKey(scope), intent.edit);
       }
-    } catch {
-      if (isCurrent()) {
+    } catch (err) {
+      if (err instanceof ChatTaskInstanceChangedError) {
+        // The same ID now names a different record. Even a read of its
+        // transcript would be misattributed to the retired editor.
+        markChatTaskInstanceConflict(taskIdentity);
+      } else if (isCurrent()) {
         const message = intent.kind === 'regenerate'
           ? (isZh ? '重新生成失败。请检查对话后再重试。' : 'Could not regenerate. Review the conversation before retrying.')
           : (isZh ? '重发失败。编辑草稿已保留，请检查对话后再重试。' : 'Could not resend. The edit draft is retained; review the conversation before retrying.');
@@ -362,7 +372,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         // Reconcile read-only; neither a new revision nor a transport failure authorizes another POST.
         try {
           const history = await apiClient.getChatHistory(scope.taskId);
-          if (isCurrent()) replaceMessages(history.messages, history.revision);
+          if (isCurrent() && !isChatTaskInstanceConflicted(taskIdentity)) replaceMessages(history.messages, history.revision);
         } catch { /* An explicit retry will still require its live revision. */ }
       }
     } finally {
@@ -372,7 +382,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   };
 
   const requestHistory = (intent: HistoryIntent) => {
-    if (pendingHistory.current || historyLeases.busy(historyLeaseKey(intent.scope))) return;
+    if (pendingHistory.current || isChatTaskInstanceConflicted({ id: intent.scope.taskId, createdAt: intent.scope.createdAt }) || historyLeases.busy(historyLeaseKey(intent.scope))) return;
     if (intent.later > 0) {
       pendingHistory.current = intent;
       setHistoryConfirmation(intent);
@@ -438,7 +448,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
           <Button
             variant="primary"
             size="xs"
-            disabled={!editDraft.trim() || sendingMessage || historyBusy || staleDraft}
+            disabled={!editDraft.trim() || sendingMessage || historyBusy || staleDraft || instanceBlocked}
             onClick={event => handleCommitEditResend(message, event.currentTarget)}
           >
             <span>{isZh ? '保存并重发' : 'Save & resend'}</span>
@@ -531,7 +541,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                               onClick={() => handleCopy(msg.id, msg.content)} />
                             <IconButton size="xs" visibility="contextual" label={isZh ? '编辑并重发' : 'Edit & resend'}
                               aria-label={isZh ? `编辑并重发第 ${number} 条消息` : `Edit & resend message ${number}`}
-                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || historyBusy || chatRevision < 0 || !!editing}
+                              icon={<Pencil className="h-3 w-3" />} disabled={sendingMessage || historyBusy || instanceBlocked || chatRevision < 0 || !!editing}
                               onClick={() => {
                                 const scope = captureLiveHistory();
                                 if (!scope || !currentHistoryAction(scope, useGraphStore.getState(), 'edit', msg.id)) return;
@@ -668,7 +678,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         <IconButton size="xs" visibility={isLast ? 'always' : 'contextual'} touchTarget="comfortable"
                           label={isZh ? '重新生成' : 'Regenerate'}
                           aria-label={isZh ? `重新生成第 ${number} 条回复` : `Regenerate reply ${number}`}
-                          icon={<RotateCw className="h-3.5 w-3.5" />} disabled={msg.role !== 'assistant' || sendingMessage || historyBusy || chatRevision < 0}
+                          icon={<RotateCw className="h-3.5 w-3.5" />} disabled={msg.role !== 'assistant' || sendingMessage || historyBusy || instanceBlocked || chatRevision < 0}
                           onClick={event => handleRegenerate(msg, event.currentTarget)} />
                       </div>
 

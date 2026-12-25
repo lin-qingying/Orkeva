@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRepository, WorkspaceFsPort } from '@orkeva/core';
 import {
-  AppSettingsSchema, ChatMessageSchema, ProviderConfigSchema, TaskSummarySchema,
+  AppSettingsSchema, CHAT_TASK_INSTANCE_CHANGED, ChatMessageSchema, ProviderConfigSchema, TaskSummarySchema,
   type TaskSummary,
 } from '@orkeva/shared';
 import type { LlmTurnResult, MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
@@ -115,7 +115,7 @@ describe('chat request task-instance preconditions', () => {
     f.model.resolve(response('Must never run'));
     const result = await f.post(action, { expectedTaskCreatedAt: f.oldAt });
     expect(result.status).toBe(409);
-    expect(await result.json()).toMatchObject({ error: expect.stringContaining('任务实例已变更') });
+    expect(await result.json()).toMatchObject({ error: expect.stringContaining('任务实例已变更'), code: CHAT_TASK_INSTANCE_CHANGED });
     expect(user).not.toHaveBeenCalled();
     expectNoDispatch(f);
     expect(f.history()).toEqual(prior);
@@ -129,7 +129,9 @@ describe('chat request task-instance preconditions', () => {
     const user = vi.spyOn(ChatWakeups.prototype, 'user');
     const prior = f.history();
     f.model.resolve(response('Must never run'));
-    expect((await f.post(action, { expectedTaskCreatedAt: f.oldAt })).status).toBe(409);
+    const result = await f.post(action, { expectedTaskCreatedAt: f.oldAt });
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ code: CHAT_TASK_INSTANCE_CHANGED });
     expect(user).toHaveBeenCalledTimes(1);
     expectNoDispatch(f);
     expect(f.history()).toEqual(prior);
@@ -151,7 +153,9 @@ describe('chat request task-instance preconditions', () => {
     f.model.resolve(response('Must never run'));
     const result = await f.post(action, { expectedTaskCreatedAt: f.oldAt, expectedChatRevision: f.revision - 1 });
     expect(result.status).toBe(409);
-    expect(await result.json()).toMatchObject({ error: expect.stringContaining('聊天记录已更新') });
+    const body = await result.json();
+    expect(body).toMatchObject({ error: expect.stringContaining('聊天记录已更新') });
+    expect(body).not.toHaveProperty('code');
     expect(f.repo.appendMessage).not.toHaveBeenCalled();
     expect(f.streamTurn).not.toHaveBeenCalled();
   });

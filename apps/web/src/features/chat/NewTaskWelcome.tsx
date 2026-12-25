@@ -10,7 +10,8 @@ import {
 import { ActionButton } from '../../components/ui/ActionButton';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
 import { useTrackedState } from '../../components/ui/use-tracked-state';
-import { apiClient } from '../../services/api-client';
+import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
+import { markChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore, type MainRoute } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
@@ -193,8 +194,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
         if (ownsTask() && res.assistantMessage?.actionCards?.length === 0 && /失败|尚未配置/.test(res.assistantMessage.content)) {
           notify(res.assistantMessage.content, { kind: 'error', announce: true });
         }
-      } catch {
-        if (ownsTask()) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+      } catch (err) {
+        if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(task);
+        else if (ownsTask()) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
           : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
       } finally {
         handoff.finish(accepted, attempted);

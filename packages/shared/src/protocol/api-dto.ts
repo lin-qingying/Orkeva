@@ -66,6 +66,7 @@ export const TaskDetailResponseSchema = z.object({
 export type TaskDetailResponse = z.infer<typeof TaskDetailResponseSchema>;
 
 // Conversational Orchestrator
+export const CHAT_TASK_INSTANCE_CHANGED = 'task_instance_changed' as const;
 export const SendChatMessageRequestSchema = z.object({
   content: z.string().trim().min(1),
   model: z.string().optional(),

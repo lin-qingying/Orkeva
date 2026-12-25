@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { CHAT_TASK_INSTANCE_CHANGED } from '@orkeva/shared';
 import {
   compileNodeContext,
   isLiveToolNode,
@@ -253,7 +254,7 @@ type AssistantReply = {
 };
 
 export class ChatHistoryChangeError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 502, message: string) {
+  constructor(readonly status: 400 | 404 | 409 | 502, message: string, readonly code?: typeof CHAT_TASK_INSTANCE_CHANGED) {
     super(message);
   }
 }
@@ -292,7 +293,7 @@ export class ChatOrchestratorService {
   }
 
   private instanceChanged(): ChatHistoryChangeError {
-    return new ChatHistoryChangeError(409, '任务实例已变更，请重新打开任务后再重试。');
+    return new ChatHistoryChangeError(409, '任务实例已变更，请重新打开任务后再重试。', CHAT_TASK_INSTANCE_CHANGED);
   }
 
   private requireChatTask(taskId: string, expectedTaskCreatedAt?: number) {

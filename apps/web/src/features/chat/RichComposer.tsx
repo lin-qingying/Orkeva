@@ -50,6 +50,7 @@ import { captureChatNode, resolveChatNode } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
 import { createComposerDrafts, draftForTask, hasDraftContent, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint, type RetainedComposerDraft } from './composer-draft';
+import { isChatTaskInstanceConflicted, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
 import './composer-controls.css';
 
@@ -554,7 +555,7 @@ function OwnedRichComposer({
         // A file already granted by the browser remains in its own draft; if
         // the ID was superseded, keep its local bytes rather than upload them
         // into the replacement record's assets endpoint.
-        if (taskModel?.id && matchesIncarnation) {
+        if (taskModel?.id && matchesIncarnation && !isChatTaskInstanceConflicted(taskModel)) {
           const res = await apiClient.uploadTaskAsset(taskModel.id, {
             dataUrl,
             fileName: file.name,
@@ -794,13 +795,14 @@ function OwnedRichComposer({
   };
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
-  const canSend = modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending &&
+  const instanceBlocked = useChatTaskInstanceConflict(taskModel);
+  const canSend = !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending &&
     (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     const currentMode = useSettingsStore.getState().executionMode;
     if (!canSend || currentMode.phase !== 'ready' || currentMode.value !== executionMode) return;
     const state = useGraphStore.getState();
-    if (state.sendingMessage || state.loadingTask) return;
+    if (state.sendingMessage || state.loadingTask || isChatTaskInstanceConflicted(taskModel)) return;
     if (taskModel && (state.activeTaskId !== taskModel.id || state.activeTask?.createdAt !== taskModel.createdAt ||
         state.activeTask.projectId !== contextProjectId || state.getTaskVisit() !== visit)) return;
     const current = drafts.get(owner);

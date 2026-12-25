@@ -1,7 +1,7 @@
 import { sessionFetch } from './local-session';
 import { reviewDocumentStartError } from './review-document-start-error';
 import {
-  ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
+  CHAT_TASK_INSTANCE_CHANGED, ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
 } from '@orkeva/shared';
 import type {
   AppSettings,
@@ -76,6 +76,13 @@ export class ProviderRateConflict extends Error {
   }
 }
 
+export class ChatTaskInstanceChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChatTaskInstanceChangedError';
+  }
+}
+
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
 
 async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
@@ -94,6 +101,7 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
       throw new LockedReviewEdgeConflict(data.error);
     }
     const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    if (res.status === 409 && data?.code === CHAT_TASK_INSTANCE_CHANGED) throw new ChatTaskInstanceChangedError(message);
     if (res.status === 409 && data?.code === 'provider_rate_conflict') {
       const current = ProviderRateMutationResponseSchema.safeParse(data.current);
       if (current.success) throw new ProviderRateConflict(message, current.data.priceRate);

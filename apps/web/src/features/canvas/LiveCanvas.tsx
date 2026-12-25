@@ -39,7 +39,8 @@ import {
   type ContextMenuGroup, type ContextMenuItem, type ContextMenuOpening,
 } from '../../components/ui/ContextMenu';
 import { ActionButton } from '../../components/ui/ActionButton';
-import { apiClient } from '../../services/api-client';
+import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
+import { isChatTaskInstanceConflicted, markChatTaskInstanceConflict, useChatTaskInstanceConflict } from '../chat/chat-task-instance-conflict';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -148,6 +149,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeTask = useGraphStore((s) => s.activeTask);
+  const instanceBlocked = useChatTaskInstanceConflict(activeTask);
   const taskVisit = useGraphStore((s) => s.getTaskVisit());
   const canvasSettings = useSettingsStore((s) => s.settings?.canvas);
   const graph = useGraphStore((s) => s.graph);
@@ -557,7 +559,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   }));
 
   const handleRetryPlanning = async () => {
-    if (!activeTaskId || activeTask?.id !== activeTaskId || !graph?.rootGoal || retryingPlan) return;
+    if (!activeTaskId || activeTask?.id !== activeTaskId || !graph?.rootGoal || retryingPlan || isChatTaskInstanceConflicted(activeTask)) return;
     const isCurrent = () => {
       const state = useGraphStore.getState();
       return !state.loadingTask && state.activeTaskId === activeTaskId &&
@@ -574,7 +576,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         expectedTaskCreatedAt: activeTask.createdAt,
       });
     } catch (err) {
-      if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to retry planning', { kind: 'error' });
+      if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(activeTask);
+      else if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to retry planning', { kind: 'error' });
     } finally {
       if (isCurrent()) {
         setRetryingPlan(false);
@@ -1135,7 +1138,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
                   <ActionButton label={t('canvas.retryPlanning')} icon={<RotateCcw className="h-3 w-3" />}
                     variant="secondary"
                     size="xs"
-                    disabled={retryingPlan}
+                    disabled={retryingPlan || instanceBlocked}
                     onClick={() => void handleRetryPlanning()} />
                   <OpenChatAction variant="ghost" size="xs" />
                 </div>

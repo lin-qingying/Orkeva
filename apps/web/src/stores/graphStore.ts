@@ -28,6 +28,7 @@ import { apiClient, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useSettingsStore } from './settingsStore';
 import { useLayoutStore } from './layoutStore';
+import { isChatTaskInstanceConflicted } from '../features/chat/chat-task-instance-conflict';
 
 export type InspectorTab = 'context' | 'stream' | 'artifact';
 
@@ -432,12 +433,12 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     syncChatHistory: async () => {
       const { activeTaskId: taskId, activeTask, loadingTask } = get();
       const visit = taskVisit;
-      if (!taskId || loadingTask) return;
+      if (!taskId || loadingTask || isChatTaskInstanceConflicted(activeTask)) return;
       try {
         const { messages, revision } = await apiClient.getChatHistory(taskId);
         const current = get();
         if (current.activeTaskId === taskId && current.activeTask?.createdAt === activeTask?.createdAt &&
-            taskVisit === visit && !current.loadingTask) current.replaceMessages(messages, revision);
+            taskVisit === visit && !current.loadingTask && !isChatTaskInstanceConflicted(current.activeTask)) current.replaceMessages(messages, revision);
       } catch {
         // The next event or task details reload after reconnect can catch up.
       }
@@ -929,7 +930,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         return;
       }
 
-      if (event.taskId !== get().activeTaskId) return;
+      if (event.taskId !== get().activeTaskId || isChatTaskInstanceConflicted(get().activeTask)) return;
       const floor = replacementFloors.get(event.taskId);
       if (floor !== undefined && event.timestamp < floor) return;
       if (replacementLoadingVisit === taskVisit) {
