@@ -227,7 +227,7 @@ export async function exerciseCanvasToolRunActivation(browser, fixtures) {
     assert.equal(await run.getAttribute('aria-busy'), null);
     assert.equal(runs.length, 2);
 
-    const dedicated = btn(tool.getByRole('group', { name: 'Tool actions: Preview fixture', exact: true }), 'Open workbench');
+    const dedicated = btn(tool.getByRole('group', { name: 'Tool actions: Preview fixture', exact: true }), 'Open workbench: Preview fixture');
     await dedicated.click();
     await panel.waitFor();
     await btn(panel, 'Close').click();

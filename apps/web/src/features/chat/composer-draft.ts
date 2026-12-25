@@ -16,10 +16,27 @@ type Fields = {
   nodeReference: ChatNodeReference | null;
 };
 type Revision = keyof Pick<Fields, 'value' | 'modeHint' | 'nodeReference'>;
-export type ComposerDraft = Fields & { revision: Readonly<Record<Revision, number>>; pending: boolean };
+export type RetainedComposerDraft = Fields & { id: number; kind: 'unconfirmed' | 'retained' };
+export type ComposerDraft = Fields & { revision: Readonly<Record<Revision, number>>; pending: boolean; retained: readonly RetainedComposerDraft[] };
+const fields = (draft: Fields): Fields => ({
+  value: draft.value, attachments: draft.attachments, pickedModel: draft.pickedModel,
+  reasoningEffort: draft.reasoningEffort, modeHint: draft.modeHint, nodeReference: draft.nodeReference,
+});
+export const hasDraftContent = (draft: Fields) => Boolean(draft.value.length || draft.attachments.length || draft.modeHint || draft.nodeReference);
+const sameMaterial = (a: Fields, b: Fields) =>
+  a.value === b.value && a.modeHint === b.modeHint && a.nodeReference === b.nodeReference &&
+  a.pickedModel?.value === b.pickedModel?.value && a.reasoningEffort === b.reasoningEffort &&
+  a.attachments.length === b.attachments.length && a.attachments.every((item, i) => item === b.attachments[i]);
+
+function forTask<T extends Fields>(draft: T, taskId: string): T {
+  return {...draft, pickedModel: draft.pickedModel ? {...draft.pickedModel, scope: 'task:' + taskId} : undefined};
+}
+export function draftForTask(draft: ComposerDraft, taskId: string): ComposerDraft {
+  return { ...forTask(draft, taskId), retained: draft.retained.map(item => forTask(item, taskId)) };
+}
 const initial: ComposerDraft = {
   value: '', attachments: [], pickedModel: undefined, reasoningEffort: '', modeHint: null, nodeReference: null,
-  revision: { value: 0, modeHint: 0, nodeReference: 0 }, pending: false,
+  revision: { value: 0, modeHint: 0, nodeReference: 0 }, pending: false, retained: [],
 };
 
 /** Session-local drafts; no persistence or sharing across task identities.
@@ -29,6 +46,10 @@ export const taskComposerOwner = (task: Pick<TaskSummary, 'id' | 'createdAt'>) =
 
 export function createComposerDrafts() {
   const drafts = new Map<string, ComposerDraft>();
+  const redirects = new Map<string, (update: SetStateAction<DraftAttachment[]>) => void>();
+  let retainedId = 0;
+  const retain = (draft: Fields, kind: RetainedComposerDraft['kind']): RetainedComposerDraft =>
+    ({...fields(draft), id: ++retainedId, kind});
   const listeners = new Set<() => void>();
   const get = (owner: string) => drafts.get(owner) ?? initial;
   const publish = (owner: string, next: ComposerDraft) => {
@@ -36,6 +57,8 @@ export function createComposerDrafts() {
     for (const listener of [...listeners]) listener();
   };
   function set<K extends keyof Fields>(owner: string, field: K, update: SetStateAction<Fields[K]>) {
+    const redirect = field === 'attachments' ? redirects.get(owner) : undefined;
+    if (redirect) { redirect(update as SetStateAction<DraftAttachment[]>); return; }
     const before = get(owner);
     const value = typeof update === 'function' ? (update as (prior: Fields[K]) => Fields[K])(before[field]) : update;
     if (Object.is(before[field], value)) return;
@@ -52,7 +75,7 @@ export function createComposerDrafts() {
       publish(owner, { ...before, pending: true });
       return before;
     },
-    finish(owner: string, submitted: ComposerDraft, accepted: boolean) {
+    finish(owner: string, submitted: ComposerDraft, accepted: boolean, retainFailure?: RetainedComposerDraft['kind']) {
       const current = get(owner);
       if (!current.pending) return;
       const same = (field: Revision) => current.revision[field] === submitted.revision[field];
@@ -67,14 +90,46 @@ export function createComposerDrafts() {
         modeHint: same('modeHint') ? null : current.modeHint,
         nodeReference: same('nodeReference') ? null : current.nodeReference,
         attachments: current.attachments.filter(attachment => !submitted.attachments.includes(attachment)),
-      } : { ...current, pending: false });
+        retained: current.retained.map(item => ({...item, attachments: item.attachments.filter(att => !submitted.attachments.includes(att))})),
+      } : { ...current, pending: false,
+        retained: retainFailure && !sameMaterial(current, submitted) && hasDraftContent(submitted)
+          ? [...current.retained, retain(submitted, retainFailure)] : current.retained,
+      });
+    },
+    /** Only a deliberately created task can inherit a welcome draft. A collision never overwrites its existing editor. */
+    adopt(owner: string, source: ComposerDraft, taskId: string, pending: boolean) {
+      const current = get(owner);
+      if (current.pending || hasDraftContent(current) || current.retained.length) return false;
+      const adopted = draftForTask(source, taskId);
+      publish(owner, {...adopted, pending,
+        retained: adopted.retained.map(item => retain(item, item.kind))});
+      return true;
+    },
+    forwardAttachments(owner: string, apply: (update: SetStateAction<DraftAttachment[]>) => void) {
+      redirects.set(owner, apply);
+    },
+    restore(owner: string, id: number) {
+      const current = get(owner);
+      if (current.pending) return false;
+      const selected = current.retained.find(item => item.id === id);
+      if (!selected) return false;
+      const other = current.retained.filter(item => item.id !== id);
+      if (hasDraftContent(current)) other.push(retain(current, 'retained'));
+      publish(owner, { ...current, ...fields(selected), retained: other,
+        revision: { value: current.revision.value + 1, modeHint: current.revision.modeHint + 1,
+          nodeReference: current.revision.nodeReference + 1 } });
+      return true;
     },
     // An exact current submission may not include a stale reference from a different repository.
     reconcileProject(owner: string, projectId: string | null) {
       const current = get(owner);
-      const retained = current.attachments.filter(item => item.draftProjectId === undefined || item.draftProjectId === projectId);
-      if (retained.length !== current.attachments.length) set(owner, 'attachments', retained);
-      return retained.length !== current.attachments.length;
+      const keep = (item: DraftAttachment) => item.draftProjectId === undefined || item.draftProjectId === projectId;
+      const attachments = current.attachments.filter(keep);
+      const retained = current.retained.map(item => ({...item, attachments: item.attachments.filter(keep)}));
+      const changed = attachments.length !== current.attachments.length ||
+        retained.some((item, i) => item.attachments.length !== current.retained[i]?.attachments.length);
+      if (changed) publish(owner,{...current,attachments,retained});
+      return changed;
     },
   };
 }

@@ -82,7 +82,7 @@ async function exercise(browser,{url,projectRoot,zh}) {
   };
   const open=async n=>{
     const card=page.getByTestId('rf__node-'+n.id);
-    const opener=btn(card,zh?'打开交互工作台':'Open workbench').filter({hasText:zh?'打开交互工作台':'Open workbench'});
+    const opener=btn(card,(zh?'打开交互工作台：':'Open workbench: ')+n.title).filter({hasText:zh?'打开交互工作台':'Open workbench'});
     await opener.click();
     const dialog=page.getByRole('dialog',{name:n.title,exact:true});
     const command=dialog.getByRole('textbox',{name:zh?'终端命令':'Terminal command',exact:true});

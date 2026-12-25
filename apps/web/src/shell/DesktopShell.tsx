@@ -20,6 +20,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useProviderStore } from '../stores/providerStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
+import { sameTaskRecord } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { NotificationCenter } from '../subsystems/notifications/NotificationCenter';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
@@ -65,6 +66,8 @@ export function DesktopShell() {
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeTask = useGraphStore((s) => s.activeTask);
+  const activeSummary = useTaskStore(s => s.tasks.find(task => task.id === activeTaskId) ??
+    s.archivedTasks.find(task => task.id === activeTaskId));
   const graph = useGraphStore((s) => s.graph);
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const notify = useNotificationStore((s) => s.notify);
@@ -85,8 +88,13 @@ export function DesktopShell() {
   }, [loadTasks]);
 
   useEffect(() => {
-    if (activeTask) upsertTaskFromEvent(activeTask);
-  }, [activeTask, upsertTaskFromEvent]);
+    if (!activeTask) return;
+    // The task list and the active graph have one metadata authority. HTTP
+    // receipts must update the active title even without a live socket.
+    if (activeSummary && sameTaskRecord(activeSummary, activeTask) && activeSummary.updatedAt >= activeTask.updatedAt) {
+      if (activeSummary !== activeTask) applyEvent({ type: 'task.updated', timestamp: activeSummary.updatedAt, task: activeSummary });
+    } else upsertTaskFromEvent(activeTask);
+  }, [activeTask, activeSummary, applyEvent, upsertTaskFromEvent]);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,8 +140,10 @@ export function DesktopShell() {
       }
     });
     const offEvent = wsClient.onEvent((event) => {
-      if (event.type === 'task.updated') upsertTaskFromEvent(event.task);
-      applyEvent(event);
+      if (event.type === 'task.updated') {
+        const accepted = upsertTaskFromEvent(event.task);
+        if (accepted) applyEvent({ ...event, task: accepted });
+      } else applyEvent(event);
     });
 
     return () => {

@@ -391,6 +391,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
       return {
         id: n.id,
         type: 'orkeva',
+        ariaLabel: canvasNodeTargetName(graph.nodes, n, isZh),
         position: boxPreview?.[n.id] ?? layoutPositions[n.id] ?? n.position,
         selected: n.id === selectedNodeId || moveNodeIds.has(n.id),
         className: moveNodeIds.has(n.id) ? 'orkeva-box-move-node' : undefined,
@@ -398,7 +399,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         data: { node: n, highlightState, isShaking: Boolean(shakingNodes[n.id]) },
       };
     });
-  }, [graph, boxPreview, layoutPositions, selectedNodeId, moveNodeIds, upstreamChain, shakingNodes]);
+  }, [graph, boxPreview, layoutPositions, selectedNodeId, moveNodeIds, upstreamChain, shakingNodes, isZh]);
 
   const flowEdges: ContextFlowEdge[] = useMemo(() => {
     if (!graph) return [];

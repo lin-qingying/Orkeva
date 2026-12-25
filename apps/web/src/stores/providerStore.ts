@@ -357,7 +357,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     fetchModels: async (id, override) => {
       const startedAt = rateVersion;
       const res = await apiClient.fetchProviderModels(id, override);
-      if (res.provider) {
+      if (res.provider && !override) {
         const refresh = preserveSettledRate(res.provider, startedAt);
         set(state => replaceProviderMembership(state, state.providers.map(p => p.id === id ? refresh : p)));
       }

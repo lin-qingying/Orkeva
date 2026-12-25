@@ -135,7 +135,7 @@ async function fixture(browser, { url, projectRoot }) {
   const controls = (task, key) => {
     const node = records[task].nodes[key];
     const card = page.getByTestId('rf__node-' + node.id);
-    const opener = btn(card, 'Open workbench').filter({ hasText: /^Open workbench$/ });
+    const opener = btn(card, 'Open workbench: ' + node.title).filter({ hasText: /^Open workbench$/ });
     const dialog = dialogFor(node);
     return { node, card, opener, dialog, input: dialog.getByRole('textbox', { name: 'Terminal input', exact: true }),
       commandInput: dialog.getByRole('textbox', { name: 'Terminal command', exact: true }),

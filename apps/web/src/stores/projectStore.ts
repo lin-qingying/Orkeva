@@ -83,9 +83,10 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
   },
 
   deleteProject: async (id) => {
-    await apiClient.deleteProject(id);
-    set((s) => ({
-      projects: s.projects.filter((p) => p.id !== id),
-    }));
+    const opening = get().projects.find(project => project.id === id);
+    if (!opening) throw new Error('Project is no longer available.');
+    const receipt = await apiClient.deleteProject(id);
+    if (receipt?.ok !== true) throw new Error('Project deletion was not confirmed.');
+    set(s => ({ projects: s.projects.filter(project => !sameProjectRecord(project, opening)) }));
   },
 }));

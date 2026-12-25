@@ -175,6 +175,29 @@ describe('network diagnostics and provider probes', () => {
     expect(store.getRaw('fixture')?.lastError).toBe('HTTP 401');
   });
 
+  it('never persists a draft discovery failure over the stored provider diagnostic', async () => {
+    const store = providerStore();
+    store.upsert({ ...provider, lastError: 'HTTP 401', lastFetchedAt: 17 });
+    const saved = structuredClone(store.getRaw(provider.id));
+    const draft = ProviderConfigSchema.parse({
+      ...provider, endpoints: { gemini: 'https://fixture-new.invalid/v1beta' },
+      keys: [{ id: 'fixture-key', apiKey: 'new-fixture-only-key' }],
+    });
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await expect(store.fetchModels(provider.id, draft)).resolves.toMatchObject({ result: { ok: false, message: 'HTTP 503' } });
+    expect(store.getRaw(provider.id)).toEqual(saved);
+    mockedFetch.mockRejectedValueOnce(new Error('Synthetic upstream network failure'));
+    await expect(store.fetchModels(provider.id, draft)).resolves.toMatchObject({ result: { ok: false } });
+    expect(store.getRaw(provider.id)).toEqual(saved);
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify({ models: [{ name: 'models/fresh-draft' }] })));
+    await expect(store.fetchModels(provider.id, draft)).resolves.toMatchObject({ result: { ok: true } });
+    expect(store.getRaw(provider.id)).toEqual(saved);
+    // A genuine saved-provider check retains the existing diagnostic behavior.
+    mockedFetch.mockResolvedValueOnce(new Response(null, { status: 502 }));
+    await expect(store.fetchModels(provider.id)).resolves.toMatchObject({ result: { ok: false, message: 'HTTP 502' } });
+    expect(store.getRaw(provider.id)?.lastError).toBe('HTTP 502');
+  });
+
   it('keeps only safe status information from a previously persisted provider diagnostic', () => {
     const dir = tmpDir();
     fs.writeFileSync(path.join(dir, 'providers.json'), JSON.stringify({

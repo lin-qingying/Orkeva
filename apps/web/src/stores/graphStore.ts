@@ -723,7 +723,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     applyEvent: (event) => {
       const now = Date.now();
       if (event.type === 'task.updated') {
-        if (get().activeTaskId === event.task.id) {
+        const active = get().activeTask;
+        if (get().activeTaskId === event.task.id && (active
+            ? active.createdAt === event.task.createdAt && active.updatedAt <= event.task.updatedAt
+            : openingCreatedAt === undefined || openingCreatedAt === event.task.createdAt)) {
           set({ activeTask: event.task });
         }
         return;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createComposerDrafts, payloadAttachments, taskComposerOwner } from './composer-draft';
+import { createComposerDrafts, draftForTask, payloadAttachments, taskComposerOwner } from './composer-draft';
 
 describe('composer draft ownership', () => {
   const a = taskComposerOwner({ id: 'same', createdAt: 1 });
@@ -54,4 +54,45 @@ describe('composer draft ownership', () => {
     expect(store.get(a)).toMatchObject({ value: 'Keep text', pickedModel: { value: 'fixture/explicit' }, reasoningEffort: 'high', attachments: [local, asset] });
     expect(payloadAttachments([relative])).toEqual([{kind:'file', label:'a.txt',value:'a.txt'}]);
   });
+  it('deliberately hands a welcome draft to one exact new task and holds later edits across the initial request', () => {
+    const welcome = createComposerDrafts(), tasks = createComposerDrafts();
+    welcome.set('welcome','value','Original submitted');
+    welcome.set('welcome','pickedModel',{scope:'project:alpha',value:'fixture/model'});
+    const originalFile = {kind:'file' as const,label:'original',value:'original',mimeType:'text/plain',content:'old'};
+    welcome.set('welcome','attachments',[originalFile]);
+    const first = welcome.begin('welcome')!;
+    const laterFile = {kind:'file' as const,label:'later',value:'later',mimeType:'text/plain',content:'new'};
+    welcome.set('welcome','value','Newer draft');
+    welcome.set('welcome','attachments',[originalFile,laterFile]);
+    expect(tasks.adopt(a,welcome.get('welcome'),'same',true)).toBe(true);
+    expect(tasks.adopt(a,first,'same',true)).toBe(false);
+    expect(tasks.get(a)).toMatchObject({value:'Newer draft',pending:true,pickedModel:{scope:'task:same',value:'fixture/model'}});
+    expect(tasks.begin(a)).toBeUndefined();
+    const original = draftForTask(first,'same');
+    tasks.finish(a,original,false,'unconfirmed');
+    const state = tasks.get(a);
+    expect(state).toMatchObject({value:'Newer draft',pending:false,retained:[{kind:'unconfirmed',value:'Original submitted',attachments:[originalFile]}]});
+    expect(tasks.restore(a,state.retained[0]!.id)).toBe(true);
+    expect(tasks.get(a)).toMatchObject({value:'Original submitted',retained:[{kind:'retained',value:'Newer draft'}]});
+    const retry = tasks.begin(a)!;
+    tasks.finish(a,retry,true);
+    expect(tasks.get(a)).toMatchObject({value:'',retained:[{kind:'retained',value:'Newer draft',attachments:[laterFile]}]});
+    tasks.restore(a,tasks.get(a).retained[0]!.id);
+    expect(tasks.get(a)).toMatchObject({value:'Newer draft',attachments:[laterFile],retained:[]});
+  });
+  it('stale created task keeps its submitted snapshot, but pending local files of deliberate transfer follow the owner', () => {
+    const welcome = createComposerDrafts(), tasks = createComposerDrafts();
+    welcome.set('welcome','value','Before');
+    const submitted = welcome.begin('welcome')!;
+    welcome.set('welcome','value','Later');
+    tasks.adopt(a,submitted,'same',false);
+    expect(tasks.get(a)).toMatchObject({value:'Before',pending:false});
+    tasks.adopt(b,welcome.get('welcome'),'different',true);
+    welcome.forwardAttachments('welcome',update => tasks.set(b,'attachments',update));
+    const file = {kind:'file' as const,label:'late',value:'late',mimeType:'text/plain'};
+    welcome.set('welcome','attachments',prev => [...prev,file]);
+    expect(tasks.get(a).attachments).toEqual([]);
+    expect(tasks.get(b).attachments).toEqual([file]);
+  });
+
 });

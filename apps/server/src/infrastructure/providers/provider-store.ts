@@ -444,7 +444,7 @@ export class LocalProviderStore {
 
       if (!response.ok) {
         const msg = httpFailureDiagnostic(response);
-        if (this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
+        if (!override && this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
         return {
           result: { ok: false, protocol, endpointTested, effectiveProxy, latencyMs, message: msg },
         };
@@ -506,7 +506,7 @@ export class LocalProviderStore {
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
       const msg = networkErrorDiagnostic(err);
-      if (this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
+      if (!override && this.getRaw(providerId)) this.patch(providerId, { lastError: msg });
       return {
         result: { ok: false, protocol, endpointTested, latencyMs, message: msg },
       };

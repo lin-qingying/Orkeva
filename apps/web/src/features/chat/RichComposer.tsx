@@ -48,7 +48,7 @@ import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { captureChatNode, resolveChatNode } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
-import { createComposerDrafts, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint } from './composer-draft';
+import { createComposerDrafts, draftForTask, hasDraftContent, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint, type RetainedComposerDraft } from './composer-draft';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
 import './composer-controls.css';
 
@@ -261,6 +261,11 @@ export interface ComposerSubmitPayload {
   selectedNodeId?: string;
 }
 
+export type ComposerSubmission = {
+  transferToTask: (task: TaskSummary, sendWhileActive: boolean) =>
+    { finish: (accepted: boolean, attempted: boolean) => void } | undefined;
+};
+
 interface RichComposerProps {
   projectId: string | null;
   // Undefined for new tasks; null while an existing task is loading.
@@ -276,7 +281,7 @@ interface RichComposerProps {
   onOpenCanvas?: () => void;
   onSpawnToolNode?: (toolKind: ToolNodeKind) => void;
   onStop?: () => void;
-  onSubmit: (payload: ComposerSubmitPayload) => Promise<boolean>;
+  onSubmit: (payload: ComposerSubmitPayload, submission: ComposerSubmission) => Promise<boolean>;
 }
 
 export function RichComposer(props: RichComposerProps) {
@@ -361,6 +366,9 @@ function OwnedRichComposer({
   const [modeHint, setModeHint] = useComposerField(drafts, owner, 'modeHint');
   const readPending = useCallback(() => drafts.get(owner).pending, [drafts, owner]);
   const draftPending = useSyncExternalStore(drafts.subscribe, readPending, readPending);
+  const readRetained = useCallback(() => drafts.get(owner).retained, [drafts, owner]);
+  const retainedDrafts = useSyncExternalStore(drafts.subscribe, readRetained, readRetained);
+  const [restoreIntent, setRestoreIntent] = useState<RetainedComposerDraft | null>(null);
 
   // Portal-positioned dropdowns (zero CSS transform conflict!)
   const projectMenuId = useId();
@@ -803,11 +811,23 @@ function OwnedRichComposer({
         attachments: payloadAttachments(submitted.attachments),
         ...(explicitNode && { selectedNodeId: explicitNode.id }),
       };
-      accepted = await onSubmit(payload);
+      accepted = await onSubmit(payload, {
+        transferToTask: (task, sendWhileActive) => {
+          if (taskModel !== undefined) return undefined;
+          const targetOwner = taskComposerOwner(task);
+          const source = sendWhileActive ? drafts.get(owner) : submitted;
+          if (!taskComposerDrafts.adopt(targetOwner, source, task.id, sendWhileActive)) return undefined;
+          if (sendWhileActive) drafts.forwardAttachments(owner, update => taskComposerDrafts.set(targetOwner, 'attachments', update));
+          const original = draftForTask(submitted, task.id);
+          return { finish: (ok, attempted) => {
+            if (sendWhileActive) taskComposerDrafts.finish(targetOwner, original, ok, attempted ? 'unconfirmed' : 'retained');
+          }};
+        },
+      });
     } catch {
       // The submitting view reports its own failure. The exact draft remains.
     } finally {
-      drafts.finish(owner, submitted, accepted);
+      drafts.finish(owner, submitted, accepted, taskModel ? 'unconfirmed' : undefined);
     }
   };
 
@@ -1230,6 +1250,30 @@ function OwnedRichComposer({
           />
 
           <ExecutionModeFeedback />
+          {retainedDrafts.map((retained, index) => {
+            const label = retained.kind === 'unconfirmed'
+              ? (isZh ? '恢复未确认草稿' : 'Restore unconfirmed draft')
+              : (isZh ? '恢复保留草稿' : 'Restore retained draft');
+            const named = retainedDrafts.length > 1 ? label + ' (' + (index + 1) + ')' : label;
+            return <div key={retained.id} className="flex min-w-0 flex-wrap items-center gap-1 text-[11px]">
+              <span className="min-w-0 flex-1 truncate text-[var(--text-muted)]">
+                {retained.kind === 'unconfirmed' ? (isZh ? '早先消息未获确认，请先检查对话。' : 'An earlier message was not confirmed. Check the conversation before retrying.')
+                  : (isZh ? '还有一份保留草稿。' : 'Another unsent draft is retained.')}
+              </span>
+              <ActionButton label={named} variant="ghost" size="xs" touchTarget="comfortable" disabled={draftPending || sending}
+                onClick={() => {
+                  if (hasDraftContent(drafts.get(owner))) setRestoreIntent(retained);
+                  else if (drafts.restore(owner, retained.id)) {
+                    const el = textareaRef.current;
+                    const previousFocus = el?.ownerDocument.activeElement;
+                    requestAnimationFrame(() => {
+                      if (el?.isConnected && textareaRef.current === el &&
+                          [el, el.ownerDocument.body, previousFocus].includes(el.ownerDocument.activeElement)) { el.focus({preventScroll:true}); el.setSelectionRange(el.value.length, el.value.length); }
+                    });
+                  }
+                }}>{named}</ActionButton>
+            </div>;
+          })}
           {/* Attachments, flexible model controls, and a protected submit slot. */}
           <div className="orkeva-composer-controls mt-2.5">
             {/* Left: Extensible Scrollable `+` Button */}
@@ -1304,7 +1348,7 @@ function OwnedRichComposer({
                 className="!size-8 !rounded-full !p-0" />
             ) : (
               <IconButton size="md" variant="primary" touchTarget="comfortable" label={t('composer.send')}
-                icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} disabled={!canSend} onClick={() => void handleSend()}
+                icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} disabled={!canSend} aria-busy={draftPending || undefined} onClick={() => void handleSend()}
                 className="!size-8 !rounded-full !p-0" />
             )}
           </div>
@@ -1453,6 +1497,14 @@ function OwnedRichComposer({
           </div>
         </div>, document.body,
       )}
+      {restoreIntent && <ConfirmDialog open
+        title={restoreIntent.kind === 'unconfirmed' ? (isZh ? '切换到未确认草稿？' : 'Switch to unconfirmed draft?')
+          : (isZh ? '切换到保留草稿？' : 'Switch to retained draft?')}
+        description={isZh ? '当前草稿会单独保留，不会发送任何消息。' : 'Your current draft will be retained separately. No message is sent.'}
+        cancelLabel={t('common.cancel')} confirmLabel={isZh ? '切换草稿' : 'Switch draft'}
+        returnFocus={textareaRef.current}
+        onConfirm={() => { if (drafts.restore(owner, restoreIntent.id)) drafts.reconcileProject(owner, contextProjectId); }}
+        onClose={() => setRestoreIntent(null)} />}
       {starterIntent && <ConfirmDialog open
         title={isZh ? '替换当前草稿？' : 'Replace current draft?'}
         description={isZh ? '此操作将替换已输入的文本。附件、模型及思考强度将保留。'

@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import type {
   AuthHeaderStrategy,
   KeyRoutingStrategy,
@@ -41,6 +41,7 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { ModelBrowserDialog } from './ModelBrowserDialog';
 import { ModelConfigDialog } from './ModelConfigDialog';
 import { ProviderChatStreamingSetting } from './ProviderChatStreamingSetting';
+import { createProviderDiscoveryAuthority } from './provider-discovery-authority';
 import { boundedProviderInt, equalProviderDraft, hasInvalidProviderNumbers, isCompleteProviderNumber, prepareProviderDraft, rebaseProviderDraft } from './provider-editor-draft';
 
 interface ProviderEditorProps {
@@ -80,9 +81,9 @@ export function ProviderEditor({
   const setHasUnsavedSettingsDraft = useLayoutStore((s) => s.setHasUnsavedSettingsDraft);
   const notify = useNotificationStore((s) => s.notify);
 
-  const [draft, setDraft, liveDraft] = useTrackedState(() => structuredClone(provider));
+  const [draft, writeDraft, liveDraft] = useTrackedState(() => structuredClone(provider));
   const [savedProvider, setSavedProvider, liveSavedProvider] = useTrackedState<ProviderConfig | null>(() => isNew ? null : provider);
-  const [timeoutInput, setTimeoutInput, liveTimeout] = useTrackedState(String(provider.timeoutMs));
+  const [timeoutInput, writeTimeoutInput, liveTimeout] = useTrackedState(String(provider.timeoutMs));
   const [concurrencyInput, setConcurrencyInput, liveConcurrency] = useTrackedState(String(provider.maxConcurrency));
   const [retriesInput, setRetriesInput, liveRetries] = useTrackedState(String(provider.maxRetries));
   const [weightInputs, setWeightInputs, liveWeights] = useTrackedState<Record<string, string>>({});
@@ -90,10 +91,35 @@ export function ProviderEditor({
   const [saving, setSaving] = useState(false);
   const lifetime = useRef<symbol | null>(null);
   const inFlightSave = useRef<symbol | null>(null);
-  const [fetching, setFetching] = useState(false);
-  const [probeResult, setProbeResult] = useState<ProviderProbeResult | null>(null);
+  const [authority] = useState(() => createProviderDiscoveryAuthority(provider, String(provider.timeoutMs)));
+  const [discovery, setDiscovery, liveDiscovery] = useTrackedState<{
+    generation: number;
+    fetching: boolean;
+    probeResult: ProviderProbeResult | null;
+    catalog: ProviderModelEntry[];
+  }>({ generation: 0, fetching: false, probeResult: null, catalog: [] });
+  const { fetching, probeResult, catalog: discoveredCatalog } = discovery;
   const [browserOpen, setBrowserOpen, liveBrowserOpen] = useTrackedState(false);
-  const [discoveredCatalog, setDiscoveredCatalog] = useState<ProviderModelEntry[]>([]);
+
+  const clearDiscovery = useCallback(() => {
+    setDiscovery({ generation: authority.generation, fetching: false, probeResult: null, catalog: [] });
+  }, [authority, setDiscovery]);
+  const setDraft = useCallback((update: SetStateAction<ProviderConfig>) => {
+    let next = typeof update === 'function' ? update(liveDraft.current) : update;
+    if (authority.synchronize(next, liveTimeout.current)) {
+      clearDiscovery();
+      next = { ...next, lastFetchedAt: undefined, lastError: undefined };
+    }
+    writeDraft(next);
+  }, [authority, clearDiscovery, liveDraft, liveTimeout, writeDraft]);
+  const setTimeoutInput = useCallback((update: SetStateAction<string>) => {
+    const next = typeof update === 'function' ? update(liveTimeout.current) : update;
+    if (authority.synchronize(liveDraft.current, next)) {
+      clearDiscovery();
+      writeDraft(current => ({ ...current, lastFetchedAt: undefined, lastError: undefined }));
+    }
+    writeTimeoutInput(next);
+  }, [authority, clearDiscovery, liveDraft, liveTimeout, writeDraft, writeTimeoutInput]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [moreEndpointsOpen, setMoreEndpointsOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
@@ -117,9 +143,10 @@ export function ProviderEditor({
     return () => {
       lifetime.current = null;
       inFlightSave.current = null;
+      authority.revoke();
       setHasUnsavedSettingsDraft(false);
     };
-  }, [setHasUnsavedSettingsDraft]);
+  }, [authority, setHasUnsavedSettingsDraft]);
 
   useLayoutEffect(() => {
     setHasUnsavedSettingsDraft(isDirty);
@@ -245,64 +272,85 @@ export function ProviderEditor({
   };
 
   const handleFetchModels = async (openBrowser = true) => {
+    const owner = lifetime.current;
+    if (!owner) return;
+    const request = authority.begin();
+    if (!request) return; // Single-flight for this connection configuration.
     if (openBrowser) setBrowserOpen(true);
-    setFetching(true);
+    const snapshot = readDraft();
+    const submitted = prepareProviderDraft(snapshot.draft, snapshot.raw);
+    const stillOwns = () => lifetime.current === owner && authority.owns(request);
+    const fail = (message: string, result?: ProviderProbeResult) => {
+      if (!stillOwns()) return;
+      setDiscovery({
+        generation: authority.generation, fetching: false, catalog: [],
+        probeResult: result ?? { ok: false, protocol: submitted.primaryProtocol, endpointTested: '', latencyMs: 0, message },
+      });
+      notify(message, { kind: 'error' });
+    };
+    // Clear old success and its selection surface before the new request;
+    // no further model can be picked from a stale or pending result.
+    setDiscovery({ generation: authority.generation, fetching: true, probeResult: null, catalog: [] });
+    const genericFailure = locale === 'zh-CN' ? '拉取模型失败。' : 'Fetch models failed.';
     try {
-      const res = await fetchModels(draft.id, draft);
-      setProbeResult(res.result);
+      if (!isCompleteProviderNumber(snapshot.raw.timeoutInput)) {
+        fail(locale === 'zh-CN' ? '请先填写完整的超时时间。' : 'Enter a complete timeout before fetching models.');
+        return;
+      }
+      const res = await fetchModels(submitted.id, submitted);
+      if (!stillOwns()) return;
       if (res.result.ok && res.result.fetchedModels) {
-        setDiscoveredCatalog(res.result.fetchedModels);
-        const byId = new Map(res.result.fetchedModels.map((m) => [m.id, m]));
-        setDraft((d) => ({
-          ...d,
-          models: d.models.map((m) => {
-            const fresh = byId.get(m.id);
-            if (!fresh) return m;
-            // Always preserve user's picked toggle and any user-edited overrides
-            if (m.userEdited) {
-              return { ...fresh, ...m, picked: m.picked };
-            }
+        const catalog = res.result.fetchedModels;
+        setDiscovery({ generation: authority.generation, fetching: false, probeResult: res.result, catalog });
+        const byId = new Map(catalog.map(model => [model.id, model]));
+        setDraft(current => ({
+          ...current,
+          models: current.models.map(model => {
+            const fresh = byId.get(model.id);
+            if (!fresh) return model;
+            // Keep the user's current selections and edits; discovery only
+            // enriches matching existing rows and never silently adds models.
+            if (model.userEdited) return { ...fresh, ...model, picked: model.picked };
             return {
-              ...fresh,
-              picked: m.picked,
-              displayName: m.displayName || fresh.displayName,
-              protocolOverride: m.protocolOverride ?? fresh.protocolOverride,
-              temperatureOverride: m.temperatureOverride ?? fresh.temperatureOverride,
+              ...fresh, picked: model.picked,
+              displayName: model.displayName || fresh.displayName,
+              protocolOverride: model.protocolOverride ?? fresh.protocolOverride,
+              temperatureOverride: model.temperatureOverride ?? fresh.temperatureOverride,
             };
           }),
           lastFetchedAt: Date.now(),
           lastError: undefined,
         }));
       } else {
-        notify(res.result.message, { kind: 'error' });
+        fail(res.result.ok ? genericFailure : res.result.message, res.result.ok ? undefined : res.result);
       }
     } catch {
-      const message = 'Fetch models failed';
-      setProbeResult({
-        ok: false,
-        protocol: draft.primaryProtocol,
-        endpointTested: '',
-        latencyMs: 0,
-        message,
-      });
-      notify(message, { kind: 'error' });
+      fail(genericFailure);
     } finally {
-      setFetching(false);
+      authority.finish(request);
     }
   };
 
+  // An old DOM event must not add a model by ID from a retired catalog (even
+  // when a replacement catalog contains a row with the same ID).
+  const readyCatalog = () => lifetime.current && liveDiscovery.current === discovery &&
+    !discovery.fetching && discovery.probeResult?.ok ? discovery.catalog : null;
+
   const handleAddFromBrowser = (model: ProviderModelEntry) => {
-    setDraft((d) => {
-      if (d.models.some((x) => x.id === model.id)) return d;
-      return { ...d, models: [...d.models, { ...model, picked: true }] };
-    });
+    const fresh = readyCatalog()?.find(row => row.id === model.id);
+    if (!fresh) return;
+    setDraft(current => current.models.some(row => row.id === fresh.id) ? current
+      : { ...current, models: [...current.models, { ...fresh, picked: true }] });
   };
 
   const handleAddBatchFromBrowser = (models: ProviderModelEntry[]) => {
-    setDraft((d) => {
-      const existing = new Set(d.models.map((x) => x.id));
-      const toAdd = models.filter((m) => !existing.has(m.id)).map((m) => ({ ...m, picked: true }));
-      return { ...d, models: [...d.models, ...toAdd] };
+    const catalog = readyCatalog();
+    if (!catalog) return;
+    const selected = new Set(models.map(row => row.id));
+    setDraft(current => {
+      const existing = new Set(current.models.map(row => row.id));
+      const toAdd = catalog.filter(row => selected.has(row.id) && !existing.has(row.id)).map(row => ({ ...row, picked: true }));
+      return { ...current, models: [...current.models, ...toAdd] };
     });
   };
 
@@ -967,6 +1015,7 @@ export function ProviderEditor({
 
       {/* Dedicated Searchable Upstream Model Browser (Built for 500+ model providers) */}
       <ModelBrowserDialog
+        key={discovery.generation}
         open={browserOpen}
         providerName={draft.name}
         catalogModels={discoveredCatalog}
@@ -975,7 +1024,7 @@ export function ProviderEditor({
         probeResult={probeResult}
         onRefresh={() => handleFetchModels(false)}
         onAddModel={handleAddFromBrowser}
-        onRemoveModel={handleRemoveModel}
+        onRemoveModel={modelId => { if (readyCatalog()?.some(row => row.id === modelId)) handleRemoveModel(modelId); }}
         onAddBatch={handleAddBatchFromBrowser}
         onClose={() => setBrowserOpen(false)}
       />

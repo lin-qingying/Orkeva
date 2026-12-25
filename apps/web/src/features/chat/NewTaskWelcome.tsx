@@ -18,7 +18,7 @@ import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
-import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
+import { RichComposer, type ComposerSubmitPayload, type ComposerSubmission } from './RichComposer';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 
 type BlankCanvasOpening = Readonly<{
@@ -46,6 +46,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const [registrationOwner] = useState(() => Symbol('new-task-composer'));
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
   const submittingRef = useRef(false);
+  const projectGeneration = useRef(0);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -58,7 +59,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   const selectProject = (id: string | null) => {
-    if (id !== liveProjectId.current) abandonBlankOpening();
+    if (id !== liveProjectId.current) { abandonBlankOpening(); projectGeneration.current++; }
     setSelectedProjectId(id);
   };
 
@@ -128,69 +129,81 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
     }
   };
 
-  const handleSubmit = async (payload: ComposerSubmitPayload) => {
-    if (submittingRef.current || !ensureProject()) return false;
+  const handleSubmit = async (payload: ComposerSubmitPayload, submission: ComposerSubmission) => {
+    const openingRoute = useLayoutStore.getState().route;
+    const projectId = liveProjectId.current;
+    if (submittingRef.current || !mounted.current || openingRoute.kind !== 'new_task' || !ensureProject() || !projectId) return false;
+    const generation = projectGeneration.current;
     abandonBlankOpening();
     submittingRef.current = true;
-    setSendingMessage(true);
+    const ownsWelcome = () => mounted.current && useLayoutStore.getState().route === openingRoute &&
+      liveProjectId.current === projectId && projectGeneration.current === generation;
     try {
-      const task = await createTask({
-        projectId: effectiveProjectId,
-        model: payload.model,
-      });
-
-      // Persist any pasted dataUrl images onto the new task's local asset store
-      const hydratedAttachments = await Promise.all(
-        payload.attachments.map(async (att) => {
+      const task = await createTask({ projectId, model: payload.model });
+      if (!task?.id?.trim() || task.projectId !== projectId || !Number.isFinite(task.createdAt)) {
+        if (ownsWelcome()) notify(isZh ? '无法确认新任务。草稿尚未发送。' : 'The new task could not be confirmed. Your draft has not been sent.', { kind: 'error', announce: true });
+        return false;
+      }
+      // A completed create belongs to its exact task even after navigation.
+      // The retired welcome may not open the task or begin a second request.
+      const activeWelcome = ownsWelcome();
+      const handoff = submission.transferToTask(task, activeWelcome);
+      if (!handoff) {
+        if (activeWelcome) notify(isZh ? '未能移交草稿。未发送消息。' : 'Could not transfer the draft. No message was sent.', {kind:'error', announce:true});
+        return false;
+      }
+      if (!activeWelcome) return false;
+      // From this point, both the submitted snapshot and any newer authoring
+      // belong to the newly created task. Its shared draft lease survives docking,
+      // leaving and reopening, even if the original composer unmounts.
+      setForceCanvasTask(null);
+      setRoute({ kind: 'task', taskId: task.id });
+      const opened = openTask(task.id, task.createdAt);
+      const visit = useGraphStore.getState().getTaskVisit();
+      const ownsTaskVisit = () => {
+        const route = useLayoutStore.getState().route;
+        const now = useGraphStore.getState();
+        return route.kind === 'task' && route.taskId === task.id && now.activeTaskId === task.id &&
+          now.activeTask?.createdAt === task.createdAt && now.getTaskVisit() === visit && !now.loadingTask;
+      };
+      const ownsTask = () => ownsTaskVisit() && useGraphStore.getState().activeTask?.projectId === projectId;
+      let attempted = false, accepted = false;
+      try {
+        await opened;
+        if (!ownsTask()) return true; // transferred, not sent
+        setSendingMessage(true);
+        const hydratedAttachments = await Promise.all(payload.attachments.map(async att => {
           if (att.kind === 'image' && att.assetUrl?.startsWith('data:')) {
             try {
               const { asset } = await apiClient.uploadTaskAsset(task.id, {
-                dataUrl: att.assetUrl,
-                fileName: att.label,
-                mimeType: att.mimeType,
+                dataUrl: att.assetUrl, fileName: att.label, mimeType: att.mimeType,
               });
               return { ...att, value: asset.assetUrl, assetUrl: asset.assetUrl };
-            } catch {
-              return att;
-            }
+            } catch { return att; }
           }
           return att;
-        }),
-      );
-
-      setForceCanvasTask(null);
-      setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id, task.createdAt);
-      setSendingMessage(true);
-      try {
+        }));
+        if (!ownsTask()) return true;
+        attempted = true;
         const res = await apiClient.sendChatMessage(task.id, {
-          content: payload.content,
-          model: payload.model,
-          reasoningEffort: payload.reasoningEffort,
-          executionMode: payload.executionMode,
-          modeHint: payload.modeHint,
-          attachments: hydratedAttachments,
-          selectedNodeId: null,
+          ...payload, attachments: hydratedAttachments, selectedNodeId: null,
         });
-        if (useGraphStore.getState().activeTaskId === task.id && res.messages) {
-          useGraphStore.getState().replaceMessages(res.messages);
+        accepted = true;
+        if (ownsTask() && res.messages) useGraphStore.getState().replaceMessages(res.messages, res.chatRevision);
+        if (ownsTask() && res.assistantMessage?.actionCards?.length === 0 && /失败|尚未配置/.test(res.assistantMessage.content)) {
+          notify(res.assistantMessage.content, { kind: 'error', announce: true });
         }
-        if (
-          res.assistantMessage.actionCards.length === 0 &&
-          /失败|尚未配置/.test(res.assistantMessage.content)
-        ) {
-          notify(res.assistantMessage.content, { kind: 'error' });
-        }
+      } catch {
+        if (ownsTask()) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+          : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
       } finally {
-        if (useGraphStore.getState().activeTaskId === task.id) {
-          setSendingMessage(false);
-        }
+        handoff.finish(accepted, attempted);
+        if (ownsTaskVisit()) setSendingMessage(false);
       }
-      return true;
-    } catch (err) {
-      setSendingMessage(false);
-      notify(err instanceof Error ? err.message : 'Failed to start task', { kind: 'error' });
-      throw err;
+      return true; // the original editor deliberately transferred its draft
+    } catch {
+      if (ownsWelcome()) notify(isZh ? '无法创建任务，草稿已保留。' : 'Could not create the task. Your draft is retained.', { kind: 'error', announce: true });
+      return false;
     } finally {
       submittingRef.current = false;
     }

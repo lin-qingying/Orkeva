@@ -210,15 +210,15 @@ export function ModelBrowserDialog({
           </div>
 
           {probeResult && !probeResult.ok && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-500 dark:text-rose-300">
+            <div role="alert" className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-500 dark:text-rose-300">
               <XCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{probeResult.message}</span>
+              <span className="min-w-0 break-words">{probeResult.message}</span>
             </div>
           )}
 
           {probeResult && probeResult.ok && (
             <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+              <span role="status" className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
                 <CheckCircle2 className="h-3 w-3" />
                 <span>
                   {isZh
@@ -244,7 +244,7 @@ export function ModelBrowserDialog({
         {/* Clean Card-Separated Model Rows */}
         <div className="flex-1 space-y-1.5 overflow-y-auto bg-[var(--bg-sidebar)] p-3">
           {fetching && catalogModels.length === 0 ? (
-            <div className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div role="status" className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
               {isZh ? '正在从上游接口拉取可用模型列表…' : 'Fetching upstream models…'}
             </div>
           ) : visibleSlice.length === 0 ? (

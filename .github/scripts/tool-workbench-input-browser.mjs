@@ -58,7 +58,7 @@ export async function exerciseToolWorkbenchInputs(page, { url, project }) {
     await button(page, 'Fit view').click();
     const open = async title => {
       const node = page.locator('.react-flow__node[data-id="' + byTitle.get(title) + '"]');
-      const launch = button(node, 'Open workbench').filter({ hasText: /^Open workbench$/ });
+      const launch = button(node, 'Open workbench: ' + title).filter({ hasText: /^Open workbench$/ });
       await launch.click();
       const dialog = page.getByRole('dialog', { name: title, exact: true });
       await dialog.waitFor();

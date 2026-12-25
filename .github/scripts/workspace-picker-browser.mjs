@@ -11,11 +11,13 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { exerciseComponentAccessibility } from './component-accessibility-browser.mjs';
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
+import { exerciseCanvasNodeNames } from './canvas-node-names-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
+import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
@@ -48,6 +50,7 @@ import { exerciseDetachedProviderRate, exerciseProviderGeneralPricingIsolation, 
 import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProviderEditorNestedDraft, exerciseProviderEditorRawValidation, exerciseProviderEditorLifetime, exerciseProviderPasswordTargets } from './provider-editor-save-browser.mjs';
 import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
+import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownership-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
@@ -57,6 +60,7 @@ import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
 import { exerciseNumpadShortcutDecision } from './shortcut-numpad-decision-browser.mjs';
 import { exerciseSettingsTransactions } from './settings-transaction-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
+import { exerciseTaskLifecycleOwnership } from './task-lifecycle-ownership-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
 import { exercisePickerProviderStartup } from './picker-provider-startup-browser.mjs';
 import { exerciseActionButtons } from './action-buttons-browser.mjs';
@@ -336,6 +340,11 @@ try {
       }
     }
     await exerciseNativeEditorForms(page, { url });
+    for (const locale of ['en-US', 'zh-CN']) {
+      for (const scenario of ['archive', 'rename', 'rename-retry', 'delete', 'remove-project']) {
+        await exerciseTaskLifecycleOwnership(browser, { url, projectRoot: latest }, locale, scenario);
+      }
+    }
     await exerciseSettingsTransactions(browser, { url });
     await exerciseSearchEverywhere(browser, { url });
     await exerciseSearchCommandEligibility(browser, { url });
@@ -352,6 +361,7 @@ try {
     await exerciseDecisionVisitIsolation(browser, { url, projectRoot: latest });
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasNodeNames(browser, { url, projectRoot: latest }, locale);
     await exerciseToolWorkbenchStdinOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
@@ -363,6 +373,7 @@ try {
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });
+    await exerciseWelcomeSubmitOwnership(browser, { url });
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
@@ -392,6 +403,7 @@ try {
     await exercisePlanningRecovery(browser, { url, projectRoot: latest });
     await exerciseDialogTabVisibility(browser, { url });
     await exerciseProviderModelActions(browser, { url });
+    await exerciseProviderDiscoveryOwnership(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
     await exerciseModelPricing(browser, { url });
     await exerciseModelPricingResetTargets(browser, { url });

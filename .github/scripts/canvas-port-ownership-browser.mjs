@@ -114,7 +114,7 @@ export async function exerciseCanvasPortOwnership(browser, { url, projectRoot },
   const bModal = page.getByRole('dialog', { name: b.title, exact: true });
   const newModal = page.getByRole('dialog', { name: returned.title, exact: true });
   async function enterB() {
-    const opener = btn(card(targetId), 'Open workbench').filter({ hasText: /^Open workbench$/ });
+    const opener = btn(card(targetId), 'Open workbench: ' + b.title).filter({ hasText: /^Open workbench$/ });
     await opener.click();
     await bModal.waitFor();
   }

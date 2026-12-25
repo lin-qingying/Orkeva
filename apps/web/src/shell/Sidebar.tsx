@@ -46,6 +46,8 @@ import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useTaskStore } from '../stores/taskStore';
+import { sameTaskRecord, taskRecordKey } from '../stores/task-update-acknowledgement';
+import { sameProjectRecord } from '../stores/project-update-acknowledgement';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
@@ -118,18 +120,43 @@ export function Sidebar() {
   const [renameDraft, setRenameDraft] = useState('');
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
   const [projectRenameDraft, setProjectRenameDraft] = useState('');
-  const renameOrigins = useRef<Partial<Record<MenuOwner['kind'], { id: string; opener?: HTMLElement | null }>>>({});
+  const renameOrigins = useRef<Partial<Record<MenuOwner['kind'], { id: string; opener?: HTMLElement | null; task?: TaskSummary; project?: Project }>>>({});
   const cancelledRename = useRef<{ field: HTMLInputElement; opener?: HTMLElement | null }>(null);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
   const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
 
-  const activeProjectId = useMemo(() => {
-    if (route.kind !== 'task') return null;
-    return tasks.find((task) => task.id === route.taskId)?.projectId ?? null;
-  }, [route, tasks]);
+  const pendingTaskActions = useRef(new Set<string>());
+  const pendingProjectActions = useRef(new Set<string>());
+  const [destructiveActions, setDestructiveActions] = useState<ReadonlySet<string>>(new Set());
+  const taskActionPending = (task: TaskSummary) => destructiveActions.has(taskRecordKey(task));
+  const projectActionKey = (project: Project) => JSON.stringify([project.id, project.createdAt, project.repoPath]);
+  const projectActionPending = (project: Project) => destructiveActions.has(projectActionKey(project));
 
-
+  const ownTaskAfterReceipt = (task: TaskSummary) => {
+    const liveRoute = useLayoutStore.getState().route;
+    const active = useGraphStore.getState().activeTask;
+    const tasks = useTaskStore.getState();
+    const live = tasks.tasks.find(current => current.id === task.id) ??
+      tasks.archivedTasks.find(current => current.id === task.id);
+    return liveRoute.kind === 'task' && liveRoute.taskId === task.id &&
+      (!active || sameTaskRecord(active, task)) && (!live || sameTaskRecord(live, task));
+  };
+  const leaveTask = (task: TaskSummary, projectId: string | null) => {
+    if (!ownTaskAfterReceipt(task)) return;
+    clearActiveTask();
+    setRoute({ kind: 'new_task', projectId });
+  };
+  const beginAction = (key: string, pending: Set<string>) => {
+    if (pending.has(key)) return false;
+    pending.add(key);
+    setDestructiveActions(state => new Set([...state, key]));
+    return true;
+  };
+  const finishAction = (key: string, pending: Set<string>) => {
+    pending.delete(key);
+    setDestructiveActions(state => { const next = new Set(state); next.delete(key); return next; });
+  };
 
   const handleNewTask = (projectId: string | null = null) => {
     void invokeShortcutCommand('newTask', { args: { projectId } });
@@ -174,22 +201,24 @@ export function Sidebar() {
   };
 
   const commitRename = async (taskId: string) => {
-    if (!finishRename('task', taskId)) return;
+    const expected = renameOrigins.current.task?.task;
+    if (!expected || !finishRename('task', taskId)) return;
     const trimmed = renameDraft.trim();
     if (!trimmed) return;
     try {
-      await updateTask(taskId, { title: trimmed });
+      await updateTask(taskId, { title: trimmed }, expected);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
     }
   };
 
   const commitProjectRename = async (projectId: string) => {
-    if (!finishRename('project', projectId)) return;
+    const expected = renameOrigins.current.project?.project;
+    if (!expected || !finishRename('project', projectId)) return;
     const trimmed = projectRenameDraft.trim();
     if (!trimmed) return;
     const project = projects.find((p) => p.id === projectId);
-    if (!project || project.name === trimmed) return;
+    if (!project || !sameProjectRecord(project, expected) || project.name === trimmed) return;
     try {
       await updateProject(projectId, { name: trimmed });
     } catch (err) {
@@ -198,15 +227,17 @@ export function Sidebar() {
   };
 
   const handleArchive = async (task: TaskSummary) => {
+    const key = taskRecordKey(task);
+    const current = useTaskStore.getState().tasks.find(candidate => sameTaskRecord(candidate, task));
+    if (!current || !beginAction(key, pendingTaskActions.current)) return;
     try {
-      await updateTask(task.id, { archived: true });
+      const archived = await updateTask(task.id, { archived: true }, task);
+      if (!sameTaskRecord(archived, task) || !archived.archived) return;
       notify(t('sidebar.archivedNotice', { title: task.title }), { kind: 'info' });
-      if (route.kind === 'task' && route.taskId === task.id) {
-        handleNewTask(task.projectId);
-      }
+      leaveTask(task, archived.projectId);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Archive failed', { kind: 'error' });
-    }
+    } finally { finishAction(key, pendingTaskActions.current); }
   };
 
   const menuItems: ContextMenuItem[] = !menuState
@@ -220,7 +251,7 @@ export function Sidebar() {
               label: task.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
               icon: task.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />,
               onSelect: () =>
-                void updateTask(task.id, { pinned: !task.pinned }).catch((err) =>
+                void updateTask(task.id, { pinned: !task.pinned }, task).catch((err) =>
                   notify(err instanceof Error ? err.message : 'Update failed', { kind: 'error' }),
                 ),
             },
@@ -229,7 +260,7 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
-                renameOrigins.current.task = { id: task.id, opener: menuState.opening.returnFocus };
+                renameOrigins.current.task = { id: task.id, task, opener: menuState.opening.returnFocus };
                 setRenamingId(task.id);
                 setRenameDraft(task.title);
               },
@@ -243,12 +274,14 @@ export function Sidebar() {
             {
               id: 'archive',
               label: t('sidebar.archive'),
+              disabled: taskActionPending(task),
               icon: <Archive className="h-3.5 w-3.5" />,
               onSelect: () => void handleArchive(task),
             },
             {
               id: 'delete',
               label: t('common.delete'),
+              disabled: taskActionPending(task),
               icon: <Trash2 className="h-3.5 w-3.5" />,
               danger: true,
               dividerAbove: true,
@@ -282,7 +315,7 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
-                renameOrigins.current.project = { id: project.id, opener: menuState.opening.returnFocus };
+                renameOrigins.current.project = { id: project.id, project, opener: menuState.opening.returnFocus };
                 setRenamingProjectId(project.id);
                 setProjectRenameDraft(project.name);
               },
@@ -290,6 +323,7 @@ export function Sidebar() {
             {
               id: 'remove',
               label: t('common.remove'),
+              disabled: projectActionPending(project),
               icon: <Trash2 className="h-3.5 w-3.5" />,
               danger: true,
               dividerAbove: true,
@@ -388,6 +422,7 @@ export function Sidebar() {
           )}
           <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
             aria-label={t('sidebar.archiveTaskTarget', { task: taskTarget, project: projectTarget })}
+            aria-disabled={taskActionPending(task) || undefined} aria-busy={taskActionPending(task) || undefined}
             onClick={(e) => {
               e.stopPropagation();
               void handleArchive(task);
@@ -656,7 +691,7 @@ export function Sidebar() {
                   if (!movingTask) return;
                   const target = movingTask;
                   setMovingTask(null);
-                  void updateTask(target.id, { projectId: proj.id })
+                  void updateTask(target.id, { projectId: proj.id }, target)
                     .then(() => {
                       if (useGraphStore.getState().activeTaskId === target.id) {
                         void syncActiveTaskSilently();
@@ -691,7 +726,7 @@ export function Sidebar() {
               if (!movingTask) return;
               const target = movingTask;
               setMovingTask(null);
-              void updateTask(target.id, { projectId: null })
+              void updateTask(target.id, { projectId: null }, target)
                 .then(() => {
                   if (useGraphStore.getState().activeTaskId === target.id) {
                     void syncActiveTaskSilently();
@@ -721,16 +756,18 @@ export function Sidebar() {
         onClose={() => setPendingDeleteTask(null)}
         onConfirm={() => {
           if (!pendingDeleteTask) return;
-          const { id } = pendingDeleteTask;
+          const task = pendingDeleteTask;
+          const key = taskRecordKey(task);
+          if (!beginAction(key, pendingTaskActions.current)) return;
           setPendingDeleteTask(null);
-          void deleteTask(id)
+          void deleteTask(task.id, task)
             .then(() => {
-              if (route.kind === 'task' && route.taskId === id) handleNewTask();
+              leaveTask(task, null);
               notify(t('common.delete'), { kind: 'info' });
             })
             .catch((err) =>
               notify(err instanceof Error ? err.message : 'Delete failed', { kind: 'error' }),
-            );
+            ).finally(() => finishAction(key, pendingTaskActions.current));
         }}
       />
 
@@ -745,21 +782,27 @@ export function Sidebar() {
         onConfirm={() => {
           if (!pendingDeleteProject) return;
           const project = pendingDeleteProject;
+          const key = projectActionKey(project);
+          const liveProject = useProjectStore.getState().projects.find(current => sameProjectRecord(current, project));
+          if (!liveProject || !beginAction(key, pendingProjectActions.current)) return;
           setPendingDeleteProject(null);
           void deleteProject(project.id)
             .then(() => {
-              if (activeProjectId === project.id) {
-                clearActiveTask();
-                setRoute({ kind: 'new_task', projectId: null });
+              const liveRoute = useLayoutStore.getState().route;
+              const graph = useGraphStore.getState();
+              // Only the currently displayed task belonging to the removed
+              // project may be left. A different task's draft is never reset.
+              const currentTask = liveRoute.kind === 'task' && graph.activeTaskId === liveRoute.taskId
+                ? graph.activeTask : null;
+              if (currentTask?.projectId === project.id && !useProjectStore.getState().projects.some(p => p.id === project.id)) {
+                leaveTask(currentTask, null);
               }
               void loadTasks();
               notify(t('common.remove'), { kind: 'info' });
             })
             .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete project', {
-                kind: 'error',
-              }),
-            );
+              notify(err instanceof Error ? err.message : 'Failed to delete project', { kind: 'error' }),
+            ).finally(() => finishAction(key, pendingProjectActions.current));
         }}
       />
     </aside>

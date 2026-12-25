@@ -58,8 +58,13 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const stopLabel = isZh ? '停止工具' : 'Stop tool';
   const target = useCanvasNodeActionTarget(node, isZh);
   const name = (action: string) => namedCanvasAction(action, target, isZh);
+  const workbenchTargetLabel = name(workbenchLabel);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
+  const openWorkbench = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    openToolWorkbench(node.id);
+  };
   const notify = useNotificationStore((s) => s.notify);
   const portLeases = useRef(new Set<string>());
   const [busyPorts, setBusyPorts] = useState<ReadonlySet<string>>(new Set());
@@ -165,9 +170,9 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           />
           <IconButton
             size="xs"
-            label={workbenchLabel}
+            label={workbenchTargetLabel}
             icon={<Maximize2 className="h-3 w-3" />}
-            onClick={() => openToolWorkbench(node.id)}
+            onClick={openWorkbench}
           />
         </div>
       </div>
@@ -284,16 +289,16 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
       {/* Footer */}
       <div className="flex items-center justify-between rounded-b-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            openToolWorkbench(node.id);
-          }}
+        <ActionButton
+          variant="plain"
+          size="auto"
+          label={workbenchTargetLabel}
+          aria-label={workbenchTargetLabel}
+          onClick={openWorkbench}
           className="cursor-pointer font-mono text-[10.5px] font-medium text-[var(--accent)] hover:underline"
         >
           {workbenchLabel}
-        </button>
+        </ActionButton>
         <NodeHoverActions node={node} />
       </div>
     </div>

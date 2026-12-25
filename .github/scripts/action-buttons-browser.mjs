@@ -130,8 +130,9 @@ export async function exerciseActionButtons(page, { url, projectRoot, requests }
   assert(Math.abs(await zoom() - intermediate) < 0.005, 'one Zoom in click did not perform exactly one step');
 
   // The text footer also opens the workbench; exercise the migrated node icon.
-  const openWorkbench = button(page, 'Open workbench').and(page.locator('[data-tooltip-content="Open workbench"]'));
-  await expectStyledTooltip(page, openWorkbench, 'Open workbench');
+  const openWorkbenchLabel = 'Open workbench: ' + nodeTitle;
+  const openWorkbench = button(page.getByTestId('rf__node-' + node.id).getByRole('group', { name: 'Tool actions: ' + nodeTitle, exact: true }), openWorkbenchLabel);
+  await expectStyledTooltip(page, openWorkbench, openWorkbenchLabel);
   await openWorkbench.click();
   const workbench = page.getByRole('dialog', { name: nodeTitle, exact: true });
   await workbench.waitFor();
