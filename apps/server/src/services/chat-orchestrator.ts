@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { CHAT_TASK_INSTANCE_CHANGED } from '@orkeva/shared';
+import { CHAT_TASK_INSTANCE_CHANGED, ordinaryChatMessageId } from '@orkeva/shared';
 import {
   compileNodeContext,
   isLiveToolNode,
@@ -373,6 +373,37 @@ export class ChatOrchestratorService {
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }> {
     const task = this.requireChatTask(taskId, input.expectedTaskCreatedAt);
     const isCurrent = this.chatTaskOwner(taskId, input.expectedTaskCreatedAt);
+    const submission = !input.replaceFromMessageId && input.submissionId;
+    // The request's semantic fields, in a stable order independent of DTO
+    // property order/defaults (including direct callers and nested attachments).
+    const submissionFingerprint = submission ? crypto.createHash('sha256').update(JSON.stringify([
+      taskId, task.createdAt, task.projectId, input.content.trim(), input.model?.trim() || '',
+      input.reasoningEffort ?? null, input.executionMode ?? null, input.modeHint ?? null, input.selectedNodeId ?? null,
+      (input.attachments ?? []).map(item => [item.kind, item.label, item.value, item.assetUrl ?? null, item.mimeType ?? null, item.content ?? null]),
+    ])).digest('hex') : undefined;
+    if (submission) {
+      const userId = ordinaryChatMessageId(submission, 'user');
+      const assistantId = ordinaryChatMessageId(submission, 'assistant');
+      const lookup = this.taskRepo.hasMessageId;
+      const collision = lookup ? lookup.call(this.taskRepo, userId) || lookup.call(this.taskRepo, assistantId) : undefined;
+      const messages = collision === false ? [] : this.taskRepo.listMessages(taskId);
+      const recorded = messages.find(message => message.id === userId);
+      if (recorded) {
+        if (recorded.role !== 'user' || recorded.taskId !== taskId || recorded.submissionFingerprint !== submissionFingerprint) {
+          throw new ChatHistoryChangeError(409, 'Chat submission identity is already in use.');
+        }
+        const assistant = messages.find(message => message.id === assistantId && message.role === 'assistant' && message.taskId === taskId);
+        // The user record is durable even if generation failed or is still in
+        // flight. Never re-run it just because the original receipt was lost.
+        if (!assistant) throw new ChatHistoryChangeError(409, 'The message is already recorded. Check the conversation.');
+        const history = this.taskRepo.getChatHistory?.(taskId);
+        return { userMessage: recorded, assistantMessage: assistant,
+          ...(history ? { messages: history.messages, chatRevision: history.revision } : {}) };
+      }
+      if (collision || messages.some(message => message.id === assistantId)) {
+        throw new ChatHistoryChangeError(409, 'Chat submission identity is already in use.');
+      }
+    }
     const { project, repoPath } = this.graphService.requireWorkspace(taskId);
 
     const original = input.replaceFromMessageId
@@ -390,7 +421,7 @@ export class ChatOrchestratorService {
 
     const now = Date.now();
     const userMessage: ChatMessage = {
-      id: `msg_${now.toString(36)}_u_${crypto.randomUUID().slice(0, 6)}`,
+      id: submission ? ordinaryChatMessageId(submission, 'user') : `msg_${now.toString(36)}_u_${crypto.randomUUID().slice(0, 6)}`,
       taskId,
       role: 'user',
       content: input.content.trim(),
@@ -398,6 +429,7 @@ export class ChatOrchestratorService {
       eventKind: 'message',
       attachments: input.attachments ?? [],
       actionCards: [],
+      ...(submissionFingerprint ? { submissionFingerprint } : {}),
       createdAt: now,
     };
     if (original) {
@@ -433,11 +465,12 @@ export class ChatOrchestratorService {
     this.requireCurrentChatOwner(isCurrent);
     const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments, isCurrent);
     this.requireCurrentChatOwner(isCurrent);
-    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
+    const assistantMsgId = submission ? ordinaryChatMessageId(submission, 'assistant') : `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
     const modelUsed = input.model?.trim() || task.model?.trim() || '';
     const playback = this.playbackReply(taskId, userMessage.content, input, project?.instructions, modelUsed);
     if (playback) {
-      return { userMessage, assistantMessage: this.finalizeAssistantMessage(taskId, assistantMsgId, playback, 'message') };
+      this.requireCurrentChatOwner(isCurrent);
+      return this.completeOrdinaryReply(userMessage, assistantMsgId, playback);
     }
 
     // Unified Assistant Graph Manager turn
@@ -459,8 +492,7 @@ export class ChatOrchestratorService {
     });
 
     this.requireCurrentChatOwner(isCurrent);
-    const assistantMessage = this.finalizeAssistantMessage(taskId, assistantMsgId, turn, 'message');
-    return { userMessage, assistantMessage };
+    return this.completeOrdinaryReply(userMessage, assistantMsgId, turn);
   }
 
   private requireChatHistory(taskId: string, expectedRevision: number | undefined): ChatHistorySnapshot {
@@ -1547,12 +1579,19 @@ export class ChatOrchestratorService {
     return message;
   }
 
-  private appendChatMessage(message: ChatMessage): void {
+  private completeOrdinaryReply(userMessage: ChatMessage, assistantId: string, turn: AssistantReply) {
+    const assistantMessage = this.createAssistantMessage(userMessage.taskId, assistantId, turn, 'message');
+    const revision = this.appendChatMessage(assistantMessage);
+    return { userMessage, assistantMessage, ...(typeof revision === 'number' ? { chatRevision: revision } : {}) };
+  }
+
+  private appendChatMessage(message: ChatMessage): number | void {
     const revision = this.taskRepo.appendMessage(message);
     this.eventBus.emit({
       type: 'chat.message', taskId: message.taskId, timestamp: message.createdAt, message,
       revision: typeof revision === 'number' ? revision : undefined,
     });
+    return revision;
   }
 
   private async readAttachedFiles(

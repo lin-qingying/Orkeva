@@ -20,6 +20,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
 import { RichComposer, type ComposerSubmitPayload, type ComposerSubmission } from './RichComposer';
+import { captureOrdinarySend, sendOrdinaryChat, type OrdinaryRetry } from './ordinary-send';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit } from '../canvas/canvas-task-visit';
 
@@ -201,6 +202,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
       };
       const ownsTask = () => ownsTaskVisit() && useGraphStore.getState().activeTask?.projectId === projectId;
       let attempted = false, accepted = false;
+      let retry: OrdinaryRetry | undefined;
       try {
         await opened;
         if (!ownsTask()) return true; // transferred, not sent
@@ -217,21 +219,29 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
           return att;
         }));
         if (!ownsTask()) return true;
+        const scope = captureOrdinarySend(useGraphStore.getState());
+        if (!scope || !ownsTask()) return true;
         attempted = true;
-        const res = await apiClient.sendChatMessage(task.id, {
-          ...payload, attachments: hydratedAttachments, selectedNodeId: null, expectedTaskCreatedAt: task.createdAt,
-        });
-        accepted = true;
-        if (ownsTask() && res.messages) useGraphStore.getState().replaceMessages(res.messages, res.chatRevision);
-        if (ownsTask() && res.assistantMessage?.actionCards?.length === 0 && /失败|尚未配置/.test(res.assistantMessage.content)) {
-          notify(res.assistantMessage.content, { kind: 'error', announce: true });
+        const result = await sendOrdinaryChat(scope, {
+          ...payload, attachments: hydratedAttachments, selectedNodeId: null,
+        }, submission.retry);
+        accepted = result.accepted;
+        retry = result.retry;
+        if (ownsTask()) {
+          if (!accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+            : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
+          else if (result.recordedOnly) notify(isZh ? '消息已记录，回复尚未确认。请查看对话。'
+            : 'Your message was recorded; the reply is not confirmed. Check the conversation.', { kind: 'warning', announce: true });
+          else if (result.assistantMessage?.actionCards.length === 0 && /失败|尚未配置/.test(result.assistantMessage.content)) {
+            notify(result.assistantMessage.content, { kind: 'error', announce: true });
+          }
         }
       } catch (err) {
         if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(task);
         else if (ownsTask()) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
           : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
       } finally {
-        handoff.finish(accepted, attempted);
+        handoff.finish(accepted, attempted, retry);
         if (ownsTaskVisit()) setSendingMessage(false);
       }
       return true; // the original editor deliberately transferred its draft

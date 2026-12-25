@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import type { OrdinaryRetry } from './ordinary-send';
 import { createComposerDrafts, draftForTask, payloadAttachments, taskComposerOwner } from './composer-draft';
 
 describe('composer draft ownership', () => {
@@ -95,4 +96,38 @@ describe('composer draft ownership', () => {
     expect(tasks.get(b).attachments).toEqual([file]);
   });
 
+});
+
+describe('ordinary unconfirmed submission recovery', () => {
+  const owner = taskComposerOwner({ id: 'same', createdAt: 1 });
+  const retry: OrdinaryRetry = { taskId: 'same', createdAt: 1, projectId: 'project',
+    wire: { submissionId: 'a'.repeat(32), expectedTaskCreatedAt: 1, content: 'Same text', attachments: [] } };
+  it('keeps recovery only with its actual unchanged draft, not another same-spelling edit', () => {
+    const store = createComposerDrafts();
+    store.set(owner,'value','Same text');
+    const first = store.begin(owner)!;
+    store.finish(owner,first,false,'unconfirmed',retry);
+    expect(store.get(owner).retry).toBe(retry);
+    store.set(owner,'value','Changed');
+    store.set(owner,'value','Same text');
+    expect(store.get(owner).retry).toBeUndefined();
+    expect(store.get(owner).retained[0]?.retry).toBe(retry);
+    const newIntent=store.begin(owner)!;
+    store.finish(owner,newIntent,true);
+    expect(store.get(owner).retained[0]?.retry).toBe(retry);
+    store.restore(owner,store.get(owner).retained[0]!.id);
+    expect(store.get(owner).retry).toBe(retry);
+    const explicitRecovery=store.begin(owner)!;
+    store.finish(owner,explicitRecovery,true);
+    expect(store.get(owner).retry).toBeUndefined();
+    expect(store.get(owner).retained).toHaveLength(0);
+  });
+  it('an edit and revert while pending is a newer independent intent', () => {
+    const store = createComposerDrafts();
+    store.set(owner,'value','Same text');const first=store.begin(owner)!;
+    store.set(owner,'value','Changed');store.set(owner,'value','Same text');
+    store.finish(owner,first,false,'unconfirmed',retry);
+    expect(store.get(owner).retry).toBeUndefined();
+    expect(store.get(owner).retained[0]?.retry).toBe(retry);
+  });
 });

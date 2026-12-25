@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { AppSettingsSchema, ChatMessageSchema, GraphSchema, ProviderConfigSchema, TaskSummarySchema, WsServerEventSchema } from '@orkeva/shared';
+import { AppSettingsSchema, ordinaryChatMessageId, ChatMessageSchema, GraphSchema, ProviderConfigSchema, TaskSummarySchema, WsServerEventSchema } from '@orkeva/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceFsPort } from '@orkeva/core';
 import { SqliteGraphRepository } from '../infrastructure/db/graph-repo.js';
@@ -377,5 +377,58 @@ describe('chat history upgrade', () => {
         db.close();
       }
     }
+  });
+});
+
+describe('ordinary submission identity', () => {
+  it('deduplicates concurrent and later ordinary requests, preserves actual revisions and rejects changed intent or foreign task', async () => {
+    const f=setup();
+    const submissionId='c'.repeat(32);
+    const input={content:'An ordinary question',attachments:[],model:'fixture/m',expectedTaskCreatedAt:f.task.createdAt,submissionId};
+    const before=f.repo.getChatHistory(f.task.id)!;
+    const pending=f.post('',input);
+    await f.started;
+    expect((await f.post('',input)).status).toBe(409);
+    expect(f.streamTurn).toHaveBeenCalledTimes(1);
+    expect(f.repo.getChatHistory(f.task.id)!.revision).toBe(before.revision+1);
+    f.model.resolve(response('Confirmed ordinary reply'));
+    const result=await pending;
+    expect(result.status).toBe(200);
+    const receipt=await result.json() as any;
+    expect(receipt.userMessage.id).toBe(ordinaryChatMessageId(submissionId,'user'));
+    expect(receipt.assistantMessage.id).toBe(ordinaryChatMessageId(submissionId,'assistant'));
+    expect(receipt.chatRevision).toBe(before.revision+2);
+    const after=f.repo.getChatHistory(f.task.id)!;
+    const repeated=await f.post('',input);
+    expect(repeated.status).toBe(200);
+    expect((await repeated.json() as any).assistantMessage.id).toBe(receipt.assistantMessage.id);
+    expect((await f.post('',{...input,reasoningEffort:'high'})).status).toBe(409);
+    expect((await f.post('',{...input,content:'Different text'})).status).toBe(409);
+    f.repo.save({...f.task,id:'different-task'});
+    await expect(f.chat.sendMessage('different-task',input)).rejects.toThrow('identity is already in use');
+    expect(f.repo.listMessages('different-task')).toHaveLength(0);
+    expect(f.repo.getChatHistory(f.task.id)).toEqual(after);
+    expect(f.streamTurn).toHaveBeenCalledTimes(1);
+    // A brand-new service/repository connection reads durable IDs and fingerprint,
+    // not an in-memory deduplication map. Never contact even the mocked model.
+    const reopened=openFixtureDatabase(f.dir);
+    try {
+      const repo=new SqliteTaskRepository(reopened.db);
+      const otherModel={streamTurn:vi.fn()};
+      const reopenedChat=new ChatOrchestratorService(repo,{} as GraphService,otherModel as unknown as MultiProtocolLlmClient,
+        {emit:vi.fn()},undefined,{} as never,{listPublic:()=>[]} as never,()=>AppSettingsSchema.parse({}));
+      const reread=await reopenedChat.sendMessage(f.task.id,input);
+      expect(reread.userMessage.id).toBe(receipt.userMessage.id);
+      expect(reread.assistantMessage.id).toBe(receipt.assistantMessage.id);
+      expect(otherModel.streamTurn).not.toHaveBeenCalled();
+      expect(repo.getChatHistory(f.task.id)).toEqual(after);
+    } finally { reopened.db.close(); }
+    // Retired rows still own their primary keys; they cannot be replayed by
+    // a later ordinary submission after history was intentionally replaced.
+    f.repo.replaceChatHistoryTail(f.task.id,after.revision,receipt.userMessage.id,[ChatMessageSchema.parse({
+      id:'synthetic-new-history',taskId:f.task.id,role:'user',content:'New history',createdAt:50,
+    })]);
+    expect((await f.post('',input)).status).toBe(409);
+    expect(f.streamTurn).toHaveBeenCalledTimes(1);
   });
 });

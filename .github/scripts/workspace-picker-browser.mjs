@@ -29,6 +29,7 @@ import { exerciseSettingsReadRecovery } from './settings-read-recovery-browser.m
 import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
+import { exerciseOrdinarySendReceipt } from './ordinary-send-receipt-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseTaskReadRecovery } from './task-read-recovery-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
@@ -432,6 +433,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskReadRecovery(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
+    for (const locale of ['en-US','zh-CN']) await exerciseOrdinarySendReceipt(browser, { url }, locale);
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeToolOwnership(browser, { url, projectRoot: latest }, { locale });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });

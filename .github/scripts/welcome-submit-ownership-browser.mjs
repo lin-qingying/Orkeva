@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { AppSettingsSchema, ProviderConfigSchema } from '../../packages/shared/dist/index.js';
 import { makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+import { syntheticOrdinaryPair, syntheticChatHistories } from './ordinary-send-fixture.mjs';
 const btn=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const paint=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 
@@ -12,6 +13,7 @@ async function exercise(browser,{url,locale}){
   const make=(id,title,createdAt)=>({id,title,model:'fixture/bravo',projectId:project.id,status:'idle',archived:false,pinned:false,hasGraph:false,nodeCount:0,createdAt,updatedAt:createdAt});
   const existing=make('existing','Later existing task',1),stale=make('stale','Created stale task',2),live=make('live','Created live task',3);
   const known=[existing], byId=[existing,stale,live];
+  const histories=syntheticChatHistories();
   const settings=AppSettingsSchema.parse({locale,filePickerProvider:'system',roleModels:{assistant:'fixture/bravo'},appearance:{startupBehavior:'new_task',reduceMotion:true}});
   const provider=ProviderConfigSchema.parse({id:'fixture',name:'Synthetic provider',enabled:true,endpoints:{chat:url+'/never'},models:[{id:'bravo',displayName:'Bravo',picked:true,source:'manual'}]});
   const holdCreate=new Map(),holdSend=new Map(), pending=[];
@@ -42,8 +44,11 @@ async function exercise(browser,{url,locale}){
       const phase=holdSend.get(id);if(phase)holdSend.delete(id);
       if(phase)phase.arrive.resolve(body);
       const status=phase?await phase.release.promise:200;
+      const owner=byId.find(task=>task.id===id);
+      const pair=syntheticOrdinaryPair(id,body,sends.length);
+      const history=status===200?histories.append(owner,[pair.userMessage,pair.assistantMessage]):histories.read(owner);
       return route.fulfill({status,headers:phase?{'X-QA-Welcome':phase.ticket}:{},json:status===200
-        ?{userMessage:{},assistantMessage:{actionCards:[],content:'Synthetic acknowledgement'},messages:[],chatRevision:1}
+        ?{...pair,chatRevision:history.revision}
         :{error:'Synthetic possible unknown receipt'}});
     }
     if(method!=='GET'){writes.push(method+' '+path);return route.fulfill({status:409,json:{}});}
@@ -54,7 +59,7 @@ async function exercise(browser,{url,locale}){
       case '/api/providers':return route.fulfill({json:{providers:[provider]}});
       case '/api/providers/presets':return route.fulfill({json:{presets:[]}});
       case '/api/catalog/status':return route.fulfill({json:{status:null}});
-      default:{const task=byId.find(d=>path==='/api/tasks/'+d.id);if(task){detailGets.push(task.id);return route.fulfill({json:{task,project,graph:null,runs:{},messages:[],chatRevision:0}})}return route.fulfill({status:404,json:{}});}
+      default:{const task=byId.find(d=>path==='/api/tasks/'+d.id);if(task){detailGets.push(task.id);const history=histories.read(task);return route.fulfill({json:{task,project,graph:null,runs:{},messages:history.messages,chatRevision:history.revision}})}return route.fulfill({status:404,json:{}});}
     }
   });
   const draft=()=>page.getByPlaceholder(/Describe your goal|Reply,|描述目标|继续对话/);

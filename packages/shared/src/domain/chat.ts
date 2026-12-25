@@ -11,6 +11,20 @@ export const ChatAttachmentSchema = z.object({
 });
 export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
 
+/** A client-chosen, opaque submission identity is scoped to the ordinary
+ * user/assistant turn, not to a history replacement or edit. */
+export function ordinaryChatMessageId(submissionId: string, role: 'user' | 'assistant'): string {
+  return 'msg_send_' + submissionId + '_' + role;
+}
+
+export function equalChatAttachments(a: readonly ChatAttachment[], b: readonly ChatAttachment[]): boolean {
+  return a.length === b.length && a.every((item, index) => {
+    const other = b[index];
+    return !!other && item.kind === other.kind && item.label === other.label && item.value === other.value &&
+      item.assetUrl === other.assetUrl && item.mimeType === other.mimeType && item.content === other.content;
+  });
+}
+
 export const ChatToolStepSchema = z.object({
   callId: z.string(),
   tool: z.string(),
@@ -65,6 +79,8 @@ export const ChatMessageSchema = z.object({
   attachments: z.array(ChatAttachmentSchema).default([]),
   actionCards: z.array(ChatActionCardSchema).default([]),
   model: z.string().optional(),
+  /** Durable request fingerprint on ordinary user messages with a client submission ID. */
+  submissionFingerprint: z.string().optional(),
   createdAt: z.number(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;

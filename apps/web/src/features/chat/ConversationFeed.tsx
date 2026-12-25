@@ -36,7 +36,8 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { formatCostUsd, formatDuration, formatTokens } from '../canvas/theme';
-import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
+import { RichComposer, type ComposerSubmission, type ComposerSubmitPayload } from './RichComposer';
+import { captureOrdinarySend, sendOrdinaryChat } from './ordinary-send';
 import { acknowledgedHistory, captureHistoryScope, currentHistoryAction, historyLeaseKey, laterHistoryMessages, sameHistoryVisit, type HistoryScope, type HistoryActionKind } from './chat-history-action';
 import { historyEditDrafts, noHistoryEditDraft, type HistoryEdit } from './history-edit-draft';
 import { chatCardTarget } from './chat-card-target';
@@ -255,27 +256,30 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     };
   };
 
-  const handleSend = async (payload: ComposerSubmitPayload) => {
+  const handleSend = async (payload: ComposerSubmitPayload, submission: ComposerSubmission) => {
     const targetTaskId = activeTaskId;
     if (!targetTaskId) return false;
     const isCurrent = guardTaskVisit(targetTaskId);
-    if (!isCurrent() || isChatTaskInstanceConflicted(taskModel)) return false;
+    const scope = captureOrdinarySend(useGraphStore.getState());
+    if (!scope || !isCurrent() || isChatTaskInstanceConflicted(taskModel)) return false;
     setSendingMessage(true);
     setAtBottom(true);
     try {
-      const res = await apiClient.sendChatMessage(targetTaskId, { ...payload, expectedTaskCreatedAt: taskModel!.createdAt });
-      if (isCurrent() && res.messages) {
-        replaceMessages(res.messages, res.chatRevision);
+      const result = await sendOrdinaryChat(scope, payload, submission.retry);
+      if (isCurrent()) {
+        if (!result.accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+          : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
+        else if (result.recordedOnly) notify(isZh ? '消息已记录，回复尚未确认。请查看对话。'
+          : 'Your message was recorded; the reply is not confirmed. Check the conversation.', { kind: 'warning', announce: true });
       }
-      return true;
+      return result;
     } catch (err) {
       if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(taskModel!);
-      else if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to send', { kind: 'error' });
-      throw err;
+      else if (isCurrent()) notify(isZh ? '消息未获确认，草稿已保留。' : 'The message was not confirmed. Your draft is retained.',
+        { kind: 'error', announce: true });
+      return false;
     } finally {
-      if (isCurrent()) {
-        setSendingMessage(false);
-      }
+      if (isCurrent()) setSendingMessage(false);
     }
   };
 

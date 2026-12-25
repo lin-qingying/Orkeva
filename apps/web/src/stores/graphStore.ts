@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { equalChatAttachments } from '@orkeva/shared';
 import type {
   ChatMessage,
   ChatToolStep,
@@ -1066,8 +1067,17 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           set((s) => {
             const nextStreaming = { ...s.streamingMessages };
             delete nextStreaming[event.message.id];
-            if ((revision !== undefined && revision !== current + 1) ||
-                s.messages.some((m) => m.id === event.message.id)) {
+            const alreadyConfirmed = s.messages.find(m => m.id === event.message.id);
+            if (revision !== undefined && revision !== current + 1) return { streamingMessages: nextStreaming };
+            if (alreadyConfirmed) {
+              // A revisionless but valid ordinary HTTP pair can already be
+              // displayed. Its subsequent contiguous WS receipt establishes
+              // the real revision, rather than appending a duplicate.
+              if (alreadyConfirmed.taskId === event.message.taskId && alreadyConfirmed.role === event.message.role &&
+                  alreadyConfirmed.content === event.message.content && equalChatAttachments(alreadyConfirmed.attachments, event.message.attachments)) {
+                return { streamingMessages: nextStreaming, chatRevision: revision ?? s.chatRevision };
+              }
+              void get().syncChatHistory();
               return { streamingMessages: nextStreaming };
             }
             return {

@@ -44,6 +44,7 @@ interface StoredMessageMeta {
   toolSteps?: ChatToolStep[];
   durationMs?: number;
   usage?: ChatMessageUsage;
+  submissionFingerprint?: string;
 }
 
 export class SqliteTaskRepository implements TaskRepository {
@@ -143,6 +144,7 @@ export class SqliteTaskRepository implements TaskRepository {
         toolSteps: meta.toolSteps ?? [],
         durationMs: meta.durationMs,
         usage: meta.usage,
+        ...(meta.submissionFingerprint ? { submissionFingerprint: meta.submissionFingerprint } : {}),
         eventKind: r.event_kind ?? undefined,
         attachments: safeJson<ChatAttachment[]>(r.attachments_json, []),
         actionCards: safeJson<ChatActionCard[]>(r.action_cards_json, []),
@@ -151,6 +153,10 @@ export class SqliteTaskRepository implements TaskRepository {
       };
     });
     return { revision, messages };
+  }
+
+  public hasMessageId(id: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM chat_messages WHERE id = ?').get(id);
   }
 
   public appendMessage(message: ChatMessage): number {
@@ -214,6 +220,7 @@ export class SqliteTaskRepository implements TaskRepository {
       ...(message.toolSteps?.length ? { toolSteps: message.toolSteps } : {}),
       ...(message.durationMs != null ? { durationMs: message.durationMs } : {}),
       ...(message.usage ? { usage: message.usage } : {}),
+      ...(message.submissionFingerprint ? { submissionFingerprint: message.submissionFingerprint } : {}),
     };
     this.db
       .prepare(

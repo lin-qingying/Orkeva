@@ -33,6 +33,8 @@ export interface TaskRepository {
   delete(id: string): boolean;
   listMessages(taskId: string): ChatMessage[];
   appendMessage(message: ChatMessage): number | void;
+  /** Includes retired messages and other tasks: an ordinary submission ID must never be reused. */
+  hasMessageId?(id: string): boolean;
   getChatHistory?(taskId: string, revision?: number): ChatHistorySnapshot | null;
   replaceChatHistoryTail?(
     taskId: string,

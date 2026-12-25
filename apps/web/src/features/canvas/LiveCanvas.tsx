@@ -46,9 +46,11 @@ import {
 import { ActionButton } from '../../components/ui/ActionButton';
 import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
 import { isChatTaskInstanceConflicted, markChatTaskInstanceConflict, useChatTaskInstanceConflict } from '../chat/chat-task-instance-conflict';
+import { captureOrdinarySend, sendOrdinaryChat, type OrdinaryRetry } from '../chat/ordinary-send';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgePopover } from '../inspector/EdgePopover';
@@ -650,12 +652,27 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     setRetryingPlan(true);
     setPlanningPending(activeTaskId);
     try {
-      await apiClient.sendChatMessage(activeTaskId, {
-        content: graph.rootGoal,
-        attachments: [],
-        selectedNodeId: null,
-        expectedTaskCreatedAt: activeTask.createdAt,
-      });
+      const scope = captureOrdinarySend(useGraphStore.getState());
+      if (!scope || !isCurrent()) return;
+      const key = JSON.stringify([scope.taskId, scope.createdAt]);
+      const tasks = useTaskStore.getState();
+      if (tasks.hasConfirmedList) for (const [storedKey, item] of planningRetries) {
+        if (![...tasks.tasks, ...tasks.archivedTasks].some(task => task.id === item.retry.taskId && task.createdAt === item.retry.createdAt)) {
+          planningRetries.delete(storedKey);
+        }
+      }
+      const previous = planningRetries.get(key);
+      const retry = previous?.graphId === graph.id && previous.graphCreatedAt === graph.createdAt &&
+        previous.rootGoal === graph.rootGoal ? previous.retry : undefined;
+      if (previous && !retry) planningRetries.delete(key);
+      const result = await sendOrdinaryChat(scope, { content: graph.rootGoal, attachments: [], selectedNodeId: null }, retry);
+      if (result.retry) planningRetries.set(key, { graphId: graph.id, graphCreatedAt: graph.createdAt, rootGoal: graph.rootGoal, retry: result.retry });
+      else if (result.accepted) planningRetries.delete(key);
+      if (isCurrent() && (!result.accepted || result.recordedOnly)) notify(
+        result.recordedOnly ? (isZh ? '规划请求已记录，回复尚未确认。请查看对话。' : 'Planning request recorded; check the conversation for its reply.')
+          : (isZh ? '规划请求未获确认。请检查对话后重试。' : 'Planning request unconfirmed. Check the conversation before retrying.'),
+        { kind: result.accepted ? 'warning' : 'error', announce: true },
+      );
     } catch (err) {
       if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(activeTask);
       else if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to retry planning', { kind: 'error' });
@@ -1316,6 +1333,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     </CanvasWorkspace>
   );
 }
+
+const planningRetries = new Map<string, { graphId: string; graphCreatedAt: number; rootGoal: string; retry: OrdinaryRetry }>();
 
 export function LiveCanvas({ floatingAssistant }: LiveCanvasProps = {}) {
   return (

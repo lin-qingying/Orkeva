@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { AppSettingsSchema, ProviderConfigSchema, GraphSchema, NodeSchema } from '../../packages/shared/dist/index.js';
 import { makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+import { syntheticOrdinaryPair, syntheticChatHistories } from './ordinary-send-fixture.mjs';
 const btn=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const paint=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 
@@ -23,6 +24,7 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
     id:'draft-owner-graph',taskId:'c',title:'Canvas draft C',repoPath:project.repoPath,rootGoal:'Fixture only',nodes:[canvasNode],edges:[],createdAt:3,updatedAt:4}));
   const welcomeCreated=make('welcome-created','Synthetic created draft task');
   const tasks=[a,b,c], writes=[],sends=[],created=[],pickerCalls=[];
+  const histories=syntheticChatHistories();
   const retiredArrived=Promise.withResolvers(), retiredReceipt=Promise.withResolvers();
   const replacementArrived=Promise.withResolvers(), replacementReceipt=Promise.withResolvers();
   let holdReplacement=false;
@@ -73,14 +75,15 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
     }
     if(req.method()==='POST'&&/^\/api\/tasks\/(?:[abc]|welcome-created)\/messages$/.test(path)){
       const data=req.postDataJSON();sends.push({path,data});
-      // Never contact the provider. Hold an explicit old-instance request while
-      // its server identity is replaced; late old data must not touch new UI.
-      if(data.content==='Retired in-flight send'){
-        retiredArrived.resolve(data);await retiredReceipt.promise;
-        const oldMessage={id:'old-receipt',taskId:'a',role:'assistant',content:'Retired instance acknowledgement',toolSteps:[],attachments:[],actionCards:[],eventKind:'message',createdAt:2};
-        return route.fulfill({headers:{'X-QA-Retired':'1'},json:{userMessage:{},assistantMessage:oldMessage,messages:[oldMessage],chatRevision:999}});
-      }
-      return route.fulfill({json:{userMessage:{},assistantMessage:{actionCards:[],content:'Synthetic acknowledgement'},messages:[],chatRevision:1}});
+      const detail=[...tasks,welcomeCreated].find(d=>path==='/api/tasks/'+d.task.id+'/messages');
+      const owner={...detail.task};
+      const retired=data.content==='Retired in-flight send';
+      const pair=syntheticOrdinaryPair(owner.id,data,sends.length,retired?'Retired instance acknowledgement':'Synthetic acknowledgement');
+      histories.append(owner,[pair.userMessage]);
+      // Never contact the provider; held old-instance reply commits only to its original synthetic history.
+      if(retired){retiredArrived.resolve(data);await retiredReceipt.promise;}
+      const history=histories.append(owner,[pair.assistantMessage]);
+      return route.fulfill({headers:retired?{'X-QA-Retired':'1'}:{},json:{...pair,chatRevision:history.revision}});
     }
     if(req.method()!=='GET'){writes.push(req.method()+' '+path);return route.fulfill({status:409,json:{error:'Synthetic test blocks real task writes'}});}
     switch(path){
@@ -98,8 +101,11 @@ async function exercise(browser,{url,locale,welcomeOnly=false}){
             holdReplacement=false;replacementArrived.resolve(expected);
             await replacementReceipt.promise;
           }
-          return route.fulfill({json:entry});
+          const history=histories.read(entry.task);
+          return route.fulfill({json:{...entry,messages:history.messages,chatRevision:history.revision}});
         }
+        const historyOwner=[...tasks,welcomeCreated].find(d=>path==='/api/tasks/'+d.task.id+'/messages');
+        if(historyOwner)return route.fulfill({json:histories.read(historyOwner.task)});
         return route.fulfill({status:404,json:{}});
       }
     }

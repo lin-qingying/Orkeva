@@ -81,6 +81,8 @@ export const SendChatMessageRequestSchema = z.object({
   expectedChatRevision: z.number().int().nonnegative().optional(),
   /** The task instance whose draft/history authorized this request; legacy clients may omit it. */
   expectedTaskCreatedAt: z.number().finite().optional(),
+  /** Opaque random 128-bit identity for one ordinary send; edits use their own revision contract. */
+  submissionId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
 });
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 

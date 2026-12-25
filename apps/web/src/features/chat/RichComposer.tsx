@@ -49,6 +49,7 @@ import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { captureChatNode, resolveChatNode } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
+import type { OrdinaryRetry, OrdinarySendResult } from './ordinary-send';
 import { createComposerDrafts, draftForTask, hasDraftContent, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint, type RetainedComposerDraft } from './composer-draft';
 import { isChatTaskInstanceConflicted, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
@@ -265,8 +266,9 @@ export interface ComposerSubmitPayload {
 }
 
 export type ComposerSubmission = {
+  retry?: OrdinaryRetry;
   transferToTask: (task: TaskSummary, sendWhileActive: boolean) =>
-    { finish: (accepted: boolean, attempted: boolean) => void } | undefined;
+    { finish: (accepted: boolean, attempted: boolean, retry?: OrdinaryRetry) => void } | undefined;
 };
 
 interface RichComposerProps {
@@ -286,7 +288,7 @@ interface RichComposerProps {
   onOpenCanvas?: () => void | boolean;
   onSpawnToolNode?: (toolKind: ToolNodeKind) => void | boolean;
   onStop?: () => void;
-  onSubmit: (payload: ComposerSubmitPayload, submission: ComposerSubmission) => Promise<boolean>;
+  onSubmit: (payload: ComposerSubmitPayload, submission: ComposerSubmission) => Promise<boolean | OrdinarySendResult>;
 }
 
 export function RichComposer(props: RichComposerProps) {
@@ -373,6 +375,8 @@ function OwnedRichComposer({
   const [modeHint, setModeHint] = useComposerField(drafts, owner, 'modeHint');
   const readPending = useCallback(() => drafts.get(owner).pending, [drafts, owner]);
   const draftPending = useSyncExternalStore(drafts.subscribe, readPending, readPending);
+  const readRetry = useCallback(() => drafts.get(owner).retry, [drafts, owner]);
+  const unresolvedRetry = useSyncExternalStore(drafts.subscribe, readRetry, readRetry);
   const readRetained = useCallback(() => drafts.get(owner).retained, [drafts, owner]);
   const retainedDrafts = useSyncExternalStore(drafts.subscribe, readRetained, readRetained);
   const [restoreIntent, setRestoreIntent] = useState<RetainedComposerDraft | null>(null);
@@ -830,6 +834,7 @@ function OwnedRichComposer({
     const submitted = drafts.begin(owner);
     if (!submitted) return;
     let accepted = false;
+    let retry: OrdinaryRetry | undefined;
     try {
       const payload: ComposerSubmitPayload = {
         content: submitted.value.trim() || (isZh ? '请结合我附带的素材进行分析。' : 'Analyze the attached items.'),
@@ -840,7 +845,8 @@ function OwnedRichComposer({
         attachments: payloadAttachments(submitted.attachments),
         ...(explicitNode && { selectedNodeId: explicitNode.id }),
       };
-      accepted = await onSubmit(payload, {
+      const result = await onSubmit(payload, {
+        retry: submitted.retry,
         transferToTask: (task, sendWhileActive) => {
           if (taskModel !== undefined) return undefined;
           const targetOwner = taskComposerOwner(task);
@@ -848,15 +854,17 @@ function OwnedRichComposer({
           if (!taskComposerDrafts.adopt(targetOwner, source, task.id, sendWhileActive)) return undefined;
           if (sendWhileActive) drafts.forwardAttachments(owner, update => taskComposerDrafts.set(targetOwner, 'attachments', update));
           const original = draftForTask(submitted, task.id);
-          return { finish: (ok, attempted) => {
-            if (sendWhileActive) taskComposerDrafts.finish(targetOwner, original, ok, attempted ? 'unconfirmed' : 'retained');
+          return { finish: (ok, attempted, retry) => {
+            if (sendWhileActive) taskComposerDrafts.finish(targetOwner, original, ok, attempted ? 'unconfirmed' : 'retained', retry);
           }};
         },
       });
+      accepted = typeof result === 'boolean' ? result : result.accepted;
+      retry = typeof result === 'boolean' ? undefined : result.retry;
     } catch {
       // The submitting view reports its own failure. The exact draft remains.
     } finally {
-      drafts.finish(owner, submitted, accepted, taskModel ? 'unconfirmed' : undefined);
+      drafts.finish(owner, submitted, accepted, taskModel ? 'unconfirmed' : undefined, retry);
     }
   };
 
@@ -1267,6 +1275,12 @@ function OwnedRichComposer({
           />
 
           <ExecutionModeFeedback />
+          {unresolvedRetry && !draftPending && (
+            <p role="status" className="text-[11px] text-[var(--text-muted)]">
+              {isZh ? '上次发送未获确认。重试会检查同一次提交；编辑草稿可新建独立消息。'
+                : 'Send unconfirmed. Retrying checks the same submission; editing starts a new message.'}
+            </p>
+          )}
           {retainedDrafts.map((retained, index) => {
             const label = retained.kind === 'unconfirmed'
               ? (isZh ? '恢复未确认草稿' : 'Restore unconfirmed draft')
