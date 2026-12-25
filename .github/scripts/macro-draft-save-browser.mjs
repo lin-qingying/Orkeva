@@ -5,7 +5,7 @@ const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
 const painted = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
-/** Hold/reject only mocked settings writes. None of the synthetic macros are run. */
+/** Hold/reject only mocked settings writes. The saved macro only toggles the local sidebar twice; no tools are run. */
 export async function exerciseMacroDraftSaveOwnership(browser, { url }, locale) {
   const zh = locale === 'zh-CN', page = await makeIsolatedPage(browser, url, {
     locale, viewport: zh ? { width: 392, height: 735 } : { width: 1280, height: 820 }, hasTouch: zh,
@@ -13,7 +13,7 @@ export async function exerciseMacroDraftSaveOwnership(browser, { url }, locale) 
   const path = '/api/settings', errors = [], forbidden = [], patches = [];
   const pathname = address => new URL(address).pathname;
   const original = (await (await page.request.get(url + path)).json()).settings;
-  const existing = ['qa.same.a', 'qa.same.b'].map(id => ({ id, name: 'Same', steps: [{ id: 'toggleSidebar' }] }));
+  const existing = ['qa.same.a', 'qa.same.b'].map(id => ({ id, name: 'Same', steps: [{ id: 'toggleSidebar' }, { id: 'toggleSidebar' }] }));
   let settings = { ...original, locale, appearance: { ...original.appearance, startupBehavior: 'new_task' },
     keymap: { version: 1, user: [], profiles: [], workspaces: [], macros: existing } };
   const commands1 = '[{"id":"toggleSidebar"}]', commands2 = '[{"id":"toggleAssistant"}]';
@@ -93,6 +93,13 @@ export async function exerciseMacroDraftSaveOwnership(browser, { url }, locale) 
     await stale.release(503); assert.equal(await select.inputValue(), existing[1].id);
     assert.equal(await name.inputValue(), 'Independent B draft'); assert.equal(await panel.getByRole('alert').count(), 0);
     assert.equal(await panel.getByRole('status').count(), 0);
+    // Running the selected *saved* macro leaves its unsaved editor draft alone.
+    // Its only two steps are local, reversible sidebar toggles. Require the live
+    // region's entire localized result, including the identity of the command.
+    await button(panel, zh ? '运行已保存的宏' : 'Run saved macro').click();
+    const expectedStatus = 'Same · ' + (zh ? '标识：qa.same.b · 已完成' : 'ID: qa.same.b · Completed');
+    assert.equal(await panel.getByRole('status').innerText(), expectedStatus);
+    assert.equal(await name.inputValue(), 'Independent B draft');
     assert.equal(patches.length, 5); assert.deepEqual(forbidden, []); assert.deepEqual(errors, []);
     console.log('Macro draft save ' + locale + ': newest input/caret, ABA and rejected obsolete saves isolated, stable ID on retry; five explicit mocked saves');
   } finally { await page.close(); }

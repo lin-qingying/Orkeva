@@ -3,7 +3,7 @@ import { KeymapMacroSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type KeymapBinding, typ
 import { ActionButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { useI18n } from '../../subsystems/i18n';
-import { presentCommandMacro } from '../../subsystems/keybindings/macro-presentation';
+import { presentCommandMacro, presentMacroRunResult } from '../../subsystems/keybindings/macro-presentation';
 import { invokeShortcutCommand, shortcutCommands } from '../../subsystems/keybindings/runtime';
 import { compactFieldClassName } from '../../components/ui/Input';
 import { createMacroDraftSaveOwner } from './macro-draft-save';
@@ -76,10 +76,8 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
     const controller = new AbortController(); abort.current = controller; setActive(macro.id); setNotice('');
     try {
       const result = await invokeShortcutCommand(RUN_KEYMAP_MACRO_COMMAND_ID, { args: { id: macro.id }, signal: controller.signal });
-      const detail = result.status === 'completed' && result.value && typeof result.value === 'object' &&
-        'status' in result.value && typeof result.value.status === 'string' ? result.value.status : result.status;
-      setNotice(presentCommandMacro(macro, t).label + ' · ' + detail);
-    } catch { setNotice(zh ? '执行失败。' : 'Execution failed.'); }
+      setNotice(presentMacroRunResult(macro, result, t));
+    } catch (error) { setNotice(presentMacroRunResult(macro, { status: 'failed', error }, t)); }
     finally { if (abort.current === controller) { abort.current = null; setActive(null); } }
   };
   const selected = macros.find(macro => macro.id === id);
