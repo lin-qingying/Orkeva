@@ -1107,8 +1107,8 @@ function OwnedRichComposer({
 
       {/* Integrated Two-Tier Sculpted Composer Frame */}
       <div
-        style={{ boxShadow: 'var(--shadow-composer)' }}
-        className="overflow-hidden rounded-[22px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-colors duration-150 focus-within:border-[var(--border-strong)]"
+        style={{ boxShadow: 'var(--shadow-composer)', maxHeight: 'var(--composer-frame-max-height, none)' }}
+        className="overflow-x-hidden overflow-y-auto rounded-[22px] border border-[var(--border-default)] bg-[var(--bg-surface)] transition-colors duration-150 focus-within:border-[var(--border-strong)]"
       >
         {/* Top Recessed Context Shelf: Project Selector & Execution Mode */}
         {showTopShelf && (
@@ -1232,7 +1232,8 @@ function OwnedRichComposer({
           {!!attachmentPending && <p role="status" className="px-2 py-1 text-xs text-[var(--text-muted)]">{isZh ? '正在准备附件…' : 'Preparing attachments…'}</p>}
           {/* A canvas selection offers a reference; only an explicit choice attaches it to this message. */}
           {(attachments.length > 0 || activeHintMeta || offeredNode || boundNode) && (
-            <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+            <div className="mb-2.5 flex flex-wrap items-center gap-1.5 overflow-x-hidden overflow-y-auto overscroll-contain"
+              style={{ maxHeight: 'var(--composer-attachments-max-height, none)' }}>
               {boundNode ? (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-ui-11px">
                   <Layers className="h-3 w-3 text-[var(--accent)]" />
@@ -1298,6 +1299,7 @@ function OwnedRichComposer({
             onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void attachLocalFiles(Array.from(event.dataTransfer.files)); } }}
             placeholder={placeholder ?? t('composer.placeholderActive')}
             rows={size === 'hero' ? 2 : 1}
+            style={{ maxHeight: 'var(--composer-textarea-max-height, none)' }}
             className={`w-full resize-none bg-transparent text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none ${
               size === 'hero'
                 ? 'px-0.5 text-ui-14-5px leading-[1.6]'

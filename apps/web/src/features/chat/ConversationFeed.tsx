@@ -1,7 +1,7 @@
 import { useMotionAwareScrollToEnd } from '../../subsystems/motion/use-motion-aware-scroll';
 import { useScrollportEndFollow } from './use-scrollport-end-follow';
 import { AssetImage } from '../../components/ui/AssetImage';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowDown,
@@ -493,7 +493,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   return (
     <div
-      className={`relative flex h-full w-full flex-col overflow-hidden ${
+      className={`relative flex h-full w-full flex-col overflow-hidden [container-type:size] ${
         standalone ? 'bg-[var(--bg-app)]' : 'bg-[var(--bg-panel)]'
       }`}
     >
@@ -780,7 +780,15 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
           growing height define the history's usable bottom, in both surfaces.
           Only the Jump pill floats, anchored just above that actual footer. */}
       <div
-        className={`relative shrink-0 ${standalone ? 'bg-[var(--bg-app)] px-6 pt-2 pb-5' : 'p-2.5 pt-1.5'}`}
+        className={`relative z-10 shrink-0 ${standalone ? 'bg-[var(--bg-app)] px-6 pt-2 pb-5' : 'p-2.5 pt-1.5'}`}
+        style={{
+          // Block-size units are relative to this actual conversation
+          // surface, not the window. Let the shared composer own overflow
+          // instead of letting many attachments erase the reading viewport.
+          '--composer-textarea-max-height': 'clamp(38px, 24cqh, 160px)',
+          '--composer-attachments-max-height': 'clamp(36px, 18cqh, 110px)',
+          '--composer-frame-max-height': 'max(64px, calc(100cqh - min(8rem, 30cqh)))',
+        } as CSSProperties}
       >
         {!atBottom && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-1 flex justify-center">

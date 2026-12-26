@@ -3,12 +3,12 @@ import { makeIsolatedPage, hitSamples, focused } from './dialog-tab-visibility-b
 const btn=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const paint=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 const multiline=Array.from({length:8},(_,i)=>'Synthetic draft line '+i).join('\n');
-const files=[{name:'synthetic-reference-A.txt',mimeType:'text/plain',buffer:Buffer.from('mock granted bytes A')},
-  {name:'synthetic-reference-B.txt',mimeType:'text/plain',buffer:Buffer.from('mock granted bytes B')}];
+const textFiles=count=>Array.from({length:count},(_,i)=>({name:'synthetic-reference-'+i+'.txt',mimeType:'text/plain',buffer:Buffer.from('mock granted bytes '+i)}));
 
 export async function exerciseConversationComposerFit(browser,{url,projectRoot},{legacy=false,output}={}){
  for(const [locale,width,height] of [['en-US',1280,850],['zh-CN',392,850],...(!legacy?[['zh-CN',392,560]]:[])]){
-  const zh=locale==='zh-CN',page=await makeIsolatedPage(browser,url,{locale,viewport:{width,height},deviceScaleFactor:1});
+  const files=textFiles(height===560?6:2);
+  const zh=locale==='zh-CN',touch=height===560,page=await makeIsolatedPage(browser,url,{locale,viewport:{width,height},hasTouch:touch,deviceScaleFactor:1});
   const {settings}=await(await page.request.get(url+'/api/settings')).json();
   const now=Date.now(),project={id:'fit-chat-project',name:'Synthetic composer fit project',repoPath:projectRoot,description:'',instructions:'',defaultModel:'',pinnedFiles:[],detectedDocs:[],taskCount:1,createdAt:now,updatedAt:now},
    task={id:'fit-chat-task',title:'Synthetic composer fit chat',projectId:project.id,status:'idle',archived:false,pinned:false,model:'',nodeCount:0,hasGraph:false,createdAt:now,updatedAt:now};
@@ -45,7 +45,7 @@ export async function exerciseConversationComposerFit(browser,{url,projectRoot},
       return {rect:r.toJSON(),hits,visible:hits.every(h=>h.hit)};
    });
    const capture=async(label)=>{if(output)await page.screenshot({path:output+'/'+locale+'-'+width+'x'+height+'-'+label+'.png'});};
-   const click=async control=>{const m=await hitSamples(control);assert(m.center,'control actually obscured '+JSON.stringify(m));await page.mouse.click((m.rect.left+m.rect.right)/2,(m.rect.top+m.rect.bottom)/2);};
+   const click=async control=>{const m=await hitSamples(control);assert(m.center,'control actually obscured '+JSON.stringify(m));const x=(m.rect.left+m.rect.right)/2,y=(m.rect.top+m.rect.bottom)/2;if(touch)await page.touchscreen.tap(x,y);else await page.mouse.click(x,y);};
    const inspectEnd=async(label,{pinned=true}={})=>{
     if(pinned)await page.waitForFunction(el=>Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop)<=2,await history.elementHandle());
     await paint(page);const geometry=await read(),line=await lastLine(),copyHit=await hitSamples(copy),paragraph=await hitSamples(para);
@@ -71,8 +71,21 @@ export async function exerciseConversationComposerFit(browser,{url,projectRoot},
    await click(plus);const picker=page.waitForEvent('filechooser');
    await page.getByText(zh?'添加文件':'Add file',{exact:true}).click();await(await picker).setFiles(files);
    for(const file of files)await btn(page,(zh?'移除附件：':'Remove attachment: ')+file.name).waitFor();
+   const chip=name=>btn(page,(zh?'移除附件：':'Remove attachment: ')+name);
    const attached=await inspectEnd('multiline-attachments');assert(attached.geometry.rect.height<grown.geometry.rect.height-10);
    assert(attached.geometry.rect.height>50,'attachment layout removed history');await capture('attachments');
+   if(files.length===6){
+    // The bounded shelf must be naturally keyboard-reachable, not merely
+    // present in DOM under a clip. Real Shift+Tab reaches the last Remove
+    // from the editor and exposes it via native focus scrolling.
+    await editor.focus();const lastRemove=chip(files.at(-1).name);
+    for(let i=0;i<4&&!(await lastRemove.evaluate(el=>document.activeElement===el));i++)await page.keyboard.press('Shift+Tab');
+    await focused(page,lastRemove);assert((await hitSamples(lastRemove)).center,'last attachment Remove is not keyboard-visible');
+    const shelf=lastRemove.locator('xpath=ancestor::div[contains(@class,"overscroll-contain")][1]');
+    const metrics=await shelf.evaluate(el=>({top:el.scrollTop,client:el.clientHeight,full:el.scrollHeight,rect:el.getBoundingClientRect().toJSON()}));
+    assert(metrics.full>metrics.client&&metrics.top>0,'six wrapped attachments must expose a real scrollable shelf');
+    console.log('ATTACHMENT SHELF',locale,width,height,JSON.stringify(metrics));await capture('last-attachment-keyboard');
+   }
    // On a short viewport the paragraph naturally scrolls above the top
    // while the last line remains visible. Prove it is reachable with a
    // real upward wheel, rather than mistaking ordinary clipping for an overlay.
@@ -100,7 +113,23 @@ export async function exerciseConversationComposerFit(browser,{url,projectRoot},
    await click(jump);await inspectEnd('jump-with-large-composer');await capture('jump');
    // Remove the attachments and shrink while pinned; the real history expands
    // again and no stale hard-coded reservation remains.
-   for(const file of files)await click(btn(page,(zh?'移除附件：':'Remove attachment: ')+file.name));
+   for(const file of files){
+    const remove=chip(file.name);
+    for(let i=0;i<6&&!(await hitSamples(remove)).center;i++){
+     const scroll=await remove.evaluate(el=>{
+      const t=el.getBoundingClientRect();
+      for(let p=el.parentElement;p;p=p.parentElement){
+       if(!/auto|scroll/.test(getComputedStyle(p).overflowY)||p.scrollHeight<=p.clientHeight+1)continue;
+       const r=p.getBoundingClientRect(),x=r.left+r.width*.20,y=r.top+r.height*.5;
+       if(!p.contains(document.elementFromPoint(x,y)))continue;
+       return{x,y,delta:(t.top+t.bottom-r.top-r.bottom)/2};
+      }return null;
+     });
+     assert(scroll,'attachment Remove has no exposed scroll surface');
+     await page.mouse.move(scroll.x,scroll.y);await page.mouse.wheel(0,scroll.delta);await page.waitForTimeout(120);
+    }
+    await click(remove);await remove.waitFor({state:'detached'});
+   }
    await editor.fill('');await paint(page);
    const restored=await inspectEnd('restored');assert(Math.abs(restored.geometry.rect.height-first.geometry.rect.height)<=3);
    // Near the end is not the same as being pinned: a small explicit scroll
