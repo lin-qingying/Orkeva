@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { ActionButton, ContextActionGroup, IconActionLink, IconButton } from './ActionButton';
-import { fixedBindingEditorConfirmation, fixedEditorConfirmation } from './fixed-editor-shortcut';
+import { fixedBindingEditorConfirmation, fixedEditorConfirmation, fixedPlainEditorConfirmation } from './fixed-editor-shortcut';
 
 describe('shared action buttons', () => {
   it('keeps an icon-only submit native with a localized name and non-native tooltip content', () => {
@@ -123,5 +123,11 @@ describe('shared action buttons', () => {
     expect(bare).toContain('aria-description=');
     expect(bare).not.toContain('aria-keyshortcuts');
     expect(bare).toMatch(/aria-hidden="true" class="pointer-events-none fixed-hint"><kbd/);
+    const send = renderToStaticMarkup(<ActionButton label="Send" fixedShortcut={fixedPlainEditorConfirmation}>Send</ActionButton>);
+    expect(send).toContain('aria-keyshortcuts="Enter"');
+    expect(send).toContain('data-tooltip-content="Send (Enter)"');
+    expect(send).not.toContain('<kbd');
+    const blocked = renderToStaticMarkup(<ActionButton label="Send" fixedShortcut={fixedPlainEditorConfirmation} disabled>Send</ActionButton>);
+    expect(blocked).not.toMatch(/aria-keyshortcuts|<kbd|Send \(Enter\)/);
   });
 });

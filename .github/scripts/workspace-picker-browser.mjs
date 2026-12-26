@@ -1,4 +1,5 @@
 import { exerciseTaskMoveReceipts } from './task-move-receipt-browser.mjs';
+import { exerciseComposerSendShortcut } from './composer-send-shortcut-browser.mjs';
 import { exerciseShortcutContrast } from './shortcut-contrast-browser.mjs';
 import { exerciseModelBrowserLayout } from './model-browser-layout-browser.mjs';
 import { exerciseWelcomeProjectWorkspace } from './welcome-project-workspace-browser.mjs';
@@ -465,6 +466,7 @@ try {
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
     await exerciseComposerAttachmentCapacity(browser, { url });
+    await exerciseComposerSendShortcut(browser, { url });
     for (const locale of ['en-US','zh-CN']) await exerciseOrdinarySendReceipt(browser, { url }, locale);
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeToolOwnership(browser, { url, projectRoot: latest }, { locale });

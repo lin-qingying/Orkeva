@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { fixedPlainEditorConfirmation } from './fixed-editor-shortcut';
 import { isProtectedEditorKey, plainEditorEnterDecision } from './editor-composition';
 
 function key(overrides: Partial<Parameters<typeof plainEditorEnterDecision>[0]> = {}) {
@@ -47,4 +48,14 @@ describe('editor action composition boundary', () => {
     expect(isProtectedEditorKey({ ...enter, key: 'Process' })).toBe(true);
     expect(isProtectedEditorKey({ ...enter, key: '@', getModifierState: name => name === 'AltGraph' })).toBe(true);
   });
+});
+
+it('the advertised fixed bare Enter uses the exact shared editor matcher', () => {
+  expect(fixedPlainEditorConfirmation.ariaKeyshortcuts).toBe('Enter');
+  expect(fixedPlainEditorConfirmation.decision(key())).toBe('activate');
+  expect(fixedPlainEditorConfirmation.decision(key({repeat:true}))).toBe('repeat');
+  for(const overrides of [{shiftKey:true},{altKey:true},{ctrlKey:true},{metaKey:true},{ctrlKey:true,altKey:true},
+    {isComposing:true},{keyCode:229},{key:'Dead'},{key:'Process'},{defaultPrevented:true},{getModifierState:(m:string)=>m==='AltGraph'}]) {
+    expect(fixedPlainEditorConfirmation.decision(key(overrides))).toBe('pass');
+  }
 });

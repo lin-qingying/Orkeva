@@ -32,6 +32,7 @@ import { useScopedSearch } from '../../components/ui/scoped-search-resource';
 import { readProjectFileSearch } from '../../services/project-file-search';
 import { ModelSelect } from '../../components/ui/ModelSelect';
 import { plainEditorEnterDecision, useEditorComposition } from '../../components/ui/editor-composition';
+import { hasOpenDialogs, hasOpenPopovers } from '../../components/ui/dialog-layer';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { ExecutionModeFeedback } from '../../components/ui/ExecutionModeFeedback';
@@ -428,7 +429,7 @@ function OwnedRichComposer({
   const fileSearchBusy = fileSearch.phase === 'loading';
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const composerComposition = useEditorComposition();
+  const plusComposition = useEditorComposition();
   const browseConfirmation = useFixedEditorConfirmation<HTMLInputElement>(Boolean(filePickerOpen && activeProject));
   const pickerRef = useRef<HTMLDivElement>(null);
   const fileFilterRef = useRef<HTMLInputElement>(null);
@@ -726,12 +727,12 @@ function OwnedRichComposer({
     if (item && !chooser.current && plusPopup.ownsFocus() && plusPopup.close(true)) item.onTrigger();
   };
   const handlePlusFilterKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!plusPopup.ownsKey(event.nativeEvent) || event.shiftKey || composerComposition.isProtected(event)) return;
+    if (!plusPopup.ownsKey(event.nativeEvent) || event.shiftKey || plusComposition.isProtected(event)) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (plusMatches.move(event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault();
       return;
     }
-    const enter = composerComposition.plainEnterDecision(event);
+    const enter = plusComposition.plainEnterDecision(event);
     if (enter === 'pass') return;
     event.preventDefault();
     if (enter === 'activate') choosePlusItem(plusMatches.active);
@@ -815,7 +816,7 @@ function OwnedRichComposer({
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
   const instanceBlocked = useChatTaskInstanceConflict(taskModel);
-  const canSend = !openingBusy && !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending && !attachmentPending && !attachmentLimitViolation(attachments) &&
+  const canSend = Boolean(contextProjectId) && !editorReadOnly && !openingBusy && !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending && !attachmentPending && !attachmentLimitViolation(attachments) &&
     (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     const currentMode = useSettingsStore.getState().executionMode;
@@ -869,10 +870,14 @@ function OwnedRichComposer({
     }
   };
 
+  const ownsSendLayer = () => !hasOpenDialogs() && !hasOpenPopovers();
+  const sendConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(
+    canSend && !slashOpen && !filePickerOpen && !plusMenuOpen && !projectMenuOpen && !modeMenuOpen,
+    'plain', ownsSendLayer);
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Candidate selection belongs to the native input even when the current
     // preedit resembles a slash command or project-file action.
-    if (e.defaultPrevented || composerComposition.isProtected(e)) return;
+    if (e.defaultPrevented || sendConfirmation.composition.isProtected(e)) return;
     if (slashOpen) {
       // Native multiline selection/editing, including modified arrows and
       // Shift+Enter, remains the textarea's job, not a suggested action.
@@ -881,7 +886,7 @@ function OwnedRichComposer({
         if (slashResults.move(e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault();
         return;
       }
-      const enter = composerComposition.plainEnterDecision(e);
+      const enter = sendConfirmation.composition.plainEnterDecision(e);
       if (enter !== 'pass' || e.key === 'Tab') {
         e.preventDefault();
         if ((enter === 'activate' || (e.key === 'Tab' && !e.repeat)) && slashResults.active) {
@@ -896,10 +901,11 @@ function OwnedRichComposer({
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // The shared plain-Enter action already handled every admissible send.
+    // When blocked, keep bare Enter from accidentally editing the retained draft.
+    if (sendConfirmation.composition.plainEnterDecision(e) !== 'pass') {
       e.preventDefault();
-      if (!e.repeat) void handleSend();
-    } else if (e.key === '@' && activeProject) {
+    } else if (e.key === '@' && activeProject && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
       // Only trigger repo file mention picker at start of input or after whitespace
       // so users can freely type emails (a@b.com), scoped packages, or decorators.
       const currentVal = e.currentTarget.value;
@@ -1285,8 +1291,7 @@ function OwnedRichComposer({
             aria-controls={slashOpen ? slashResults.listId : undefined}
             aria-activedescendant={slashResults.activeOptionId}
             onChange={(e) => setValue(e.target.value)}
-            {...composerComposition.bindings}
-            onKeyDown={handleKeyDown}
+            {...sendConfirmation.bind(() => void handleSend(), handleKeyDown)}
             onPaste={handlePaste}
             onDragOver={event => { if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault(); }}
             onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void attachLocalFiles(Array.from(event.dataTransfer.files)); } }}
@@ -1406,7 +1411,7 @@ function OwnedRichComposer({
                 className="!size-8 !rounded-full !p-0" />
             ) : (
               <IconButton size="md" variant="primary" touchTarget="comfortable" label={t('composer.send')}
-                icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} disabled={!canSend} aria-busy={draftPending || undefined} onClick={() => void handleSend()}
+                icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} fixedShortcut={sendConfirmation.shortcut} hintPlacement="above-end" disabled={!canSend} aria-busy={draftPending || undefined} onClick={() => void handleSend()}
                 className="!size-8 !rounded-full !p-0" />
             )}
           </div>
@@ -1497,7 +1502,7 @@ function OwnedRichComposer({
               aria-activedescendant={plusMatches.activeOptionId}
               value={plusQuery}
               onChange={(event) => { plusMatches.reset(); setPlusQuery(event.target.value); }}
-              {...composerComposition.bindings}
+              {...plusComposition.bindings}
               onKeyDown={handlePlusFilterKeyDown}
               className="sr-only"
             />

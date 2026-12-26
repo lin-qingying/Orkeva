@@ -1,4 +1,4 @@
-import { isProtectedEditorKey } from './editor-composition';
+import { isProtectedEditorKey, plainEditorEnterDecision } from './editor-composition';
 
 const confirmationKey = 'Enter';
 const commandModifiers = [['Control', 'ctrlKey'], ['Meta', 'metaKey']] as const;
@@ -42,3 +42,10 @@ export const fixedEditorConfirmation = {
 export const fixedBindingEditorConfirmation = {
   combo: confirmationKey,
 } as const satisfies FixedEditorShortcut;
+
+/** Bare Enter is an editor-local action only while its owning editor can submit. */
+export const fixedPlainEditorConfirmation = {
+  combo: confirmationKey,
+  ariaKeyshortcuts: confirmationKey,
+  decision: plainEditorEnterDecision,
+} as const satisfies FixedEditorShortcut & { decision: typeof plainEditorEnterDecision };
