@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { IconButton } from './ActionButton';
 import type { AcknowledgedFieldDraft } from './acknowledged-field-draft';
@@ -77,9 +77,20 @@ export function useInlineRename(fallback: () => HTMLElement | null) {
   };
 }
 
-export function InlineRename({ session, label }: {
+/** Layout-only actions may move focus without implicitly submitting a rename.
+ * Prevent the pointer's early native focus change; the actual action can then
+ * explicitly focus its own button before changing visibility. */
+export function keepInlineRenameFocusOnLayoutAction(event: MouseEvent<HTMLElement>): void {
+  if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.closest('[data-inline-rename]')) {
+    event.preventDefault();
+  }
+}
+
+export function InlineRename({ session, label, canCommitBlur }: {
   session: RenameSession;
   label: string;
+  /** Read the owning surface's current visibility, including a shortcut-driven hide. */
+  canCommitBlur?: () => boolean;
 }): ReactNode {
   const composition = useEditorComposition();
   const { t } = useI18n();
@@ -107,7 +118,10 @@ export function InlineRename({ session, label }: {
       onBlur={event => {
         const provisional = composition.isActive(event.currentTarget);
         composition.bindings.onBlur(event);
-        if (!provisional && !session.element?.contains(event.relatedTarget)) commit('blur');
+        const layoutOnly = event.relatedTarget instanceof Element &&
+          Boolean(event.relatedTarget.closest('[data-inline-rename-layout-action]'));
+        if (!provisional && !layoutOnly && (canCommitBlur?.() ?? true) &&
+            !session.element?.contains(event.relatedTarget)) commit('blur');
       }}
       onKeyDown={event => {
         if (event.defaultPrevented || composition.isProtected(event)) return;

@@ -51,6 +51,7 @@ import { exerciseChatStopVisit, exerciseChatStopReceipts } from './chat-stop-vis
 import { exerciseOrdinarySendReceipt } from './ordinary-send-receipt-browser.mjs';
 import { exerciseLastTaskStartup } from './last-task-startup-browser.mjs';
 import { exerciseSidebarRenameReceipts } from './sidebar-rename-receipt-browser.mjs';
+import { exerciseSidebarVisibility } from './sidebar-visibility-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseActiveTaskProject } from './active-task-project-browser.mjs';
 import { exerciseTitlebarProjectRetry } from './titlebar-project-retry-browser.mjs';
@@ -495,6 +496,7 @@ try {
     await exerciseFilePreviewRetry(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseLastTaskStartup(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseSidebarRenameReceipts(browser, { url }, locale);
+    for (const locale of ['en-US', 'zh-CN']) await exerciseSidebarVisibility(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseActiveTaskProject(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTitlebarProjectRetry(browser, { url }, locale);

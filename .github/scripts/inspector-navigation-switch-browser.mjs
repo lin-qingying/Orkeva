@@ -248,12 +248,11 @@ export async function exerciseInspectorNavigationSwitch(browser,{url,projectRoot
         assert.equal(JSON.parse(await layout()).sidebarOpen,false);
         await press(expand);
         await sidebar.waitFor();await back.waitFor();
-        // A real Collapse unmounts Sidebar, so its existing expansion state
-        // may reset (unlike the temporary view switch). The visible project
-        // tree must be reachable immediately without a second Show action.
+        // Reopening keeps the already expanded project tree and exposes
+        // navigation immediately, without a second Show or expansion action.
         assert.equal(await nav.evaluate(el=>el.inert),false);
         await assertInspector(nd,namedNode,false);
-        if(!(await taskB.isVisible()))await press(button(sidebar,project.name));
+        assert(await taskB.isVisible(),'explicit Sidebar collapse lost the project expansion');
         await assertNav(true);
         assert((await metrics(taskB)).hit,'explicit Expand sidebar did not expose task navigation');
         assert.equal(JSON.parse(await layout()).sidebarOpen,true);

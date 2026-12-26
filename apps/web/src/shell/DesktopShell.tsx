@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { restoreVisibleFocus } from '../components/ui/focus-visibility';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
@@ -50,6 +51,33 @@ export function DesktopShell() {
   const route = useLayoutStore((s) => s.route);
   const welcomeVisit = useLayoutStore(s => s.welcomeVisit);
   const mainRef = useRef<HTMLElement>(null);
+  const sidebarFrameRef = useRef<HTMLDivElement>(null);
+  const lastSidebarFocus = useRef<EventTarget | null>(null);
+  const sidebarFocusHandoff = useRef<{ open: boolean; from: HTMLElement } | null>(null);
+  // Capture only focus that the reversible layout transition will remove.
+  // React's focus capture also observes Sidebar-owned portals; focus held by
+  // another surface (e.g. the composer when Ctrl+B is pressed) must stay put.
+  useLayoutEffect(() => useLayoutStore.subscribe((state, previous) => {
+    if (state.sidebarOpen === previous.sidebarOpen) return;
+    const frame = sidebarFrameRef.current;
+    const active = frame?.ownerDocument.activeElement;
+    const affected = active instanceof HTMLElement && (state.sidebarOpen
+      ? active.hasAttribute('data-sidebar-reveal')
+      : frame?.contains(active) || lastSidebarFocus.current === active);
+    sidebarFocusHandoff.current = affected ? { open: state.sidebarOpen, from: active } : null;
+  }), []);
+  useLayoutEffect(() => {
+    const handoff = sidebarFocusHandoff.current;
+    sidebarFocusHandoff.current = null;
+    const frame = sidebarFrameRef.current, doc = frame?.ownerDocument;
+    if (!handoff || handoff.open !== sidebarOpen || !doc?.hasFocus()) return;
+    // Neither a late receipt nor a later unrelated focus move authorizes a
+    // focus jump. The removed control (or its native body fallback) is ours.
+    if (doc.activeElement !== doc.body && doc.activeElement !== handoff.from) return;
+    const destination = sidebarOpen ? frame?.querySelector<HTMLElement>('[data-sidebar-collapse]')
+      : doc.querySelector<HTMLElement>('[data-sidebar-reveal]');
+    restoreVisibleFocus(destination, mainRef.current);
+  }, [sidebarOpen]);
   const [startupReady, setStartupReady] = useState(false);
   const [pendingDeleteNode, setPendingDeleteNode] = useState<PendingNodeDelete | null>(null);
   // Two mutually exclusive interaction surfaces only while a viewport
@@ -234,9 +262,13 @@ export function DesktopShell() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      <div id="workbench-sidebar" hidden={!sidebarOpen} className="orkeva-sidebar-frame shrink-0"
-        style={{ width: sidebarWidth }}>
-        {sidebarOpen && <Sidebar detailsNavigation={overlapScope ? { revealed: navigationRevealed, onToggle: () => setShownNavigationScope(scope => scope === overlapScope ? null : overlapScope) } : undefined} />}
+      <div id="workbench-sidebar" ref={sidebarFrameRef} hidden={!sidebarOpen} inert={!sidebarOpen || undefined}
+        aria-hidden={!sidebarOpen || undefined} className="orkeva-sidebar-frame shrink-0"
+        style={{ width: sidebarWidth, display: sidebarOpen ? undefined : 'none' }}
+        onFocusCapture={event => { lastSidebarFocus.current = event.target; }}>
+        {/* Collapse is a reversible layout change, not the lifetime of the
+            task/project editor, expansion tree, or pending action receipts. */}
+        <Sidebar visible={sidebarOpen} detailsNavigation={overlapScope ? { revealed: navigationRevealed, onToggle: () => setShownNavigationScope(scope => scope === overlapScope ? null : overlapScope) } : undefined} />
       </div>
       {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize"
         controls="workbench-sidebar" label={t('layout.sidebarWidth')} primarySide="left" range={sidebarSize}

@@ -1,7 +1,7 @@
 import { keepInspectorEditorFocus } from '../features/canvas/canvas-inspector-placement';
 import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
 import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
-import { InlineRename, useInlineRename } from '../components/ui/InlineRename';
+import { InlineRename, keepInlineRenameFocusOnLayoutAction, useInlineRename } from '../components/ui/InlineRename';
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
@@ -89,17 +89,21 @@ function formatTaskTime(timestamp: number): string {
 type MenuOwner = { kind: 'task'; task: TaskSummary } | { kind: 'project'; project: Project };
 type MenuState = MenuOwner & { opening: ContextMenuOpening | AnchoredContextMenuOpening };
 
-export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed: boolean; onToggle: () => void } } = {}) {
+export function Sidebar({ visible = true, detailsNavigation }: { visible?: boolean; detailsNavigation?: { revealed: boolean; onToggle: () => void } } = {}) {
   const { t, locale } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
   const navigationSuppressed = Boolean(detailsNavigation && !detailsNavigation.revealed);
+  const navigationUnavailable = !visible || navigationSuppressed;
+  // A shortcut can conceal the frame before the browser delivers focusout.
+  // Consult the live layout authority, not the render that created the input.
+  const canCommitRenameBlur = () => useLayoutStore.getState().sidebarOpen && !navigationSuppressed;
   const navigationAreaRef = useRef<HTMLDivElement>(null);
   const navigationToggleRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (navigationSuppressed && navigationAreaRef.current?.contains(document.activeElement)) {
+    if (visible && navigationSuppressed && navigationAreaRef.current?.contains(document.activeElement)) {
       navigationToggleRef.current?.focus({ preventScroll: true });
     }
-  }, [navigationSuppressed]);
+  }, [navigationSuppressed, visible]);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
   const route = useLayoutStore((s) => s.route);
@@ -125,20 +129,33 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
 
   const projectsHeading = useRef<HTMLButtonElement>(null);
   const [projectsExpanded, setProjectsExpanded] = useState(true);
-  const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
+  const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(new Set());
   const [menuState, setMenuState] = useState<MenuState | null>(null);
-  useLayoutEffect(() => { if (navigationSuppressed) setMenuState(null); }, [navigationSuppressed]);
+  useLayoutEffect(() => { if (navigationUnavailable) setMenuState(null); }, [navigationUnavailable]);
   const rowMenuId = useId();
   const rowMenuFallback = useRef<HTMLButtonElement>(null);
   const rename = useInlineRename(() => rowMenuFallback.current);
   const taskRenameKey = (task: TaskSummary) => 'task:' + taskRecordKey(task);
   const projectRenameKey = (project: Project) => 'project:' + projectActionKey(project);
-  useLayoutEffect(() => rename.retain(new Set([
-    ...tasks.map(taskRenameKey), ...projects.map(projectRenameKey),
-  ])), [tasks, projects]);
+  useLayoutEffect(() => {
+    const projectKeys = new Set(projects.map(projectRenameKey));
+    rename.retain(new Set([...tasks.map(taskRenameKey), ...projectKeys]));
+    setExpandedProjects(current => [...current].some(key => !projectKeys.has(key))
+      ? new Set([...current].filter(key => projectKeys.has(key))) : current);
+  }, [tasks, projects]);
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
   const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
+  // Portals do not inherit the frame's inert/hidden state. Retire unsubmitted
+  // menus/confirmations on collapse; already authorized writes keep their
+  // owning refs and settle normally.
+  useLayoutEffect(() => {
+    if (!visible) {
+      setMovingTask(null);
+      setPendingDeleteTask(null);
+      setPendingDeleteProject(null);
+    }
+  }, [visible]);
 
   const pendingTaskActions = useRef(new Set<string>());
   const pendingProjectActions = useRef(new Set<string>());
@@ -324,7 +341,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         }`}
       >
-        {editing && <InlineRename session={editing} label={t('common.rename') + ': ' + task.title} />}
+        {editing && <InlineRename session={editing} label={t('common.rename') + ': ' + task.title} canCommitBlur={canCommitRenameBlur} />}
         {/* Keep the live row triggers mounted so Escape can return to the exact opener. */}
         <ActionButton label={task.title} tooltip={false} variant="plain"
           hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}
@@ -433,11 +450,13 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
           {detailsNavigation && <ActionButton ref={navigationToggleRef}
             label={t(detailsNavigation.revealed ? 'sidebar.returnDetails' : 'sidebar.showTaskNavigation')}
             aria-label={t(detailsNavigation.revealed ? 'sidebar.returnDetails' : 'sidebar.showTaskNavigation')}
-            aria-controls="workbench-sidebar-navigation" aria-expanded={detailsNavigation.revealed} data-inspector-view-only-action=""
+            aria-controls="workbench-sidebar-navigation" aria-expanded={detailsNavigation.revealed}
+            data-inspector-view-only-action="" data-inline-rename-layout-action=""
             variant="plain" touchTarget="comfortable" size="xs"
             icon={detailsNavigation.revealed ? <PanelRight className="h-3.5 w-3.5" /> : <ListTree className="h-3.5 w-3.5" />}
             className="orkeva-sidebar-navigation-toggle !gap-1 !px-1 !min-h-8"
             onMouseDown={event => {
+              keepInlineRenameFocusOnLayoutAction(event);
               if (event.button !== 0) return;
               const active = event.currentTarget.ownerDocument.activeElement;
               const region = active?.closest<HTMLElement>('[data-node-inspector-region], [data-edge-inspector-region]') ?? null;
@@ -454,8 +473,13 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
           </ActionButton>}
           <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
           aria-controls="workbench-sidebar" aria-expanded touchTarget="comfortable"
+          data-sidebar-collapse="" data-inline-rename-layout-action=""
           icon={<PanelLeftClose className="h-4 w-4" />}
-          onClick={() => void invokeShortcutCommand('toggleSidebar')}
+          onMouseDown={keepInlineRenameFocusOnLayoutAction}
+          onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            void invokeShortcutCommand('toggleSidebar');
+          }}
           hintPlacement="before" size="md" />
         </div>
       </div>
@@ -511,7 +535,8 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
               <TaskCollectionFeedback focusAfterRetry={() => projectsHeading.current?.focus({ preventScroll: true })} />
               {projects.map((proj, projectIndex) => {
                 const projectTarget = projectTargets[projectIndex]!;
-                const isExpanded = expandedProjectIds[proj.id] ?? false;
+                const expansionKey = projectRenameKey(proj);
+                const isExpanded = expandedProjects.has(expansionKey);
                 const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'project' && menuState.project.id === proj.id);
                 const projectEditing = rename.get(projectRenameKey(proj));
                 const isRenamingProject = Boolean(projectEditing);
@@ -528,9 +553,11 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
                         paddingTop: 'var(--list-item-py)',
                         paddingBottom: 'var(--list-item-py)',
                       }}
-                      onClick={() =>
-                        setExpandedProjectIds((p) => ({ ...p, [proj.id]: !isExpanded }))
-                      }
+                      onClick={() => setExpandedProjects(current => {
+                        const next = new Set(current);
+                        if (next.has(expansionKey)) next.delete(expansionKey); else next.add(expansionKey);
+                        return next;
+                      })}
                       onContextMenu={(e) => {
                         if (isRenamingProject) return;
                         e.preventDefault();
@@ -549,7 +576,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
                         )}
                       </span>
 
-                      {projectEditing && <InlineRename session={projectEditing} label={t('common.rename') + ': ' + proj.name} />}
+                      {projectEditing && <InlineRename session={projectEditing} label={t('common.rename') + ': ' + proj.name} canCommitBlur={canCommitRenameBlur} />}
                       <ActionButton label={proj.name} tooltip={false} variant="plain"
                         hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
                         aria-expanded={isExpanded} data-row-navigation=""
@@ -637,7 +664,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
         />
       </div>
 
-      {menuState && (
+      {!navigationUnavailable && menuState && (
         <ContextMenu
           {...menuState.opening}
           id={rowMenuId}
@@ -650,7 +677,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
       )}
 
       <Dialog
-        open={Boolean(movingTask)}
+        open={visible && Boolean(movingTask)}
         onClose={() => setMovingTask(null)}
         title={t('sidebar.moveToProject')}
         maxWidthClass="max-w-[380px]"
@@ -668,7 +695,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
       </Dialog>
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteTask)}
+        open={visible && Boolean(pendingDeleteTask)}
         title={t('sidebar.deleteTaskTitle')}
         description={t('sidebar.deleteTaskDesc')}
         confirmLabel={t('common.delete')}
@@ -693,7 +720,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
       />
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteProject)}
+        open={visible && Boolean(pendingDeleteProject)}
         title={t('project.deleteTitle')}
         description={t('project.deleteDesc')}
         confirmLabel={t('common.remove')}
