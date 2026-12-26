@@ -6,6 +6,8 @@ export const enUS: Record<TranslationKey, string> = {
   'common.optionalIntegerRange': 'Enter a whole number from {min} to {max}, or leave blank.',
   'common.cancel': 'Cancel',
   'common.save': 'Save',
+  'common.retryRename': 'Retry rename',
+  'common.renameFailed': 'Could not save name. Retry or cancel.',
   'common.saving': 'Saving…',
   'common.delete': 'Delete',
   'common.remove': 'Remove',

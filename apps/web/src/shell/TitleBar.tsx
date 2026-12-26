@@ -1,7 +1,7 @@
-import { useEditorComposition } from '../components/ui/editor-composition';
+import { InlineRename, useInlineRename } from '../components/ui/InlineRename';
 import { SidebarReveal } from './SidebarReveal';
-import { isWorkflowProcess, type TaskSummary } from '@orkeva/shared';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isWorkflowProcess } from '@orkeva/shared';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import {
   FileDiff,
   MessageSquare,
@@ -18,23 +18,22 @@ import { useGraphExecutionControls } from '../features/canvas/graph-execution-ac
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useTaskStore } from '../stores/taskStore';
-import { sameTaskRecord, taskRecordKey } from '../stores/task-update-acknowledgement';
+import { sameTaskRecord, taskContainsUpdate, taskRecordKey } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
-import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import './title-bar.css';
 
 export function TitleBar() {
-  const renameComposition = useEditorComposition();
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const notify = useNotificationStore((s) => s.notify);
 
   const route = useLayoutStore((s) => s.route);
   const openProjectSettings = useLayoutStore((s) => s.openProjectSettings);
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
 
   const updateTask = useTaskStore((s) => s.updateTask);
+  const tasks = useTaskStore(s => s.tasks);
+  const archivedTasks = useTaskStore(s => s.archivedTasks);
 
   const activeTask = useGraphStore((s) => s.activeTask);
   const activeProject = useGraphStore((s) => s.activeProject);
@@ -44,29 +43,31 @@ export function TitleBar() {
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
 
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
   const renameButton = useRef<HTMLButtonElement>(null);
-  const renameKeyboardExit = useRef<'commit' | 'cancel' | null>(null);
-  const titleSession = useRef<{ owner: TaskSummary; draft: string; generation: number; dirty: boolean } | null>(null);
-  const renameGeneration = useRef(0);
-  const savedDrafts = useRef(new Map<string, string>());
-  const renameIntents = useRef(new Map<string, number>());
-  const ownsTitle = Boolean(editingTitle && activeTask && titleSession.current &&
-    sameTaskRecord(activeTask, titleSession.current.owner) && route.kind === 'task' && route.taskId === activeTask.id);
-
+  const rename = useInlineRename(() => renameButton.current);
+  const taskForTitle = route.kind === 'task' && activeTask?.id === route.taskId ? activeTask : null;
+  const renameSession = taskForTitle ? rename.get(taskRecordKey(taskForTitle)) : undefined;
   useLayoutEffect(() => {
-    if (editingTitle && !ownsTitle && titleSession.current) {
-      const session = titleSession.current;
-      if (session.dirty) savedDrafts.current.set(taskRecordKey(session.owner), session.draft);
-      titleSession.current = null;
-      renameKeyboardExit.current = null;
-      setEditingTitle(false);
-    }
-    if (editingTitle || !renameKeyboardExit.current) return;
-    renameKeyboardExit.current = null;
-    renameButton.current?.focus({ preventScroll: true });
-  }, [editingTitle, ownsTitle]);
+    rename.retain(new Set([...tasks, ...archivedTasks].map(taskRecordKey)));
+  }, [tasks, archivedTasks]);
+
+  const beginTitleRename = () => {
+    if (!taskForTitle) return;
+    const owner = taskForTitle;
+    const read = () => {
+      const state = useTaskStore.getState();
+      const current = state.tasks.find(item => item.id === owner.id) ??
+        state.archivedTasks.find(item => item.id === owner.id);
+      return current && sameTaskRecord(current, owner) ? current.title : undefined;
+    };
+    rename.begin(taskRecordKey(owner), renameButton.current, read, async title => {
+      const receipt = await updateTask(owner.id, { title }, owner);
+      // updateTask may return a newer authoritative record whose title differs
+      // from a transport-successful but superseded rename. Only an exact
+      // current-record acknowledgement may retire the user's draft.
+      return sameTaskRecord(receipt, owner) && taskContainsUpdate(receipt, { title }) && read() === title;
+    });
+  };
 
   const taskTelemetry = useMemo(() => {
     let insertions = 0;
@@ -92,25 +93,6 @@ export function TitleBar() {
 
   const currentProject = activeProject;
 
-  const commitTitle = async () => {
-    const session = titleSession.current;
-    if (!session) return;
-    titleSession.current = null;
-    setEditingTitle(false);
-    const { owner, generation } = session;
-    const key = taskRecordKey(owner), trimmed = session.draft.trim();
-    if (!session.dirty || !trimmed) return;
-    try {
-      await updateTask(owner.id, { title: trimmed }, owner);
-      if (renameIntents.current.get(key) === generation) savedDrafts.current.delete(key);
-    } catch (err) {
-      // Preserve the failed text for an explicit retry, never reopen an editor
-      // over a different task or overwrite a newer rename session.
-      if (renameIntents.current.get(key) === generation) savedDrafts.current.set(key, session.draft);
-      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
-    }
-  };
-
   const isRunning = graph?.status === 'running';
   const isPaused = graph?.status === 'paused';
   const isBlocked = route.kind === 'task' && graph?.taskId === route.taskId && graph.status === 'blocked';
@@ -131,6 +113,10 @@ export function TitleBar() {
     hasGraphNodes || (activeTask && forceCanvasTaskId === activeTask.id),
   );
 
+  // The shell keeps this owner mounted even when its header is absent.
+  // Reopening a task restores that record's retained edit, not a new title.
+  if (route.kind === 'new_task') return null;
+
   return (
     <header className="orkeva-titlebar shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] select-none">
       <div className="orkeva-titlebar-layout">
@@ -148,65 +134,19 @@ export function TitleBar() {
               </div>
             )}
 
-            {route.kind === 'task' && activeTask && (
+            {taskForTitle && (
               <>
                 {currentProject && <span aria-hidden="true" className="shrink-0 text-[var(--text-muted)]">/</span>}
-                <div className="orkeva-titlebar-task-slot">
-                  {ownsTitle ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      aria-label={t('common.rename') + ': ' + activeTask.title}
-                      value={titleDraft}
-                      onChange={(e) => {
-                        if (titleSession.current) {
-                          titleSession.current.draft = e.target.value;
-                          titleSession.current.dirty = true;
-                        }
-                        setTitleDraft(e.target.value);
-                      }}
-                      {...renameComposition.bindings}
-                      onBlur={event => {
-                        const provisional = renameComposition.isActive(event.currentTarget);
-                        renameComposition.bindings.onBlur(event);
-                        if (!provisional && renameKeyboardExit.current !== 'cancel') void commitTitle();
-                      }}
-                      onKeyDown={event => {
-                        if (event.defaultPrevented || renameComposition.isProtected(event)) return;
-                        const decision = renameComposition.plainEnterDecision(event);
-                        if (decision !== 'pass') {
-                          event.preventDefault();
-                          if (decision === 'activate') {
-                            renameKeyboardExit.current = 'commit';
-                            event.currentTarget.blur();
-                          }
-                        } else if (event.key === 'Escape') {
-                          event.preventDefault();
-                          renameKeyboardExit.current = 'cancel';
-                          if (titleSession.current) savedDrafts.current.delete(taskRecordKey(titleSession.current.owner));
-                          titleSession.current = null;
-                          setEditingTitle(false);
-                        }
-                      }}
-                      className="w-56 rounded-md bg-[var(--bg-input)] px-2 py-0.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-                    />
-                  ) : (
-                    <ActionButton ref={renameButton} variant="ghost" size="xs"
-                      label={`${t('common.rename')}: ${activeTask.title}`}
-                      aria-label={`${t('common.rename')}: ${activeTask.title}`}
-                      onClick={() => {
-                        const key = taskRecordKey(activeTask);
-                        const draft = savedDrafts.current.get(key) ?? activeTask.title;
-                        const generation = ++renameGeneration.current;
-                        renameIntents.current.set(key, generation);
-                        titleSession.current = { owner: activeTask, draft, generation, dirty: draft !== activeTask.title };
-                        setTitleDraft(draft);
-                        setEditingTitle(true);
-                      }}
-                      touchTarget="comfortable">
-                      <span className="truncate font-medium text-[var(--text-primary)]">{activeTask.title}</span>
-                    </ActionButton>
-                  )}
+                <div className="orkeva-titlebar-task-slot" data-rename-open={renameSession ? '' : undefined}>
+                  {renameSession && <InlineRename key={taskRecordKey(taskForTitle)} session={renameSession}
+                    label={t('common.rename') + ': ' + taskForTitle.title} />}
+                  <ActionButton key={'open:' + taskRecordKey(taskForTitle)} ref={renameButton} variant="ghost" size="xs"
+                    hidden={!!renameSession} style={renameSession ? { display: 'none' } : undefined}
+                    label={t('common.rename') + ': ' + taskForTitle.title}
+                    aria-label={t('common.rename') + ': ' + taskForTitle.title}
+                    onClick={beginTitleRename} touchTarget="comfortable">
+                    <span className="truncate font-medium text-[var(--text-primary)]">{taskForTitle.title}</span>
+                  </ActionButton>
                 </div>
               </>
             )}

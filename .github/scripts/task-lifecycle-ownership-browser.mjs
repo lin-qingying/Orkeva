@@ -90,8 +90,10 @@ export async function exerciseTaskLifecycleOwnership(browser, { url, projectRoot
       const first = page.waitForResponse(r => new URL(r.url()).pathname === routeA && r.request().method() === 'PATCH');
       await field.press('Enter');
       assert.equal((await first).status(), 503);
-      await page.getByText('Synthetic rename failure', { exact: true }).waitFor();
-      await name.click();
+      // The shared inline editor remains visible and linked to the scoped
+      // failure; a rejected rename is never implicitly dismissed.
+      await header.getByRole('alert').waitFor();
+      assert.equal(await field.getAttribute('aria-invalid'), 'true');
       assert.equal(await field.inputValue(), desired, 'rejected rename draft disappeared before explicit retry');
       assert.equal(requests.length, 1);
       const ack = page.waitForResponse(r => new URL(r.url()).pathname === routeA && r.request().method() === 'PATCH');

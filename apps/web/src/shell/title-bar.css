@@ -36,8 +36,18 @@
 }
 
 .orkeva-titlebar-project-slot > button,
-.orkeva-titlebar-task-slot > :is(button, input) {
+.orkeva-titlebar-task-slot > :is(button, [data-inline-rename]) {
   max-inline-size: 100%;
+}
+
+.orkeva-titlebar-task-slot[data-rename-open] {
+  flex: 1 1 14rem;
+}
+
+.orkeva-titlebar-task-slot [data-inline-rename] > input {
+  font-size: 12.5px;
+  font-weight: 500;
+  min-inline-size: 0;
 }
 
 .orkeva-titlebar-actions {
@@ -61,7 +71,7 @@
 }
 
 @media (any-pointer: coarse) {
-  .orkeva-titlebar-task-slot > input {
+  .orkeva-titlebar-task-slot [data-inline-rename] > input {
     min-block-size: 32px;
   }
 }

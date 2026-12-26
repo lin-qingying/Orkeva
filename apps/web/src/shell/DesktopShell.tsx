@@ -210,7 +210,8 @@ export function DesktopShell() {
         value={sidebarWidth} valueText={`${sidebarWidth} px`} onValueChange={setSidebarWidth} onResize={adjustSidebarWidth} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {route.kind !== 'new_task' ? <TitleBar /> : !sidebarOpen && (
+        <TitleBar />
+        {route.kind === 'new_task' && !sidebarOpen && (
           <div className="relative z-10 flex h-[44px] shrink-0 items-center px-3">
             <SidebarReveal />
           </div>

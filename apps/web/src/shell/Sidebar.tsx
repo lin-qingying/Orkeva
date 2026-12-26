@@ -124,11 +124,6 @@ export function Sidebar() {
   useLayoutEffect(() => rename.retain(new Set([
     ...tasks.map(taskRenameKey), ...projects.map(projectRenameKey),
   ])), [tasks, projects]);
-  const renameEditorLabels = {
-    retryLabel: locale === 'zh-CN' ? '重试重命名' : 'Retry rename',
-    failureLabel: locale === 'zh-CN' ? '未能保存名称。可重试或取消。' : 'Could not save name. Retry or cancel.',
-    cancelLabel: t('common.cancel'),
-  };
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
   const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
@@ -317,7 +312,7 @@ export function Sidebar() {
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         }`}
       >
-        {editing && <InlineRename session={editing} label={t('common.rename') + ': ' + task.title} {...renameEditorLabels} />}
+        {editing && <InlineRename session={editing} label={t('common.rename') + ': ' + task.title} />}
         {/* Keep the live row triggers mounted so Escape can return to the exact opener. */}
         <ActionButton label={task.title} tooltip={false} variant="plain"
           hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}
@@ -515,7 +510,7 @@ export function Sidebar() {
                         )}
                       </span>
 
-                      {projectEditing && <InlineRename session={projectEditing} label={t('common.rename') + ': ' + proj.name} {...renameEditorLabels} />}
+                      {projectEditing && <InlineRename session={projectEditing} label={t('common.rename') + ': ' + proj.name} />}
                       <ActionButton label={proj.name} tooltip={false} variant="plain"
                         hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
                         aria-expanded={isExpanded} data-row-navigation=""

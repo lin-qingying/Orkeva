@@ -4,6 +4,8 @@ export const zhCN = {
   'common.optionalIntegerRange': '请输入 {min} 至 {max} 之间的整数，或留空。',
   'common.cancel': '取消',
   'common.save': '保存',
+  'common.retryRename': '重试重命名',
+  'common.renameFailed': '未能保存名称。可重试或取消。',
   'common.saving': '保存中…',
   'common.delete': '删除',
   'common.remove': '移除',

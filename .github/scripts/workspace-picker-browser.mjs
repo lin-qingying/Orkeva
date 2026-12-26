@@ -118,6 +118,7 @@ import { exerciseCreateFormPending } from './create-form-pending-browser.mjs';
 import { exerciseProjectRegistrationDisposition } from './project-registration-disposition-browser.mjs';
 import { exerciseNativeEditorForms } from './native-editor-form-browser.mjs';
 import { exerciseTaskLifecycleOwnership } from './task-lifecycle-ownership-browser.mjs';
+import { exerciseTitleBarRenameReceipt } from './titlebar-rename-receipt-browser.mjs';
 import { exercisePickerEditableShortcut } from './picker-editable-shortcut-browser.mjs';
 import { exercisePickerProviderStartup } from './picker-provider-startup-browser.mjs';
 import { exerciseNativePickerOwnership, exercisePickerPlacesActions } from './picker-owned-surfaces-browser.mjs';
@@ -408,6 +409,7 @@ try {
         await exerciseTaskLifecycleOwnership(browser, { url, projectRoot: latest }, locale, scenario);
       }
     }
+    for (const locale of ['en-US', 'zh-CN']) await exerciseTitleBarRenameReceipt(browser, { url, projectRoot: latest }, { locale });
     await exerciseSettingsTransactions(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseSettingsReadRecovery(browser, { url }, locale);
     await exerciseSearchEverywhere(browser, { url });

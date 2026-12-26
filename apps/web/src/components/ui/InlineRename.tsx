@@ -6,6 +6,7 @@ import { createInlineRenameDraft } from './inline-rename-draft';
 import { useEditorComposition } from './editor-composition';
 import { consumeOwnedEscape } from './native-activation';
 import { restoreVisibleFocus } from './focus-visibility';
+import { useI18n } from '../../subsystems/i18n';
 
 interface RenameSession {
   draft: AcknowledgedFieldDraft;
@@ -76,14 +77,12 @@ export function useInlineRename(fallback: () => HTMLElement | null) {
   };
 }
 
-export function InlineRename({ session, label, retryLabel, cancelLabel, failureLabel }: {
+export function InlineRename({ session, label }: {
   session: RenameSession;
   label: string;
-  retryLabel: string;
-  cancelLabel: string;
-  failureLabel: string;
 }): ReactNode {
   const composition = useEditorComposition();
+  const { t } = useI18n();
   const field = useRef<HTMLInputElement>(null);
   const errorId = useId();
   useLayoutEffect(() => {
@@ -94,14 +93,15 @@ export function InlineRename({ session, label, retryLabel, cancelLabel, failureL
     }
   }, [session]);
   const failed = session.draft.phase === 'failed';
+  const saving = session.draft.phase === 'saving';
   const commit = (trigger: 'blur' | 'explicit') => {
     if (!session.edited) session.control.cancel();
     else void session.control.commit(trigger);
   };
-  return <div ref={element => { session.element = element; }} className="flex min-w-0 flex-1 items-center gap-1"
+  return <div ref={element => { session.element = element; }} data-inline-rename className="flex min-w-0 flex-1 items-center gap-1"
     onClick={event => event.stopPropagation()}>
     <input ref={field} type="text" aria-label={label} value={session.draft.text}
-      aria-invalid={failed || undefined} aria-describedby={failed ? errorId : undefined}
+      aria-invalid={failed || undefined} aria-describedby={failed ? errorId : undefined} aria-busy={saving || undefined}
       onChange={event => { session.edited = true; session.control.change(event.target.value); }}
       {...composition.bindings}
       onBlur={event => {
@@ -119,11 +119,14 @@ export function InlineRename({ session, label, retryLabel, cancelLabel, failureL
       }}
       className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)] aria-invalid:ring-red-500"
     />
-    {session.draft.phase === 'saving' && <span role="status" className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" aria-label={label} />}
+    {saving && <span role="status" className="inline-flex shrink-0 items-center">
+      <span aria-hidden="true" className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
+      <span className="sr-only">{t('common.saving')}</span>
+    </span>}
     {failed && <>
-      <span id={errorId} role="alert" className="sr-only">{failureLabel}</span>
-      <IconButton size="xs" label={retryLabel} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => { field.current?.focus({ preventScroll: true }); commit('explicit'); }} />
-      <IconButton size="xs" label={cancelLabel} icon={<X className="h-3.5 w-3.5" />} onClick={() => session.control.cancel()} />
+      <span id={errorId} role="alert" className="sr-only">{t('common.renameFailed')}</span>
+      <IconButton size="xs" label={t('common.retryRename')} icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => { field.current?.focus({ preventScroll: true }); commit('explicit'); }} />
+      <IconButton size="xs" label={t('common.cancel')} icon={<X className="h-3.5 w-3.5" />} onClick={() => session.control.cancel()} />
     </>}
   </div>;
 }
