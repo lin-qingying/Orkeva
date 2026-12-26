@@ -47,7 +47,8 @@ export async function exercisePickerSelectionState(browser, { url }, { locale = 
         return route.fulfill({ status: 409, json: { error: 'Synthetic fixture blocks writes' } });
       }
       if (pathname === '/api/settings') return route.fulfill({ json: { settings: { ...settings, locale, filePickerProvider: 'orkeva',
-        keymap: undefined, keybindings: {}, appearance: { ...settings.appearance, reduceMotion: true, startupBehavior: 'new_task' } } } });
+        // Successful GETs use the server's normalized complete settings wire shape.
+        keymap: { version: 1, user: [], profiles: [], workspaces: [] }, keybindings: {}, appearance: { ...settings.appearance, reduceMotion: true, startupBehavior: 'new_task' } } } });
       if (pathname === '/api/projects') return route.fulfill({ json: { projects: [project] } });
       if (pathname === '/api/tasks') return route.fulfill({ json: { tasks: [] } });
       if (pathname === '/api/projects/' + project.id + '/files') return route.fulfill({ json: { files: [] } });

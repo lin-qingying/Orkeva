@@ -45,6 +45,12 @@ export async function exercisePickerProviderStartup(browser, { url }, { locale =
         if (number === 1) {
           firstStarted.resolve();
           if (!(await initial.promise)) return route.fulfill({ status: 503, json: { error: 'synthetic cold failure' } });
+          if (scenario === 'sparse-retry') {
+            // Unlike normalized legacy disk data, this deliberately omits a
+            // required field at the successful HTTP wire boundary.
+            const { keymap: _missing, ...incomplete } = payload.settings;
+            return route.fulfill({ json: { settings: incomplete } });
+          }
         } else if (number === 2) {
           secondStarted.resolve();
           await second.promise;
@@ -140,8 +146,8 @@ export async function exercisePickerProviderStartup(browser, { url }, { locale =
         assert.equal(await folder.count(), 0);
         assert.equal(await pending.count(), 0);
         await button(page, t.add).click();
-      } else if (scenario === 'retry') {
-        initial.resolve(false);
+      } else if (scenario === 'retry' || scenario === 'sparse-retry') {
+        initial.resolve(scenario === 'sparse-retry');
         await pending.getByRole('alert').waitFor();
         assert.deepEqual(requests, []);
         await button(pending, t.retry).click();
@@ -166,7 +172,7 @@ export async function exercisePickerProviderStartup(browser, { url }, { locale =
         assert.deepEqual(requests.map(r => [r.pathname, r.body.action]), [[routePath.native, 'pick']]);
       }
       await pending.waitFor({ state: 'hidden' });
-      assert.equal(gets, scenario === 'retry' ? 2 : 1);
+      assert.equal(gets, scenario === 'retry' || scenario === 'sparse-retry' ? 2 : 1);
     }
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);

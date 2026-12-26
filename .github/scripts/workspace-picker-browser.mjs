@@ -402,7 +402,7 @@ try {
     await exerciseComponentAccessibility(browser, { url, projectRoot: latest, alternateProjectRoot: old });
     await exercisePickerEditableShortcut(page, { url, requests });
     for (const locale of ['en-US', 'zh-CN']) {
-      for (const scenario of ['system', 'orkeva', 'retry', 'cancel', 'browser-ready', 'browser-delayed']) {
+      for (const scenario of ['system', 'orkeva', 'retry', 'sparse-retry', 'cancel', 'browser-ready', 'browser-delayed']) {
         await exercisePickerProviderStartup(browser, { url }, { locale, scenario });
       }
     }

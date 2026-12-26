@@ -10,7 +10,7 @@ const proxyC = 'http://127.0.0.1:38202';
 const proxyD = 'http://127.0.0.1:38203';
 const baseBypass = 'initial.test';
 const draftBypass = 'new.test, another.test';
-const canonicalBypass = 'new.test,another.test';
+const changedBypass = 'new.test,another.test';
 const privateError = 'Synthetic rejected network transport text';
 const vocabulary = {
   'en-US': { settings: 'Settings', section: 'Network & Proxy', proxy: 'Proxy URL', bypass: 'Bypass hosts (No Proxy)',
@@ -45,7 +45,7 @@ async function fixture(browser, url, locale, touch) {
       const result = await next.release.promise;
       held.delete(next);
       if (result.status !== 200) return route.fulfill({ status: result.status, json: { error: privateError } });
-      settings = { ...settings, network: { ...settings.network, ...data.network, ...result.canonical } };
+      settings = { ...settings, network: { ...settings.network, ...data.network, ...result.differentAuthority } };
       return route.fulfill({ json: { settings } });
     }
     if (req.method() !== 'GET') {
@@ -86,9 +86,9 @@ async function fixture(browser, url, locale, touch) {
           timer = setTimeout(() => reject(new Error('No intercepted settings write for ' + field)), 7500);
         })]), { network: { [field]: value } });
       } finally { clearTimeout(timer); }
-    }, async complete(status, canonical) {
+    }, async complete(status, differentAuthority) {
       const count = await page.evaluate(() => window.qaNetworkReceipts.length);
-      entry.release.resolve({ status, canonical });
+      entry.release.resolve({ status, differentAuthority });
       await page.waitForFunction(({ count, status }) => window.qaNetworkReceipts.slice(count).includes(status), { count, status });
       await paint(page);
     } };
@@ -151,8 +151,22 @@ export async function exerciseNetworkFieldOwnership(browser, { url }, { legacy =
     const bypassRequest = f.stage('noProxy', draftBypass);
     await page.keyboard.press('Tab');
     await bypassRequest.sent();
-    await bypassRequest.complete(200, { noProxy: canonicalBypass });
-    assert.equal(await bypass.inputValue(), canonicalBypass);
+    // LocalSettingsStore returns the submitted string unchanged. A complete
+    // but different 200 receipt is authoritative data, not acceptance of
+    // this edit; preserve its draft and expose its own retryable failure.
+    await bypassRequest.complete(200, { noProxy: changedBypass });
+    const bypassError = dialog.getByRole('alert').filter({ hasText: v.error(v.bypass) });
+    await bypassError.waitFor();
+    assert.equal(await bypass.inputValue(), draftBypass, 'mismatched receipt discarded the owning draft');
+    assert((await bypass.getAttribute('aria-describedby')).includes(await bypassError.getAttribute('id')));
+    await role.waitFor();
+    const retryBypass = f.stage('noProxy', draftBypass);
+    await bypass.focus();
+    await bypass.press('Enter');
+    await retryBypass.sent();
+    await retryBypass.complete(200); // Exact production wire round-trip.
+    await bypassError.waitFor({ state: 'hidden' });
+    assert.equal(await bypass.inputValue(), draftBypass);
     await role.waitFor(); // A success in another field does not clear the owning failure.
 
     const older = f.stage('proxyUrl', proxyC);
@@ -162,7 +176,7 @@ export async function exerciseNetworkFieldOwnership(browser, { url }, { legacy =
     await proxy.fill(proxyD);
     const newer = f.stage('proxyUrl', proxyD);
     await proxy.press('Enter');
-    assert.equal(writes.length, 3, 'transport queue was bypassed');
+    assert.equal(writes.length, 4, 'transport queue was bypassed');
     assert.equal(await proxy.inputValue(), proxyD);
     await older.complete(409);
     await newer.sent();
@@ -189,10 +203,10 @@ export async function exerciseNetworkFieldOwnership(browser, { url }, { legacy =
       assert.deepEqual(f.denied, []);
     } finally { await cdp.detach(); }
     assert.deepEqual(writes, [
-      { network: { proxyUrl: proxyB } }, { network: { noProxy: draftBypass } },
+      { network: { proxyUrl: proxyB } }, { network: { noProxy: draftBypass } }, { network: { noProxy: draftBypass } },
       { network: { proxyUrl: proxyC } }, { network: { proxyUrl: proxyD } },
     ]);
     console.log('Network field ownership ' + locale + (touch ? ' 392px coarse' : '') +
-      ': actual delayed rejection preserved unrelated native draft/focus, localized owning alert and canonical acceptance, queued same-field changes, linked labels and native IME, zero live outbound or duplicate writes.');
+      ': actual delayed rejection preserved unrelated native draft/focus, localized owning alerts, mismatched authority rejected and exact retry accepted, queued same-field changes, linked labels and native IME, zero live outbound or duplicate writes.');
   } finally { await f.close(); }
 }

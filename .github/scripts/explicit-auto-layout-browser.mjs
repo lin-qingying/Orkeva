@@ -54,7 +54,7 @@ export async function exerciseExplicitAutoLayout(browser, { url, projectRoot }, 
   await page.route(candidate => new URL(candidate).origin===url && new URL(candidate).pathname.startsWith('/api/'), async route=>{
     const req=route.request(), method=req.method(), path=new URL(req.url()).pathname;
     if(method==='GET') {
-      if(path==='/api/settings') return route.fulfill({json:{settings:{...settings,locale,keybindings:{},keymap:undefined,
+      if(path==='/api/settings') return route.fulfill({json:{settings:{...settings,locale,keybindings:{},keymap:{version:1,user:[],profiles:[],workspaces:[]},
         appearance:{...settings.appearance,reduceMotion:true,startupBehavior:'new_task'}, canvas:{...settings.canvas,autoFollowActive:false}}}});
       if(path==='/api/projects') return route.fulfill({json:{projects:[project]}});
       if(path==='/api/projects/'+project.id) return route.fulfill({json:{project}});
@@ -104,6 +104,14 @@ export async function exerciseExplicitAutoLayout(browser, { url, projectRoot }, 
   };
   try {
     await page.goto(url,{waitUntil:'domcontentloaded'});
+    // Establish that the synthetic preferences were actually accepted, not
+    // silently exercising the workbench fallback after a failed settings GET.
+    const settingsLabel=zh?'设置':'Settings';
+    await button(page,settingsLabel).click();
+    const preferences=page.getByRole('dialog',{name:settingsLabel,exact:true});
+    await preferences.getByRole('group',{name:zh?'文件选择器':'File picker',exact:true}).waitFor();
+    await button(preferences,zh?'关闭':'Close').click();
+    await preferences.waitFor({state:'hidden'});
     await enterTask(a);
     const before=await view(page,ids);
     const reached=page.waitForRequest(req=>req.method()==='PATCH' && new URL(req.url()).pathname==='/api/tasks/a/graph/positions');
