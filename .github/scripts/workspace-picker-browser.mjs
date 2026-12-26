@@ -64,6 +64,7 @@ import { exerciseChatInstanceConflict } from './chat-instance-conflict-browser.m
 import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.mjs';
 import { exerciseMarkdownReading } from './markdown-reading-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
+import { exerciseMcpSettingsRebase } from './mcp-settings-rebase-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
 import { exerciseMcpCatalogOwnership } from './mcp-catalog-ownership-browser.mjs';
 import { exerciseStorageOwnership } from './storage-ownership-browser.mjs';
@@ -543,6 +544,7 @@ try {
     await exerciseProviderDeleteOwnership(browser, { url });
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
+    await exerciseMcpSettingsRebase(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseMcpCatalogOwnership(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) {
       await exerciseStorageOwnership(browser, { url }, locale);

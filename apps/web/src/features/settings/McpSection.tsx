@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react';
+import { create } from 'zustand';
 import type { McpServerConfig } from '@orkeva/shared';
 import { LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
@@ -11,6 +12,8 @@ import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import type { McpCatalogSnapshot } from '../../services/mcp-tool-catalog';
 import { createMcpCatalogResource } from './mcp-catalog-owner';
+import { useMcpConfigStore } from '../../stores/mcp-config-store';
+import type { McpServerIntent } from '../../stores/mcp-server-intents';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
@@ -32,6 +35,21 @@ const CATEGORY_LABELS: Record<ToolItem['category'], { zh: string; en: string }> 
 };
 
 const emptyDraft = { name: '', command: '' };
+// Draft and in-flight list intents have the same lifetime across settings tabs.
+// Completion can clear only the exact submitted draft; remounts cannot erase
+// a later edit (or make a duplicate add possible).
+const useMcpAddDraft = create<{ draft: typeof emptyDraft; setDraft: (update: SetStateAction<typeof emptyDraft>) => void }>(set => ({
+  draft: emptyDraft,
+  setDraft: update => set(state=>({draft:typeof update === 'function' ? update(state.draft) : update})),
+}));
+async function submitMcpIntent(intent: McpServerIntent, refreshDelay: number): Promise<boolean> {
+  const finish = catalogResource.beginConfiguration();
+  if (!finish) return false;
+  let accepted = false;
+  try { return accepted = await useMcpConfigStore.getState().patchMcpServers(intent); }
+  catch { return false; }
+  finally { finish(accepted, refreshDelay); }
+}
 
 type Removal = { server: McpServerConfig; index: number };
 
@@ -58,7 +76,11 @@ export function McpSection() {
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
   const settings = useSettingsStore((s) => s.settings);
-  const patchSettings = useSettingsStore((s) => s.patchSettings);
+  const pendingIntents = useMcpConfigStore(s=>s.mcpPending);
+  const failures = useMcpConfigStore(s=>s.mcpErrors);
+  const addFailed = useMcpConfigStore(s=>s.mcpAddFailed);
+  const globalRemoval = pendingIntents.find((intent): intent is Extract<McpServerIntent,{kind:'remove'}> => intent.kind === 'remove');
+  const adding = pendingIntents.some(intent => intent.kind === 'add');
 
   const catalog = useSyncExternalStore(catalogResource.subscribe, catalogResource.getSnapshot, catalogResource.getSnapshot);
   const tools = catalog.snapshot?.tools ?? emptyTools;
@@ -66,12 +88,9 @@ export function McpSection() {
   const reloading = catalog.reconnecting;
   const changingServers = catalog.configurationPending > 0;
   const catalogRegion = useRef<HTMLDivElement>(null);
-  const [draft, setDraft] = useState(emptyDraft);
-  const [adding, setAdding] = useState(false);
-  const [addFailed, setAddFailed] = useState(false);
-  const addInFlight = useRef(false);
-  const [removing, setRemoving] = useState<Removal | null>(null);
-  const [removeFailedId, setRemoveFailedId] = useState<string | null>(null);
+  const draft = useMcpAddDraft(s=>s.draft);
+  const setDraft = useMcpAddDraft(s=>s.setDraft);
+  const [removing, setRemoving] = useState<Removal | null>(globalRemoval ?? null);
   const removalInFlight = useRef<Removal | null>(null);
   const serverRows = useRef(new Map<string, HTMLDivElement>());
   const serverList = useRef<HTMLDivElement>(null);
@@ -90,7 +109,7 @@ export function McpSection() {
   }, []);
 
   const handleReloadMcp = async () => {
-    if (addInFlight.current || removalInFlight.current) return;
+    if (useMcpConfigStore.getState().mcpPending.length || removalInFlight.current) return;
     const generation = mountGeneration.current;
     const snapshot = await catalogResource.reconnect();
     if (!snapshot || !mounted.current || mountGeneration.current !== generation) return;
@@ -122,75 +141,60 @@ export function McpSection() {
     return map;
   }, [mcpStatuses]);
 
+  useLayoutEffect(() => {
+    if (globalRemoval) {
+      if (!removing || removing.server.id !== globalRemoval.server.id) setRemoving(globalRemoval);
+      return;
+    }
+    if (!removing || removalInFlight.current) return;
+    const rows = settings?.mcpServers ?? [];
+    if (!rows.some(server => server.id === removing.server.id)) {
+      const ghost = serverRows.current.get(removing.server.id);
+      const doc = ghost?.ownerDocument;
+      if (ghost && doc?.hasFocus() && ghost.contains(doc.activeElement)) {
+        const withGhost = rows.slice();
+        withGhost.splice(removing.index, 0, removing.server);
+        restoreVisibleFocus(...nearestNeighbors(withGhost,removing.index).map(id=>serverRows.current.get(id)), serverList.current, addForm.current);
+      }
+    }
+    setRemoving(null);
+  }, [globalRemoval, removing, settings]);
+
   if (!settings) return null;
 
   const handleAdd = async () => {
-    if (addInFlight.current || removalInFlight.current) return;
-    const current = useSettingsStore.getState().settings;
-    const submitted = draft;
-    const name = submitted.name.trim();
-    const command = submitted.command.trim();
-    if (!current || !name || !command) return;
-    const finish = catalogResource.beginConfiguration();
-    if (!finish) return;
-    addInFlight.current = true;
-    setAdding(true);
-    setAddFailed(false);
+    const current = useSettingsStore.getState();
+    if (!current.settings || useMcpConfigStore.getState().mcpPending.some(item=>item.kind !== 'toggle') || removalInFlight.current) return;
+    const submitted = useMcpAddDraft.getState().draft;
+    const name = submitted.name.trim(), command = submitted.command.trim();
+    if (!name || !command) return;
     const server: McpServerConfig = {
-      id: `mcp_${Date.now().toString(36)}`,
-      name,
-      command,
-      args: [],
-      env: {},
-      enabled: true,
+      id: 'mcp_' + crypto.randomUUID(), name, command, args: [], env: {}, enabled: true,
     };
-    let accepted = false;
-    try {
-      accepted = await patchSettings({ mcpServers: [...current.mcpServers, server] });
-      if (!mounted.current) return;
-      if (!accepted) {
-        setAddFailed(true);
-        return;
-      }
-      // Clear the submitted pair only. Edits made during the request form a
-      // new draft even if the user typed back to one of the original values.
-      setDraft(latest => latest === submitted ? emptyDraft : latest);
-    } catch {
-      if (mounted.current) setAddFailed(true);
-    } finally {
-      finish(accepted, 900);
-      addInFlight.current = false;
-      if (mounted.current) setAdding(false);
+    if (await submitMcpIntent({kind:'add', server},900)) {
+      // Clear the submitted pair only, even across a view remount.
+      setDraft(latest=>latest === submitted ? emptyDraft : latest);
     }
   };
 
-  const changeServers = (change: (servers: McpServerConfig[]) => McpServerConfig[], refreshDelay: number) => {
-    if (addInFlight.current || removalInFlight.current) return;
-    const current = useSettingsStore.getState().settings;
-    if (!current) return;
-    const finish = catalogResource.beginConfiguration();
-    if (!finish) return;
-    void patchSettings({ mcpServers: change(current.mcpServers) }).then(
-      accepted => finish(accepted, refreshDelay),
-      () => finish(false, refreshDelay),
-    );
+  const changeServers = (server: McpServerConfig, enabled: boolean) => {
+    if (useMcpConfigStore.getState().mcpPending.some(item=>item.kind !== 'toggle') || removalInFlight.current) return;
+    void submitMcpIntent({kind:'toggle', server, enabled},900);
   };
+
   const removeServer = async (id: string, opener: HTMLButtonElement) => {
-    if (addInFlight.current || removalInFlight.current) return;
-    const servers = useSettingsStore.getState().settings?.mcpServers;
+    const current = useSettingsStore.getState();
+    if (useMcpConfigStore.getState().mcpPending.some(item=>item.kind !== 'toggle') || removalInFlight.current) return;
+    const servers = current.settings?.mcpServers;
     const index = servers?.findIndex(server => server.id === id) ?? -1;
     const server = servers?.[index];
     if (!servers || !server) return;
-    const finish = catalogResource.beginConfiguration();
-    if (!finish) return;
-    const removal = { server, index };
+    const removal = {server,index};
     const ownedFocus = opener.ownerDocument.activeElement === opener;
     removalInFlight.current = removal;
     setRemoving(removal);
-    setRemoveFailedId(null);
-    let accepted = false;
     try {
-      accepted = await patchSettings({ mcpServers: servers.filter(item => item.id !== id) });
+      const accepted = await submitMcpIntent({kind:'remove', ...removal},600);
       if (!mounted.current) return;
       if (accepted) {
         const doc = opener.ownerDocument;
@@ -200,13 +204,8 @@ export function McpSection() {
           // won't turn a held Enter into another removal.
           restoreVisibleFocus(...neighbors.map(id => serverRows.current.get(id)), serverList.current, addForm.current);
         }
-      } else {
-        setRemoveFailedId(id);
       }
-    } catch {
-      if (mounted.current) setRemoveFailedId(id);
     } finally {
-      finish(accepted, 600);
       removalInFlight.current = null;
       if (mounted.current) setRemoving(null);
     }
@@ -214,7 +213,7 @@ export function McpSection() {
 
   // The settings store removes optimistically. Keep the same actionable DOM
   // row until acknowledgement so rejection or a slower response cannot lose focus.
-  const pending = removalInFlight.current ?? removing;
+  const pending = removalInFlight.current ?? removing ?? globalRemoval;
   const servers = settings.mcpServers.slice();
   if (pending && !servers.some(server => server.id === pending.server.id)) {
     servers.splice(pending.index, 0, pending.server);
@@ -388,10 +387,20 @@ export function McpSection() {
                     <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                       {s.command}
                     </div>
+                    {failures[s.id] === 'toggle' && (
+                      <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
+                        {isZh ? '无法更改 MCP 服务状态，请重试。' : 'Could not change the MCP server. Try again.'}
+                      </p>
+                    )}
+                    {pendingIntents.some(item=>item.kind === 'toggle' && item.server.id === s.id) && (
+                      <p role="status" className="text-[11px] text-[var(--text-muted)]">
+                        {isZh ? '正在保存状态…' : 'Saving server state…'}
+                      </p>
+                    )}
                     {st?.error && (
                       <div className="mt-1 truncate text-[11px] text-rose-500">{st.error}</div>
                     )}
-                    {removeFailedId === s.id && (
+                    {failures[s.id] === 'remove' && (
                       <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">{t('mcp.removeServerFailed')}</p>
                     )}
                   </div>
@@ -400,8 +409,7 @@ export function McpSection() {
                       aria-label={t('mcp.enableServer', { name })}
                       checked={s.enabled}
                       disabled={reloading || adding || Boolean(pending)}
-                      onChange={enabled => changeServers(servers =>
-                        servers.map(x => x.id === s.id ? { ...x, enabled } : x), 900)}
+                      onChange={enabled => changeServers(s, enabled)}
                     />
                     <IconButton size="auto" tone="danger" label={t('mcp.removeServer')}
                       aria-label={t('mcp.removeServerTarget', { name })}
