@@ -54,6 +54,7 @@ import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseWelcomeToolOwnership } from './welcome-tool-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
 import { exerciseFilePreviewReading } from './file-preview-reading-browser.mjs';
+import { exerciseFilePreviewRetry } from './file-preview-retry-browser.mjs';
 import { exerciseNetworkProbeOwnership } from './network-probe-ownership-browser.mjs';
 import { exerciseConversationDisclosure } from './conversation-disclosure-browser.mjs';
 import { exerciseDecisionCurrentVisit, exerciseDecisionVisitIsolation } from './decision-visit-browser.mjs';
@@ -470,6 +471,7 @@ try {
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseFilePreviewReading(browser, { url, projectRoot: latest }, locale);
+    await exerciseFilePreviewRetry(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseLastTaskStartup(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseSidebarRenameReceipts(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);

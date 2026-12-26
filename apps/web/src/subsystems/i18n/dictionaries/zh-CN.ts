@@ -275,6 +275,7 @@ export const zhCN = {
   'project.filePreviewContent': '文件内容：{file}',
   'project.filePreviewLoading': '加载中…',
   'project.filePreviewFailed': '无法读取文件内容',
+  'project.filePreviewRetry': '重试文件预览',
   'project.filePreviewEmpty': '（空文件）',
   'project.detectedDocs': '仓库文档',
   'project.noDocs': '未检测到 README.md 或 CLAUDE.md',

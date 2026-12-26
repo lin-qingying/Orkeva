@@ -277,6 +277,7 @@ export const enUS: Record<TranslationKey, string> = {
   'project.filePreviewContent': 'File content: {file}',
   'project.filePreviewLoading': 'Loading…',
   'project.filePreviewFailed': 'Failed to load file content',
+  'project.filePreviewRetry': 'Retry file preview',
   'project.filePreviewEmpty': '(empty file)',
   'project.detectedDocs': 'Repository docs',
   'project.noDocs': 'No README.md or CLAUDE.md detected',

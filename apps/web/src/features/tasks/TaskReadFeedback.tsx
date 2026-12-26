@@ -1,20 +1,7 @@
-import { ActionButton } from '../../components/ui/ActionButton';
+import { ReadFeedback } from '../../components/ui/ReadFeedback';
 import { useGraphStore } from '../../stores/graphStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
-
-function ReadFeedback({ error, message, retryLabel, onRetry, className }: {
-  error: boolean;
-  message: string;
-  retryLabel: string;
-  onRetry: () => void;
-  className: string;
-}) {
-  return <div className={className}>
-    <span role={error ? 'alert' : 'status'}>{message}</span>
-    {error && <ActionButton label={retryLabel} tooltip={false} variant="ghost" size="sm" onClick={onRetry} />}
-  </div>;
-}
 
 /** A single list read owner: incomplete search and sidebar results share its receipt. */
 export function TaskCollectionFeedback({ focusAfterRetry }: { focusAfterRetry(): void }) {

@@ -265,5 +265,6 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     }),
   closeProjectSettings: () => set({ projectSettingsId: null }),
   setChangesDrawerOpen: (changesDrawerOpen) => set({ changesDrawerOpen }),
-  setFilePreview: (filePreview) => set({ filePreview }),
+  // A new opening owns its own read, even when the caller reuses the same selection object.
+  setFilePreview: (filePreview) => set({ filePreview: filePreview ? { ...filePreview } : null }),
 }));

@@ -1,54 +1,42 @@
-import { useEffect, useState } from 'react';
 import { Dialog } from '../../components/ui/Dialog';
+import { ReadFeedback } from '../../components/ui/ReadFeedback';
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
+import { useScopedRead } from '../../components/ui/scoped-read-resource';
 import { apiClient } from '../../services/api-client';
+import { readProjectFileContent } from '../../services/project-file-content';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 
 type FileSelection = NonNullable<ReturnType<typeof useLayoutStore.getState>['filePreview']>;
-type FileRead =
-  | { owner: FileSelection; kind: 'ready'; content: string }
-  | { owner: FileSelection; kind: 'error'; message?: string };
+const ownsSelection = (opening: FileSelection) => useLayoutStore.getState().filePreview === opening;
+const readContent = async (opening: FileSelection) =>
+  readProjectFileContent(await apiClient.getProjectFileContent(opening.projectId, opening.path), opening.path);
 
 export function FilePreviewModal() {
   const { t } = useI18n();
   const filePreview = useLayoutStore((s) => s.filePreview);
-  const setFilePreview = useLayoutStore((s) => s.setFilePreview);
-  const [read, setRead] = useState<FileRead | null>(null);
-
-  useEffect(() => {
-    if (!filePreview || filePreview.content !== undefined) return;
-    let cancelled = false;
-    void apiClient.getProjectFileContent(filePreview.projectId, filePreview.path)
-      .then(res => {
-        if (!cancelled) setRead({ owner: filePreview, kind: 'ready', content: res.content });
-      })
-      .catch(err => {
-        if (!cancelled) setRead({ owner: filePreview, kind: 'error', message: err instanceof Error ? err.message : undefined });
-      });
-    return () => { cancelled = true; };
-  }, [filePreview]);
+  const read = useScopedRead(filePreview?.content === undefined ? filePreview : null, readContent, ownsSelection);
 
   if (!filePreview) return null;
-  // Do not display or focus the previous document while a new opening loads.
-  // Inline attachments are already authoritative and need no separate effect.
-  const current: FileRead | undefined = filePreview.content !== undefined
-    ? { owner: filePreview, kind: 'ready', content: filePreview.content }
-    : read?.owner === filePreview ? read : undefined;
+  // Inline attachments are already authoritative and do not make a GET.
+  const content = filePreview.content ?? (read.phase === 'ready' ? read.value : undefined);
+  const ready = content !== undefined;
+  const error = read.phase === 'error';
   const title = filePreview.path || t('project.filePreview');
   return (
-    <Dialog open onClose={() => setFilePreview(null)} title={title} maxWidthClass="max-w-[740px]">
-      <ScrollableReadingRegion label={t('project.filePreviewContent', { file: title })} enabled={current?.kind === 'ready'}
+    <Dialog open onClose={() => {
+      if (ownsSelection(filePreview)) useLayoutStore.getState().setFilePreview(null);
+    }} title={title} maxWidthClass="max-w-[740px]">
+      <ScrollableReadingRegion label={t('project.filePreviewContent', { file: title })} enabled={ready}
         resetKey={filePreview} className="max-h-[min(70dvh,calc(100dvh-6rem))] bg-[var(--bg-input)] p-4">
-        {!current ? (
-          <div role="status" className="py-12 text-center text-[12px] text-[var(--text-muted)]">
-            {t('project.filePreviewLoading')}
-          </div>
-        ) : current.kind === 'error' ? (
-          <div role="alert" className="py-10 text-center text-[12.5px] text-rose-500">{current.message || t('project.filePreviewFailed')}</div>
+        {!ready ? (
+          <ReadFeedback error={error} retrying={read.retrying} comfortable retryVariant="secondary"
+            message={error ? t('project.filePreviewFailed') + (read.message ? ': ' + read.message : '') : t('project.filePreviewLoading')}
+            retryLabel={t('project.filePreviewRetry')} onRetry={read.retry}
+            className="flex min-w-0 flex-col items-center gap-2 py-10 text-center text-[12px] text-[var(--text-secondary)]" />
         ) : (
           <pre className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)]">
-            {current.content || t('project.filePreviewEmpty')}
+            {content === '' ? t('project.filePreviewEmpty') : content}
           </pre>
         )}
       </ScrollableReadingRegion>
