@@ -52,6 +52,39 @@ export function DesktopShell() {
   const mainRef = useRef<HTMLElement>(null);
   const [startupReady, setStartupReady] = useState(false);
   const [pendingDeleteNode, setPendingDeleteNode] = useState<PendingNodeDelete | null>(null);
+  // Two mutually exclusive interaction surfaces only while a viewport
+  // inspector actually overlaps the ordinary sidebar. No persisted layout
+  // preference or graph selection is changed by this temporary view switch.
+  const [overlapScope, setOverlapScope] = useState<string | null>(null);
+  const [shownNavigationScope, setShownNavigationScope] = useState<string | null>(null);
+  const navigationRevealed = overlapScope !== null && shownNavigationScope === overlapScope;
+  const priorSidebarOpen = useRef(sidebarOpen);
+  const revealOnOverlap = useRef(false);
+  useLayoutEffect(() => {
+    if (sidebarOpen !== priorSidebarOpen.current) {
+      priorSidebarOpen.current = sidebarOpen;
+      // The permanent Expand Sidebar action really opens navigation.
+      // With details selected, its first overlapping layout must honor
+      // that explicit choice instead of immediately masking the list.
+      const selection = useGraphStore.getState();
+      revealOnOverlap.current = sidebarOpen && (selection.selectedNodeId !== null || selection.selectedEdgeId !== null);
+    }
+    if (!overlapScope || !sidebarOpen) setShownNavigationScope(null);
+    else if (revealOnOverlap.current) {
+      revealOnOverlap.current = false;
+      setShownNavigationScope(overlapScope);
+    }
+  }, [overlapScope, sidebarOpen]);
+  useLayoutEffect(() => useGraphStore.subscribe((state, previous) => {
+    if (state.loadingTask || state.activeTaskId !== previous.activeTaskId ||
+        state.activeTask?.createdAt !== previous.activeTask?.createdAt ||
+        state.selectedNodeId !== previous.selectedNodeId || state.selectedEdgeId !== previous.selectedEdgeId ||
+        state.graph?.id !== previous.graph?.id || state.graph?.createdAt !== previous.graph?.createdAt) {
+      revealOnOverlap.current = false;
+      setShownNavigationScope(null);
+    }
+  }), []);
+
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
   const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
@@ -203,7 +236,7 @@ export function DesktopShell() {
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       <div id="workbench-sidebar" hidden={!sidebarOpen} className="orkeva-sidebar-frame shrink-0"
         style={{ width: sidebarWidth }}>
-        {sidebarOpen && <Sidebar />}
+        {sidebarOpen && <Sidebar detailsNavigation={overlapScope ? { revealed: navigationRevealed, onToggle: () => setShownNavigationScope(scope => scope === overlapScope ? null : overlapScope) } : undefined} />}
       </div>
       {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize"
         controls="workbench-sidebar" label={t('layout.sidebarWidth')} primarySide="left" range={sidebarSize}
@@ -238,7 +271,7 @@ export function DesktopShell() {
             ) : (
               <>
                 <div data-shortcut-scope="canvas" className="relative min-w-0 flex-1 overflow-hidden">
-                  <LiveCanvas floatingAssistant={assistantOpen && !assistantDocked ? (
+                  <LiveCanvas onNavigationOverlap={setOverlapScope} revealedNavigationScope={shownNavigationScope} floatingAssistant={assistantOpen && !assistantDocked ? (
                     <div data-shortcut-scope="assistant" className="orkeva-panel-in absolute top-3 right-0 bottom-[58px] z-30 w-[364px] max-w-[calc(100%-16px)] overflow-hidden rounded-l-2xl border-y border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]">
                       <AssistantDrawer />
                     </div>

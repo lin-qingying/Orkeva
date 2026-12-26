@@ -1,7 +1,7 @@
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from '../canvas/review-document-edge-presentation';
 import { EdgeCutButton } from '../canvas/EdgeCutButton';
-import { fitAnchoredInspector, viewportInspectorStyle } from '../canvas/canvas-inspector-placement';
+import { fitAnchoredInspector, FLOATING_ASSISTANT_RESERVE, viewportInspectorStyle, type InspectorViewportFrame } from '../canvas/canvas-inspector-placement';
 import { useId, useMemo, type Ref, type KeyboardEvent } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
@@ -21,9 +21,11 @@ import {
   NODE_TYPE_META,
 } from '../canvas/theme';
 
-export function EdgePopover({ canvasSize, canvasTop = 0, focusTargetRef, onBeforeKeyboardClose, onEscapeKey }: {
+export function EdgePopover({ canvasSize, canvasTop = 0, viewportFrame, navigationHidden = false, focusTargetRef, onBeforeKeyboardClose, onEscapeKey }: {
   canvasSize: { width: number; height: number };
   canvasTop?: number;
+  viewportFrame?: InspectorViewportFrame;
+  navigationHidden?: boolean;
   focusTargetRef?: Ref<HTMLDivElement>;
   onBeforeKeyboardClose?: (target: EventTarget | null) => void;
   onEscapeKey?: (event: KeyboardEvent<HTMLDivElement>) => void;
@@ -79,7 +81,7 @@ export function EdgePopover({ canvasSize, canvasTop = 0, focusTargetRef, onBefor
   const midY = ((srcCy + dstCy) / 2) * viewport.zoom + viewport.y;
 
   const preferred = { width: 364, height: 348 };
-  const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
+  const rightReserved = assistantOpen && !assistantDocked ? FLOATING_ASSISTANT_RESERVE : 0;
   const fit = fitAnchoredInspector(canvasSize, preferred, rightReserved);
   const popW = fit.width, popH = fit.height;
   const left = Math.max(12, Math.min(midX - popW / 2, canvasSize.width - rightReserved - popW - 12));
@@ -92,7 +94,8 @@ export function EdgePopover({ canvasSize, canvasTop = 0, focusTargetRef, onBefor
     <div
       role="region" tabIndex={-1} ref={focusTargetRef}
       aria-label={t('inspector.edgeDetails')} onKeyDown={onEscapeKey}
-      style={fit.mode === 'viewport' ? viewportInspectorStyle(preferred, false, canvasTop)
+      data-edge-inspector-region={edge.id} inert={navigationHidden || undefined} aria-hidden={navigationHidden || undefined}
+      style={fit.mode === 'viewport' ? { ...viewportInspectorStyle(preferred, false, canvasTop, viewportFrame), ...(navigationHidden ? { visibility: 'hidden' as const } : {}) }
         : { left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
       onClick={(e) => e.stopPropagation()}
       className={`orkeva-dialog-in ${fit.mode === 'viewport' ? 'fixed z-[35]' : 'absolute z-30'} flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]`}

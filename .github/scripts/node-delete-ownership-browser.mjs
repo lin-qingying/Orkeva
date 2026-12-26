@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+import { revealInspectorTaskNavigation } from './inspector-navigation-fixture.mjs';
 const btn=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const paint=page=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 const names={
@@ -42,7 +43,7 @@ export async function exerciseNodeDeleteOwnership(browser,{url,projectRoot='/tmp
   const wait=async n=>{const d=Date.now()+5000;while(writes.length<n&&Date.now()<d)await new Promise(r=>setTimeout(r,15));assert.equal(writes.length,n,JSON.stringify(writes));};
   const sidebar=page.locator('#workbench-sidebar');
   const card=i=>page.getByTestId('rf__node-graph-action-node-'+i);
-  const open=async i=>{const row=btn(sidebar,tasks[i].title);if(!(await row.isVisible())){const expand=btn(page,l.expand);if(await expand.isVisible())await expand.click();if(!(await row.isVisible()))await btn(sidebar,project.name).click();}await row.click();await card(i).waitFor();};
+  const open=async i=>{if(!legacy)await revealInspectorTaskNavigation(page,locale,{required:locale==='zh-CN'&&i===1});const row=btn(sidebar,tasks[i].title);if(!(await row.isVisible())){const expand=btn(page,l.expand);if(await expand.isVisible())await expand.click();if(!(await row.isVisible()))await btn(sidebar,project.name).click();}await row.click();await card(i).waitFor();};
   const finish=(i,good=false,weak=false)=>held[i].resolve({status:good?200:503,json:good?{ok:!weak}:{error:'fixture old graph failure'}});
   try{
    await page.goto(url,{waitUntil:'domcontentloaded'});await open(0);

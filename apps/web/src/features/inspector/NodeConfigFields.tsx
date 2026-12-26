@@ -1,3 +1,4 @@
+import { isInspectorNavigationFocusTarget } from '../canvas/canvas-inspector-placement';
 import { useId, useRef, type ReactNode } from 'react';
 import { Terminal } from 'lucide-react';
 import type { GraphNode } from '@orkeva/shared';
@@ -75,7 +76,7 @@ export function NodeConfigFields({ node, owner, onOpenTool }: {
           aria-busy={owner.budgetTokens.isPending() || undefined}
           draft={{ text: budgetDraft?.text ?? String(node.config.budgetTokens), badInput: !!(budgetDraft && 'badInput' in budgetDraft && budgetDraft.badInput) }}
           onDraftChange={draft => owner.budgetTokens.change(draft.text, draft.badInput)}
-          onBlur={event => { if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) void owner.budgetTokens.commit(); }}
+          onBlur={event => { if (!isReviewModelSettingsFocusTarget(event.relatedTarget) && !isInspectorNavigationFocusTarget(event.relatedTarget)) void owner.budgetTokens.commit(); }}
           onCommit={() => { void owner.budgetTokens.commit('explicit'); }} />
       </div>} />
     <ConfigFieldRow label={zh ? '工具权限' : 'Tool permissions'} field={owner.toolPermissions}

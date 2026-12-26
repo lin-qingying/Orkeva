@@ -1,3 +1,4 @@
+import { keepInspectorEditorFocus } from '../features/canvas/canvas-inspector-placement';
 import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
 import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
 import { InlineRename, useInlineRename } from '../components/ui/InlineRename';
@@ -15,9 +16,11 @@ import {
   FolderPlus,
   GitBranch,
   Layers,
+  ListTree,
   LoaderCircle,
   MoreHorizontal,
   PanelLeftClose,
+  PanelRight,
   Pencil,
   Pin,
   PinOff,
@@ -86,9 +89,17 @@ function formatTaskTime(timestamp: number): string {
 type MenuOwner = { kind: 'task'; task: TaskSummary } | { kind: 'project'; project: Project };
 type MenuState = MenuOwner & { opening: ContextMenuOpening | AnchoredContextMenuOpening };
 
-export function Sidebar() {
+export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed: boolean; onToggle: () => void } } = {}) {
   const { t, locale } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
+  const navigationSuppressed = Boolean(detailsNavigation && !detailsNavigation.revealed);
+  const navigationAreaRef = useRef<HTMLDivElement>(null);
+  const navigationToggleRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (navigationSuppressed && navigationAreaRef.current?.contains(document.activeElement)) {
+      navigationToggleRef.current?.focus({ preventScroll: true });
+    }
+  }, [navigationSuppressed]);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
   const route = useLayoutStore((s) => s.route);
@@ -116,6 +127,7 @@ export function Sidebar() {
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
   const [menuState, setMenuState] = useState<MenuState | null>(null);
+  useLayoutEffect(() => { if (navigationSuppressed) setMenuState(null); }, [navigationSuppressed]);
   const rowMenuId = useId();
   const rowMenuFallback = useRef<HTMLButtonElement>(null);
   const rename = useInlineRename(() => rowMenuFallback.current);
@@ -417,13 +429,40 @@ export function Sidebar() {
           </span>
         </div>
 
-        <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
+        <div className="flex shrink-0 items-center gap-0.5">
+          {detailsNavigation && <ActionButton ref={navigationToggleRef}
+            label={t(detailsNavigation.revealed ? 'sidebar.returnDetails' : 'sidebar.showTaskNavigation')}
+            aria-label={t(detailsNavigation.revealed ? 'sidebar.returnDetails' : 'sidebar.showTaskNavigation')}
+            aria-controls="workbench-sidebar-navigation" aria-expanded={detailsNavigation.revealed} data-inspector-view-only-action=""
+            variant="plain" touchTarget="comfortable" size="xs"
+            icon={detailsNavigation.revealed ? <PanelRight className="h-3.5 w-3.5" /> : <ListTree className="h-3.5 w-3.5" />}
+            className="orkeva-sidebar-navigation-toggle !gap-1 !px-1 !min-h-8"
+            onMouseDown={event => {
+              if (event.button !== 0) return;
+              const active = event.currentTarget.ownerDocument.activeElement;
+              const region = active?.closest<HTMLElement>('[data-node-inspector-region], [data-edge-inspector-region]') ?? null;
+              if (active instanceof HTMLElement && keepInspectorEditorFocus(active, region, event.currentTarget)) event.preventDefault();
+            }}
+            onClick={event => {
+              // Focus this explicit non-writing destination BEFORE making
+              // details inert; the editor's ordinary blur contract remains
+              // intact everywhere else.
+              event.currentTarget.focus({ preventScroll: true });
+              detailsNavigation.onToggle();
+            }}>
+            <span className="orkeva-sidebar-navigation-toggle-label">{t(detailsNavigation.revealed ? 'sidebar.detailsShort' : 'sidebar.tasksShort')}</span>
+          </ActionButton>}
+          <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
           aria-controls="workbench-sidebar" aria-expanded touchTarget="comfortable"
           icon={<PanelLeftClose className="h-4 w-4" />}
           onClick={() => void invokeShortcutCommand('toggleSidebar')}
           hintPlacement="before" size="md" />
+        </div>
       </div>
 
+      <div id="workbench-sidebar-navigation" ref={navigationAreaRef} inert={navigationSuppressed || undefined}
+        aria-hidden={navigationSuppressed || undefined}
+        className={`flex min-h-0 flex-1 flex-col ${navigationSuppressed ? 'invisible' : ''}`}>
       {/* Primary Actions */}
       <div className="space-y-1 px-2.5 pb-3.5">
         <ActionButton ref={rowMenuFallback} commandId="newTask" label={t('sidebar.newTask')} variant="plain"
@@ -581,6 +620,8 @@ export function Sidebar() {
 
       </div>
 
+      </div>
+
       {/* Calm Utility Footer */}
       <div className="border-t border-[var(--border-subtle)] p-2.5">
         <ActionButton commandId="openSettings" label={t('sidebar.settings')} variant="plain"
@@ -600,7 +641,7 @@ export function Sidebar() {
         <ContextMenu
           {...menuState.opening}
           id={rowMenuId}
-          returnFocusFallback={rowMenuFallback.current}
+          returnFocusFallback={navigationSuppressed ? navigationToggleRef.current : rowMenuFallback.current}
           dismissOnScroll
           label={menuState.kind === 'task' ? `${t('sidebar.taskActions')}: ${menuState.task.title}` : `${t('sidebar.projectActions')}: ${menuState.project.name}`}
           items={menuItems}

@@ -42,3 +42,9 @@
     padding-inline-start: 0;
   }
 }
+
+/* Keep the shared navigation/details switch alongside the permanent
+   collapse control even in the smallest clamped sidebar. */
+@container orkeva-sidebar (max-width: 150px) {
+  .orkeva-sidebar-navigation-toggle-label { display: none; }
+}

@@ -50,7 +50,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { invokeShortcutCommand } from '../../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
-import { fitAnchoredInspector, keepInspectorEditorFocus, viewportInspectorStyle, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
+import { fitAnchoredInspector, FLOATING_ASSISTANT_RESERVE, isInspectorNavigationFocusTarget, keepInspectorEditorFocus, viewportInspectorStyle, type InspectorPlacement, type InspectorViewportFrame } from '../canvas/canvas-inspector-placement';
 import { EdgeCutButton } from '../canvas/EdgeCutButton';
 import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
 import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
@@ -78,6 +78,8 @@ interface NodePopoverProps {
   placement?: InspectorPlacement;
   viewportDock?: boolean;
   canvasTop?: number;
+  viewportFrame?: InspectorViewportFrame;
+  navigationHidden?: boolean;
   onTogglePlacement?: () => void;
   onBeforeKeyboardClose?: (button: HTMLButtonElement) => void;
 }
@@ -148,7 +150,7 @@ function computeSmartPlacement(
 }
 
 export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader,
-  placement: inspectorPlacement = 'anchored', viewportDock = false, canvasTop = 0, onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
+  placement: inspectorPlacement = 'anchored', viewportDock = false, canvasTop = 0, viewportFrame, navigationHidden = false, onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -280,7 +282,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   };
 
   const preferred = { width: 392, height: node.type === 'goal' ? 320 : 448 };
-  const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
+  const rightReserved = assistantOpen && !assistantDocked ? FLOATING_ASSISTANT_RESERVE : 0;
   const fit = fitAnchoredInspector(canvasSize, preferred, rightReserved);
   const viewportPanel = viewportDock || (inspectorPlacement === 'anchored' && fit.mode === 'viewport');
   const placement = computeSmartPlacement(nodeScreen, canvasSize, fit.width, fit.height, rightReserved);
@@ -834,7 +836,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 onBlur={event => {
                   const composing = composition.current.delete('title');
                   if (composing) provisionalBlur.current = true;
-                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.title.commit('blur');
+                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget) && !isInspectorNavigationFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.title.commit('blur');
                 }} />
             } />}
 
@@ -847,7 +849,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 onBlur={event => {
                   const composing = composition.current.delete('prompt');
                   if (composing) provisionalBlur.current = true;
-                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.prompt.commit('blur');
+                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget) && !isInspectorNavigationFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.prompt.commit('blur');
                 }} />
             } />
             {(titleSavingError || promptSavingError) && <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -879,8 +881,10 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           aria-label={focusTargetRef ? (isZh ? '节点详情' : 'Node details') : undefined}
           tabIndex={focusTargetRef ? -1 : undefined}
           data-node-inspector-region={node.id}
+          inert={navigationHidden || undefined}
+          aria-hidden={navigationHidden || undefined}
           aria-description={focusTargetRef ? canvasNodeTargetName(graph.nodes, node, isZh) : undefined}
-          style={viewportPanel ? { ...viewportInspectorStyle(preferred, viewportDock, canvasTop), height: preferred.height }
+          style={viewportPanel ? { ...viewportInspectorStyle(preferred, viewportDock, canvasTop, viewportFrame), height: preferred.height, ...(navigationHidden ? { visibility: 'hidden' as const } : {}) }
             : inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: fit.width, height: fit.height } : undefined}
           onClick={(e) => e.stopPropagation()}
           className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${viewportPanel ? 'fixed z-[35] rounded-2xl shadow-[var(--shadow-popover)]' : inspectorPlacement === 'anchored'

@@ -62,7 +62,7 @@ import { AutoLayoutAction } from './AutoLayoutAction';
 import { useExplicitAutoLayoutFit } from './use-explicit-auto-layout-fit';
 import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
 import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
-import { didInspectorVisitChange, inspectorPlacementScope, needsViewportInspectorDock, type InspectorPlacement } from './canvas-inspector-placement';
+import { didInspectorVisitChange, fitAnchoredInspector, FLOATING_ASSISTANT_RESERVE, inspectorPlacementScope, inspectorViewportFrame, needsViewportInspectorDock, type InspectorPlacement } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { canvasFileDropPolicy, carriesCanvasFiles, containsDroppedDirectory, prepareCanvasDrop, canvasDropErrorMessage } from './canvas-file-drop';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
@@ -117,9 +117,9 @@ function saveViewport(taskId: string | null, vp: Viewport): void {
   }
 }
 
-type LiveCanvasProps = { floatingAssistant?: import('react').ReactNode };
+type LiveCanvasProps = { floatingAssistant?: import('react').ReactNode; onNavigationOverlap?: (scope: string | null) => void; revealedNavigationScope?: string | null };
 
-function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
+function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavigationScope = null }: LiveCanvasProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -159,7 +159,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   } | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 1000, height: 700 });
   const [workspaceSize, setWorkspaceSize] = useState(canvasSize);
-  const [canvasTop, setCanvasTop] = useState(0);
+  const [canvasFrame, setCanvasFrame] = useState({ top: 0, left: 0, viewportWidth: 0 });
   const restoredViewportTaskRef = useRef<string | null>(null);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
@@ -267,6 +267,21 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const inspectorDocked = placementScope !== null && dockedScope === placementScope;
   const inspectorPlacement = inspectorDocked ? 'docked' : 'anchored';
   const viewportDock = inspectorDocked && needsViewportInspectorDock(workspaceSize);
+  const viewportFrame = inspectorViewportFrame(canvasFrame.viewportWidth, canvasFrame.left);
+  const hasSelectedEdge = Boolean(selectedEdgeId && graph?.edges.some(edge => edge.id === selectedEdgeId));
+  const floatingFit = fitAnchoredInspector(canvasSize, { width: 392, height: 448 }, floatingAssistant ? FLOATING_ASSISTANT_RESERVE : 0);
+  const coveringInspector = !loadingTask && viewportFrame.overlapsNavigation &&
+    (Boolean(placementScope) && (viewportDock || (!inspectorDocked && floatingFit.mode === 'viewport')) ||
+      hasSelectedEdge && floatingFit.mode === 'viewport');
+  const navigationScope = coveringInspector && activeTask && graph
+    ? JSON.stringify([activeTask.id, activeTask.createdAt, graph.id, graph.createdAt, taskVisit,
+      placementScope ? 'node' : 'edge', placementScope ? selectedNodeId : selectedEdgeId]) : null;
+  useLayoutEffect(() => {
+    onNavigationOverlap?.(navigationScope);
+    return () => onNavigationOverlap?.(null);
+  }, [onNavigationOverlap, navigationScope]);
+  const hideInspectorForNavigation = Boolean(navigationScope && revealedNavigationScope === navigationScope);
+
 
   useLayoutEffect(() => {
     const request = keyboardInspection.current;
@@ -387,14 +402,16 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     const workspace = el.closest<HTMLElement>('.orkeva-canvas-workspace');
     const update = () => {
       setCanvasSize({ width: el.clientWidth, height: el.clientHeight });
-      setCanvasTop(el.getBoundingClientRect().top);
+      const bounds = el.getBoundingClientRect();
+      setCanvasFrame({ top: bounds.top, left: bounds.left, viewportWidth: window.innerWidth });
       if (workspace) setWorkspaceSize({ width: workspace.clientWidth, height: workspace.clientHeight });
     };
     update();
     const obs = new ResizeObserver(update);
     obs.observe(el);
     if (workspace) obs.observe(workspace);
-    return () => obs.disconnect();
+    window.addEventListener('resize', update);
+    return () => { obs.disconnect(); window.removeEventListener('resize', update); };
   }, [hasNodes]);
 
   // Restore saved viewport when switching tasks
@@ -996,7 +1013,9 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         modelRepairDraftReader={modelRepairDraftReader}
         placement={inspectorPlacement}
         viewportDock={viewportDock}
-        canvasTop={canvasTop}
+        canvasTop={canvasFrame.top}
+        viewportFrame={viewportFrame}
+        navigationHidden={hideInspectorForNavigation}
         onTogglePlacement={placementScope ? () => setDockedScope((current) =>
           current === placementScope ? null : placementScope) : undefined}
       />
@@ -1314,7 +1333,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         <CanvasZoomActions />
       </div>
 
-      <EdgePopover canvasSize={canvasSize} canvasTop={canvasTop} focusTargetRef={edgeInspectionRef} onBeforeKeyboardClose={prepareEdgeFocusReturn}
+      <EdgePopover canvasSize={canvasSize} canvasTop={canvasFrame.top} viewportFrame={viewportFrame} navigationHidden={hideInspectorForNavigation} focusTargetRef={edgeInspectionRef} onBeforeKeyboardClose={prepareEdgeFocusReturn}
         onEscapeKey={event => {
           if (event.key === 'Escape' && !event.repeat && !event.defaultPrevented && !isProtectedEditorKey(event.nativeEvent) &&
               !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) prepareEdgeFocusReturn(event.target);
@@ -1347,10 +1366,10 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
 
 const planningRetries = new Map<string, { graphId: string; graphCreatedAt: number; rootGoal: string; retry: OrdinaryRetry }>();
 
-export function LiveCanvas({ floatingAssistant }: LiveCanvasProps = {}) {
+export function LiveCanvas(props: LiveCanvasProps = {}) {
   return (
     <ReactFlowProvider>
-      <InnerLiveCanvas floatingAssistant={floatingAssistant} />
+      <InnerLiveCanvas {...props} />
     </ReactFlowProvider>
   );
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { focused, hitSamples, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+import { revealInspectorTaskNavigation } from './inspector-navigation-fixture.mjs';
 
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 const paint = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -73,6 +74,7 @@ export async function exerciseChangesNodeNavigation(browser, { url, projectRoot 
     const drawer = page.getByRole('dialog', { name: words.title, exact: true });
     const inspector = page.getByRole('region', { name: words.inspector, exact: true });
     const visit = async data => {
+      await revealInspectorTaskNavigation(page, locale, { required: narrow && data === B });
       const row = button(sidebar, data.task.title), projectRow = button(sidebar, project.name);
       await projectRow.waitFor();
       if (await projectRow.getAttribute('aria-expanded') === 'false') await projectRow.click();
