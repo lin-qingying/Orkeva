@@ -1,4 +1,5 @@
 import { useMotionAwareScrollToEnd } from '../../subsystems/motion/use-motion-aware-scroll';
+import { useScrollportEndFollow } from './use-scrollport-end-follow';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
@@ -178,10 +179,15 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const scrollToBottom = useMotionAwareScrollToEnd(
-    JSON.stringify([activeTaskId, taskModel?.createdAt, chatVisit]), scrollRef, bottomRef,
-  );
+  const scrollOwner = JSON.stringify([activeTaskId, taskModel?.createdAt, chatVisit]);
+  const scrollToBottom = useMotionAwareScrollToEnd(scrollOwner, scrollRef, bottomRef);
   const [atBottom, setAtBottom] = useState(true);
+  const nearEnd = useRef(true);
+  const updateAtBottom = useCallback((value: boolean) => {
+    nearEnd.current = value;
+    setAtBottom(value);
+  }, []);
+  const handleScroll = useScrollportEndFollow(scrollRef, scrollOwner, updateAtBottom);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [historyConfirmation, setHistoryConfirmation] = useState<HistoryIntent | null>(null);
   const pendingHistory = useRef<HistoryIntent | null>(null);
@@ -213,17 +219,10 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     .join('|');
 
   useEffect(() => {
-    if (atBottom) {
+    if (nearEnd.current) {
       scrollToBottom(streamingEntries.length === 0);
     }
-  }, [messages.length, streamSignature, atBottom, streamingEntries.length, scrollToBottom]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setAtBottom(distanceFromBottom < 80);
-  };
+  }, [messages.length, streamSignature, streamingEntries.length, scrollToBottom]);
 
   const handleCopy = (id: string, text: string) => {
     void platformBridge.copyText(text).then((ok) => {
@@ -265,7 +264,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     const scope = captureOrdinarySend(useGraphStore.getState());
     if (!scope || !isCurrent() || chatGenerationBusy() || isChatTaskInstanceConflicted(taskModel)) return false;
     setSendingMessage(true);
-    setAtBottom(true);
+    updateAtBottom(true);
     try {
       const result = await sendOrdinaryChat(scope, payload, submission.retry);
       if (isCurrent()) {
@@ -357,7 +356,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     setSendingMessage(true);
     const turn = chatTurnOwner.begin(scope);
     if (!turn) { release(); if (isCurrent()) setSendingMessage(false); return; }
-    setAtBottom(true);
+    updateAtBottom(true);
     let terminal = false;
     try {
       if (intent.kind === 'regenerate') {
@@ -502,7 +501,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       <div
         ref={scrollRef}
         onScroll={handleScroll}
-        className={`flex-1 overflow-y-auto ${standalone ? 'px-6 pt-8 pb-36' : 'px-3.5 pt-4 pb-6'}`}
+        className={`min-h-0 flex-1 overflow-y-auto ${standalone ? 'px-6 pt-8 pb-4' : 'px-3.5 pt-4 pb-6'}`}
       >
         <div className={standalone ? 'mx-auto w-full max-w-[740px]' : 'w-full'}>
           {messages.length === 0 && streamingEntries.length === 0 ? (
@@ -777,45 +776,24 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         </div>
       </div>
 
-      {/* Floating Scroll-to-Bottom Pill when user scrolls up */}
-      {!atBottom && (
-        <div
-          className={`pointer-events-none absolute right-0 left-0 z-20 flex justify-center ${
-            standalone ? 'bottom-[136px]' : 'bottom-[110px]'
-          }`}
-        >
-          <ActionButton label={isZh ? '回到底部' : 'Jump to bottom'} variant="plain" icon={<ArrowDown className="h-3 w-3" />}
-            type="button"
-            onClick={() => {
-              setAtBottom(true);
-              scrollToBottom();
-            }}
-            className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-ui-11-5px font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
-        </div>
-      )}
-
-      {/* Bottom Floating Composer (Seamless fade overlay in standalone mode; clean docked bar in drawer) */}
-      {standalone ? (
-        <div className="pointer-events-none absolute right-0 bottom-0 left-0 z-10 bg-gradient-to-t from-[var(--bg-app)] via-[var(--bg-app)]/95 to-transparent px-6 pt-10 pb-5">
-          <div className="pointer-events-auto mx-auto w-full max-w-[740px]">
-            <RichComposer
-              projectId={activeProject?.id ?? null}
-              taskModel={taskModel}
-              taskProject={activeProject}
-              showModeSelector
-              onSubmit={handleSend}
-              onOpenCanvas={handleOpenCanvas}
-              onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
-              placeholder={
-                isZh
-                  ? '继续对话，/ 调用指令，@ 引用仓库文件…'
-                  : 'Reply, / for commands, @ for files…'
-              }
-            />
+      {/* Keep the composer in normal layout flow so its real wrapping and
+          growing height define the history's usable bottom, in both surfaces.
+          Only the Jump pill floats, anchored just above that actual footer. */}
+      <div
+        className={`relative shrink-0 ${standalone ? 'bg-[var(--bg-app)] px-6 pt-2 pb-5' : 'p-2.5 pt-1.5'}`}
+      >
+        {!atBottom && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 mb-1 flex justify-center">
+            <ActionButton label={isZh ? '回到底部' : 'Jump to bottom'} variant="plain" icon={<ArrowDown className="h-3 w-3" />}
+              type="button"
+              onClick={() => {
+                updateAtBottom(true);
+                scrollToBottom();
+              }}
+              className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-ui-11-5px font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
           </div>
-        </div>
-      ) : (
-        <div className="p-2.5 pt-1.5">
+        )}
+        <div className={standalone ? 'mx-auto w-full max-w-[740px]' : undefined}>
           <RichComposer
             projectId={activeProject?.id ?? null}
             taskModel={taskModel}
@@ -831,7 +809,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             }
           />
         </div>
-      )}
+      </div>
       {historyConfirmation && <ConfirmDialog open
         title={historyConfirmation.kind === 'regenerate'
           ? (isZh ? '重新生成较早的回复？' : 'Regenerate earlier reply?')

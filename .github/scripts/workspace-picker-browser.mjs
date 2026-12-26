@@ -74,6 +74,7 @@ import { exerciseChatInstanceConflict } from './chat-instance-conflict-browser.m
 import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.mjs';
 import { exerciseMarkdownReading } from './markdown-reading-browser.mjs';
 import { exerciseMarkdownFences } from './markdown-fences-browser.mjs';
+import { exerciseConversationComposerFit } from './conversation-composer-fit-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
 import { exerciseMcpSettingsRebase } from './mcp-settings-rebase-browser.mjs';
 import { exerciseMcpRemovalTargets } from './mcp-removal-browser.mjs';
@@ -511,6 +512,7 @@ try {
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseMarkdownReading(browser, { url, projectRoot: latest });
     await exerciseMarkdownFences(browser, { url, projectRoot: latest });
+    await exerciseConversationComposerFit(browser, { url, projectRoot: latest });
     await exerciseConversationHistoryConfirmation(browser, { url, projectRoot: latest });
     await exerciseChatInstanceConflict(browser, { url, projectRoot: latest });
     await exerciseHistoryEditOwnership(browser, { url, projectRoot: latest });
