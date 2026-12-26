@@ -695,6 +695,9 @@ export const enUS: Record<TranslationKey, string> = {
   'cmd.group.commands': 'Commands',
   'cmd.group.projects': 'Projects',
   'cmd.group.tasks': 'Tasks',
+  'cmd.taskProjectContext': 'Project: {project}',
+  'cmd.taskProjectUnconfirmed': 'Project not yet confirmed',
+  'cmd.taskProjectUnavailable': 'Project unavailable',
   'cmd.group.nodes': 'Graph nodes',
 
   'keybinding.searchEverywhere': 'Search Everywhere',

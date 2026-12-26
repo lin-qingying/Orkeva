@@ -1,4 +1,5 @@
 import { ProjectListFeedback } from '../projects/ProjectListFeedback';
+import { composerProjectOptions } from '../projects/project-presentation';
 import { useProjectStore } from '../../stores/projectStore';
 import { ActionButton } from '../../components/ui/ActionButton';
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
@@ -8,7 +9,6 @@ import { stopPopupEvent } from '../../components/ui/combobox-results';
 import { useEditorComposition } from '../../components/ui/editor-composition';
 import { useI18n } from '../../subsystems/i18n';
 
-type ProjectOption = { project: Project; pathLabel?: string };
 type ComposerProjectPickerProps = {
   id: string;
   projects: readonly Project[];
@@ -20,36 +20,7 @@ type ComposerProjectPickerProps = {
   onTabBoundary(): void;
 };
 
-const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\\/g, '/');
-
-export function composerProjectOptions(projects: readonly Project[], query: string): ProjectOption[] {
-  const byName = new Map<string, Project[]>();
-  for (const project of projects) {
-    const name = normalize(project.name);
-    const siblings = byName.get(name);
-    if (siblings) siblings.push(project);
-    else byName.set(name, [project]);
-  }
-  const words = normalize(query).trim().split(/\s+/u).filter(Boolean);
-  return projects.flatMap(project => {
-    const { name, repoPath, gitStatus } = project;
-    const searchable = normalize([name, repoPath, gitStatus?.branch].join(' '));
-    if (!words.every(word => searchable.includes(word))) return [];
-    const sameName = byName.get(normalize(name))!;
-    if (sameName.length === 1) return [{ project }];
-
-    // Use the shortest distinguishing suffix; unrelated rows don't need path chrome.
-    const parts = (path: string) => path.split(/[\\/]+/u).filter(Boolean);
-    const current = parts(repoPath);
-    const peers = sameName.filter(other => other.id !== project.id).map(other => parts(other.repoPath));
-    for (let count = 1; count <= current.length; count++) {
-      const suffix = current.slice(-count).join('/');
-      if (peers.every(peer => peer.slice(-count).join('/') !== suffix)) return [{ project, pathLabel: suffix }];
-    }
-    const full = current.join('/') || repoPath;
-    return [{ project, pathLabel: gitStatus?.branch ? full + ' · ' + gitStatus.branch : full }];
-  });
-}
+export { composerProjectOptions } from '../projects/project-presentation';
 
 export function ComposerProjectPicker({
   id, projects, selectedId, maxHeight, onSelect, onCreate, ownsKey, onTabBoundary,

@@ -1,6 +1,7 @@
 import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
 import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { TaskSummary } from '@orkeva/shared';
 import {
   FileDiff,
   FolderGit2,
@@ -26,6 +27,7 @@ import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
+import { sameTaskRecord, taskRecordKey } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { presentCommandMacro, type MacroPresentation } from '../subsystems/keybindings/macro-presentation';
 import { isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
@@ -33,9 +35,9 @@ import {
   invokeShortcutCommand, useShortcutCommands, useUiCommandAvailability, type UiCommandRequest,
 } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
-import { filterSearchItems, hasCompleteSearchCollections, nodeSearchText, type SearchableItem } from './search-everywhere-search';
+import { filterSearchItems, hasCompleteSearchCollections, nodeSearchText, taskSearchText, type TaskSearchText, type SearchableItem } from './search-everywhere-search';
 
-type SearchItem = SearchableItem & { id: string; icon: typeof Search; macroIdentity?: MacroPresentation } & (
+type SearchItem = SearchableItem & { id: string; icon: typeof Search; macroIdentity?: MacroPresentation; taskIdentity?: TaskSummary; taskText?: TaskSearchText } & (
   | { command: UiCommandRequest; action?: never }
   | { command?: never; action: () => void }
 );
@@ -116,20 +118,23 @@ export function SearchEverywhere() {
       });
     }
 
-    // Index ALL tasks so older tasks remain searchable via Search Everywhere
-    for (const task of tasks) {
+    // Index the complete collection; project labels and duplicate ordinals
+    // stay stable across query filtering and name the same task incarnation.
+    const taskTexts = taskSearchText(tasks, projects, projectListStatus, t);
+    tasks.forEach((task, index) => {
+      const taskText = taskTexts[index]!;
       list.push({
-        id: `task-${task.id}`,
-        group: t('cmd.group.tasks'),
-        label: task.title,
-        sublabel: `${task.nodeCount} · ${task.status}`,
+        id: `task-${taskRecordKey(task)}`,
+        ...taskText,
+        taskText,
+        taskIdentity: task,
         icon: Layers,
         action: () => {
           setRoute({ kind: 'task', taskId: task.id });
           void activateTask(task);
         },
       });
-    }
+    });
 
     for (const n of graph?.nodes ?? []) {
       list.push({
@@ -157,6 +162,7 @@ export function SearchEverywhere() {
     locale,
     activateTask,
     projects,
+    projectListStatus,
     selectNode,
     setRoute,
     t,
@@ -206,6 +212,13 @@ export function SearchEverywhere() {
   };
   const executeItem = (item: SearchItem | undefined) => {
     if (!item || !open || activated.current || !layer.current?.isTopmost()) return;
+    if (item.taskIdentity) {
+      const presented = item.taskIdentity;
+      const current = useTaskStore.getState().tasks.find(task => sameTaskRecord(task, presented));
+      // A click on a removed, replaced or newly moved/renamed task must not
+      // activate a different target than the result just presented.
+      if (!current || current.projectId !== presented.projectId || current.title !== presented.title) return;
+    }
     const accept = () => {
       activated.current = true;
       layer.current?.handoffReturnFocus();
@@ -293,6 +306,7 @@ export function SearchEverywhere() {
               const option = results.optionId(item);
               const group = option + '-group';
               const details = option + '-details';
+              const projectDetails = option + '-project';
               return (
                 <ActionButton
                   key={item.id}
@@ -300,7 +314,8 @@ export function SearchEverywhere() {
                   role="option"
                   aria-selected={selected}
                   aria-label={item.label}
-                  aria-describedby={item.sublabel && !item.macroIdentity ? group + ' ' + details : group}
+                  aria-describedby={[group, ...(item.taskText && !item.taskText.projectInName ? [projectDetails] : []),
+                    ...(item.sublabel && !item.macroIdentity ? [details] : [])].join(' ')}
                   tabIndex={-1}
                   commandId={item.command?.args === undefined ? item.command?.id : undefined}
                   label={item.label}
@@ -327,9 +342,14 @@ export function SearchEverywhere() {
                     />
                     <div className="min-w-0">
                       <div className={(item.macroIdentity ? 'break-words' : 'truncate') + ' text-ui-12-5px text-[var(--text-primary)]'}>
-                        {item.macroIdentity?.name ?? item.label}
+                        {item.taskText?.taskTitle ?? item.macroIdentity?.name ?? item.label}
                       </div>
-                      {item.sublabel && (
+                      {item.taskText ? (
+                        <div className="whitespace-normal [overflow-wrap:anywhere] text-ui-11px text-[var(--text-muted)]">
+                          <span id={projectDetails} data-search-task-project>{item.taskText.taskProjectLabel}</span>
+                          <span aria-hidden="true"> · </span><span id={details}>{item.sublabel}</span>
+                        </div>
+                      ) : item.sublabel && (
                         <div id={details} className={(item.macroIdentity ? 'break-all whitespace-normal' : 'truncate') + ' text-ui-11px text-[var(--text-muted)]'}>
                           {item.sublabel}
                         </div>

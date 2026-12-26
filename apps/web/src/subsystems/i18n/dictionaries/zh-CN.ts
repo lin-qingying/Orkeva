@@ -693,6 +693,9 @@ export const zhCN = {
   'cmd.group.commands': '命令',
   'cmd.group.projects': '项目',
   'cmd.group.tasks': '任务',
+  'cmd.taskProjectContext': '项目：{project}',
+  'cmd.taskProjectUnconfirmed': '项目尚未确认',
+  'cmd.taskProjectUnavailable': '项目不可用',
   'cmd.group.nodes': '当前图节点',
 
   'keybinding.searchEverywhere': '随处搜索',

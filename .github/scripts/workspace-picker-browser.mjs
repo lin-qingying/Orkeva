@@ -57,6 +57,7 @@ import { exerciseActiveTaskProject } from './active-task-project-browser.mjs';
 import { exerciseTitlebarProjectRetry } from './titlebar-project-retry-browser.mjs';
 import { exerciseTaskReadRecovery } from './task-read-recovery-browser.mjs';
 import { exerciseSearchProjectReadRecovery } from './search-project-read-browser.mjs';
+import { exerciseSearchTaskProjects } from './search-task-project-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseDirectToolReturnSurface } from './direct-tool-return-surface-browser.mjs';
 import { exerciseWelcomeToolOwnership } from './welcome-tool-ownership-browser.mjs';
@@ -502,6 +503,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exerciseTitlebarProjectRetry(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskReadRecovery(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseSearchProjectReadRecovery(browser, { url }, locale);
+    await exerciseSearchTaskProjects(browser, { url });
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseChatStopReceipts(browser, { url });
     await exerciseChatStopVisit(browser, { url });
