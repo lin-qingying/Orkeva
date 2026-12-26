@@ -33,7 +33,7 @@ export function createAcknowledgedFieldDraft<T>({
   onDraft: (draft: AcknowledgedFieldDraft | null) => void;
 }) {
   let draft: AcknowledgedFieldDraft | null = null;
-  let pending: { attempt: number; value: T } | null = null;
+  let pending: { attempt: number; value: T; result: Promise<boolean> } | null = null;
   let nextAttempt = 0;
   // While another PATCH is queued, the global store can still expose a
   // rejected optimistic value. Don't mistake it for saved authority.
@@ -48,37 +48,44 @@ export function createAcknowledgedFieldDraft<T>({
   const parseDraft = (draft: AcknowledgedFieldDraft) => parse(draft.text, 'badInput' in draft && draft.badInput);
   const isValid = () => !draft || parseDraft(draft) !== undefined;
 
-  async function commit(trigger: 'blur' | 'explicit' = 'blur') {
-    if (!draft || (draft.phase === 'failed' && trigger === 'blur')) return;
+  async function commit(trigger: 'blur' | 'explicit' = 'blur', waitForPending = false) {
+    if (!draft) return true;
+    if (draft.phase === 'failed' && trigger === 'blur') return false;
     const authority = readAuthority();
     const value = parseDraft(draft);
-    if (value === undefined) return;
+    if (value === undefined) return false;
     const text = format(value);
     if (pending && Object.is(pending.value, value)) {
       // A later deliberate commit of the same value can own the already-running write.
       if (draft.phase !== 'saving') set({ phase: 'saving', text, attempt: pending.attempt });
-      return;
+      return waitForPending ? pending.result : true;
     }
     if (!pending && Object.is(authority, value) && draft.phase !== 'failed' &&
         !(rejected && Object.is(rejected.value, value))) {
       set(null);
-      return;
+      return true;
     }
     const attempt = ++nextAttempt;
-    pending = { attempt, value };
+    // Explicit dependents (e.g. Run) join the exact pending write instead of
+    // treating the prior blur as a completed acknowledgement.
+    let resolve!: (accepted: boolean) => void;
+    const result = new Promise<boolean>(done => { resolve = done; });
+    pending = { attempt, value, result };
     set({ phase: 'saving', text, attempt });
-    let accepted = false;
-    try {
-      accepted = await save(value);
-    } catch {
-      // Never expose a raw URL, hostname or credential from a transport error.
-    }
-    if (pending?.attempt === attempt) {
-      pending = null;
-      rejected = accepted ? null : { value };
-    }
-    if (draft?.phase !== 'saving' || draft.attempt !== attempt) return;
-    set(accepted ? null : { phase: 'failed', text });
+    void (async () => {
+      let accepted = false;
+      try { accepted = await save(value); } catch {
+        // Never expose a raw URL, hostname or credential from a transport error.
+      }
+      if (pending?.attempt === attempt) {
+        pending = null;
+        rejected = accepted ? null : { value };
+      }
+      if (draft?.phase !== 'saving' || draft.attempt !== attempt) { resolve(false); return; }
+      set(accepted ? null : { phase: 'failed', text });
+      resolve(accepted);
+    })();
+    return result;
   }
 
   const readEffectiveValue = () => {
@@ -87,5 +94,5 @@ export function createAcknowledgedFieldDraft<T>({
   };
 
   const cancel = () => set(null);
-  return { change, commit, cancel, readEffectiveValue, isValid };
+  return { change, commit, commitAndWait: (trigger: 'blur' | 'explicit' = 'explicit') => commit(trigger, true), cancel, readEffectiveValue, isValid };
 }

@@ -1,4 +1,5 @@
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
+import { useNodeConfigDrafts } from './node-config-drafts';
 import { usePendingNodeDeletion } from '../canvas/node-delete-actions';
 import { ReviewProofFailureHistory } from './ReviewProofFailureHistory';
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
@@ -19,6 +20,7 @@ import {
   GitMerge,
   History,
   Maximize2,
+  LoaderCircle,
   PanelRight,
   Play,
   Plus,
@@ -180,8 +182,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     nodeId: string;
     visit: number;
   } | null>(null);
-  const [titleDraft, setTitleDraft] = useState('');
-  const [promptDraft, setPromptDraft] = useState('');
   const [showRawXml, setShowRawXml] = useState(false);
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -197,6 +197,20 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph, selectedNodeId],
   );
+
+  const { owner: nodeConfig, snapshot: configDrafts } = useNodeConfigDrafts(node);
+  const titleDraft = configDrafts.drafts.title?.text ?? node?.title ?? '';
+  const promptDraft = configDrafts.drafts.prompt?.text ?? node?.prompt ?? '';
+  const titleSavingError = configDrafts.drafts.title?.phase === 'failed';
+  const promptSavingError = configDrafts.drafts.prompt?.phase === 'failed';
+  const draftErrorLabel = isZh ? '未能保存节点配置，请重试。' : 'Could not save node configuration. Retry.';
+  const requiredTitle = !!configDrafts.drafts.title && !titleDraft.trim();
+  const configBlocked = titleSavingError || promptSavingError || requiredTitle;
+  const configBlockReason = requiredTitle ? (isZh ? '请输入节点标题。' : 'Node title is required.') : draftErrorLabel;
+  const titleEditorId = useId(), promptEditorId = useId();
+  const composition = useRef(new Set<'title' | 'prompt'>());
+  const provisionalBlur = useRef(false);
+  useLayoutEffect(() => { composition.current.clear(); provisionalBlur.current = false; }, [nodeConfig]);
 
   useLayoutEffect(() => {
     if (!modelRepairDraftReader || !node) return;
@@ -222,12 +236,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     }
     state.consumeReviewInputInspection(reviewInputInspection);
   }, [reviewInputInspection]);
-
-  // Sync controlled drafts when switching selected node or receiving external WS updates
-  useEffect(() => {
-    setTitleDraft(node?.title ?? '');
-    setPromptDraft(node?.prompt ?? '');
-  }, [node?.id, node?.title, node?.prompt]);
 
   const contextPreview = useMemo(() => {
     if (!graph || !node) return null;
@@ -328,34 +336,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     }
   };
 
-  const flushNodeDrafts = async (leaving?: { field: 'title' | 'prompt'; value: string }): Promise<boolean> => {
-    const patch: { title?: string; prompt?: string } = {};
-    // Blurring one field should not retry another field's rejected write.
-    // The deliberate Run action still flushes both current draft values.
-    if (!isGoal && (!leaving || leaving.field === 'title')) {
-      const nextTitle = (leaving?.value ?? titleDraft).trim();
-      if (nextTitle && nextTitle !== node.title) patch.title = nextTitle;
-    }
-    if (!leaving || leaving.field === 'prompt') {
-      const nextPrompt = (leaving?.value ?? promptDraft).trim();
-      if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
-    }
-    if (Object.keys(patch).length === 0) return true;
-    try {
-      await apiClient.updateNode(activeTaskId, node.id, patch);
-      notify(t('settings.saved'), { kind: 'success' });
-      return true;
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Save failed', { kind: 'error' });
-      return false;
-    }
-  };
-
-  const handleRerunWithFlush = async () => {
-    const scope = captureReviewStartAttempt(activeTaskId, graph);
-    const ok = await flushNodeDrafts();
-    if (!ok) return;
-    await rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh);
+  const handleRerunWithFlush = () => {
+    if (composition.current.size || provisionalBlur.current || configBlocked) return;
+    return nodeConfig?.run(async (_visit, ownsFeedback) => {
+      const current = useGraphStore.getState();
+      const scope = captureReviewStartAttempt(activeTaskId, current.graph);
+      return rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh, ownsFeedback);
+    });
   };
 
   const renderContent = (inFocusModal = false) => (
@@ -439,9 +426,12 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         <div className="flex items-center gap-1.5">
           {!isGoal && (
             <>
-              <ActionButton label={node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')} icon={<Play className="h-3 w-3" />}
+              <ActionButton label={node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')} icon={configDrafts.busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
                 variant={node.status === 'pending' ? 'primary' : 'secondary'}
                 size="xs"
+                className={configDrafts.busy ? 'aria-disabled:opacity-60 aria-disabled:cursor-wait' : 'aria-disabled:opacity-60 aria-disabled:cursor-not-allowed'}
+                description={configBlocked ? configBlockReason : undefined}
+                aria-disabled={configDrafts.busy || configBlocked || undefined} aria-busy={configDrafts.busy || undefined}
                 onClick={() => void handleRerunWithFlush()} />
               <ActionButton label={t('canvas.fork')} icon={<GitBranch className="h-3 w-3" />}
                 variant="secondary"
@@ -829,23 +819,40 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {activeTab === 'config' && (
           <div className="space-y-3.5">
             {!isGoal && <FieldRow layout="stacked" label={isZh ? '节点标题' : 'Node title'} control={
-              <Input value={titleDraft} onChange={event => setTitleDraft(event.target.value)}
-                onCommit={event => event.currentTarget.blur()}
+              <Input id={titleEditorId} value={titleDraft} onChange={event => { provisionalBlur.current = false; nodeConfig?.setField('title', event.target.value); }}
+                aria-invalid={titleSavingError || !titleDraft.trim() || undefined}
+                aria-busy={configDrafts.drafts.title?.phase === 'saving' || undefined}
+                onCompositionStart={() => composition.current.add('title')}
+                onCompositionEnd={() => { composition.current.delete('title'); provisionalBlur.current = false; }}
+                onCommit={event => { void nodeConfig?.controllers.title.commit('explicit'); event.currentTarget.blur(); }}
                 onBlur={event => {
-                  if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) {
-                    void flushNodeDrafts({ field: 'title', value: event.currentTarget.value });
-                  }
+                  const composing = composition.current.delete('title');
+                  if (composing) provisionalBlur.current = true;
+                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.title.commit('blur');
                 }} />
             } />}
 
             <FieldRow layout="stacked" label={isZh ? '节点指令 (Prompt)' : 'Node prompt'} control={
-              <Textarea rows={3} value={promptDraft} onChange={event => setPromptDraft(event.target.value)}
+              <Textarea id={promptEditorId} rows={3} value={promptDraft} onChange={event => { provisionalBlur.current = false; nodeConfig?.setField('prompt', event.target.value); }}
+                aria-invalid={promptSavingError || undefined}
+                aria-busy={configDrafts.drafts.prompt?.phase === 'saving' || undefined}
+                onCompositionStart={() => composition.current.add('prompt')}
+                onCompositionEnd={() => { composition.current.delete('prompt'); provisionalBlur.current = false; }}
                 onBlur={event => {
-                  if (!isReviewModelSettingsFocusTarget(event.relatedTarget)) {
-                    void flushNodeDrafts({ field: 'prompt', value: event.currentTarget.value });
-                  }
+                  const composing = composition.current.delete('prompt');
+                  if (composing) provisionalBlur.current = true;
+                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.prompt.commit('blur');
                 }} />
             } />
+            {(titleSavingError || promptSavingError) && <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span role="alert" className="text-[var(--text-secondary)]">{draftErrorLabel}</span>
+              <ActionButton label={isZh ? '重试保存' : 'Retry saving'} variant="secondary" size="xs" onClick={event => {
+                const id = titleSavingError ? titleEditorId : promptEditorId;
+                event.currentTarget.ownerDocument.getElementById(id)?.focus({ preventScroll: true });
+                if (titleSavingError) void nodeConfig?.controllers.title.commit('explicit');
+                if (promptSavingError) void nodeConfig?.controllers.prompt.commit('explicit');
+              }} />
+            </div>}
 
             {!isGoal && (
               <>

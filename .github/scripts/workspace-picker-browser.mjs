@@ -13,6 +13,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as pause } from 'node:timers/promises';
 import { exerciseComponentAccessibility } from './component-accessibility-browser.mjs';
 import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs';
+import { exerciseNodeConfigReceipts } from './node-config-receipts-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseEdgeControlSemantics } from './edge-control-semantics-browser.mjs';
 import { exerciseCutEdgeOwnership } from './cut-edge-ownership-browser.mjs';
@@ -415,6 +416,7 @@ try {
     }
     await exerciseSearchCommandEligibility(browser, { url });
     await exerciseCanvasEditing(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseNodeConfigReceipts(browser, { url }, locale);
     await exerciseEdgeControlSemantics(browser, { url, projectRoot: latest });
     await exerciseCutEdgeOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseGuardConsentOwnership(browser, { url, projectRoot: latest }, locale);
