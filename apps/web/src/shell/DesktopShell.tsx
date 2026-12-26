@@ -48,6 +48,7 @@ export function DesktopShell() {
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
   const assistantDockedRatio = useLayoutStore((s) => s.assistantDockedRatio);
   const route = useLayoutStore((s) => s.route);
+  const welcomeVisit = useLayoutStore(s => s.welcomeVisit);
   const mainRef = useRef<HTMLElement>(null);
   const [startupReady, setStartupReady] = useState(false);
   const [pendingDeleteNode, setPendingDeleteNode] = useState<PendingNodeDelete | null>(null);
@@ -219,7 +220,7 @@ export function DesktopShell() {
         {route.kind === 'task' && <TaskDetailFeedback taskId={route.taskId} background focusAfterRetry={() => mainRef.current?.focus({ preventScroll: true })} />}
         <main ref={mainRef} tabIndex={-1} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (
-            <NewTaskWelcome key={route.projectId ?? 'none'} initialProjectId={route.projectId} />
+            <NewTaskWelcome key={welcomeVisit} />
           ) : (
             <div role="status" className="m-auto text-sm text-[var(--text-muted)]">
               {t('composer.loadingWorkspace')}

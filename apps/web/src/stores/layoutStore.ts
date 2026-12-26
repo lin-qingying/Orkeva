@@ -68,6 +68,8 @@ export type PendingSettingsNavigation =
 
 interface LayoutState extends PersistedLayout {
   route: MainRoute;
+  /** Explicit navigation may retire a welcome draft; changing its selected project must not. */
+  welcomeVisit: number;
   settingsOpen: boolean;
   settingsSection: SettingsSectionId;
   hasUnsavedSettingsDraft: boolean;
@@ -79,6 +81,7 @@ interface LayoutState extends PersistedLayout {
   filePreview: { projectId: string; path: string; content?: string } | null;
 
   setRoute: (route: MainRoute) => void;
+  selectWelcomeProject: (projectId: string | null) => void;
   openSettings: (section?: SettingsSectionId) => void;
   setSettingsSection: (section: SettingsSectionId) => void;
   closeSettings: () => void;
@@ -108,6 +111,7 @@ const initial = loadLayout();
 export const useLayoutStore = create<LayoutState>((set, get) => ({
   ...initial,
   route: { kind: 'new_task', projectId: null },
+  welcomeVisit: 0,
   settingsOpen: false,
   settingsSection: 'general',
   hasUnsavedSettingsDraft: false,
@@ -123,7 +127,15 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     const sameRoute = before.kind === 'new_task' && route.kind === 'new_task' ? before.projectId === route.projectId
       : before.kind === 'task' && route.kind === 'task' && before.taskId === route.taskId;
     if (!sameRoute) useProjectRegistrationStore.getState().dismiss();
-    set({ route, changesDrawerOpen: false });
+    set(s => ({ route, changesDrawerOpen: false,
+      welcomeVisit: s.welcomeVisit + Number(!sameRoute && route.kind === 'new_task') }));
+  },
+  selectWelcomeProject: (projectId) => {
+    const current = get().route;
+    if (current.kind !== 'new_task' || current.projectId === projectId) return;
+    // Atomic route identity change invalidates old async owners and pending
+    // shortcut gestures. The same welcome visit keeps its existing draft lease.
+    set({ route: { kind: 'new_task', projectId } });
   },
 
   openSettings: (section) =>

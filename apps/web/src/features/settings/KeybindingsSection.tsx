@@ -7,10 +7,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
 import { useEditorComposition } from '../../components/ui/editor-composition';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { useGraphStore } from '../../stores/graphStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { useLayoutStore } from '../../stores/layoutStore';
-import { useTaskStore } from '../../stores/taskStore';
 import { chooseFile } from '../../subsystems/file-chooser';
 import { useI18n, type TranslationKey } from '../../subsystems/i18n';
 import { KEYBINDING_DEFINITIONS, KEYBINDING_PRESETS } from '../../subsystems/keybindings/registry';
@@ -20,7 +17,7 @@ import { macroBindingId, presentCommandMacro } from '../../subsystems/keybinding
 import {
   EMPTY_KEYMAP, MAX_KEYMAP_IMPORT_BYTES, exportKeymap, importKeymap, bindingComboForPlatform, resolveKeymapDefinitions, upsertKeymapPatch, resetKeymapPatch,
 } from '../../subsystems/keybindings/keymap';
-import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands } from '../../subsystems/keybindings/runtime';
+import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands, useShortcutWorkspace } from '../../subsystems/keybindings/runtime';
 import { BindingCaptureButton } from './BindingCaptureButton';
 import { BindingEditor } from './BindingEditor';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
@@ -90,10 +87,7 @@ export function KeybindingsSection() {
 function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const { t, locale } = useI18n();
   const patchSettings = useSettingsStore(s => s.patchSettings);
-  const route = useLayoutStore(s => s.route);
-  const taskProject = useTaskStore(s => route.kind === 'task' ? s.tasks.find(task => task.id === route.taskId)?.projectId : null);
-  const active = useGraphStore(s => s.activeTask);
-  const workspaceId = route.kind === 'new_task' ? route.projectId : active?.id === route.taskId ? active.projectId : taskProject ?? null;
+  const workspaceId = useShortcutWorkspace() ?? null;
   const workspaceName = useProjectStore(s => s.projects.find(project => project.id === workspaceId)?.name);
   const catalog = useShortcutCommands();
   const extensions = useShortcutExtensions();

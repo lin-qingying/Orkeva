@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import type { KeymapPatch } from '@orkeva/shared';
+import type { KeymapPatch, TaskSummary } from '@orkeva/shared';
 import { useGraphStore } from '../../stores/graphStore';
-import { useLayoutStore } from '../../stores/layoutStore';
+import { useLayoutStore, type MainRoute } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { CommandRegistry, type CommandDefinition, type CommandDispatchOptions } from './commands';
@@ -204,28 +204,33 @@ export function shortcutPlatformPatches(platform = shortcutPlatform()): readonly
   ];
 }
 
-export function currentShortcutWorkspace(): string | undefined {
-  const { route } = useLayoutStore.getState();
+export function shortcutWorkspaceFor(route: MainRoute, active: TaskSummary | null, tasks: readonly TaskSummary[]): string | undefined {
   if (route.kind === 'new_task') return route.projectId ?? undefined;
-  const active = useGraphStore.getState().activeTask;
-  return (active?.id === route.taskId ? active : useTaskStore.getState().tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
+  return (active?.id === route.taskId ? active : tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
+}
+
+export function currentShortcutWorkspace(): string | undefined {
+  return shortcutWorkspaceFor(useLayoutStore.getState().route, useGraphStore.getState().activeTask, useTaskStore.getState().tasks);
+}
+
+export function useShortcutWorkspace(): string | undefined {
+  const route = useLayoutStore(s => s.route);
+  const active = useGraphStore(s => s.activeTask);
+  const tasks = useTaskStore(s => s.tasks);
+  return shortcutWorkspaceFor(route, active, tasks);
 }
 
 export function useEffectiveShortcutBindings() {
   const settings = useSettingsStore(s => s.settings);
-  const route = useLayoutStore(s => s.route);
-  const active = useGraphStore(s => s.activeTask);
-  const tasks = useTaskStore(s => s.tasks);
+  const workspaceId = useShortcutWorkspace();
   const revision = useSyncExternalStore(subscribeShortcutExtensions, () => extensionRevision, () => 0);
   return useMemo(() => {
-    const workspaceId = route.kind === 'new_task' ? route.projectId ?? undefined :
-      (active?.id === route.taskId ? active : tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
     const { pluginPatches, temporaryPatches } = shortcutExtensionSnapshot();
     return resolveKeymap({
       settings: settings?.keymap, legacy: settings?.keybindings, workspaceId,
       platform: shortcutPlatform(), platformPatches: shortcutPlatformPatches(), pluginPatches, temporaryPatches,
     });
-  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision]);
+  }, [settings?.keymap, settings?.keybindings, workspaceId, revision]);
 }
 
 /** The primary alternative is shared by chips and hover labels. */

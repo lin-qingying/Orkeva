@@ -30,7 +30,7 @@ type WelcomeOpening = Readonly<{
   projectId: string;
 }>;
 
-export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string | null }) {
+export function NewTaskWelcome() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -43,7 +43,6 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const setRoute = useLayoutStore((s) => s.setRoute);
   const route = useLayoutStore(s => s.route);
 
-  const [selectedProjectId, setSelectedProjectId, liveProjectId] = useTrackedState<string | null>(initialProjectId);
   const [pendingOpening, setPendingOpening, openingAttempt] = useTrackedState<WelcomeOpening | null>(null);
   const mounted = useRef(false);
   const [registrationOwner] = useState(() => Symbol('new-task-composer'));
@@ -55,28 +54,30 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   }, []);
 
   const selectProject = (id: string | null) => {
-    if (id !== liveProjectId.current) setPendingOpening(null);
-    setSelectedProjectId(id);
+    const current = useLayoutStore.getState();
+    if (!mounted.current || current.route.kind !== 'new_task' || current.route.projectId === id) return;
+    setPendingOpening(null);
+    current.selectWelcomeProject(id);
   };
 
   useEffect(() => () => {
     useProjectRegistrationStore.getState().dismissScope(registrationOwner);
   }, [registrationOwner]);
 
-  const effectiveProjectId = selectedProjectId;
+  const effectiveProjectId = route.kind === 'new_task' ? route.projectId : null;
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
   const dirtyCount = activeProject?.gitStatus?.dirtyCount ?? 0;
 
   const ownsWelcome = (attempt: WelcomeOpening) => mounted.current && openingAttempt.current === attempt &&
-    useLayoutStore.getState().route === attempt.route && liveProjectId.current === attempt.projectId;
+    useLayoutStore.getState().route === attempt.route;
 
   // One live Welcome visit owns creation across all entry points. Selecting a
   // different project, changing routes (including A→B→A), or unmounting
   // invalidates its authority to issue a follow-up or navigate.
   const beginOpening = (kind: WelcomeOpening['kind']): WelcomeOpening | null => {
     const openingRoute = useLayoutStore.getState().route;
-    const projectId = liveProjectId.current;
     if (!mounted.current || openingRoute.kind !== 'new_task') return null;
+    const projectId = openingRoute.projectId;
     if (!projectId) {
       notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error', announce: true });
       return null;

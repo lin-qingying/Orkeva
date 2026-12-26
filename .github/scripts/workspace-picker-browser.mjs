@@ -1,3 +1,4 @@
+import { exerciseWelcomeProjectWorkspace } from './welcome-project-workspace-browser.mjs';
 import { exerciseBrowserCaptureFix } from './browser-capture-fix.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -501,6 +502,7 @@ try {
         await exerciseChangesNodeNavigation(browser, { url, projectRoot: latest }, { locale, width });
       }
     }
+    for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeProjectWorkspace(browser, { url, projectRoot: latest }, locale);
     await exerciseWorkingTreeReadiness(browser, { url, projectRoot: latest });
     await exercisePlanningRecovery(browser, { url, projectRoot: latest });
     await exerciseDialogTabVisibility(browser, { url });
