@@ -8,7 +8,7 @@ const focusable = [
 ].join(', ');
 
 export function isPresentDialogFocusTarget(node: HTMLElement) {
-  return node.isConnected && !node.closest('[inert],[hidden]') && node.getClientRects().length > 0 &&
+  return node.isConnected && !node.hasAttribute('data-dialog-tab-boundary') && !node.closest('[inert],[hidden]') && node.getClientRects().length > 0 &&
     node.ownerDocument.defaultView?.getComputedStyle(node).visibility === 'visible';
 }
 
@@ -26,4 +26,12 @@ export function nativeDialogTabStops(panel: HTMLElement) {
  * transient disabled status. Only Tab traversal includes soft-disabled. */
 export function actionableDialogTabStops(panel: HTMLElement) {
   return nativeDialogTabStops(panel).filter(isActionableDialogFocusTarget);
+}
+
+/** Native frame key events do not bubble to the parent document, even when
+ * our dialog is foreground. Only an actual frame at a sequential boundary
+ * needs a native focus guard at that boundary. */
+export function dialogFrameBoundaries(panel: HTMLElement) {
+  const tabs = nativeDialogTabStops(panel);
+  return { before: tabs[0]?.tagName === 'IFRAME', after: tabs.at(-1)?.tagName === 'IFRAME' };
 }

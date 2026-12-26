@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, type ReactNode, type Ref, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useI18n } from '../../subsystems/i18n';
@@ -18,7 +18,7 @@ export {
 export type { DialogLayer } from './dialog-layer';
 import type { DialogLayer } from './dialog-layer';
 
-import { actionableDialogTabStops, isActionableDialogFocusTarget, isPresentDialogFocusTarget, nativeDialogTabStops } from './dialog-tab-order';
+import { actionableDialogTabStops, dialogFrameBoundaries, isActionableDialogFocusTarget, isPresentDialogFocusTarget, nativeDialogTabStops } from './dialog-tab-order';
 
 type DialogName =
   | { hideHeader?: false; title: string; ariaLabel?: string }
@@ -82,6 +82,33 @@ export function Dialog({
   const parentScope = useContext(DialogFocusScope);
   const childScope = useMemo(() => [...parentScope, id], [id, parentScope]);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [frameBoundaries, setFrameBoundaries] = useState({ before: false, after: false });
+  const updateFrameBoundaries = useCallback((panel: HTMLElement) => {
+    const next = dialogFrameBoundaries(panel);
+    setFrameBoundaries(previous => previous.before === next.before && previous.after === next.after ? previous : next);
+  }, []);
+  useLayoutEffect(() => {
+    const panel = panelRef.current, win = panel?.ownerDocument.defaultView;
+    if (!open || !panel || !win) return;
+    const measure = () => updateFrameBoundaries(panel);
+    measure();
+    const observer = new win.MutationObserver(measure);
+    observer.observe(panel, { subtree: true, childList: true, attributes: true,
+      attributeFilter: ['hidden', 'inert', 'tabindex', 'disabled', 'aria-disabled', 'class', 'style'] });
+    if (panel.parentElement) observer.observe(panel.parentElement, {
+      attributes: true, attributeFilter: ['hidden', 'inert', 'class', 'style'],
+    });
+    const resize = new win.ResizeObserver(measure);
+    resize.observe(panel);
+    win.addEventListener('resize', measure);
+    return () => { observer.disconnect(); resize.disconnect(); win.removeEventListener('resize', measure); };
+  }, [open, updateFrameBoundaries]);
+  const wrapFrameBoundary = (before: boolean) => {
+    const panel = panelRef.current;
+    if (!panel || !isTopDialog(id)) return;
+    const tabs = nativeDialogTabStops(panel);
+    focusWithinSurface((before ? tabs.at(-1) : tabs[0]) ?? panel, panel);
+  };
   const exitFocus = useRef(resolveExitFocus);
   exitFocus.current = resolveExitFocus;
   const backdropPointer = useRef<number | null>(null);
@@ -124,8 +151,9 @@ export function Dialog({
     let recoveryFrame: number | undefined;
     const focusIn = (event: FocusEvent) => {
       const target = event.target;
-      if (!isTopDialog(id) || !(target instanceof HTMLElement)) return;
+      if (!isTopDialog(id) || !(target instanceof HTMLElement) || target.hasAttribute('data-dialog-tab-boundary')) return;
       if (panel.contains(target)) {
+        updateFrameBoundaries(panel);
         recentFocus.current = target;
         ownedPortalFocus.current = null;
       } else if (logicalFocusEvent.current === event || isOwnedDialogPortal(id, target)) {
@@ -213,7 +241,7 @@ export function Dialog({
       };
       queueMicrotask(restoreAfterRemoval);
     };
-  }, [id, open, focusScopeName, parentScope, presentation, panelFocusTarget]);
+  }, [id, open, focusScopeName, parentScope, presentation, panelFocusTarget, updateFrameBoundaries]);
   const handlers = useRef({ onClose, onEscape, delegateEscape, dismissDisabled });
   handlers.current = { onClose, onEscape, delegateEscape, dismissDisabled };
   useImperativeHandle(layerRef, () => ({
@@ -299,6 +327,10 @@ export function Dialog({
           ? `orkeva-panel-in flex h-full w-full ${maxWidthClass} flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl`
           : `orkeva-dialog-in w-full ${maxWidthClass} overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-dialog)]`}
       >
+        {frameBoundaries.before && (
+          <span data-dialog-tab-boundary="before" aria-hidden="true" tabIndex={0}
+            className="pointer-events-none fixed size-px opacity-0" onFocus={() => wrapFrameBoundary(true)} />
+        )}
         {!hideHeader && (
           <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5">
             <div className="min-w-0">
@@ -318,6 +350,10 @@ export function Dialog({
           </div>
         )}
         <DialogFocusScope.Provider value={childScope}>{children}</DialogFocusScope.Provider>
+        {frameBoundaries.after && (
+          <span data-dialog-tab-boundary="after" aria-hidden="true" tabIndex={0}
+            className="pointer-events-none fixed size-px opacity-0" onFocus={() => wrapFrameBoundary(false)} />
+        )}
       </div>
     </div>,
     document.body,

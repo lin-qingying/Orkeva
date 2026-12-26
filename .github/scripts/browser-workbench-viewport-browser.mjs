@@ -293,7 +293,10 @@ export async function exerciseBrowserWorkbenchViewport(browser, { url, projectRo
       if (!(await hitSamples(lastError)).center) {
         assert(reader, 'overflowing diagnostic reader lacks a focusable scroll region');
         assert(await tabTo(page, reader), 'diagnostic overflow region inaccessible by Tab');
-        await page.keyboard.press('End'); await page.waitForTimeout(120);
+        await page.keyboard.press('End');
+        await page.waitForFunction(el => el.scrollTop >= el.scrollHeight - el.clientHeight - 1, await reader.elementHandle());
+        const diagnosticEnd = await stableScroll(reader);
+        assert(Math.abs(diagnosticEnd.y - diagnosticEnd.maxY) <= 1, 'diagnostic End did not settle at the actual end');
         // End might reveal diagnostics inside a further accessible scroll
         // container. All actual user access must still result in a real hit.
         assert((await hitSamples(lastError)).center, 'diagnostic End did not reveal final error');

@@ -109,7 +109,37 @@ export async function exerciseBrowserCaptureFix(browser, { url, projectRoot }, {
     finish.resolve(); await response; await paint(page);
     if (!legacy) {
       assert.equal(await dialog.getByRole('alert').count(), 0, 'old result leaked into new capture');
-      await btn(dialog, zh ? '关闭' : 'Close').focus();
+      // A clean short capture has no diagnostic action or scroll Tab stop:
+      // the real cross-origin frame is now the final native target. Its
+      // inner key events cannot bubble to the parent. Only a native boundary
+      // can return genuine Last→Tab to the first modal control.
+      node.toolSnapshot = { ...node.toolSnapshot, status: 'ok', httpStatus: 200, pageTitle: 'Clean captured fixture',
+        consoleErrors: [], networkErrors: [], browserObservation: { ...o, id: 'cac31073-ddf4-4f5d-b604-c8b5a0cba280', capturedAt: 902 }, updatedAt: 902 };
+      for (const socket of sockets) socket.send(JSON.stringify({ type: 'graph.patched', taskId, graphId,
+        timestamp: Date.now(), upsertNodes: [node] }));
+      await dialog.getByText(/Clean captured fixture/).waitFor();
+      assert.equal(await fix.count(), 0);
+      const cleanDiagnostics = dialog.getByRole('region', { name: zh ? '页面状态与诊断' : 'Page Diagnostics' });
+      assert.equal(await cleanDiagnostics.evaluate(el => el.tabIndex), -1);
+      const guard = dialog.locator('[data-dialog-tab-boundary="after"]');
+      await guard.waitFor();
+      assert.equal(await guard.getAttribute('aria-hidden'), 'true');
+      assert.equal(await dialog.locator('[data-dialog-tab-boundary="before"]').count(), 0);
+      const close = btn(dialog, zh ? '关闭' : 'Close');
+      const iframe = dialog.locator('iframe[title="Capture browser"]');
+      const iframeHandle = await iframe.elementHandle();
+      const nested = page.frames().find(candidate => candidate.url().startsWith('https://start.invalid/'));
+      assert(nested);
+      await close.focus(); await page.keyboard.press('Shift+Tab');
+      await page.waitForFunction(element => document.hasFocus() && document.activeElement === element, iframeHandle);
+      for (let i = 0; i < 4 && await nested.evaluate(() => document.activeElement?.id !== 'page-last'); i++) {
+        await page.keyboard.press('Tab');
+        await page.waitForFunction(element => document.hasFocus() && document.activeElement === element, iframeHandle);
+      }
+      assert.equal(await nested.evaluate(() => document.activeElement?.id), 'page-last');
+      await page.keyboard.press('Tab');
+      await focused(page, close);
+      assert(await page.evaluate(() => document.hasFocus()), 'nested boundary moved focus outside document');
       await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' });
       await page.waitForFunction(element => document.activeElement === element, opener);
     }
