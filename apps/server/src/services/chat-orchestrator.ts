@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { CHAT_TASK_INSTANCE_CHANGED, ordinaryChatMessageId } from '@orkeva/shared';
+import { CHAT_TASK_INSTANCE_CHANGED, ordinaryChatMessageId, attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS } from '@orkeva/shared';
 import {
   compileNodeContext,
   isLiveToolNode,
@@ -346,6 +346,7 @@ export class ChatOrchestratorService {
     const history = original.messages.slice(0, start);
     const prompt = [...history].reverse().find((message) => message.role === 'user');
     if (!prompt) throw new ChatHistoryChangeError(400, '未找到可以重新生成的原始提问。');
+    this.requireAttachmentLimit(prompt.attachments);
     this.requireCurrentChatOwner(isCurrent);
     accept();
     this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0 });
@@ -362,6 +363,7 @@ export class ChatOrchestratorService {
     taskId: string,
     input: SendChatMessageRequest,
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }> {
+    this.requireAttachmentLimit(input.attachments ?? []);
     if (input.expectedTaskCreatedAt !== undefined) this.requireChatTask(taskId, input.expectedTaskCreatedAt);
     return this.wakeups.user(taskId, accept => this.performSendMessage(taskId, input, accept), () => this.abortChat(taskId));
   }
@@ -371,6 +373,7 @@ export class ChatOrchestratorService {
     input: SendChatMessageRequest,
     accept: () => void,
   ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }> {
+    this.requireAttachmentLimit(input.attachments ?? []);
     const task = this.requireChatTask(taskId, input.expectedTaskCreatedAt);
     const isCurrent = this.chatTaskOwner(taskId, input.expectedTaskCreatedAt);
     const submission = !input.replaceFromMessageId && input.submissionId;
@@ -1594,6 +1597,11 @@ export class ChatOrchestratorService {
     return revision;
   }
 
+  private requireAttachmentLimit(items: ChatAttachment[]) {
+    const kind = attachmentLimitViolation(items);
+    if (kind) throw new ChatHistoryChangeError(400, `At most ${CHAT_ATTACHMENT_LIMITS[kind]} ${kind} attachments per message.`);
+  }
+
   private async readAttachedFiles(
     repoPath: string,
     attachments: ChatAttachment[],
@@ -1604,7 +1612,7 @@ export class ChatOrchestratorService {
     const out: Array<{ path: string; content: string }> = [];
 
     // 1. Repository & uploaded local files
-    const fileAtts = attachments.filter((a) => a.kind === 'file').slice(0, 6);
+    const fileAtts = attachments.filter((a) => a.kind === 'file');
     for (const att of fileAtts) {
       if (isCurrent?.() === false) return out;
       if (att.content && att.content.trim().length > 0) {
@@ -1624,7 +1632,7 @@ export class ChatOrchestratorService {
 
     if (isCurrent?.() === false) return out;
     // 2. Referenced graph node attachments
-    const nodeAtts = attachments.filter((a) => a.kind === 'node').slice(0, 4);
+    const nodeAtts = attachments.filter((a) => a.kind === 'node');
     if (nodeAtts.length > 0 && taskId) {
       const graph = this.graphService.getGraph(taskId);
       for (const att of nodeAtts) {
@@ -1649,7 +1657,7 @@ export class ChatOrchestratorService {
     attachments: ChatAttachment[],
     isCurrent?: () => boolean,
   ): Promise<LlmImagePart[]> {
-    const imgAtts = attachments.filter((a) => a.kind === 'image').slice(0, 4);
+    const imgAtts = attachments.filter((a) => a.kind === 'image');
     if (imgAtts.length === 0) return [];
     const out: LlmImagePart[] = [];
     for (const att of imgAtts) {

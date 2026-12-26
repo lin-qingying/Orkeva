@@ -1,7 +1,7 @@
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import type { ChatAttachment, Project, TaskSummary, ToolNodeKind } from '@orkeva/shared';
+import { attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS, type ChatAttachment, type ChatAttachmentKind, type Project, type TaskSummary, type ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowUp,
   AtSign,
@@ -52,7 +52,7 @@ import { captureChatNode, resolveChatNode } from './chat-node-reference';
 import { configuredComposerModels, isTaskPlayback, resolveComposerModel, resolveTaskProject } from './composer-model';
 import { ReasoningEffortPicker } from './ReasoningEffortPicker';
 import type { OrdinaryRetry, OrdinarySendResult } from './ordinary-send';
-import { createComposerDrafts, draftForTask, hasDraftContent, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type ComposerModeHint, type RetainedComposerDraft } from './composer-draft';
+import { createComposerDrafts, draftForTask, hasDraftContent, payloadAttachments, taskComposerDrafts, taskComposerOwner, useComposerField, type ComposerDrafts, type DraftAttachment, type ComposerModeHint, type RetainedComposerDraft } from './composer-draft';
 import { isChatTaskInstanceConflicted, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { ComposerProjectPicker } from './ComposerProjectPicker';
 import { DraftAttachmentChip } from './DraftAttachmentChip';
@@ -212,12 +212,14 @@ interface PlusMenuItem {
   onTrigger: () => void;
 }
 
-export async function chooseComposerAttachments(imagesOnly: boolean, returnFocus: HTMLElement | null, signal: AbortSignal) {
+export async function chooseComposerAttachments(imagesOnly: boolean, returnFocus: HTMLElement | null, signal: AbortSignal, remaining: Readonly<Record<ChatAttachmentKind, number>> = CHAT_ATTACHMENT_LIMITS) {
+  const maxFiles = imagesOnly ? remaining.image : Math.min(CHAT_ATTACHMENT_LIMITS.file, remaining.file + remaining.image);
+  if (!maxFiles) return { status: 'error', reason: 'too-many' } as const;
   return chooseFile({
     kind: 'open-files',
     accept: imagesOnly ? ['image/*'] : undefined,
     multiple: true,
-    maxFiles: imagesOnly ? 4 : 6,
+    maxFiles,
     maxFileBytes: 25 * 1024 * 1024, // Match the task asset endpoint's cap.
     returnFocus,
   }, { signal });
@@ -402,6 +404,12 @@ function OwnedRichComposer({
   const plusDialogId = useId();
 
   const [attachments, setAttachments] = useComposerField(drafts, owner, 'attachments');
+  const attachmentCapacity = drafts.attachmentCapacity(owner);
+  const attachmentPending = useSyncExternalStore(drafts.subscribe,
+    () => attachmentCapacity.pending(), () => 0);
+  const attachmentLimitMessage = isZh ? '每条消息最多可添加 6 个文件、4 张图片。未添加此次选择的素材。'
+    : 'Each message supports up to 6 files and 4 images. No items from this selection were added.';
+  const reportAttachmentLimit = useCallback(() => notify(attachmentLimitMessage, { kind: 'error', announce: true }), [attachmentLimitMessage, notify]);
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const chooser = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => {
@@ -543,86 +551,84 @@ function OwnedRichComposer({
     onClose: () => setProjectMenuOpen(false),
   });
 
-  const attachLocalFile = useCallback(async (file: File, signal?: AbortSignal) => {
-    if (signal?.aborted) return;
+  const readLocalAttachment = useCallback(async (file: File): Promise<DraftAttachment> => {
     const mime = file.type || 'application/octet-stream';
     const isImage = mime.startsWith('image/');
-    try {
-      if (isImage) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result));
-          reader.onerror = () => reject(new Error('Read failed'));
-          reader.readAsDataURL(file);
-        });
+    if (isImage) {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Read failed'));
+        reader.readAsDataURL(file);
+      });
 
-        if (signal?.aborted) return;
-        let assetUrl = dataUrl;
-        const workspace = useGraphStore.getState();
-        const taskList = useTaskStore.getState();
-        const listed = taskList.tasks.find(task => task.id === taskModel?.id) ??
-          taskList.archivedTasks.find(task => task.id === taskModel?.id);
-        const live = workspace.activeTaskId === taskModel?.id ? workspace.activeTask : undefined;
-        const matchesIncarnation = taskModel && (
-          (live?.createdAt === taskModel.createdAt && (!listed || listed.createdAt === taskModel.createdAt)) ||
-          (workspace.activeTaskId !== taskModel.id && listed?.createdAt === taskModel.createdAt));
-        // A file already granted by the browser remains in its own draft; if
-        // the ID was superseded, keep its local bytes rather than upload them
-        // into the replacement record's assets endpoint.
-        if (taskModel?.id && matchesIncarnation && !isChatTaskInstanceConflicted(taskModel)) {
-          const res = await apiClient.uploadTaskAsset(taskModel.id, {
-            dataUrl,
-            fileName: file.name,
-            mimeType: mime,
-          });
-          assetUrl = res.asset.assetUrl;
-        }
-
-        if (signal?.aborted) return;
-        setAttachments((prev) => [
-          ...prev,
-          {
-            kind: 'image',
-            label: file.name || 'pasted-image.png',
-            value: assetUrl,
-            assetUrl,
-            mimeType: mime,
-          },
-        ]);
-        return;
-      }
-
-      let inlineContent: string | undefined;
-      if (
-        (mime.startsWith('text/') ||
-          mime.includes('json') ||
-          mime.includes('xml') ||
-          TEXT_LIKE_EXT.test(file.name)) &&
-        file.size <= 128 * 1024
-      ) {
-        try {
-          const text = await file.text();
-          inlineContent = text.slice(0, 16000);
-        } catch {
-          inlineContent = undefined;
-        }
-      }
-
-      if (signal?.aborted) return;
-      setAttachments((prev) => [
-        ...prev,
-        {
-          kind: 'file',
-          label: file.name || 'attachment',
-          value: file.name || 'attachment',
+      let assetUrl = dataUrl;
+      const workspace = useGraphStore.getState();
+      const taskList = useTaskStore.getState();
+      const listed = taskList.tasks.find(task => task.id === taskModel?.id) ??
+        taskList.archivedTasks.find(task => task.id === taskModel?.id);
+      const live = workspace.activeTaskId === taskModel?.id ? workspace.activeTask : undefined;
+      const matchesIncarnation = taskModel && (
+        (live?.createdAt === taskModel.createdAt && (!listed || listed.createdAt === taskModel.createdAt)) ||
+        (workspace.activeTaskId !== taskModel.id && listed?.createdAt === taskModel.createdAt));
+      // A file already granted by the browser remains in its own draft; if
+      // the ID was superseded, keep its local bytes rather than upload them
+      // into the replacement record's assets endpoint.
+      if (taskModel?.id && matchesIncarnation && !isChatTaskInstanceConflicted(taskModel)) {
+        const res = await apiClient.uploadTaskAsset(taskModel.id, {
+          dataUrl,
+          fileName: file.name,
           mimeType: mime,
-          content: inlineContent,
-        },
-      ]);
-    } catch {
-      if (!signal?.aborted) notify(isZh ? '附件读取失败' : 'Failed to attach file', { kind: 'error' });
+        });
+        assetUrl = res.asset.assetUrl;
+      }
+
+      return {
+          kind: 'image',
+          label: file.name || 'pasted-image.png',
+          value: assetUrl,
+          assetUrl,
+          mimeType: mime,
+        };
     }
-  }, [taskModel?.id, taskModel?.createdAt, isZh, notify, setAttachments]);
+
+    let inlineContent: string | undefined;
+    if (
+      (mime.startsWith('text/') ||
+        mime.includes('json') ||
+        mime.includes('xml') ||
+        TEXT_LIKE_EXT.test(file.name)) &&
+      file.size <= 128 * 1024
+    ) {
+      const text = await file.text();
+      inlineContent = text.slice(0, 16000);
+    }
+
+    return {
+      kind: 'file',
+      label: file.name || 'attachment',
+      value: file.name || 'attachment',
+      mimeType: mime,
+      content: inlineContent,
+    };
+  }, [taskModel?.id, taskModel?.createdAt]);
+
+  const attachLocalFiles = useCallback(async (files: File[]) => {
+    if (!files.length) return;
+    if (files.some(file => file.size > 25 * 1024 * 1024)) {
+      notify(isZh ? '文件超过 25 MiB，未添加此次选择的素材。' : 'File exceeds 25 MiB. No items were added.', { kind: 'error' });
+      return;
+    }
+    const reservation = attachmentCapacity.reserve(files.map(file => file.type.startsWith('image/') ? 'image' : 'file'));
+    if (!reservation) { reportAttachmentLimit(); return; }
+    try {
+      // Wait for every granted read/upload, including failed ones, before releasing the
+      // reservation. Never attach a partial selection or reorder it by completion time.
+      const settled = await Promise.allSettled(files.map(readLocalAttachment));
+      if (settled.every(item => item.status === 'fulfilled')) reservation.finish(settled.map(item => item.value));
+      else notify(isZh ? '附件读取失败，未添加此次选择的素材。' : 'Failed to attach files. No items were added.', { kind: 'error', announce: true });
+    } finally { reservation.finish(); }
+  }, [attachmentCapacity, isZh, notify, readLocalAttachment, reportAttachmentLimit]);
 
   const runFileChoice = useCallback(async (consume: (signal: AbortSignal) => Promise<void>) => {
     if (chooser.current) return;
@@ -638,28 +644,31 @@ function OwnedRichComposer({
   }, [isZh, notify]);
 
   const chooseLocalAttachments = useCallback((imagesOnly: boolean) => runFileChoice(async signal => {
-    const result = await chooseComposerAttachments(imagesOnly, plusBtnRef.current ?? textareaRef.current, signal);
+    const result = await chooseComposerAttachments(imagesOnly, plusBtnRef.current ?? textareaRef.current, signal, attachmentCapacity.remaining());
     if (signal.aborted || result.status === 'cancelled') return;
     if (result.status === 'error') {
-      notify(result.reason === 'too-many' ? t('fileChooser.tooMany')
-        : result.reason === 'too-large' ? (isZh ? '文件超过 25 MiB' : 'File exceeds 25 MiB')
+      if (result.reason === 'too-many') { reportAttachmentLimit(); return; }
+      notify(result.reason === 'too-large' ? (isZh ? '文件超过 25 MiB' : 'File exceeds 25 MiB')
         : (isZh ? '无法选择文件' : 'Could not choose a file'), { kind: 'error' });
       return;
     }
     // Once the browser grants a File, its pending read belongs to this draft
     // even if the same task's drawer is moved/hidden before it completes.
-    await Promise.all(result.files.map(file => attachLocalFile(file)));
-  }), [attachLocalFile, isZh, notify, runFileChoice, t]);
+    await attachLocalFiles(result.files);
+  }), [attachLocalFiles, attachmentCapacity, isZh, notify, runFileChoice, reportAttachmentLimit]);
 
   // Extensible scrollable `+` menu items (currently: Add Image & Add File; more tools plug in seamlessly)
+  const availableAttachments = attachmentCapacity.remaining();
+  const filesRemaining = availableAttachments.file;
+  const imagesRemaining = availableAttachments.image;
   const plusItems = useMemo<PlusMenuItem[]>(
     () => [
       {
         id: 'add_image',
         labelZh: '添加图片',
         labelEn: 'Add image',
-        descZh: '附带截图或参考图',
-        descEn: 'Attach screenshots or images',
+        descZh: `附带截图或参考图（剩余 ${imagesRemaining} 张）`,
+        descEn: `Attach screenshots or images (${imagesRemaining} remaining)`,
         keywords: ['图片', '照片', '截图', '图像', 'image', 'photo', 'pic', 'img', 'tp'],
         icon: ImagePlus,
         onTrigger: () => { void chooseLocalAttachments(true); },
@@ -668,14 +677,14 @@ function OwnedRichComposer({
         id: 'add_file',
         labelZh: '添加文件',
         labelEn: 'Add file',
-        descZh: '上传本地文档或代码文件',
-        descEn: 'Attach local documents or code',
+        descZh: `上传本地文档或代码文件（剩余 ${filesRemaining} 个文件）`,
+        descEn: `Attach local documents or code (${filesRemaining} files remaining)`,
         keywords: ['文件', '附件', '文档', '代码', 'file', 'doc', 'attach', 'upload', 'wj'],
         icon: FilePlus2,
         onTrigger: () => { void chooseLocalAttachments(false); },
       },
     ],
-    [chooseLocalAttachments],
+    [chooseLocalAttachments, filesRemaining, imagesRemaining],
   );
 
   const filteredPlusItems = useMemo(() => {
@@ -787,26 +796,26 @@ function OwnedRichComposer({
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = Array.from(e.clipboardData?.items ?? []);
-    const imageItem = items.find((it) => it.type.startsWith('image/'));
-    if (imageItem) {
-      const file = imageItem.getAsFile();
-      if (file) {
-        e.preventDefault();
-        void attachLocalFile(file);
-      }
+    const files = items.filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => file !== null);
+    if (files.length) {
+      e.preventDefault();
+      void attachLocalFiles(files);
     }
   };
 
   const handleAddRepoFile = (relPath: string) => {
     if (!contextProjectId) return;
-    setAttachments(prev => prev.some(a => a.kind === 'file' && a.value === relPath && a.draftProjectId === contextProjectId) ? prev :
-      [...prev, { kind: 'file', label: relPath, value: relPath, draftProjectId: contextProjectId }]);
+    if (!drafts.get(owner).attachments.some(a => a.kind === 'file' && a.value === relPath && a.draftProjectId === contextProjectId)) {
+      const reservation = attachmentCapacity.reserve(['file']);
+      if (reservation) reservation.finish([{ kind: 'file', label: relPath, value: relPath, draftProjectId: contextProjectId }]);
+      else reportAttachmentLimit();
+    }
     setFileQuery('');
   };
 
   const playbackOnly = attachments.length === 0 && isTaskPlayback(value, taskModel?.id, graph);
   const instanceBlocked = useChatTaskInstanceConflict(taskModel);
-  const canSend = !openingBusy && !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending &&
+  const canSend = !openingBusy && !instanceBlocked && modeState.phase === 'ready' && taskModel !== null && !loadingTask && !sending && !draftPending && !attachmentPending && !attachmentLimitViolation(attachments) &&
     (playbackOnly || (Boolean(activeModelMeta) && Boolean(value.trim() || attachments.length)));
   const handleSend = async () => {
     const currentMode = useSettingsStore.getState().executionMode;
@@ -822,6 +831,7 @@ function OwnedRichComposer({
       return;
     }
     if (drafts.reconcileProject(owner, contextProjectId)) return;
+    if (attachmentCapacity.pending() || attachmentLimitViolation(drafts.get(owner).attachments)) return;
     const submitted = drafts.begin(owner);
     if (!submitted) return;
     let accepted = false;
@@ -843,7 +853,7 @@ function OwnedRichComposer({
           const targetOwner = taskComposerOwner(task);
           const source = sendWhileActive ? drafts.get(owner) : submitted;
           if (!taskComposerDrafts.adopt(targetOwner, source, task.id, sendWhileActive)) return undefined;
-          if (sendWhileActive) drafts.forwardAttachments(owner, update => taskComposerDrafts.set(targetOwner, 'attachments', update));
+          if (sendWhileActive) drafts.forwardAttachments(owner, update => taskComposerDrafts.set(targetOwner, 'attachments', update), taskComposerDrafts.attachmentCapacity(targetOwner));
           const original = draftForTask(submitted, task.id);
           return { finish: (ok, attempted, retry) => {
             if (sendWhileActive) taskComposerDrafts.finish(targetOwner, original, ok, attempted ? 'unconfirmed' : 'retained', retry);
@@ -1212,6 +1222,7 @@ function OwnedRichComposer({
             showTopShelf ? 'rounded-t-[18px] border-t border-[var(--border-subtle)]' : ''
           } ${size === 'hero' ? 'px-4 pt-3.5 pb-3' : 'px-3.5 pt-3 pb-2.5'}`}
         >
+          {!!attachmentPending && <p role="status" className="px-2 py-1 text-xs text-[var(--text-muted)]">{isZh ? '正在准备附件…' : 'Preparing attachments…'}</p>}
           {/* A canvas selection offers a reference; only an explicit choice attaches it to this message. */}
           {(attachments.length > 0 || activeHintMeta || offeredNode || boundNode) && (
             <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
@@ -1277,6 +1288,8 @@ function OwnedRichComposer({
             {...composerComposition.bindings}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
+            onDragOver={event => { if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault(); }}
+            onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void attachLocalFiles(Array.from(event.dataTransfer.files)); } }}
             placeholder={placeholder ?? t('composer.placeholderActive')}
             rows={size === 'hero' ? 2 : 1}
             className={`w-full resize-none bg-transparent text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none ${
@@ -1303,7 +1316,7 @@ function OwnedRichComposer({
                 {retained.kind === 'unconfirmed' ? (isZh ? '早先消息未获确认，请先检查对话。' : 'An earlier message was not confirmed. Check the conversation before retrying.')
                   : (isZh ? '还有一份保留草稿。' : 'Another unsent draft is retained.')}
               </span>
-              <ActionButton label={named} variant="ghost" size="xs" touchTarget="comfortable" disabled={draftPending || sending}
+              <ActionButton label={named} variant="ghost" size="xs" touchTarget="comfortable" disabled={draftPending || sending || !!attachmentPending}
                 onClick={() => {
                   if (hasDraftContent(drafts.get(owner))) setRestoreIntent(retained);
                   else if (drafts.restore(owner, retained.id)) {

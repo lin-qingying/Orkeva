@@ -1,6 +1,7 @@
-import type { ChatAttachment, TaskSummary } from '@orkeva/shared';
+import { attachmentLimitViolation, type ChatAttachment, type TaskSummary } from '@orkeva/shared';
 import { useCallback, useSyncExternalStore, type SetStateAction } from 'react';
 import type { ChatNodeReference } from './chat-node-reference';
+import { AttachmentCapacity } from './composer-attachment-capacity';
 import type { OrdinaryRetry } from './ordinary-send';
 
 export type ComposerModeHint = 'explore' | 'image_gen' | 'write' | 'review';
@@ -48,6 +49,7 @@ export const taskComposerOwner = (task: Pick<TaskSummary, 'id' | 'createdAt'>) =
 export function createComposerDrafts() {
   const drafts = new Map<string, ComposerDraft>();
   const redirects = new Map<string, (update: SetStateAction<DraftAttachment[]>) => void>();
+  const capacities = new Map<string, AttachmentCapacity>();
   let retainedId = 0;
   const retain = (draft: Fields, kind: RetainedComposerDraft['kind'], retry?: OrdinaryRetry): RetainedComposerDraft =>
     ({...fields(draft), id: ++retainedId, kind, ...(retry ? { retry } : {})});
@@ -76,12 +78,22 @@ export function createComposerDrafts() {
     }
     publish(owner, next);
   }
+  const attachmentCapacity = (owner: string): AttachmentCapacity => {
+    let capacity = capacities.get(owner);
+    if (!capacity) {
+      capacity = new AttachmentCapacity(() => get(owner).attachments,
+        items => set(owner, 'attachments', prev => [...prev, ...items]),
+        () => { for (const listener of [...listeners]) listener(); });
+      capacities.set(owner, capacity);
+    }
+    return capacity;
+  };
   return {
-    get, set,
+    get, set, attachmentCapacity,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     begin(owner: string) {
       const before = get(owner);
-      if (before.pending) return undefined;
+      if (before.pending || attachmentCapacity(owner).pending() || attachmentLimitViolation(before.attachments)) return undefined;
       publish(owner, { ...before, pending: true });
       return before;
     },
@@ -112,18 +124,19 @@ export function createComposerDrafts() {
     /** Only a deliberately created task can inherit a welcome draft. A collision never overwrites its existing editor. */
     adopt(owner: string, source: ComposerDraft, taskId: string, pending: boolean) {
       const current = get(owner);
-      if (current.pending || hasDraftContent(current) || current.retained.length) return false;
+      if (current.pending || attachmentCapacity(owner).pending() || hasDraftContent(current) || current.retained.length) return false;
       const adopted = draftForTask(source, taskId);
       publish(owner, {...adopted, pending,
         retained: adopted.retained.map(item => retain(item, item.kind, item.retry))});
       return true;
     },
-    forwardAttachments(owner: string, apply: (update: SetStateAction<DraftAttachment[]>) => void) {
+    forwardAttachments(owner: string, apply: (update: SetStateAction<DraftAttachment[]>) => void, target: AttachmentCapacity) {
       redirects.set(owner, apply);
+      attachmentCapacity(owner).forward(target);
     },
     restore(owner: string, id: number) {
       const current = get(owner);
-      if (current.pending) return false;
+      if (current.pending || attachmentCapacity(owner).pending()) return false;
       const selected = current.retained.find(item => item.id === id);
       if (!selected) return false;
       const other = current.retained.filter(item => item.id !== id);

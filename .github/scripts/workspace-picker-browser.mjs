@@ -30,6 +30,7 @@ import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser
 import { exerciseSettingsReadRecovery } from './settings-read-recovery-browser.mjs';
 import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
 import { exerciseCanvasGuardrailDrafts } from './canvas-guardrail-drafts-browser.mjs';
+import { exerciseComposerAttachmentCapacity } from './composer-attachment-capacity-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseOrdinarySendReceipt } from './ordinary-send-receipt-browser.mjs';
@@ -453,6 +454,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskReadRecovery(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
+    await exerciseComposerAttachmentCapacity(browser, { url });
     for (const locale of ['en-US','zh-CN']) await exerciseOrdinarySendReceipt(browser, { url }, locale);
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeToolOwnership(browser, { url, projectRoot: latest }, { locale });

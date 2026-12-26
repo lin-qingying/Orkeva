@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   AppSettingsPatchSchema,
   ArtifactEntitySchema,
-  ChatAttachmentSchema,
+  ChatSubmitAttachmentsSchema,
   ChatMessageSchema,
   DecisionStateSchema,
   EdgeKindSchema,
@@ -84,7 +84,7 @@ export const SendChatMessageRequestSchema = z.object({
   reasoningEffort: z.string().optional(),
   executionMode: z.enum(['autopilot', 'plan_first']).optional(),
   modeHint: z.enum(['explore', 'image_gen', 'write', 'review']).optional(),
-  attachments: z.array(ChatAttachmentSchema).default([]),
+  attachments: ChatSubmitAttachmentsSchema.default([]),
   selectedNodeId: z.string().nullable().optional(),
   /** Prepare a replacement from this user message without removing earlier versions. */
   replaceFromMessageId: z.string().optional(),

@@ -89,7 +89,7 @@ describe('composer draft ownership', () => {
     tasks.adopt(a,submitted,'same',false);
     expect(tasks.get(a)).toMatchObject({value:'Before',pending:false});
     tasks.adopt(b,welcome.get('welcome'),'different',true);
-    welcome.forwardAttachments('welcome',update => tasks.set(b,'attachments',update));
+    welcome.forwardAttachments('welcome',update => tasks.set(b,'attachments',update), tasks.attachmentCapacity(b));
     const file = {kind:'file' as const,label:'late',value:'late',mimeType:'text/plain'};
     welcome.set('welcome','attachments',prev => [...prev,file]);
     expect(tasks.get(a).attachments).toEqual([]);

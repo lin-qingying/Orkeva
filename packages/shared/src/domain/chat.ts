@@ -11,6 +11,22 @@ export const ChatAttachmentSchema = z.object({
 });
 export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
 
+export const CHAT_ATTACHMENT_LIMITS = { file: 6, image: 4, node: 4 } as const;
+export type ChatAttachmentKind = ChatAttachment['kind'];
+export function attachmentCounts(items: readonly Pick<ChatAttachment, 'kind'>[]) {
+  const counts = { file: 0, image: 0, node: 0 };
+  for (const item of items) counts[item.kind]++;
+  return counts;
+}
+export function attachmentLimitViolation(items: readonly Pick<ChatAttachment, 'kind'>[]): ChatAttachmentKind | undefined {
+  const counts = attachmentCounts(items);
+  return (Object.keys(CHAT_ATTACHMENT_LIMITS) as ChatAttachmentKind[]).find(kind => counts[kind] > CHAT_ATTACHMENT_LIMITS[kind]);
+}
+export const ChatSubmitAttachmentsSchema = z.array(ChatAttachmentSchema).superRefine((items, ctx) => {
+  const kind = attachmentLimitViolation(items);
+  if (kind) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `At most ${CHAT_ATTACHMENT_LIMITS[kind]} ${kind} attachments per message.` });
+});
+
 /** A client-chosen, opaque submission identity is scoped to the ordinary
  * user/assistant turn, not to a history replacement or edit. */
 export function ordinaryChatMessageId(submissionId: string, role: 'user' | 'assistant'): string {
