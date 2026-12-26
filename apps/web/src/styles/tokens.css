@@ -145,15 +145,20 @@
   font-size: 15.5px;
 }
 
-[data-reduce-motion='true'] *,
-[data-reduce-motion='true'] *::before,
-[data-reduce-motion='true'] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  /* A positive duration also enables the default transition-property: all
-     on elements that never declared a transition. Disable transitions
-     instead, so discrete feedback (including held keys) paints immediately. */
+/* Apply the same effective policy before and after the app's initial render.
+   The media fallback covers OS preference even before JS reads settings. */
+:root[data-reduce-motion='true'], :root[data-reduce-motion='true'] *,
+:root[data-reduce-motion='true'] *::before, :root[data-reduce-motion='true'] *::after {
+  animation: none !important;
   transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root, :root *, :root *::before, :root *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 body {

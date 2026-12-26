@@ -5,7 +5,7 @@ import { currentExplicitAutoLayoutFit, sameLayoutPosition } from './explicit-aut
 
 /** Fit once the matching React Flow instance owns the actual arranged and
  * measured nodes, not on an arbitrary timeout after computing their positions. */
-export function useExplicitAutoLayoutFit() {
+export function useExplicitAutoLayoutFit(beforeFit: () => void) {
   const fit = useGraphStore(currentExplicitAutoLayoutFit);
   const flow = useStoreApi();
   const { setViewport } = useReactFlow();
@@ -33,10 +33,11 @@ export function useExplicitAutoLayoutFit() {
       // fitView or animation that could later act on a different task visit.
       const viewport = getViewportForBounds({ x: left, y: top, width: right-left, height: bottom-top },
         state.width, state.height, state.minZoom, state.maxZoom, 0.2);
+      beforeFit();
       void setViewport(viewport, { duration: 0 });
     };
     const unsubscribe = flow.subscribe(apply);
     apply();
     return unsubscribe;
-  }, [fit, flow, setViewport]);
+  }, [fit, flow, setViewport, beforeFit]);
 }

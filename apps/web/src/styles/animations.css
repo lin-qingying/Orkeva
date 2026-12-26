@@ -133,15 +133,6 @@
   outline-offset: 1px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .react-flow__node, .orkeva-node-grow, .orkeva-node-hover-actions {
-    transition: none;
-  }
-  .orkeva-node-grow, .orkeva-node-grow .animate-pulse {
-    animation: none;
-  }
-}
-
 .react-flow__background {
   background-color: var(--bg-canvas);
 }

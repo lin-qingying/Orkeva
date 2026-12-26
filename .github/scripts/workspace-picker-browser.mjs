@@ -1,3 +1,4 @@
+import { exerciseReducedMotion } from './reduced-motion-browser.mjs';
 import { exerciseStoragePathLayout } from './storage-path-layout-browser.mjs';
 import { exerciseTaskMoveReceipts } from './task-move-receipt-browser.mjs';
 import { exerciseComposerSendShortcut } from './composer-send-shortcut-browser.mjs';
@@ -458,6 +459,7 @@ try {
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseEdgeKeyboardInspection(browser, { url, projectRoot: latest });
     await exerciseInspectorViewportFit(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseReducedMotion(browser, { url, projectRoot: latest }, locale);
     await exerciseInspectorNavigationSwitch(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasNodeNames(browser, { url, projectRoot: latest }, locale);

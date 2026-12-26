@@ -355,7 +355,7 @@ export const enUS: Record<TranslationKey, string> = {
   'settings.monoFont': 'Monospace font',
   'settings.monoFontDesc': 'Used for diffs, context slices, and command outputs',
   'settings.reduceMotion': 'Reduce motion',
-  'settings.reduceMotionDesc': 'Disables glow pulses, edge particles, and transitions',
+  'settings.reduceMotionDesc': 'Disables optional motion, including glow pulses, moving edge particles, transitions and animated navigation. The device’s Reduce motion setting is also respected.',
   'settings.filePickerSection': 'Files and folders',
   'settings.filePickerProvider': 'File picker',
   'settings.filePickerDesc': 'System opens attachments and imports through the browser, and project paths through Windows when available.',

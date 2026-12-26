@@ -1,3 +1,4 @@
+import { motionScrollBehavior } from '../../subsystems/motion';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
@@ -210,7 +211,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   useEffect(() => {
     if (atBottom) {
-      bottomRef.current?.scrollIntoView({ behavior: streamingEntries.length > 0 ? 'auto' : 'smooth' });
+      bottomRef.current?.scrollIntoView({ behavior: streamingEntries.length > 0 ? 'instant' : motionScrollBehavior() });
     }
   }, [messages.length, streamSignature, atBottom, streamingEntries.length]);
 
@@ -784,7 +785,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             type="button"
             onClick={() => {
               setAtBottom(true);
-              bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+              bottomRef.current?.scrollIntoView({ behavior: motionScrollBehavior() });
             }}
             className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-ui-11-5px font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
         </div>

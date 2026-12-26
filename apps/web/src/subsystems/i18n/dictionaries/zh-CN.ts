@@ -353,7 +353,7 @@ export const zhCN = {
   'settings.monoFont': '代码与终端字体',
   'settings.monoFontDesc': '用于变更对比、上下文预览与命令输出',
   'settings.reduceMotion': '减弱动画效果',
-  'settings.reduceMotionDesc': '关闭呼吸光晕、连线脉冲粒子与过渡动效',
+  'settings.reduceMotionDesc': '关闭呼吸光晕、移动连线粒子、过渡与导航动画等非必要动效，同时遵循设备的减弱动画设置。',
   'settings.filePickerSection': '文件和文件夹',
   'settings.filePickerProvider': '文件选择器',
   'settings.filePickerDesc': '选择「系统」后，添加和导入文件由浏览器打开选择器；Windows 可用时，项目路径由 Windows 选择。',

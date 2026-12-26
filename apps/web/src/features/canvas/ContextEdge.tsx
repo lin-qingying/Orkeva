@@ -1,5 +1,6 @@
+import { useReducedMotion } from '../../subsystems/motion';
 import { isContextEdge } from '@orkeva/shared';
-import { memo, useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -31,6 +32,37 @@ export interface ContextFlowEdgeData extends Record<string, unknown> {
 }
 
 export type ContextFlowEdge = Edge<ContextFlowEdgeData, 'context'>;
+
+/** SMIL's default begin=0 is relative to the containing SVG timeline,
+ * not the insertion time. Start each independent receipt at its real mount. */
+function MovingEdgePulse({ path, color }: { path: string; color: string }) {
+  const group = useRef<SVGGElement>(null);
+  useLayoutEffect(() => {
+    group.current?.querySelectorAll<SVGAnimationElement>('set, animateMotion').forEach(animation => animation.beginElement());
+  }, []);
+  const circle = (radius: number, fill: string, opacity?: number) => (
+    <circle r={radius} fill={fill} opacity={opacity} visibility="hidden">
+      <set attributeName="visibility" to="visible" begin="indefinite" dur="1s" fill="remove" />
+      <animateMotion begin="indefinite" dur="1s" repeatCount="1" path={path} />
+    </circle>
+  );
+  return <g ref={group} className="pointer-events-none" data-edge-pulse-feedback="animated">
+    {circle(4.5, color, 0.45)}
+    {circle(2.5, '#ffffff')}
+  </g>;
+}
+
+function EdgePulseFeedback({ path, color, dotColor, width }: { path: string; color: string; dotColor: string; width: number }) {
+  const reduced = useReducedMotion();
+  const [suppressed, setSuppressed] = useState(reduced);
+  useLayoutEffect(() => { if (reduced) setSuppressed(true); }, [reduced]);
+  // A pulse that was already made static must not restart from its source
+  // when motion is restored. The next independent receipt chooses afresh.
+  return reduced || suppressed ? (
+    <path d={path} fill="none" stroke={dotColor} strokeWidth={width + 1.6}
+      strokeLinecap="round" strokeOpacity={0.85} className="pointer-events-none" data-edge-pulse-feedback="static" />
+  ) : <MovingEdgePulse path={path} color={color} />;
+}
 
 export const ContextEdge = memo(function ContextEdge({
   id,
@@ -307,16 +339,8 @@ export const ContextEdge = memo(function ContextEdge({
         />
       )}
 
-      {pulse && carriesContext && (
-        <g key={pulse.pulseId} className="pointer-events-none">
-          <circle r={4.5} fill={strokeColor} opacity={0.45}>
-            <animateMotion dur="1.0s" repeatCount="1" path={edgePath} />
-          </circle>
-          <circle r={2.5} fill="#ffffff">
-            <animateMotion dur="1.0s" repeatCount="1" path={edgePath} />
-          </circle>
-        </g>
-      )}
+      {pulse && carriesContext && <EdgePulseFeedback key={pulse.pulseId}
+        path={edgePath} color={strokeColor} dotColor={modeMeta.dotColor} width={strokeWidth} />}
 
       {showPill && edge && (
         <EdgeLabelRenderer>

@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import type { ThemePreference } from '@orkeva/shared';
+import { useReducedMotion } from '../motion';
 import { useSettingsStore } from '../../stores/settingsStore';
 
 export function resolveTheme(pref: ThemePreference | undefined): 'dark' | 'light' {
@@ -15,6 +16,10 @@ const MONO_FALLBACK = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, mo
 
 export function useThemeSynchronizer() {
   const appearance = useSettingsStore((s) => s.settings?.appearance);
+  const reducedMotion = useReducedMotion();
+  useLayoutEffect(() => {
+    document.documentElement.setAttribute('data-reduce-motion', String(reducedMotion));
+  }, [reducedMotion]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -24,7 +29,6 @@ export function useThemeSynchronizer() {
       root.classList.toggle('dark', resolved === 'dark');
       root.setAttribute('data-density', appearance?.density ?? 'comfortable');
       root.setAttribute('data-font-scale', appearance?.fontScale ?? 'md');
-      root.setAttribute('data-reduce-motion', String(Boolean(appearance?.reduceMotion)));
 
       const mono = appearance?.monoFont?.trim();
       root.style.setProperty(

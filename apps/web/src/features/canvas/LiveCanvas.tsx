@@ -57,6 +57,7 @@ import { EdgePopover } from '../inspector/EdgePopover';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from '../inspector/review-document-start-notice';
 import { OpenChatAction } from '../chat/OpenChatAction';
 import { CanvasWorkspace } from './CanvasWorkspace';
+import { useCanvasCameraMotion } from './canvas-camera-motion';
 import { CanvasZoomActions } from './CanvasZoomActions';
 import { AutoLayoutAction } from './AutoLayoutAction';
 import { useExplicitAutoLayoutFit } from './use-explicit-auto-layout-fit';
@@ -123,11 +124,12 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
-  const { setCenter, getZoom, setViewport, screenToFlowPosition } =
+  const { getZoom, setViewport, screenToFlowPosition } =
     useReactFlow();
 
   const flowStore = useStoreApi<SemanticFlowNode, ContextFlowEdge>();
-  useExplicitAutoLayoutFit();
+  const { zoomBy, fit, center, forget: forgetCameraMotion } = useCanvasCameraMotion();
+  useExplicitAutoLayoutFit(forgetCameraMotion);
   const marquee = useRef<{
     opening: BoxMoveSelection;
     pointerId: number | null;
@@ -141,6 +143,15 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
   const openSettings = useLayoutStore((s) => s.openSettings);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const tap = useRef<{ start?: { x: number; y: number; time: number }; previous?: { x: number; y: number; time: number }; doubledAt?: number }>({});
+  const paneTarget = (target: EventTarget | null) => target instanceof Element && target.classList.contains('react-flow__pane');
+  const zoomPaneAt = (clientX: number, clientY: number, factor = 2) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    useGraphStore.getState().cancelExplicitAutoLayoutFit();
+    useGraphStore.getState().setFollowActive(false);
+    zoomBy(factor, 250, { x: clientX - rect.left, y: clientY - rect.top });
+  };
   const nodeInspectionRef = useRef<HTMLDivElement>(null);
   const edgeInspectionRef = useRef<HTMLDivElement>(null);
   const edgeInspection = useRef<{
@@ -421,9 +432,10 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
     restoredViewportTaskRef.current = activeTaskId;
     const saved = loadSavedViewport(activeTaskId);
     if (saved) {
+      forgetCameraMotion();
       void setViewport(saved, { duration: 0 });
     }
-  }, [activeTaskId, graph, setViewport]);
+  }, [activeTaskId, graph, setViewport, forgetCameraMotion]);
 
   useEffect(() => {
     if (canvasSettings?.layoutSpacing) {
@@ -447,13 +459,10 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
     const layout = useLayoutStore.getState();
     const drawerOffsetPx = layout.assistantOpen && !layout.assistantDocked ? 182 : 0;
     const timer = setTimeout(() => {
-      void setCenter(pos.x + 140 + drawerOffsetPx / currentZoom, pos.y + 76, {
-        zoom: currentZoom,
-        duration: 420,
-      });
+      center(pos.x + 140 + drawerOffsetPx / currentZoom, pos.y + 76, currentZoom, 420);
     }, 80);
     return () => clearTimeout(timer);
-  }, [followActive, lastActiveNodeId, setCenter, getZoom]);
+  }, [followActive, lastActiveNodeId, center, getZoom]);
 
   const upstreamChain = useMemo(() => {
     if (!graph || !selectedNodeId) return null;
@@ -1025,6 +1034,35 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
   const canvas = (
     <div
       ref={containerRef}
+      onDoubleClick={event => {
+        if (!paneTarget(event.target) || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
+            performance.now() - (tap.current.doubledAt ?? -Infinity) < 500) return;
+        zoomPaneAt(event.clientX, event.clientY, event.shiftKey ? 0.5 : 2);
+      }}
+      onTouchStartCapture={event => {
+        const point = event.touches[0];
+        if (event.touches.length !== 1 || !point || !paneTarget(event.target)) { tap.current.start = undefined; tap.current.previous = undefined; return; }
+        tap.current.start = { x: point.clientX, y: point.clientY, time: performance.now() };
+      }}
+      onTouchMoveCapture={event => {
+        const point = event.touches[0], start = tap.current.start;
+        if (!start || !point || event.touches.length !== 1 || Math.hypot(point.clientX - start.x, point.clientY - start.y) > 10) {
+          tap.current.start = undefined;
+          tap.current.previous = undefined;
+        }
+      }}
+      onTouchEndCapture={event => {
+        const start = tap.current.start;
+        tap.current.start = undefined;
+        if (!start || event.touches.length || performance.now() - start.time > 500) return;
+        const previous = tap.current.previous;
+        if (previous && start.time - previous.time <= 500 && Math.hypot(start.x - previous.x, start.y - previous.y) <= 10) {
+          tap.current.previous = undefined;
+          tap.current.doubledAt = performance.now();
+          zoomPaneAt(start.x, start.y);
+        } else tap.current.previous = start;
+      }}
+      onTouchCancelCapture={() => { tap.current.start = undefined; tap.current.previous = undefined; }}
       data-canvas-workspace-surface
       role="region" aria-label={isZh ? '画布' : 'Canvas'} tabIndex={0}
       onFocusCapture={event => setFocusedEdgeId(isCanvasEdgeWrapper(event.target) ? event.target.getAttribute('data-id') : null)}
@@ -1187,6 +1225,7 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
         }}
         onMoveStart={(evt) => {
           if (evt) {
+            forgetCameraMotion();
             useGraphStore.getState().cancelExplicitAutoLayoutFit();
             if (followActive) setFollowActive(false);
           }
@@ -1197,6 +1236,7 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
         minZoom={CANVAS_ZOOM.min}
         maxZoom={CANVAS_ZOOM.max}
         defaultViewport={{ x: 64, y: 96, zoom: 0.9 }}
+        zoomOnDoubleClick={false}
         proOptions={{ hideAttribution: true }}
         deleteKeyCode={null}
         // Space is pan activation everywhere except the real focused edge,
@@ -1330,7 +1370,7 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
 
         <span aria-hidden="true" className="hidden h-3.5 w-px bg-[var(--border-subtle)] @min-[420px]/orkeva-canvas:inline" />
 
-        <CanvasZoomActions />
+        <CanvasZoomActions zoomBy={zoomBy} fit={fit} />
       </div>
 
       <EdgePopover canvasSize={canvasSize} canvasTop={canvasFrame.top} viewportFrame={viewportFrame} navigationHidden={hideInspectorForNavigation} focusTargetRef={edgeInspectionRef} onBeforeKeyboardClose={prepareEdgeFocusReturn}
