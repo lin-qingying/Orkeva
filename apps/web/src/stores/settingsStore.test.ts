@@ -62,7 +62,7 @@ describe('settings store acceptance', () => {
   it('does not report a rejected keymap write as saved or keep its shortcuts active', async () => {
     client.updateSettings.mockRejectedValue(new Error('settings rejected'));
     const patch = { ...original.keymap, presetId: 'vscode' as const };
-    const pending = useSettingsStore.getState().patchSettings({ keymap: patch });
+    const pending = useSettingsStore.getState().patchSettingsIntent(() => ({ keymap: patch }));
     expect(useSettingsStore.getState().settings?.keymap.presetId).toBe('vscode');
     await expect(pending).resolves.toBe(false);
     expect(useSettingsStore.getState()).toMatchObject({ settings: original, syncStatus: 'error' });
@@ -74,8 +74,8 @@ describe('settings store acceptance', () => {
     client.updateSettings.mockImplementationOnce((delta: UpdateSettingsRequest) => new Promise(resolve => {
       finish = () => resolve({ settings: applySettingsPatch(original, delta) });
     })).mockRejectedValueOnce(new Error('settings rejected'));
-    const first = useSettingsStore.getState().patchSettings(accepted);
-    const second = useSettingsStore.getState().patchSettings({ keybindings: { newTask: 'F10' } });
+    const first = useSettingsStore.getState().patchSettingsIntent(() => accepted);
+    const second = useSettingsStore.getState().patchSettingsIntent(() => ({ keybindings: { newTask: 'F10' } }));
     await Promise.resolve();
     expect(client.updateSettings).toHaveBeenCalledExactlyOnceWith(accepted);
     finish();
@@ -188,7 +188,7 @@ describe('settings store acceptance', () => {
     const a = {assistantRouting:{customModelPool:['fixture/a']}};
     const actual = applySettingsPatch(original,{assistantRouting:{customModelPool:['fixture/server']}});
     client.updateSettings.mockResolvedValueOnce({settings:actual});
-    expect(await useSettingsStore.getState().patchSettings(a)).toBe(false);
+    expect(await useSettingsStore.getState().patchSettingsIntent(() => a)).toBe(false);
     expect(useSettingsStore.getState().settings).toEqual(actual);
     // Omitting the requested array would otherwise default it to [].
     const weak = {...actual,assistantRouting:{allowAutoModelSelection:false,modelPoolScope:'all_enabled_providers'}};

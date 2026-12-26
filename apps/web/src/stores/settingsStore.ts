@@ -4,6 +4,28 @@ import { apiClient } from '../services/api-client';
 import { buildSettingsIntent, readSettingsReceipt, replaySettingsIntents, resetPreferencesPatch,
   settingsAcknowledgePatch, type QueuedSettingsIntent, type SettingsIntent } from './settings-transaction';
 
+/**
+ * Static values and independently acknowledged leaves only. Replacement
+ * resources must use patchSettingsIntent so they are rebuilt from confirmed
+ * authority. Optional never fields also reject named properties on variables
+ * (rather than relying on excess-property checks for object literals).
+ */
+export type DirectSettingsPatch = Omit<UpdateSettingsRequest, 'keymap' | 'keybindings' | 'mcpServers' | 'assistantRouting'> & {
+  keymap?: never;
+  keybindings?: never;
+  mcpServers?: never;
+  assistantRouting?: Omit<NonNullable<UpdateSettingsRequest['assistantRouting']>, 'customModelPool'> & {
+    customModelPool?: never;
+  };
+};
+
+// A broad string-keyed dictionary can conceal a replacement at either
+// resource boundary; require a concrete typed shape for direct writes.
+type HasUnboundedKeys<T> = T extends unknown ? string extends keyof T ? true : false : never;
+type BoundedSettingsKeys<T> = true extends HasUnboundedKeys<T> ? never : unknown;
+type DirectSettingsArgument<P extends DirectSettingsPatch> =
+  P & BoundedSettingsKeys<P> & BoundedSettingsKeys<NonNullable<P['assistantRouting']>>;
+
 export type ExecutionMode = AppSettings['canvas']['executionMode'];
 export type ExecutionModeState =
   | { phase: 'unknown' | 'loading' | 'read-error' }
@@ -19,8 +41,8 @@ interface SettingsState {
   readStatus: 'idle' | 'loading' | 'loaded' | 'error';
   syncStatus: 'idle' | 'saving' | 'saved' | 'error';
   loadSettings: () => Promise<void>;
-  /** Explicit scalar/whole-document replacement; returns the actual acceptance. */
-  patchSettings: (patch: UpdateSettingsRequest) => Promise<boolean>;
+  /** Independent scalar/acknowledged values; returns the actual acceptance. */
+  patchSettings: <P extends DirectSettingsPatch>(patch: DirectSettingsArgument<P>) => Promise<boolean>;
   /** Queued operation evaluated against the confirmed base, not a stale rendered snapshot. */
   patchSettingsIntent: (intent: SettingsIntent) => Promise<boolean>;
   resetSettings: () => Promise<void>;
