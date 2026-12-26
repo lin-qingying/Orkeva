@@ -7,64 +7,80 @@ import { ScrollableReadingRegion } from './ScrollableReadingRegion';
 
 import { parseMarkdownBlocks } from './markdown-blocks';
 
+/** Retain the existing lightweight emphasis/link dialect, but parse code
+ * spans with their actual delimiter length and process escapes only outside
+ * code. A table's escaped pipe has already been unescaped by the row lexer. */
 function renderInline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  // Matches `inline code`, **bold**, [label](https://...), or *italic*
-  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g;
+  const tokenRe = /\\[!-/:-@[-`{-~]|`+|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*/g;
+  const codeRuns = new Map<number, number[]>();
+  for (const match of text.matchAll(/`+/g)) {
+    const length = match[0].length;
+    const positions = codeRuns.get(length) ?? [];
+    positions.push(match.index!);
+    codeRuns.set(length, positions);
+  }
+  // Exact maximal matching run. Binary search avoids repeatedly scanning
+  // long replies containing many unmatched delimiters of different lengths.
+  const nextCodeRun = (length: number, after: number): number | undefined => {
+    const positions = codeRuns.get(length);
+    if (!positions) return undefined;
+    let lo = 0, hi = positions.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (positions[mid]! < after) lo = mid + 1;
+      else hi = mid;
+    }
+    return positions[lo];
+  };
   let lastIdx = 0;
   let match: RegExpExecArray | null;
   let key = 0;
 
   while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      nodes.push(<Fragment key={key++}>{text.slice(lastIdx, match.index)}</Fragment>);
-    }
+    if (match.index > lastIdx) nodes.push(<Fragment key={key++}>{text.slice(lastIdx, match.index)}</Fragment>);
     const token = match[0]!;
-    if (token.startsWith('`') && token.endsWith('`')) {
+    lastIdx = match.index + token.length;
+    if (token.startsWith('\\')) {
+      nodes.push(<Fragment key={key++}>{token.slice(1)}</Fragment>);
+    } else if (token.startsWith('`')) {
+      const close = nextCodeRun(token.length, lastIdx);
+      if (close === undefined) {
+        nodes.push(<Fragment key={key++}>{token}</Fragment>);
+        continue;
+      }
+      let literal = text.slice(lastIdx, close).replace(/\n/g, ' ');
+      if (literal.startsWith(' ') && literal.endsWith(' ') && /[^ ]/.test(literal)) literal = literal.slice(1, -1);
+      lastIdx = close + token.length;
+      tokenRe.lastIndex = lastIdx;
       nodes.push(
-        <code
-          key={key++}
-          className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 font-mono text-[0.9em] text-[var(--text-primary)]"
-        >
-          {token.slice(1, -1)}
+        <code key={key++} className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 font-mono text-[0.9em] text-[var(--text-primary)]">
+          {literal}
         </code>,
       );
     } else if (token.startsWith('**') && token.endsWith('**')) {
       nodes.push(
         <strong key={key++} className="font-semibold text-[var(--text-primary)]">
-          {token.slice(2, -2)}
+          {renderInline(token.slice(2, -2))}
         </strong>,
       );
     } else if (token.startsWith('[') && token.endsWith(')')) {
       const m = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
       if (m) {
         nodes.push(
-          <a
-            key={key++}
-            href={m[2]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-[var(--accent)] underline underline-offset-2 hover:opacity-85"
-          >
-            {m[1]}
+          <a key={key++} href={m[2]} target="_blank" rel="noopener noreferrer"
+            className="text-[var(--accent)] underline underline-offset-2 hover:opacity-85">
+            {renderInline(m[1]!)}
           </a>,
         );
       } else {
         nodes.push(<Fragment key={key++}>{token}</Fragment>);
       }
     } else if (token.startsWith('*') && token.endsWith('*')) {
-      nodes.push(
-        <em key={key++} className="italic">
-          {token.slice(1, -1)}
-        </em>,
-      );
+      nodes.push(<em key={key++} className="italic">{renderInline(token.slice(1, -1))}</em>);
     }
-    lastIdx = match.index + token.length;
   }
-
-  if (lastIdx < text.length) {
-    nodes.push(<Fragment key={key++}>{text.slice(lastIdx)}</Fragment>);
-  }
+  if (lastIdx < text.length) nodes.push(<Fragment key={key++}>{text.slice(lastIdx)}</Fragment>);
   return nodes;
 }
 
@@ -168,23 +184,23 @@ export function MarkdownView({
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-ui-11px font-medium text-[var(--text-secondary)]">
                     <tr>
                       {block.headers.map((h, hi) => (
-                        <th key={hi} className="px-3 py-2">
+                        <th key={hi} scope="col" className="px-3 py-2" style={{ textAlign: block.alignments[hi] ?? undefined }}>
                           {renderInline(h)}
                         </th>
                       ))}
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                  {block.rows.length > 0 && <tbody className="divide-y divide-[var(--border-subtle)]">
                     {block.rows.map((r, ri) => (
                       <tr key={ri} className="hover:bg-[var(--bg-hover)]">
                         {r.map((cell, ci) => (
-                          <td key={ci} className="px-3 py-1.5 text-[var(--text-primary)]">
+                          <td key={ci} className="px-3 py-1.5 text-[var(--text-primary)]" style={{ textAlign: block.alignments[ci] ?? undefined }}>
                             {renderInline(cell)}
                           </td>
                         ))}
                       </tr>
                     ))}
-                  </tbody>
+                  </tbody>}
                 </table>
               </ScrollableReadingRegion>
             );

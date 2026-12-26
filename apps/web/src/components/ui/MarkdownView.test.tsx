@@ -62,3 +62,23 @@ describe('Markdown literal fenced examples', () => {
     expect(html).not.toContain('href="https://fixture.invalid"');
   });
 });
+
+describe('Markdown table and inline code rendering', () => {
+  it('renders the escaped pipe inside native inline code without changing cell ownership', () => {
+    const html = renderToStaticMarkup(<MarkdownView content={['| Filter | Owner |','| :---: | ---: |','| `draft\\|ready` | Dana |'].join('\n')} />);
+    expect(html.match(/<th\b/g)).toHaveLength(2);
+    expect(html.match(/<td\b/g)).toHaveLength(2);
+    expect(html).toMatch(/<th[^>]+scope="col"[^>]+style="text-align:center"[^>]*>Filter<\/th>/);
+    expect(html).toContain('>draft|ready</code>');
+    expect(html).toMatch(/<td[^>]+style="text-align:right"[^>]*>Dana<\/td>/);
+  });
+
+  it('uses exact inline code delimiter runs and preserves non-table literal escapes in code', () => {
+    const html = renderToStaticMarkup(<MarkdownView content={'Plain \\| escape; ``a`b|c``; `x\\|y`; ` padded `; \\*literal\\*.'} />);
+    expect(html).toContain('Plain | escape;');
+    expect(html).toContain('>a`b|c</code>');
+    expect(html).toContain('>x\\|y</code>');
+    expect(html).toContain('>padded</code>');
+    expect(html).toContain('*literal*.');
+  });
+});

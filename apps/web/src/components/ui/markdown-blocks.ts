@@ -1,3 +1,5 @@
+import { tableBodyRow, tableHeader, type TableAlignment } from './markdown-table';
+
 interface Fence {
   marker: '`' | '~';
   length: number;
@@ -35,20 +37,27 @@ function removeFenceIndent(line: string, indent: number): string {
 export type MarkdownBlock =
   | { kind: 'code'; lang: string; content: string }
   | { kind: 'heading'; level: number; text: string }
-  | { kind: 'table'; headers: string[]; rows: string[][] }
+  | { kind: 'table'; headers: string[]; alignments: TableAlignment[]; rows: string[][] }
   | { kind: 'hr' }
   | { kind: 'ul'; items: string[] }
   | { kind: 'ol'; start: number; items: string[] }
   | { kind: 'quote'; text: string }
   | { kind: 'paragraph'; text: string };
 
-function splitTableRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((c) => c.trim());
+// A table is a leaf block and stops at a blank line or another supported
+// block structure. In particular, a pipe inside a fenced example is not a row.
+function startsTableTerminatingBlock(line: string): boolean {
+  return !line.trim() || Boolean(openingFence(line)) ||
+    /^\s*([-*_])\1{2,}\s*$/.test(line) ||
+    /^(#{1,6})\s+/.test(line) ||
+    line.trimStart().startsWith('>') ||
+    /^\s*[-*•]\s+/.test(line) ||
+    Boolean(orderedListMarker(line));
+}
+
+function tableHeaderAt(lines: string[], index: number) {
+  if (index + 1 >= lines.length || startsTableTerminatingBlock(lines[index]!)) return undefined;
+  return tableHeader(lines[index]!, lines[index + 1]!);
 }
 
 interface OrderedListMarker {
@@ -118,20 +127,16 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // GFM Table
-    if (
-      line.includes('|') &&
-      i + 1 < lines.length &&
-      /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(lines[i + 1]!)
-    ) {
-      const headers = splitTableRow(line);
+    // GFM table: require matching header and delimiter column counts.
+    const table = tableHeaderAt(lines, i);
+    if (table) {
       i += 2;
       const rows: string[][] = [];
-      while (i < lines.length && !openingFence(lines[i]!) && lines[i]!.trim() !== '' && lines[i]!.includes('|')) {
-        rows.push(splitTableRow(lines[i]!));
+      while (i < lines.length && !startsTableTerminatingBlock(lines[i]!)) {
+        rows.push(tableBodyRow(lines[i]!, table.headers.length));
         i++;
       }
-      blocks.push({ kind: 'table', headers, rows });
+      blocks.push({ kind: 'table', ...table, rows });
       continue;
     }
 
@@ -195,6 +200,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       lines[i]!.trim() !== '' &&
       (paraLines.length === 0 ||
         (!openingFence(lines[i]!) &&
+          !tableHeaderAt(lines, i) &&
           !/^(#{1,6})\s+/.test(lines[i]!) &&
           !/^\s*[-*•]\s+/.test(lines[i]!) &&
           !orderedListInterruptsParagraph(lines[i]!) &&

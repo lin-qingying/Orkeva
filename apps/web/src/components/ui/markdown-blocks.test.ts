@@ -62,7 +62,7 @@ describe('Markdown fenced code ownership', () => {
       '| A | B |', '| --- | --- |', '| C | D |', '```js title="pipe|name"', 'second', '```', '- item', 'Tail');
     expect(parseMarkdownBlocks(text)).toEqual([
       { kind: 'heading', level: 1, text: 'Heading' }, paragraph('Paragraph'), code('txt', 'first'),
-      { kind: 'table', headers: ['A', 'B'], rows: [['C', 'D']] }, code('js', 'second'),
+      { kind: 'table', headers: ['A', 'B'], alignments: [null, null], rows: [['C', 'D']] }, code('js', 'second'),
       { kind: 'ul', items: ['item'] }, paragraph('Tail'),
     ]);
   });
