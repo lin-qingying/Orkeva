@@ -31,3 +31,10 @@ export function nativeReadingScrollKey(event: NativeKey, axes: ReadingScrollAxes
 export function nativeReadingScrollGesture(combo: string, platform: 'mac' | 'other', axes: ReadingScrollAxes): boolean {
   return gestureUsesNativeKey(combo, platform, event => nativeReadingScrollKey(event, axes));
 }
+
+
+/** Compare against the old bottom, not newly appended content. A viewport
+ * which shrank/clamped its scroll position can still be at the new bottom. */
+export function shouldFollowReadingEnd(previousEnd: number | undefined, scrollTop: number, end: number): boolean {
+  return previousEnd === undefined || scrollTop >= Math.min(previousEnd, end) - 2;
+}

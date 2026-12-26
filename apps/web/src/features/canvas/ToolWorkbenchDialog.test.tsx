@@ -39,6 +39,16 @@ function expectLabel(html: string, element: 'textarea' | 'input' | 'combobox', l
 }
 
 describe('visible tool workbench labels', () => {
+  it('renders named passive reading regions with native code or result structure', () => {
+    for (const [kind, label] of [
+      ['terminal', 'Terminal output'], ['http_client', 'HTTP response'], ['database', 'Database query results'],
+    ]) {
+      const html = markup(kind!);
+      expect(html).toContain('role="region" aria-label="' + label + '" data-reading-scroll-region="" tabindex="-1"');
+      if (kind !== 'database') expect(html).toContain('<pre');
+    }
+  });
+
   it('names the SQL editor and database file with their visible text', () => {
     const html = markup('database');
     expectLabel(html, 'textarea', 'SQL query');

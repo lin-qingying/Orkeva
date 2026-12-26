@@ -1,32 +1,44 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { measureReadingScrollAxes, type ReadingScrollAxes } from '../../subsystems/keybindings/native-reading-scroll';
+import { measureReadingScrollAxes, shouldFollowReadingEnd, type ReadingScrollAxes } from '../../subsystems/keybindings/native-reading-scroll';
 import { invalidateShortcutPresentation } from '../../subsystems/keybindings/runtime';
 
 /** A passive preview gets one native keyboard scroll target, and only while
  * its content actually overflows. Interactive forms/lists use their own controls. */
-export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey }: {
+export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey, followEnd = false }: {
   label: string;
   children: ReactNode;
   className?: string;
   enabled?: boolean;
   /** New document/opening; never inherit a previously read document's offset. */
   resetKey?: unknown;
+  /** Streaming logs open at the end and follow only while the reader is there. */
+  followEnd?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  const previousEnd = useRef<number>(undefined);
   const [axes, setAxes] = useState<ReadingScrollAxes>();
   const measure = () => {
     const node = viewport.current;
+    if (node && enabled && followEnd) {
+      const end = Math.max(0, node.scrollHeight - node.clientHeight);
+      // Compare the actual position to the last measured end, before the
+      // mutation extended the content. This also handles an End key whose
+      // scroll event has not yet been delivered and a shrinking viewport.
+      if (shouldFollowReadingEnd(previousEnd.current, node.scrollTop, end)) node.scrollTop = end;
+      previousEnd.current = end;
+    }
     setAxes(node && enabled ? measureReadingScrollAxes(node) : undefined);
   };
   useLayoutEffect(() => {
     if (viewport.current) {
-      viewport.current.scrollTop = 0;
+      previousEnd.current = undefined;
+      viewport.current.scrollTop = followEnd ? viewport.current.scrollHeight : 0;
       viewport.current.scrollLeft = 0;
     }
     measure();
   // The opening identity, not ordinary render/resize, resets reading progress.
-  }, [resetKey]);
+  }, [resetKey, followEnd]);
   useLayoutEffect(() => {
     const node = viewport.current;
     const body = content.current;
@@ -48,7 +60,7 @@ export function ScrollableReadingRegion({ label, children, className = '', enabl
       mutation.disconnect();
       fonts?.removeEventListener('loadingdone', measure);
     };
-  }, [enabled, children]);
+  }, [enabled, children, followEnd]);
   useLayoutEffect(() => { invalidateShortcutPresentation(); }, [axes]);
   return <div ref={viewport} role={enabled ? 'region' : undefined} aria-label={enabled ? label : undefined}
     data-reading-scroll-region={enabled ? '' : undefined}

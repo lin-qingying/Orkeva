@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nativeReadingScrollGesture, nativeReadingScrollKey } from './native-reading-scroll';
+import { nativeReadingScrollGesture, nativeReadingScrollKey, shouldFollowReadingEnd } from './native-reading-scroll';
 import { selectShortcutBindings } from './candidate-selection';
 import { shortcutPresentationIndex } from './shortcut-presentation';
 import type { EffectiveKeybinding } from './keymap';
@@ -14,6 +14,15 @@ const context: WorkbenchShortcutContext = {
 };
 
 describe('native reading viewport ownership', () => {
+  it('follows a streaming tail only at its previously measured end', () => {
+    expect(shouldFollowReadingEnd(undefined, 0, 1200)).toBe(true);
+    expect(shouldFollowReadingEnd(1000, 600, 1200)).toBe(false);
+    expect(shouldFollowReadingEnd(1000, 999, 1200)).toBe(true);
+    expect(shouldFollowReadingEnd(1000, 1000, 1200)).toBe(true);
+    expect(shouldFollowReadingEnd(1000, 600, 600)).toBe(true);
+    expect(shouldFollowReadingEnd(0, 0, 80)).toBe(true);
+  });
+
   it('leaves only actual native scrolling keys with the matching overflow axis', () => {
     for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']) {
       expect(nativeReadingScrollKey({ key }, 'vertical'), key).toBe(true);

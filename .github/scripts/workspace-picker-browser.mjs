@@ -31,6 +31,7 @@ import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownersh
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
 import { exerciseEdgeKeyboardInspection } from './edge-keyboard-inspection-browser.mjs';
 import { exerciseInspectorViewportFit } from './inspector-viewport-fit-browser.mjs';
+import { exerciseToolWorkbenchReading } from './tool-workbench-reading-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseWorkbenchControlSemantics } from './workbench-control-semantics-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
@@ -461,6 +462,7 @@ try {
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
     for (const [locale, width] of [['en-US', 1280], ['zh-CN', 392]]) await exerciseBrowserCaptureFix(browser, { url, projectRoot: latest }, { locale, width });
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseToolWorkbenchReading(browser, { url, projectRoot: latest }, locale);
     await exerciseWorkbenchControlSemantics(browser, { url, projectRoot: latest });
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });

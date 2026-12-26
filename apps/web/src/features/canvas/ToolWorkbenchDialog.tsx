@@ -1,7 +1,7 @@
 import { confirmedPortBrowser, portBrowserRequest } from './nodes/canvas-terminal-port';
 import { tablePreviewQuery } from './tool-workbench-session';
 import { localToolExample } from '../../services/tool-example';
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { capturedBrowserFix, type GraphNode, type ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
@@ -26,6 +26,7 @@ import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { Select } from '../../components/ui/Select';
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
 import { apiClient } from '../../services/api-client';
@@ -205,7 +206,6 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const [runFeedback, setRunFeedback] = useState<WorkbenchFeedback>();
   const queryConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(cfg.toolKind === 'database' && !running);
   const previewCodeId = useId();
-  const termPreRef = useRef<HTMLPreElement>(null);
   const runtimeSessionId = cfg.toolKind === 'terminal' ? snap?.sessionId : undefined;
   const ownsRuntime = () => sameWorkbenchRuntime(opening, liveNode(), runtimeSessionId);
   const observationOwner = { ...opening.visit, nodeId: opening.nodeId };
@@ -235,12 +235,6 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       {feedback.message}
     </p>;
   });
-
-  // Auto-scroll live terminal output to bottom when new lines stream in
-  useEffect(() => {
-    const el = termPreRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [snap?.logTail?.length]);
 
   const persistAndRun = async (patch: Partial<ToolNodeConfig>) => {
     const target = liveNode();
@@ -370,12 +364,12 @@ function OpenToolWorkbench({ opening, node, cfg }: {
 
       <div className="flex min-h-0 flex-1 flex-col bg-[#0c0e12]">
         {renderRuntimeFeedback()}
-        <pre
-          ref={termPreRef}
-          className="min-h-0 flex-1 overflow-auto p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200"
-        >
-          {snap?.logTail?.join('\n') || (isZh ? '点击上方「运行」启动实时终端…' : 'Click Run to start live terminal…')}
-        </pre>
+        <ScrollableReadingRegion label={isZh ? '终端输出' : 'Terminal output'} className="min-h-0 flex-1"
+          followEnd resetKey={runtimeSessionId}>
+          <pre className="p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200">
+            {snap?.logTail?.join('\n') || (isZh ? '点击上方「运行」启动实时终端…' : 'Click Run to start live terminal…')}
+          </pre>
+        </ScrollableReadingRegion>
       </div>
 
       <TerminalInput opening={opening} title={targetName}
@@ -578,9 +572,12 @@ function OpenToolWorkbench({ opening, node, cfg }: {
               </span>
             )}
           </div>
-          <pre className="flex-1 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            {snap?.responsePreview || snap?.error || (isZh ? '点击「发送请求」查看响应…' : 'Click Send to inspect response…')}
-          </pre>
+          <ScrollableReadingRegion label={isZh ? 'HTTP 响应' : 'HTTP response'}
+            className="min-h-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
+            <pre className="p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              {snap?.responsePreview || snap?.error || (isZh ? '点击「发送请求」查看响应…' : 'Click Send to inspect response…')}
+            </pre>
+          </ScrollableReadingRegion>
         </div>
       </div>
     </div>
@@ -611,7 +608,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       </div>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="w-[210px] shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
+        <aside className="w-[min(210px,30%)] shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
           <div className="mb-2 text-[11px] font-semibold text-[var(--text-muted)]">
             {isZh ? `数据表 (${snap?.tables?.length ?? 0})` : `Tables (${snap?.tables?.length ?? 0})`}
           </div>
@@ -648,7 +645,8 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             />
           } />
 
-          <div className="mt-3 min-h-0 flex-1 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
+          <ScrollableReadingRegion label={isZh ? '数据库查询结果' : 'Database query results'}
+            className="mt-3 min-h-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
             {snap?.error ? (
               <div className="p-4 font-mono text-[11.5px] text-rose-500">{snap.error}</div>
             ) : snap?.columns && snap.rows ? (
@@ -684,7 +682,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                 {isZh ? '点击「执行 SQL」或左侧表名查看结果' : 'Run SQL or click a table on the left'}
               </div>
             )}
-          </div>
+          </ScrollableReadingRegion>
         </div>
       </div>
     </div>
