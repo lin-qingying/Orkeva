@@ -21,6 +21,12 @@ export function useCanvasCameraMotion() {
   const pending = useRef<{ viewport: Viewport; visit: CanvasTaskVisit } | null>(null);
 
   const forget = useCallback(() => { pending.current = null; }, []);
+  const interrupt = useCallback(() => {
+    if (!pending.current) return;
+    pending.current = null;
+    const [x, y, zoom] = flow.getState().transform;
+    void setViewport({ x, y, zoom }, { duration: 0 });
+  }, [flow, setViewport]);
   const move = useCallback((viewport: Viewport, requestedDuration: number) => {
     const visit = captureCanvasTaskVisit(useGraphStore.getState());
     if (!visit || !flow.getState().panZoom) return;
@@ -61,5 +67,5 @@ export function useCanvasCameraMotion() {
     move({ x: width / 2 - x * zoom, y: height / 2 - y * zoom, zoom }, duration);
   }, [flow, move]);
 
-  return { zoomBy, fit, center, forget };
+  return { zoomBy, fit, center, forget, interrupt };
 }

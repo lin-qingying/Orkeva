@@ -128,7 +128,7 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
     useReactFlow();
 
   const flowStore = useStoreApi<SemanticFlowNode, ContextFlowEdge>();
-  const { zoomBy, fit, center, forget: forgetCameraMotion } = useCanvasCameraMotion();
+  const { zoomBy, fit, center, forget: forgetCameraMotion, interrupt: interruptCameraMotion } = useCanvasCameraMotion();
   useExplicitAutoLayoutFit(forgetCameraMotion);
   const marquee = useRef<{
     opening: BoxMoveSelection;
@@ -1065,9 +1065,16 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
       onTouchCancelCapture={() => { tap.current.start = undefined; tap.current.previous = undefined; }}
       data-canvas-workspace-surface
       role="region" aria-label={isZh ? '画布' : 'Canvas'} tabIndex={0}
-      onFocusCapture={event => setFocusedEdgeId(isCanvasEdgeWrapper(event.target) ? event.target.getAttribute('data-id') : null)}
+      onFocusCapture={event => {
+        if (event.target instanceof Element && event.target.matches('.react-flow__node[data-id]')) interruptCameraMotion();
+        setFocusedEdgeId(isCanvasEdgeWrapper(event.target) ? event.target.getAttribute('data-id') : null);
+      }}
       onBlurCapture={event => setFocusedEdgeId(isCanvasEdgeWrapper(event.relatedTarget) ? event.relatedTarget.getAttribute('data-id') : null)}
+      onWheelCapture={event => {
+        if (event.target instanceof Element && event.target.closest('.react-flow__minimap')) interruptCameraMotion();
+      }}
       onPointerDownCapture={(event) => {
+        if (event.target instanceof Element && event.target.closest('.react-flow__minimap')) interruptCameraMotion();
         edgeInspection.current = null;
         if (event.isPrimary) lastPointer.current = event.pointerId;
       }}

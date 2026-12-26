@@ -15,9 +15,13 @@ export async function exerciseReducedMotion(browser,{url,projectRoot},locale,leg
   let settings={...original,locale,filePickerProvider:'orkeva',appearance:{...original.appearance,startupBehavior:'new_task',reduceMotion:false},
     canvas:{...original.canvas,autoFollowActive:false}};
   const now=Date.now(),project={id:'motion-project',name:'Synthetic motion project',repoPath:projectRoot,description:'',instructions:'',
-    defaultModel:'',pinnedFiles:[],detectedDocs:[],taskCount:1,createdAt:now,updatedAt:now};
+    defaultModel:'',pinnedFiles:[],detectedDocs:[],taskCount:2,createdAt:now,updatedAt:now};
   const task={id:'motion-task',title:'Synthetic motion task',projectId:project.id,model:'',status:'idle',nodeCount:2,hasGraph:true,
     archived:false,pinned:false,createdAt:now,updatedAt:now};
+  const chatTask={...task,id:'motion-chat',title:'Synthetic motion chat',nodeCount:0,hasGraph:false};
+  const messages=Array.from({length:24},(_,i)=>({id:'motion-msg-'+i,taskId:chatTask.id,role:i%2?'assistant':'user',
+    eventKind:'message',content:'Synthetic scroll message '+i+'\n\n'+('Independent inert reading text. '.repeat(30)),
+    attachments:[],toolSteps:[],actionCards:[],createdAt:now+i}));
   const nodes=[{id:'motion-a',title:'Synthetic source',position:{x:100,y:90}},{id:'motion-b',title:'Synthetic target',position:{x:720,y:280}}].map(n=>({
     ...n,type:'code',nodeKind:'process',status:'pending',prompt:'Never execute',config:nodeConfig,userPositioned:true,activeTools:[],completedTools:[],tokensUsed:0}));
   const edge={id:'motion-edge',source:nodes[0].id,target:nodes[1].id,edgeKind:'context',payloadMode:'summary',enabled:true,tokenEstimate:0};
@@ -41,8 +45,9 @@ export async function exerciseReducedMotion(browser,{url,projectRoot},locale,leg
     if(path==='/api/settings')return route.fulfill({json:{settings}});
     if(path==='/api/projects')return route.fulfill({json:{projects:[project]}});
     if(path==='/api/projects/'+project.id)return route.fulfill({json:{project}});
-    if(path==='/api/tasks')return route.fulfill({json:{tasks:[task]}});
+    if(path==='/api/tasks')return route.fulfill({json:{tasks:[task,chatTask]}});
     if(path==='/api/tasks/'+task.id)return route.fulfill({json:{task,project,graph,messages:[],runs:{},chatRevision:0}});
+    if(path==='/api/tasks/'+chatTask.id)return route.fulfill({json:{task:chatTask,project,graph:null,messages,runs:{},chatRevision:0}});
     return route.continue();
   });
   await page.addInitScript(()=>{
@@ -207,6 +212,89 @@ export async function exerciseReducedMotion(browser,{url,projectRoot},locale,leg
     },{start,expected});
     await page.emulateMedia({reducedMotion:'reduce'});await expectPolicy(true);await paint(page);
     assert(same(await readCamera(page),expected),'switching policy mid-camera failed to finish the exact current destination');
+    if(!zh){
+      await page.emulateMedia({reducedMotion:'no-preference'});await expectPolicy(false);
+      const oldCamera=await readCamera(page);
+      emit({type:'node.state',nodeId:nodes[0].id,status:'running'});
+      await page.waitForFunction(start=>Math.abs(new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).e-start.x)>1,oldCamera);
+      const minimap=page.locator('.react-flow__minimap');await minimap.waitFor();await minimap.hover();
+      await page.mouse.wheel(0,120);
+      await page.waitForFunction(z=>Math.abs(new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a-z)>.01,oldCamera.zoom);
+      await paint(page);const userCamera=await readCamera(page);
+      await page.emulateMedia({reducedMotion:'reduce'});await expectPolicy(true);await paint(page);
+      assert(same(await readCamera(page),userCamera),'policy switch revived an old camera plan after real minimap navigation');
+      console.log('motion camera',locale,'real minimap navigation supersedes earlier camera target',JSON.stringify(userCamera));
+    }
+    // The other programmatic navigation surface uses the exact same policy:
+    // actual Chat Jump to bottom under OS reduce versus normal smooth travel.
+    if(!await sidebar.isVisible())await button(page,zh?'展开侧边栏':'Expand sidebar').click();
+    const chatRow=button(sidebar,chatTask.title);
+    if(!await chatRow.isVisible())await button(sidebar,project.name).click();
+    await chatRow.click();
+    const lastMessage=page.getByText(/Synthetic scroll message 23/).first();
+    await lastMessage.waitFor();
+    if(zh&&await sidebar.isVisible())await button(page,zh?'收起侧边栏':'Collapse sidebar').click();
+    const scroll=page.locator('[data-shortcut-scope="assistant"] .overflow-y-auto').filter({hasText:'Synthetic scroll message 0'});
+    await scroll.waitFor();
+    const jump=button(page,zh?'回到底部':'Jump to bottom');
+    const readScroll=()=>scroll.evaluate(el=>({y:el.scrollTop,max:el.scrollHeight-el.clientHeight}));
+    await page.waitForFunction(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=3,await scroll.elementHandle());
+    const jumpStep=async(reduced,tag)=>{
+      await scroll.hover({position:{x:30,y:60}});await page.mouse.wheel(0,-1600);
+      await jump.waitFor();await page.waitForFunction(el=>el.scrollHeight-el.clientHeight-el.scrollTop>400,await scroll.elementHandle());
+      // Wait for the direct user wheel to settle before starting the new jump.
+      await scroll.evaluate(el=>new Promise(resolve=>{let y=el.scrollTop,still=0;function sample(){const current=el.scrollTop;
+        still=current===y?still+1:0;y=current;if(still>=5)resolve();else requestAnimationFrame(sample);}requestAnimationFrame(sample);}));
+      const before=await readScroll();
+      await page.evaluate(({pane,control})=>{
+        window.qaMotionScroll=null;
+        control.addEventListener('pointerdown',event=>{
+          if(!event.isTrusted)return;const frames=[pane.scrollTop],begin=performance.now();
+          function sample(){frames.push(pane.scrollTop);if(performance.now()-begin>=1000)window.qaMotionScroll=frames;else requestAnimationFrame(sample);}
+          requestAnimationFrame(sample);
+        },{once:true,capture:true});
+      },{pane:await scroll.elementHandle(),control:await jump.elementHandle()});
+      if(zh)await jump.tap();else await jump.click();
+      await page.waitForFunction(()=>Array.isArray(window.qaMotionScroll));
+      const frames=await page.evaluate(()=>window.qaMotionScroll),after=await readScroll();
+      const intermediate=frames.filter(y=>Math.abs(y-before.y)>2&&Math.abs(y-after.y)>2).length;
+      assert(Math.abs(after.max-after.y)<=3&&after.y-before.y>400,'Jump to bottom failed: '+JSON.stringify({before,after}));
+      assert(reduced?intermediate===0:intermediate>=3,tag+' chat scroll motion policy: '+JSON.stringify({before,after,intermediate}));
+      console.log('motion chat scroll',locale,tag,JSON.stringify({before,after,intermediate}));
+    };
+    await jumpStep(true,'system-reduced-jump');
+    await page.emulateMedia({reducedMotion:'no-preference'});await expectPolicy(false);
+    await jumpStep(false,'normal-jump');
+    await scroll.hover({position:{x:30,y:60}});await page.mouse.wheel(0,-1600);
+    await jump.waitFor();await page.waitForFunction(el=>el.scrollHeight-el.clientHeight-el.scrollTop>400,await scroll.elementHandle());
+    await scroll.evaluate(el=>new Promise(resolve=>{let y=el.scrollTop,still=0;function sample(){const current=el.scrollTop;
+      still=current===y?still+1:0;y=current;if(still>=5)resolve();else requestAnimationFrame(sample);}requestAnimationFrame(sample);}));
+    const jumpStart=await readScroll();
+    if(zh)await jump.tap();else await jump.click();
+    await page.waitForFunction(({el,start})=>el.scrollTop>start.y+4&&el.scrollTop<start.max-10,
+      {el:await scroll.elementHandle(),start:jumpStart});
+    await page.emulateMedia({reducedMotion:'reduce'});await expectPolicy(true);await paint(page);
+    const jumpEnd=await readScroll();
+    assert(Math.abs(jumpEnd.max-jumpEnd.y)<=3,'mid-scroll policy switch did not finish owned Chat jump: '+JSON.stringify({jumpStart,jumpEnd}));
+    console.log('motion chat scroll',locale,'mid-flight preference snapped exact owned destination',JSON.stringify(jumpEnd));
+    // A reader can deliberately move up during a normal jump. A later OS
+    // preference change must not reassert the retired bottom destination.
+    await page.emulateMedia({reducedMotion:'no-preference'});await expectPolicy(false);
+    await scroll.hover({position:{x:30,y:60}});await page.mouse.wheel(0,-1600);
+    await jump.waitFor();await page.waitForFunction(el=>el.scrollHeight-el.clientHeight-el.scrollTop>400,await scroll.elementHandle());
+    const userStart=await readScroll();
+    if(zh)await jump.tap();else await jump.click();
+    await page.waitForFunction(({el,start})=>el.scrollTop>start.y+4&&el.scrollTop<start.max-10,
+      {el:await scroll.elementHandle(),start:userStart});
+    await scroll.hover({position:{x:30,y:60}});await page.mouse.wheel(0,-1100);
+    await page.waitForFunction(el=>el.scrollHeight-el.clientHeight-el.scrollTop>400,await scroll.elementHandle());
+    await scroll.evaluate(el=>new Promise(resolve=>{let y=el.scrollTop,still=0;function sample(){const current=el.scrollTop;
+      still=current===y?still+1:0;y=current;if(still>=5)resolve();else requestAnimationFrame(sample);}requestAnimationFrame(sample);}));
+    const reading=await readScroll();
+    await page.emulateMedia({reducedMotion:'reduce'});await expectPolicy(true);await paint(page);
+    const retained=await readScroll();
+    assert(Math.abs(retained.y-reading.y)<=2&&retained.max-retained.y>400,'reduce policy stole a newer real reader scroll');
+    console.log('motion chat scroll',locale,'user interrupted normal jump; reading position retained',JSON.stringify(retained));
     assert.deepEqual(writes,[{appearance:{reduceMotion:true}},{appearance:{reduceMotion:false}}]);assert.deepEqual(blocked,[]);assert.deepEqual(errors,[]);
     console.log('GREEN reduced motion',locale,'actual app/OS OR policy, same target immediate zoom/fit, normal interpolation and late independent edge pulses');
   }finally{await page.close();}

@@ -1,4 +1,4 @@
-import { motionScrollBehavior } from '../../subsystems/motion';
+import { useMotionAwareScrollToEnd } from '../../subsystems/motion/use-motion-aware-scroll';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
@@ -178,6 +178,9 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollToBottom = useMotionAwareScrollToEnd(
+    JSON.stringify([activeTaskId, taskModel?.createdAt, chatVisit]), scrollRef, bottomRef,
+  );
   const [atBottom, setAtBottom] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [historyConfirmation, setHistoryConfirmation] = useState<HistoryIntent | null>(null);
@@ -211,9 +214,9 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
   useEffect(() => {
     if (atBottom) {
-      bottomRef.current?.scrollIntoView({ behavior: streamingEntries.length > 0 ? 'instant' : motionScrollBehavior() });
+      scrollToBottom(streamingEntries.length === 0);
     }
-  }, [messages.length, streamSignature, atBottom, streamingEntries.length]);
+  }, [messages.length, streamSignature, atBottom, streamingEntries.length, scrollToBottom]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -785,7 +788,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             type="button"
             onClick={() => {
               setAtBottom(true);
-              bottomRef.current?.scrollIntoView({ behavior: motionScrollBehavior() });
+              scrollToBottom();
             }}
             className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-ui-11-5px font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
         </div>
