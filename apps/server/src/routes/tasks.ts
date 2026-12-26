@@ -31,7 +31,7 @@ import {
   type TerminalSessionManager,
 } from '../infrastructure/tools/live-tool-runtime.js';
 import { ChatHistoryChangeError, type ChatOrchestratorService } from '../services/chat-orchestrator.js';
-import type { GraphService } from '../services/graph-service.js';
+import { BrowserObservationChanged, type GraphService } from '../services/graph-service.js';
 import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import type { TaskService } from '../services/task-service.js';
 
@@ -55,7 +55,9 @@ export function createTaskRoutes(
   },
 ) {
   const router = new Hono();
+  const latestBrowserProbe = new WeakMap<GraphNode, symbol>();
   router.onError((err, c) => {
+    if (err instanceof BrowserObservationChanged) return c.json({ error: 'Browser capture changed. Review the current diagnostics.' }, 409);
     if (err instanceof ReviewDocumentInputError) {
       return c.json({ code: err.code, reason: err.reason, nodeId: err.nodeId, error: err.message }, 409);
     }
@@ -433,7 +435,14 @@ export function createTaskRoutes(
       }
       cfg = { ...cfg, ...parsedCfg.data, toolKind: cfg.toolKind };
     }
+    const owner = { taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId };
+    const token = Symbol();
+    const ownsProbe = () => latestBrowserProbe.get(node) === token && graphService.getGraph(taskId) === graph &&
+      graph.taskId === taskId && graph.id === owner.graphId && graph.createdAt === owner.graphCreatedAt &&
+      graph.nodes.find(n => n.id === nodeId) === node && node.toolConfig?.toolKind === 'browser';
+    if (cfg.toolKind === 'browser') latestBrowserProbe.set(node, token);
     const repoPath = await graphService.getNodeWorkspace(graph, node);
+    if (cfg.toolKind === 'browser' && !ownsProbe()) return c.json({ error: 'Browser capture superseded' }, 409);
     node.toolConfig = cfg;
 
     if (cfg.toolKind === 'terminal') {
@@ -471,8 +480,9 @@ export function createTaskRoutes(
         cfg,
         deps.settingsStore.getSettings().network,
         deps.assetStore,
-        taskId,
+        owner,
       );
+      if (!ownsProbe()) return c.json({ error: 'Browser capture superseded' }, 409);
       graphService.updateToolSnapshot(taskId, nodeId, snap);
       return c.json({ snapshot: snap });
     }

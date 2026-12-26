@@ -100,8 +100,11 @@ export function extractEdgePayload(
       if (snap?.logTail?.length) lines.push('', 'Recent output:', snap.logTail.join('\n'));
     } else if (cfg?.toolKind === 'browser' || cfg?.toolKind === 'http_client') {
       if (diagnostics) {
-        if (cfg.url) {
-          const origin = networkDiagnosticOrigin(cfg.url);
+        const target = cfg.toolKind === 'browser'
+          ? sourceNode.toolSnapshot?.browserObservation?.documentOrigin ?? sourceNode.toolSnapshot?.browserObservation?.requestedOrigin
+          : cfg.url;
+        if (target) {
+          const origin = networkDiagnosticOrigin(target);
           if (cfg.toolKind === 'browser') {
             lines.push(`URL: ${origin}`);
           } else {

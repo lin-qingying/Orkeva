@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventBusPort } from '@orkeva/core';
+import { BrowserObservationSchema, type BrowserObservationOwner } from '@orkeva/shared';
 import type { NetworkSettings, ToolNodeConfig, ToolNodeSnapshot } from '@orkeva/shared';
 import type { LocalAssetStore } from '../assets/asset-store.js';
 import { logger } from '../logging/logger.js';
@@ -534,6 +535,7 @@ async function captureHeadlessBrowserProbe(params: {
   assetStore?: LocalAssetStore;
 }): Promise<{
   pageTitle: string;
+  documentOrigin?: string;
   httpStatus?: number;
   screenshotUrl?: string;
   consoleErrors: string[];
@@ -602,7 +604,8 @@ async function captureHeadlessBrowserProbe(params: {
 
     const consoleErrors: string[] = [];
     const networkErrors: string[] = [];
-    let mainStatus: number | undefined;
+    // The first Document response can belong to a prior navigation or child frame.
+    const documentStatus = new Map<string, number>();
     let idSeq = 1;
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
@@ -626,8 +629,8 @@ async function captureHeadlessBrowserProbe(params: {
         } else if (msg.method === 'Network.responseReceived') {
           const resp = msg.params?.response as { url?: string; status?: number } | undefined;
           if (resp?.status) {
-            if (mainStatus === undefined && msg.params?.type === 'Document') {
-              mainStatus = resp.status;
+            if (msg.params?.type === 'Document' && typeof msg.params.frameId === 'string' && typeof msg.params.loaderId === 'string') {
+              documentStatus.set(JSON.stringify([msg.params.frameId, msg.params.loaderId]), resp.status);
             }
             if (resp.status >= 400) {
               networkErrors.push(`HTTP ${resp.status} ${networkDiagnosticOrigin(resp.url ?? '')}`.trim().slice(0, 240));
@@ -679,6 +682,10 @@ async function captureHeadlessBrowserProbe(params: {
     await send('Page.navigate', { url: params.url });
     await new Promise((r) => setTimeout(r, 1500));
 
+    const tree = await send('Page.getFrameTree').catch(() => null);
+    const frame = (tree?.frameTree as { frame?: { url?: string; id?: string; loaderId?: string } } | undefined)?.frame;
+    const mainStatus = frame ? documentStatus.get(JSON.stringify([frame.id, frame.loaderId])) : undefined;
+    const documentOrigin = frame?.url ? networkDiagnosticOrigin(frame.url) : undefined;
     const titleRes: Record<string, unknown> = await send('Runtime.evaluate', {
       expression: 'document.title',
       returnByValue: true,
@@ -702,6 +709,7 @@ async function captureHeadlessBrowserProbe(params: {
 
     return {
       pageTitle: evalTitle || networkDiagnosticOrigin(params.url),
+      documentOrigin,
       httpStatus: mainStatus,
       screenshotUrl,
       consoleErrors: consoleErrors.slice(0, 20),
@@ -729,8 +737,8 @@ async function captureHeadlessBrowserProbe(params: {
 export async function probeBrowserToolNode(
   config: ToolNodeConfig,
   network: NetworkSettings,
-  assetStore?: LocalAssetStore,
-  taskId = 'browser',
+  assetStore: LocalAssetStore | undefined,
+  owner: BrowserObservationOwner,
 ): Promise<ToolNodeSnapshot> {
   const url = config.url?.trim();
   if (!url) {
@@ -738,20 +746,30 @@ export async function probeBrowserToolNode(
   }
   const t0 = Date.now();
 
+  const observation = (documentOrigin?: string) => {
+    const requestedOrigin = networkDiagnosticOrigin(url);
+    const parsed = BrowserObservationSchema.safeParse({
+      ...owner, id: crypto.randomUUID(), requestedOrigin,
+      documentOrigin: documentOrigin?.startsWith('http') ? documentOrigin : undefined,
+      viewport: config.viewport ?? 'desktop', capturedAt: Date.now(),
+    });
+    return parsed.success ? parsed.data : undefined;
+  };
   // Attempt real headless Chromium/Edge visual capture + console/network diagnostics first
   const headless = await captureHeadlessBrowserProbe({
     url,
     viewport: config.viewport ?? 'desktop',
-    taskId,
+    taskId: owner.taskId,
     assetStore,
   });
   if (headless) {
     const ok =
       (headless.httpStatus === undefined || headless.httpStatus < 400) &&
-      headless.consoleErrors.length === 0;
+      headless.consoleErrors.length === 0 && headless.networkErrors.length === 0;
     return {
       status: ok ? 'ok' : 'error',
-      httpStatus: headless.httpStatus ?? 200,
+      browserObservation: observation(headless.documentOrigin),
+      httpStatus: headless.httpStatus,
       latencyMs: Date.now() - t0,
       pageTitle: headless.pageTitle,
       screenshotUrl: headless.screenshotUrl,
@@ -790,6 +808,7 @@ export async function probeBrowserToolNode(
       httpStatus: response.status,
       latencyMs: Date.now() - t0,
       pageTitle,
+      browserObservation: observation(networkDiagnosticOrigin(response.url)),
       ports: [],
       logTail: [],
       consoleErrors: [],
@@ -805,6 +824,7 @@ export async function probeBrowserToolNode(
       ports: [],
       logTail: [],
       consoleErrors: [],
+      browserObservation: observation(),
       networkErrors: [error],
       error,
       updatedAt: Date.now(),

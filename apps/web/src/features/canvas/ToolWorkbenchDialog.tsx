@@ -2,7 +2,7 @@ import { confirmedPortBrowser, portBrowserRequest } from './nodes/canvas-termina
 import { tablePreviewQuery } from './tool-workbench-session';
 import { localToolExample } from '../../services/tool-example';
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { GraphNode, ToolNodeConfig } from '@orkeva/shared';
+import { capturedBrowserFix, type GraphNode, type ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
   Database,
@@ -208,7 +208,12 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const termPreRef = useRef<HTMLPreElement>(null);
   const runtimeSessionId = cfg.toolKind === 'terminal' ? snap?.sessionId : undefined;
   const ownsRuntime = () => sameWorkbenchRuntime(opening, liveNode(), runtimeSessionId);
-  const fixLeaseKey = workbenchLeaseKey(opening, 'fix', runtimeSessionId);
+  const observationOwner = { ...opening.visit, nodeId: opening.nodeId };
+  const capture = cfg.toolKind === 'browser' ? capturedBrowserFix(snap, observationOwner) : undefined;
+  const fixOwnerId = cfg.toolKind === 'browser' ? capture?.observation.id : runtimeSessionId;
+  const ownsFix = () => ownsRuntime() && (cfg.toolKind !== 'browser' || (!!capture &&
+    capturedBrowserFix(liveNode()?.toolSnapshot, observationOwner)?.observation.id === capture.observation.id));
+  const fixLeaseKey = workbenchLeaseKey(opening, 'fix', fixOwnerId);
   const fixPending = useWorkbenchBusy(fixLeaseKey);
   const terminalSession = runningTerminalSession(node);
   const targetName = useCanvasNodeActionTarget(node, isZh);
@@ -220,10 +225,10 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   });
   const label = (en: string, zh: string) => namedCanvasAction(isZh ? zh : en, targetName, isZh);
   const reportFixFailure = () => setFixFeedback({
-    sessionId: runtimeSessionId, kind: 'error', message: label('Could not create a fix node', '无法创建修复节点'),
+    sessionId: fixOwnerId, kind: 'error', message: label('Could not create a fix node', '无法创建修复节点'),
   });
   const renderRuntimeFeedback = () => ([fixFeedback, stopFeedback, ...Object.values(portFeedback)]).map((feedback, index) => {
-    if (!feedback || feedback.sessionId !== runtimeSessionId) return null;
+    if (!feedback || feedback.sessionId !== (index === 0 ? fixOwnerId : runtimeSessionId)) return null;
     const isError = feedback.kind === 'error';
     return <p key={index} role={isError ? 'alert' : 'status'}
       className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-1.5 text-[11px] ${isError ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
@@ -269,17 +274,18 @@ function OpenToolWorkbench({ opening, node, cfg }: {
 
   const handleSendFixNode = async (errorContext: string) => {
     const target = liveNode();
-    if (!target || !sameWorkbenchRuntime(opening, target, runtimeSessionId)) return;
+    if (!target || !ownsFix()) return;
     const release = workbenchLeases.begin(fixLeaseKey);
     if (!release) return;
     const title = isZh ? `修复 · ${target.title}` : `Fix · ${target.title}`;
     setFixFeedback(undefined);
     try {
       const response = await apiClient.appendNode(activeTaskId, target.id, {
-        title, prompt: errorContext, type: 'fix', edgeKind: 'feedback',
+        title, prompt: errorContext, type: 'fix', edgeKind: capture ? 'derives' : 'feedback',
+        ...(capture ? { expectedBrowserObservationId: capture.observation.id } : {}),
         payloadMode: 'error', placementHint: 'flow', autoRun: true,
       });
-      if (!ownsRuntime()) return;
+      if (!ownsFix()) return;
       if (!confirmedFixNode(response, target.id, title, errorContext)) {
         reportFixFailure();
         return;
@@ -287,7 +293,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       close();
       notify(label('Created fix node', '已创建修复节点'), { kind: 'success', announce: true });
     } catch {
-      if (ownsRuntime()) reportFixFailure();
+      if (ownsFix()) reportFixFailure();
     } finally {
       release();
     }
@@ -311,12 +317,12 @@ function OpenToolWorkbench({ opening, node, cfg }: {
     catch { publish(false); } finally { release(); }
   };
 
-  const renderSendFix = (context: string, compact = false) => {
+  const renderSendFix = (context: string | undefined, compact = false) => {
     const text = isZh ? '发给修复节点' : 'Send to Fix';
     return <ActionButton label={text} tooltip={false} variant="secondary" size={compact ? 'xs' : 'sm'}
-      aria-busy={fixPending || undefined} aria-disabled={fixPending || undefined}
+      disabled={!context} aria-busy={fixPending || undefined} aria-disabled={fixPending || !context || undefined}
       className={compact ? 'mt-2 w-full aria-disabled:opacity-50' : 'aria-disabled:opacity-50'}
-      onClick={() => void handleSendFixNode(context)}>
+      onClick={() => { if (context) void handleSendFixNode(context); }}>
       <Wrench aria-hidden="true" className={compact ? 'h-3 w-3' : 'h-3.5 w-3.5'} />
       <span>{text}</span>
     </ActionButton>;
@@ -479,7 +485,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
               <div>Title: {snap?.pageTitle || '—'}</div>
               <div>HTTP: {snap?.httpStatus ?? '—'} {snap?.latencyMs != null ? `(${snap.latencyMs}ms)` : ''}</div>
             </div>
-            {(snap?.consoleErrors?.length || snap?.networkErrors?.length) ? (
+            {(snap?.consoleErrors?.length || snap?.networkErrors?.length || (snap?.httpStatus ?? 0) >= 400) ? (
               <div className="mt-3 space-y-1.5">
                 <div className="flex items-center gap-1 text-[11px] font-medium text-rose-500">
                   <AlertCircle className="h-3.5 w-3.5" />
@@ -490,7 +496,13 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                     <div key={i} className="rounded bg-rose-500/10 p-1.5">{e}</div>
                   ))}
                 </div>
-                {renderSendFix(`排查并修复内置浏览器访问 ${url} 时的页面与接口报错。`, true)}
+                <p className="break-words text-[var(--text-secondary)]">
+                  {capture ? (capture.observation.documentOrigin
+                    ? (isZh ? '捕获页面来源：' : 'Captured page origin: ') + capture.observation.documentOrigin
+                    : (isZh ? '探测请求来源：' : 'Probe request origin: ') + capture.observation.requestedOrigin)
+                    : (isZh ? '此记录的来源未确认。请刷新探测后再发送。' : 'Capture source unconfirmed. Reload to capture before sending.')}
+                </p>
+                {renderSendFix(capture?.prompt, true)}
               </div>
             ) : (
               <p className="mt-3 text-[11px] text-[var(--text-muted)]">

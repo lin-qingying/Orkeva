@@ -391,6 +391,7 @@ export const apiClient = {
     taskId: string,
     parentNodeId: string,
     body: {
+      expectedBrowserObservationId?: string;
       title: string;
       prompt?: string;
       type: NodeType;

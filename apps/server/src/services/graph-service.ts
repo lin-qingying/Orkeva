@@ -16,7 +16,7 @@ import {
   type ReviewEdgeWriteStamp,
   type TaskRepository,
 } from '@orkeva/core';
-import { isContextEdge, isWorkflowProcess } from '@orkeva/shared';
+import { capturedBrowserFix, isContextEdge, isWorkflowProcess } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -50,6 +50,8 @@ import type {
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 import type { DecisionWakeup } from './chat-wakeups.js';
 import { requireTaskWorkspace } from './workspace-binding.js';
+
+export class BrowserObservationChanged extends Error {}
 
 const READ_ONLY_TYPES = new Set<NodeType>([
   'goal',
@@ -1831,6 +1833,7 @@ export class GraphService {
     taskId: string,
     parentNodeId: string,
     input: {
+      expectedBrowserObservationId?: string;
       title: string;
       prompt?: string;
       type: NodeType;
@@ -1854,6 +1857,15 @@ export class GraphService {
     await this.getNodeWorkspace(graph, parent);
     if (this.getGraph(taskId) !== graph || !graph.nodes.includes(parent)) return null;
 
+    if (input.expectedBrowserObservationId) {
+      const capture = capturedBrowserFix(parent.toolSnapshot, {
+        taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: parent.id,
+      });
+      if (parent.toolConfig?.toolKind !== 'browser' || input.type !== 'fix' ||
+          capture?.observation.id !== input.expectedBrowserObservationId) throw new BrowserObservationChanged();
+      // A queued/retried repair must not pick up tomorrow's errors via a live feedback edge.
+      input = { ...input, prompt: capture.prompt, edgeKind: 'derives' };
+    }
     const nodeKind = inferNodeKind(input.type, input.nodeKind);
     const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
     const suffix = crypto.randomUUID().slice(0, 8);
