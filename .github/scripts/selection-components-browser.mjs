@@ -7,7 +7,7 @@ const paint = page => page.evaluate(() => new Promise(resolve => requestAnimatio
 const model = (id, maker) => ({ id, displayName: id, maker, source: 'fetched', metadataSource: 'upstream', userEdited: false, picked: false,
   modalities: { input: ['text'], output: ['text'] }, capabilities: {}, reasoningConfig: { supportedEfforts: [], defaultEffort: '' }, limit: {} });
 
-async function chromiumState(page, selector, role, name, property, expected) {
+async function chromiumNode(page, selector) {
   const session = await page.context().newCDPSession(page);
   try {
     const { root } = await session.send('DOM.getDocument');
@@ -15,12 +15,16 @@ async function chromiumState(page, selector, role, name, property, expected) {
     assert(nodeId, 'missing exact DOM target for AX inspection: ' + selector);
     const { node } = await session.send('DOM.describeNode', { nodeId });
     const { nodes } = await session.send('Accessibility.getPartialAXTree', { backendNodeId: node.backendNodeId, fetchRelatives: false });
-    const exposed = nodes.find(item => item.backendDOMNodeId === node.backendNodeId);
-    assert.equal(exposed?.ignored, false);
-    assert.equal(exposed?.role?.value, role);
-    assert.equal(exposed?.name?.value, name);
-    assert.equal(String(exposed.properties?.find(item => item.name === property)?.value?.value), String(expected));
+    return nodes.find(item => item.backendDOMNodeId === node.backendNodeId);
   } finally { await session.detach(); }
+}
+
+async function chromiumState(page, selector, role, name, property, expected) {
+  const exposed = await chromiumNode(page, selector);
+  assert.equal(exposed?.ignored, false);
+  assert.equal(exposed?.role?.value, role);
+  assert.equal(exposed?.name?.value, name);
+  assert.equal(String(exposed.properties?.find(item => item.name === property)?.value?.value), String(expected));
 }
 
 async function fixture(browser, { url, projectRoot }, locale, width) {
@@ -43,9 +47,22 @@ async function fixture(browser, { url, projectRoot }, locale, width) {
   const provider = ProviderConfigSchema.parse({ id: 'qa-selection-provider', name: 'Synthetic selection provider', enabled: true,
     primaryProtocol: 'chat', endpoints: { chat: url + '/never-provider-dispatch' }, models: [] });
   let catalog = [model('qa-alpha-1', 'Maker A'), model('qa-alpha-2', 'Maker A'), model('qa-beta', 'Maker B'), model('qa-literal-all', 'ALL')];
-  const writes = [], unexpected = [], errors = [];
+  const writes = [], unexpected = [], errors = [], previewRequests = [];
+  const previewUrl = url + '/qa-selection-preview';
   page.on('pageerror', error => errors.push(error.message));
-  await page.route(url + '/qa-selection-preview', route => route.fulfill({ contentType: 'text/html', body: '<html><body><h1>Synthetic local preview only</h1></body></html>' }));
+  // Both the visited document and a later uncommitted address are local
+  // fixtures. Record actual document requests, not just iframe attributes.
+  await page.route(candidate => candidate.href.startsWith(previewUrl), route => {
+    previewRequests.push([route.request().method(), route.request().url()]);
+    return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>
+      <h1>Synthetic local preview only</h1><button id="increment">Increment local preview state</button>
+      <p id="count">Synthetic count: 0</p><script>
+      window.syntheticCount = 0;
+      document.getElementById('increment').addEventListener('click', () => {
+        document.getElementById('count').textContent = 'Synthetic count: ' + (++window.syntheticCount);
+      });
+      </script></body></html>` });
+  });
   await page.routeWebSocket(url.replace(/^http:/, 'ws:') + '/ws', () => {});
   await page.route(candidate => new URL(candidate).origin === url && new URL(candidate).pathname.startsWith('/api/'), route => {
     const req = route.request(), path = new URL(req.url()).pathname;
@@ -70,16 +87,20 @@ async function fixture(browser, { url, projectRoot }, locale, width) {
     return route.continue();
   });
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  return { page, zh, project, task, tool, code, provider, writes, unexpected, errors, setCatalog: value => { catalog = value; } };
+  return { page, zh, project, task, tool, code, provider, writes, unexpected, errors, previewUrl, previewRequests, setCatalog: value => { catalog = value; } };
 }
 
 async function checkWorkbenchAndTabs(f) {
   const { page, zh, project, task, tool, code } = f;
   const text = zh ? { open: '打开交互工作台：', live: '实时交互', snapshot: '真实截图', modeGroup: '浏览器显示模式',
+    livePreview: '实时浏览器预览', snapshotPreview: '浏览器截图预览', address: '浏览器地址',
+    pan: ['向左滚动预览', '向右滚动预览', '向上滚动预览', '向下滚动预览'],
     placeholder: '点击上方「刷新探测」由无头浏览器捕获真实页面截图与控制台诊断', close: '关闭',
     inspector: '节点详情', tabs: '节点详情页面', changes: '代码变更', context: '上下文', execution: '执行', config: '设置',
     next: '当前图 · 下次输入预览', latest: '最新执行', title: '节点标题', expand: '放大查看完整内容' }
     : { open: 'Open workbench: ', live: 'Live', snapshot: 'Snapshot', modeGroup: 'Browser display mode',
+      livePreview: 'Live browser preview', snapshotPreview: 'Browser snapshot preview', address: 'Browser address',
+      pan: ['Scroll preview left', 'Scroll preview right', 'Scroll preview up', 'Scroll preview down'],
       placeholder: 'Click Reload to capture a real headless browser screenshot & diagnostics', close: 'Close',
       inspector: 'Node details', tabs: 'Node details pages', changes: 'Changes', context: 'Context', execution: 'Execution', config: 'Config',
       next: 'Current graph · Next input preview', latest: 'Latest run', title: 'Node title', expand: 'Expand focus view' };
@@ -89,11 +110,37 @@ async function checkWorkbenchAndTabs(f) {
   await btn(sidebar, task.title).click();
   const card = page.getByTestId('rf__node-' + tool.id);
   await card.waitFor();
-  await btn(card, text.open + tool.title).first().click();
+  await paint(page);
+  assert.deepEqual(f.previewRequests, [], 'unopened browser workbench navigated Live');
+  const opener = btn(card, text.open + tool.title).first();
+  await opener.click();
   const workbench = page.getByRole('dialog', { name: tool.title, exact: true });
   await workbench.waitFor();
   const live = btn(workbench, text.live), snapshot = btn(workbench, text.snapshot);
-  await workbench.frameLocator('iframe').getByText('Synthetic local preview only').waitFor();
+  const livePreview = workbench.getByRole('region', { name: text.livePreview, exact: true });
+  const snapshotPreview = workbench.getByRole('region', { name: text.snapshotPreview, exact: true });
+  const iframe = workbench.locator('iframe'), frame = workbench.frameLocator('iframe');
+  const placeholder = workbench.getByText(text.placeholder, { exact: true });
+  await frame.getByText('Synthetic local preview only').waitFor();
+  await livePreview.waitFor();
+  assert.equal(await snapshotPreview.count(), 0);
+  assert.equal(await placeholder.count(), 0, 'unopened Snapshot was mounted');
+  assert.deepEqual(f.previewRequests, [['GET', f.previewUrl]]);
+  // Change the page via a real pointer action, then retain references to the
+  // actual outer frame, its window, and its document, not a copy of its URL.
+  const increment = frame.getByRole('button', { name: 'Increment local preview state', exact: true });
+  await increment.click();
+  await frame.getByText('Synthetic count: 1', { exact: true }).waitFor();
+  const original = await iframe.evaluateHandle(el => ({ element: el, window: el.contentWindow, document: el.contentDocument }));
+  const expectOriginalDocument = async (count = 1) => {
+    assert.equal(await iframe.count(), 1);
+    assert.deepEqual(await iframe.evaluate((el, ref) => ({
+      element: el === ref.element, window: el.contentWindow === ref.window, document: el.contentDocument === ref.document,
+      url: el.contentWindow.location.href, count: el.contentWindow.syntheticCount,
+    }), original), { element: true, window: true, document: true, url: f.previewUrl, count });
+    assert.deepEqual(f.previewRequests, [['GET', f.previewUrl]], 'passive mode change navigated the preview');
+  };
+  await expectOriginalDocument();
   const mode = workbench.getByRole('group', { name: text.modeGroup, exact: true });
   assert.equal(await mode.getByRole('button').count(), 2);
   assert.equal(await live.getAttribute('aria-pressed'), 'true'); assert.equal(await snapshot.getAttribute('aria-pressed'), 'false');
@@ -102,16 +149,74 @@ async function checkWorkbenchAndTabs(f) {
     'button', text.live, 'pressed', true);
   await live.focus(); await page.keyboard.press('Tab'); await focused(page, snapshot);
   await page.keyboard.press('Space');
-  await workbench.getByText(text.placeholder, { exact: true }).waitFor();
-  assert.equal(await workbench.locator('iframe').count(), 0);
+  await snapshotPreview.getByText(text.placeholder, { exact: true }).waitFor();
+  assert.equal(await livePreview.count(), 0, 'hidden Live is still exposed as a reading region');
+  assert.equal(await iframe.isVisible(), false);
+  assert(await iframe.evaluate(el => {
+    const pane = el.closest('[hidden][inert][aria-hidden="true"]');
+    return pane?.hidden && pane.inert && el.tabIndex === -1 && el.getClientRects().length === 0;
+  }), 'retained Live is not truly hidden/inert');
+  const iframeSelector = 'iframe[title=' + JSON.stringify(tool.title) + ']';
+  assert.equal((await chromiumNode(page, iframeSelector))?.ignored, true, 'hidden iframe is exposed to Chromium accessibility');
+  const ax = await workbench.ariaSnapshot();
+  assert(ax.includes(text.snapshotPreview) && ax.includes(text.placeholder), 'active Snapshot is not exposed to accessibility');
+  assert(!ax.includes(text.livePreview) && !ax.includes('Synthetic local preview only') && !ax.includes('Increment local preview state'),
+    'hidden Live content remains in the dialog accessibility tree');
+  for (const name of text.pan) {
+    const pan = btn(workbench, name);
+    assert.equal(await pan.count(), 1, 'hidden Live duplicates the active preview controls');
+    assert.equal(await pan.getAttribute('aria-controls'), await snapshotPreview.getAttribute('id'));
+  }
+  await expectOriginalDocument();
   assert.equal(await snapshot.getAttribute('aria-pressed'), 'true'); assert.equal(await live.getAttribute('aria-pressed'), 'false');
   await focused(page, snapshot);
   await chromiumState(page, '[role="group"][aria-label=' + JSON.stringify(text.modeGroup) + '] > button:nth-child(2)',
     'button', text.snapshot, 'pressed', true);
+
+  // A complete real Tab ring in each direction must stay in the modal and
+  // exclude the retained frame and its child controls. An AX/visibility check
+  // alone would not catch a hidden sequentially focusable browsing context.
+  const owner = await workbench.elementHandle(), selected = await snapshot.elementHandle();
+  for (const key of ['Tab', 'Shift+Tab']) {
+    let wrapped = false, steps = 0;
+    for (; steps < 40; steps++) {
+      await page.keyboard.press(key);
+      const focus = await page.evaluate(({ owner, selected }) => {
+        const active = document.activeElement;
+        return { valid: document.hasFocus() && owner.contains(active) && active.tagName !== 'IFRAME'
+          && !active.closest('[hidden], [inert], [aria-hidden="true"]'), selected: active === selected };
+      }, { owner, selected });
+      assert(focus.valid, key + ' escaped Snapshot into an inactive surface');
+      if (focus.selected) { wrapped = true; break; }
+    }
+    assert(wrapped && steps > 0, key + ' did not traverse the active modal and return to Snapshot');
+  }
+
+  // Editing the address while Live is hidden is not a request to load it.
+  // Keep the original keyboard activation/pressed/focus contract on return.
+  await workbench.getByRole('textbox', { name: text.address, exact: true }).fill(f.previewUrl + '-uncommitted');
+  await snapshot.click(); await focused(page, snapshot);
+  await expectOriginalDocument();
+  assert.deepEqual(f.writes, []);
   await page.keyboard.press('Shift+Tab'); await focused(page, live); await page.keyboard.press('Enter');
-  await workbench.frameLocator('iframe').getByText('Synthetic local preview only').waitFor();
+  await frame.getByText('Synthetic local preview only').waitFor();
+  await livePreview.waitFor();
+  assert.equal(await snapshotPreview.count(), 0);
+  assert.equal(await placeholder.isVisible(), false);
   assert.equal(await live.getAttribute('aria-pressed'), 'true');
+  assert.equal(await snapshot.getAttribute('aria-pressed'), 'false');
+  await focused(page, live);
+  assert.equal((await chromiumNode(page, iframeSelector))?.ignored, false, 'restored Live is not accessible');
+  await expectOriginalDocument();
+  // The original document is visible and actually usable, not just retained.
+  await increment.click();
+  await frame.getByText('Synthetic count: 2', { exact: true }).waitFor();
+  await expectOriginalDocument(2);
+  await original.dispose();
   await btn(workbench, text.close).click(); await workbench.waitFor({ state: 'hidden' });
+  await focused(page, opener);
+  console.log('Browser display selection', zh ? 'zh-CN' : 'en-US',
+    'exclusive Snapshot visibility/AX/Tab; retains and restores exact Live element, window, document and user state; one preview GET, no writes');
   await page.getByTestId('rf__node-' + code.id).click();
   const details = page.getByRole('region', { name: text.inspector, exact: true });
   await details.getByText(code.artifact.summary, { exact: true }).waitFor();
