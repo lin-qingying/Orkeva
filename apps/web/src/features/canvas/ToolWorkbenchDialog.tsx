@@ -2,7 +2,7 @@ import { confirmedPortBrowser, portBrowserRequest } from './nodes/canvas-termina
 import { tablePreviewQuery } from './tool-workbench-session';
 import { localToolExample } from '../../services/tool-example';
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { capturedBrowserFix, type GraphNode, type ToolNodeConfig } from '@orkeva/shared';
+import { BROWSER_VIEWPORT_PRESETS, capturedBrowserFix, ownedBrowserObservation, type BrowserViewport, type GraphNode, type ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
   Database,
@@ -28,6 +28,7 @@ import { FieldRow } from '../../components/ui/SectionCard';
 import { Select } from '../../components/ui/Select';
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import { BrowserPreviewPane } from './BrowserPreviewPane';
 import { useFixedEditorConfirmation } from '../../components/ui/use-fixed-editor-confirmation';
 import { apiClient } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
@@ -189,7 +190,10 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const [url, setUrl] = useState(() => cfg.url ?? localToolExample());
   const [committedUrl, setCommittedUrl] = useState(url);
   const [browserMode, setBrowserMode] = useState<'iframe' | 'snapshot'>('iframe');
-  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(() => cfg.viewport ?? 'desktop');
+  const [viewport, setViewport] = useState<BrowserViewport>(() => cfg.viewport ?? 'desktop');
+  const [liveOpened, setLiveOpened] = useState(() => browserMode === 'iframe');
+  const [snapshotOpened, setSnapshotOpened] = useState(() => browserMode === 'snapshot');
+  const [deferredLiveUrl, setDeferredLiveUrl] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(1);
   const [method, setMethod] = useState<NonNullable<ToolNodeConfig['method']>>(() => cfg.method ?? 'GET');
   const [headersJson, setHeadersJson] = useState(() => cfg.headers ? JSON.stringify(cfg.headers, null, 2) : '{}');
@@ -210,6 +214,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const ownsRuntime = () => sameWorkbenchRuntime(opening, liveNode(), runtimeSessionId);
   const observationOwner = { ...opening.visit, nodeId: opening.nodeId };
   const capture = cfg.toolKind === 'browser' ? capturedBrowserFix(snap, observationOwner) : undefined;
+  const browserObservation = cfg.toolKind === 'browser' ? ownedBrowserObservation(snap, observationOwner) : undefined;
   const fixOwnerId = cfg.toolKind === 'browser' ? capture?.observation.id : runtimeSessionId;
   const ownsFix = () => ownsRuntime() && (cfg.toolKind !== 'browser' || (!!capture &&
     capturedBrowserFix(liveNode()?.toolSnapshot, observationOwner)?.observation.id === capture.observation.id));
@@ -378,7 +383,28 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   );
 
   const renderBrowser = () => {
-    const frameW = viewport === 'mobile' ? 390 : viewport === 'tablet' ? 768 : '100%';
+    const preset = BROWSER_VIEWPORT_PRESETS[viewport];
+    const viewportName = (value: BrowserViewport) => isZh
+      ? ({ desktop: '桌面', tablet: '平板', mobile: '手机' } as const)[value]
+      : ({ desktop: 'Desktop', tablet: 'Tablet', mobile: 'Mobile' } as const)[value];
+    const dimensions = (value: BrowserViewport) => {
+      const size = BROWSER_VIEWPORT_PRESETS[value];
+      return `${viewportName(value)} · ${size.width} × ${size.height}`;
+    };
+    const captureCaption = browserObservation
+      ? (isZh ? '捕获视口：' : 'Captured viewport: ') + dimensions(browserObservation.viewport) + (isZh ? '（预设）' : ' (preset)')
+      : (isZh ? '捕获视口未确认' : 'Capture viewport unconfirmed');
+    const changeBrowserMode = (next: 'iframe' | 'snapshot') => {
+      if (next === 'iframe') {
+        setLiveOpened(true);
+        if (deferredLiveUrl !== null && deferredLiveUrl !== committedUrl) {
+          setCommittedUrl(deferredLiveUrl);
+          setIframeKey(key => key + 1);
+        }
+        setDeferredLiveUrl(null);
+      } else setSnapshotOpened(true);
+      setBrowserMode(next);
+    };
     const commitBrowserUrl = (draft = url) => {
       if (workbenchLeases.busy(runLeaseKey)) return;
       const trimmed = draft.trim();
@@ -389,8 +415,15 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         );
         return;
       }
-      setCommittedUrl(trimmed);
-      setIframeKey((k) => k + 1);
+      if (browserMode === 'iframe') {
+        setCommittedUrl(trimmed);
+        setIframeKey((k) => k + 1);
+        setDeferredLiveUrl(null);
+      } else {
+        // Snapshot probing is not permission to navigate a hidden live frame.
+        // Defer a new requested address until the user explicitly opens Live.
+        setDeferredLiveUrl(trimmed === committedUrl ? null : trimmed);
+      }
       void persistAndRun({ url: trimmed, viewport });
     };
     const safeIframeSrc = /^https?:\/\//i.test(committedUrl.trim()) ? committedUrl.trim() : 'about:blank';
@@ -421,12 +454,13 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                 label={label}
                 icon={<Icon className="h-3.5 w-3.5" />}
                 aria-pressed={viewport === vp}
+                tooltipDetail={dimensions(vp) + ' CSS px'}
                 onClick={() => setViewport(vp)}
               />
             ))}
           </div>
 
-          <SegmentedControl value={browserMode} onChange={setBrowserMode} appearance="compact"
+          <SegmentedControl value={browserMode} onChange={changeBrowserMode} appearance="compact"
             ariaLabel={isZh ? '浏览器显示模式' : 'Browser display mode'}
             options={[
               { value: 'iframe', label: isZh ? '实时交互' : 'Live' },
@@ -441,43 +475,51 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         </div>
 
         {renderRuntimeFeedback()}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex flex-1 items-start justify-center overflow-auto bg-[var(--bg-canvas)] p-3">
-            {browserMode === 'snapshot' ? (
-              snap?.screenshotUrl ? (
-                <AssetImage
-                  src={snap.screenshotUrl}
-                  alt={snap.pageTitle || node.title}
-                  style={{ maxWidth: frameW }}
-                  className="rounded-xl border border-[var(--border-default)] bg-white shadow-sm"
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {(liveOpened || browserMode === 'iframe') && (
+              <BrowserPreviewPane active={browserMode === 'iframe'}
+                label={isZh ? '实时浏览器预览' : 'Live browser preview'}
+                caption={(isZh ? '布局视口：' : 'CSS viewport: ') + dimensions(viewport) + ' CSS px'}
+                resetKey={iframeKey}>
+                <iframe
+                  key={iframeKey}
+                  src={safeIframeSrc}
+                  title={node.title}
+                  tabIndex={browserMode === 'iframe' ? 0 : -1}
+                  width={preset.width}
+                  height={preset.height}
+                  style={{ width: preset.width, height: preset.height, border: 0, boxSizing: 'content-box' }}
+                  className="block shrink-0 rounded-lg bg-white shadow-sm"
                 />
-              ) : (
-                <div className="flex h-full min-h-[360px] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] p-6 text-center text-ui-12px text-[var(--text-muted)]">
-                  <span>
-                    {isZh
-                      ? '点击上方「刷新探测」由无头浏览器捕获真实页面截图与控制台诊断'
-                      : 'Click Reload to capture a real headless browser screenshot & diagnostics'}
-                  </span>
-                </div>
-              )
-            ) : (
-              <iframe
-                key={iframeKey}
-                src={safeIframeSrc}
-                title={node.title}
-                style={{ width: frameW }}
-                className="h-full min-h-[460px] rounded-xl border border-[var(--border-default)] bg-white shadow-sm"
-              />
+              </BrowserPreviewPane>
             )}
+            {(snapshotOpened || browserMode === 'snapshot') && <BrowserPreviewPane active={browserMode === 'snapshot'}
+              label={isZh ? '浏览器截图预览' : 'Browser snapshot preview'}
+              caption={captureCaption} resetKey={snap?.screenshotUrl}>
+              {snap?.screenshotUrl ? (
+                <AssetImage src={snap.screenshotUrl} alt={snap.pageTitle || node.title}
+                  className="block h-auto max-w-none shrink-0 rounded-lg bg-white shadow-sm" />
+              ) : (
+                <div className="w-[240px] min-h-[160px] max-w-full rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] p-4 text-center text-ui-12px text-[var(--text-muted)]">
+                  {isZh
+                    ? '点击上方「刷新探测」由无头浏览器捕获真实页面截图与控制台诊断'
+                    : 'Click Reload to capture a real headless browser screenshot & diagnostics'}
+                </div>
+              )}
+            </BrowserPreviewPane>}
           </div>
 
-          <div className="flex w-[250px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3 text-ui-11-5px">
+          <ScrollableReadingRegion label={isZh ? '页面状态与诊断' : 'Page Diagnostics'}
+            className="max-h-[45%] min-h-0 shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] md:w-[250px] md:max-h-none md:border-l md:border-t-0">
+            <div className="p-3 text-ui-11-5px [overflow-wrap:anywhere]">
             <div className="mb-2 font-semibold text-[var(--text-primary)]">
               {isZh ? '页面状态与诊断' : 'Page Diagnostics'}
             </div>
             <div className="space-y-1.5 font-mono text-ui-10-5px text-[var(--text-secondary)]">
               <div>Title: {snap?.pageTitle || '—'}</div>
               <div>HTTP: {snap?.httpStatus ?? '—'} {snap?.latencyMs != null ? `(${snap.latencyMs}ms)` : ''}</div>
+              <div>{captureCaption}</div>
             </div>
             {(snap?.consoleErrors?.length || snap?.networkErrors?.length || (snap?.httpStatus ?? 0) >= 400) ? (
               <div className="mt-3 space-y-1.5">
@@ -485,7 +527,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                   <AlertCircle className="h-3.5 w-3.5" />
                   <span>{isZh ? '异常记录' : 'Errors'}</span>
                 </div>
-                <div className="max-h-48 space-y-1 overflow-y-auto font-mono text-ui-10px text-rose-500">
+                <div className="space-y-1 font-mono text-ui-10px text-rose-500">
                   {[...(snap?.consoleErrors ?? []), ...(snap?.networkErrors ?? [])].map((e, i) => (
                     <div key={i} className="rounded bg-rose-500/10 p-1.5">{e}</div>
                   ))}
@@ -505,7 +547,8 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                   : 'Note: best suited for local dev servers (localhost) and embeddable web pages.'}
               </p>
             )}
-          </div>
+            </div>
+          </ScrollableReadingRegion>
         </div>
       </div>
     );

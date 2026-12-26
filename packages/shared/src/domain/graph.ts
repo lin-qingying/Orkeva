@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BrowserObservationSchema } from './browser-observation.js';
+import { BrowserViewportSchema } from './browser-viewport.js';
 import { AutoFileReadOriginsSchema, NodeInputManifestSchema, VerifySuccessReceiptSchema } from './input-manifest.js';
 
 export const NodeTypeSchema = z.enum([
@@ -261,7 +262,7 @@ export const ToolNodeConfigSchema = z.object({
   cwd: z.string().optional(),
   // browser
   url: z.string().optional(),
-  viewport: z.enum(['desktop', 'tablet', 'mobile']).optional(),
+  viewport: BrowserViewportSchema.optional(),
   // http_client
   method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']).optional(),
   headers: z.record(z.string(), z.string()).optional(),

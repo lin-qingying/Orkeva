@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventBusPort } from '@orkeva/core';
-import { BrowserObservationSchema, type BrowserObservationOwner } from '@orkeva/shared';
+import { BROWSER_VIEWPORT_PRESETS, BrowserObservationSchema, type BrowserObservationOwner, type BrowserViewport } from '@orkeva/shared';
 import type { NetworkSettings, ToolNodeConfig, ToolNodeSnapshot } from '@orkeva/shared';
 import type { LocalAssetStore } from '../assets/asset-store.js';
 import { logger } from '../logging/logger.js';
@@ -530,7 +530,7 @@ function getFreeLocalPort(): Promise<number> {
 
 async function captureHeadlessBrowserProbe(params: {
   url: string;
-  viewport: 'desktop' | 'tablet' | 'mobile';
+  viewport: BrowserViewport;
   taskId: string;
   assetStore?: LocalAssetStore;
 }): Promise<{
@@ -547,12 +547,7 @@ async function captureHeadlessBrowserProbe(params: {
   const port = await getFreeLocalPort().catch(() => 0);
   if (!port) return null;
 
-  const vp =
-    params.viewport === 'mobile'
-      ? { width: 390, height: 844, mobile: true }
-      : params.viewport === 'tablet'
-        ? { width: 768, height: 1024, mobile: false }
-        : { width: 1280, height: 800, mobile: false };
+  const vp = BROWSER_VIEWPORT_PRESETS[params.viewport];
 
   const tmpProfile = path.join(os.tmpdir(), `orkeva-browser-${crypto.randomUUID().slice(0, 8)}`);
   const proc = spawn(

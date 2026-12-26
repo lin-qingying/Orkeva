@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { networkDiagnosticOrigin } from '../network-diagnostics.js';
+import { BrowserViewportSchema } from './browser-viewport.js';
 
 const Origin = z.string().refine(value => /^https?:\/\//.test(value) && networkDiagnosticOrigin(value) === value);
 export const BrowserObservationSchema = z.object({
   id: z.string().uuid(), taskId: z.string().min(1), graphId: z.string().min(1),
   graphCreatedAt: z.number().finite(), nodeId: z.string().min(1),
   requestedOrigin: Origin, documentOrigin: Origin.optional(),
-  viewport: z.enum(['desktop', 'tablet', 'mobile']), capturedAt: z.number().int().nonnegative(),
+  viewport: BrowserViewportSchema, capturedAt: z.number().int().nonnegative(),
 }).strict();
 export type BrowserObservation = z.infer<typeof BrowserObservationSchema>;
 export type BrowserObservationOwner = Pick<BrowserObservation, 'taskId' | 'graphId' | 'graphCreatedAt' | 'nodeId'>;
@@ -29,11 +30,17 @@ function diagnosticKinds(consoleErrors: readonly string[], networkErrors: readon
 }
 
 /** Unknown/legacy observations do not acquire provenance from current configuration. */
-export function capturedBrowserFix(snapshot: ObservedSnapshot | undefined, owner: BrowserObservationOwner) {
+export function ownedBrowserObservation(snapshot: ObservedSnapshot | undefined, owner: BrowserObservationOwner): BrowserObservation | undefined {
   const parsed = BrowserObservationSchema.safeParse(snapshot?.browserObservation);
   if (!parsed.success) return;
   const o = parsed.data;
   if (o.taskId !== owner.taskId || o.graphId !== owner.graphId || o.graphCreatedAt !== owner.graphCreatedAt || o.nodeId !== owner.nodeId) return;
+  return o;
+}
+
+export function capturedBrowserFix(snapshot: ObservedSnapshot | undefined, owner: BrowserObservationOwner) {
+  const o = ownedBrowserObservation(snapshot, owner);
+  if (!o) return;
   const consoleCount = snapshot?.consoleErrors?.length ?? 0, networkCount = snapshot?.networkErrors?.length ?? 0;
   const status = snapshot?.httpStatus;
   if (!consoleCount && !networkCount && !(status && status >= 400)) return;

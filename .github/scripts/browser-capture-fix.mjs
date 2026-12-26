@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { hitSamples, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
+import { focused, hitSamples, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
 
 const btn = (scope, name) => scope.getByRole('button', { name, exact: true });
 const paint = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -28,7 +28,7 @@ export async function exerciseBrowserCaptureFix(browser, { url, projectRoot }, {
       const event = JSON.parse(String(msg)); if (event.type === 'subscribe' && event.taskId === taskId) sockets.add(socket);
     }));
     // The iframe, all reads and all mutations are intercepted. No probe, append or auto-run executes.
-    await page.route('https://*.invalid/**', route => route.fulfill({ contentType: 'text/html', body: '<p>Inert frame</p>' }));
+    await page.route('https://*.invalid/**', route => route.fulfill({ contentType: 'text/html', body: '<button id="page-first">First inert control</button><button id="page-last">Last inert control</button>' }));
     await page.route('**/api/**', async route => {
       const req = route.request(), path = new URL(req.url()).pathname;
       if (req.method() === 'GET') {
@@ -55,13 +55,14 @@ export async function exerciseBrowserCaptureFix(browser, { url, projectRoot }, {
       if (await collapse.isVisible()) await collapse.click();
       const fit = btn(page, zh ? '适应视图' : 'Fit view'); if (await fit.isVisible()) await fit.click();
     }
-    await open.focus(); await open.press('Enter');
+    await open.focus(); const opener = await open.elementHandle(); await open.press('Enter');
     const dialog = page.getByRole('dialog', { name: node.title }), address = dialog.getByRole('textbox', { name: zh ? '浏览器地址' : 'Browser address' });
     await dialog.getByText('Only A had this private exception', { exact: true }).waitFor();
     await address.fill('https://unvisited.invalid/private-path?secret=query');
     const fix = btn(dialog, zh ? '发给修复节点' : 'Send to Fix');
     assert((await hitSamples(fix)).center, 'Fix control must have a reachable center');
-    const response = page.waitForResponse(r => r.url().endsWith('/append'));
+    const response = page.waitForResponse(r => r.url().endsWith('/append'), { timeout: 30000 });
+    void response.catch(() => {});
     await fix.dblclick(); await arrived.promise;
     assert.equal(writes.length, 1);
     const body = writes[0][2];
@@ -69,6 +70,28 @@ export async function exerciseBrowserCaptureFix(browser, { url, projectRoot }, {
       assert.match(body.prompt, /unvisited.invalid\/private-path\?secret=query/);
       console.log('RED', locale, width, 'fix named unvisited draft while showing A');
     } else {
+      // A pending, explanatory aria-disabled button remains a native Tab
+      // stop. The previous shared Dialog trap omitted it and wrapped too soon.
+      const close = btn(dialog, zh ? '关闭' : 'Close');
+      await fix.waitFor(); assert.equal(await fix.getAttribute('aria-disabled'), 'true');
+      assert(await fix.evaluate(el => !el.disabled && el.tabIndex >= 0));
+      await close.focus(); await page.keyboard.press('Shift+Tab'); await focused(page, fix);
+      assert((await hitSamples(fix)).center);
+      await page.keyboard.press('Tab'); await focused(page, close);
+      await page.keyboard.press('Shift+Tab'); await focused(page, fix);
+      if (width === 1280) {
+        // Short diagnostics contributes no extra passive reading tab stop.
+        // Genuine reverse Tab leaves the parent and enters the actual
+        // browser content, and forward Tab comes back to the pending action.
+        const diagnostics = dialog.getByRole('region', { name: 'Page Diagnostics' });
+        assert.equal(await diagnostics.evaluate(el => el.tabIndex), -1);
+        const frame = page.frames().find(candidate => candidate.url().startsWith('https://start.invalid/'));
+        assert(frame, 'real nested fixture frame not loaded');
+        await page.keyboard.press('Shift+Tab');
+        await frame.waitForFunction(() => document.activeElement?.id === 'page-last');
+        await page.keyboard.press('Tab'); await focused(page, fix);
+      }
+      assert.equal(writes.length, 1, 'keyboard traversal activated the pending action');
       assert.equal(body.expectedBrowserObservationId, o.id);
       assert.equal(body.edgeKind, 'derives');
       assert.match(body.prompt, /Document origin: https:\/\/observed.invalid/);
@@ -84,7 +107,12 @@ export async function exerciseBrowserCaptureFix(browser, { url, projectRoot }, {
       await dialog.getByText(zh ? /此记录的来源未确认/ : /Capture source unconfirmed/).waitFor();
     }
     finish.resolve(); await response; await paint(page);
-    if (!legacy) assert.equal(await dialog.getByRole('alert').count(), 0, 'old result leaked into new capture');
+    if (!legacy) {
+      assert.equal(await dialog.getByRole('alert').count(), 0, 'old result leaked into new capture');
+      await btn(dialog, zh ? '关闭' : 'Close').focus();
+      await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' });
+      await page.waitForFunction(element => document.activeElement === element, opener);
+    }
     assert.deepEqual(errors, []); assert.equal(writes.length, 1);
     console.log(legacy ? 'Baseline observed' : 'GREEN', locale, width, 'no probe, node or model executed');
   } finally { finish.resolve(); await page.close(); }

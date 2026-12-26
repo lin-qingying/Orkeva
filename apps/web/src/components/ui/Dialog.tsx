@@ -18,24 +18,7 @@ export {
 export type { DialogLayer } from './dialog-layer';
 import type { DialogLayer } from './dialog-layer';
 
-const focusable = 'button, [href], input:not([type="hidden"]), select, textarea, [tabindex], [contenteditable="true"]';
-
-function isPresentFocusTarget(node: HTMLElement) {
-  return node.isConnected && !node.closest('[inert],[hidden]') && node.getClientRects().length > 0;
-}
-
-function isDisabledFocusTarget(node: HTMLElement) {
-  return node.matches(':disabled,[aria-disabled="true"]');
-}
-
-function isVisibleFocusTarget(node: HTMLElement) {
-  return isPresentFocusTarget(node) && !isDisabledFocusTarget(node);
-}
-
-function visibleTabStops(panel: HTMLElement) {
-  return [...panel.querySelectorAll<HTMLElement>(focusable)]
-    .filter(node => node.tabIndex >= 0 && isVisibleFocusTarget(node));
-}
+import { actionableDialogTabStops, isActionableDialogFocusTarget, isPresentDialogFocusTarget, nativeDialogTabStops } from './dialog-tab-order';
 
 type DialogName =
   | { hideHeader?: false; title: string; ariaLabel?: string }
@@ -120,18 +103,18 @@ export function Dialog({
     const { opener, awaitOpener } = opening.current;
     const first = () => {
       const preferred = panel.querySelector<HTMLElement>('[data-dialog-initial-focus]');
-      return preferred && isVisibleFocusTarget(preferred) ? preferred : visibleTabStops(panel)[0] ?? panel;
+      return preferred && isActionableDialogFocusTarget(preferred) ? preferred : actionableDialogTabStops(panel)[0] ?? panel;
     };
     const restoreInside = () => {
       const last = recentFocus.current;
-      (last && panel.contains(last) && isVisibleFocusTarget(last) ? last : first()).focus({ preventScroll: true });
+      (last && panel.contains(last) && isActionableDialogFocusTarget(last) ? last : first()).focus({ preventScroll: true });
     };
     const restoreVisibleInside = () => {
       const last = recentFocus.current;
       return restoreVisibleFocus(
         last && panel.contains(last) ? last : null,
         panel.querySelector<HTMLElement>('[data-dialog-initial-focus]'),
-        ...visibleTabStops(panel),
+        ...actionableDialogTabStops(panel),
         panelFocusTarget ? panelFocusTarget.current : panel,
       );
     };
@@ -167,7 +150,7 @@ export function Dialog({
           !isTopDialog(id) || ownedPortalFocus.current !== doc.activeElement) return;
       // A menu may handle Tab itself. Do not traverse from a separate DOM subtree.
       event.preventDefault();
-      const tabs = visibleTabStops(panel);
+      const tabs = nativeDialogTabStops(panel);
       focusWithinSurface(event.shiftKey ? tabs.at(-1) ?? panel : tabs[0] ?? panel, panel);
     };
     doc.addEventListener('focusin', focusIn);
@@ -204,14 +187,15 @@ export function Dialog({
         const destination = doc.hasFocus() ? exitFocus.current?.(doc) : null;
         if (destination && (!top || top.panel.contains(destination) || isOwnedDialogPortal(top.id, destination)) &&
             restoreVisibleFocus(destination)) return;
-        if (opener && isPresentFocusTarget(opener) &&
+        if (opener && isPresentDialogFocusTarget(opener) &&
             (!top || top.panel.contains(opener) || isOwnedDialogPortal(top.id, opener))) {
           // A confirmed native action may temporarily be ARIA-disabled
           // while its receipt is pending. Restore its exact existing focus
           // rather than treating it like a natively disabled/missing button.
-          // Initial focus and Tab traversal still exclude disabled actions.
+          // Automatic recovery excludes soft-disabled actions except this
+          // exact pending opener; native Tab retains their real order.
           const pendingOpener = opener.matches('[aria-busy="true"][aria-disabled="true"]:not(:disabled)');
-          if (!isDisabledFocusTarget(opener) || pendingOpener) {
+          if (isActionableDialogFocusTarget(opener) || pendingOpener) {
             opener.focus({ preventScroll: true });
             // A real focus() can be ignored during a just-revealed layout.
             // Retry only while the same eligible opener still leaves focus on body.
@@ -246,7 +230,7 @@ export function Dialog({
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Tab' && isTopDialog(id) && panelRef.current) {
         const panel = panelRef.current;
-        const tabs = visibleTabStops(panel);
+        const tabs = nativeDialogTabStops(panel);
         const active = document.activeElement;
         if (active === ownedPortalFocus.current) return;
         const first = tabs[0];

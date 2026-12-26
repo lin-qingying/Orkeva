@@ -1,12 +1,15 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { measureReadingScrollAxes, shouldFollowReadingEnd, type ReadingScrollAxes } from '../../subsystems/keybindings/native-reading-scroll';
 import { invalidateShortcutPresentation } from '../../subsystems/keybindings/runtime';
 
 /** A passive preview gets one native keyboard scroll target, and only while
  * its content actually overflows. Interactive forms/lists use their own controls. */
-export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey, followEnd = false }: {
+export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey, followEnd = false, viewportRef, id }: {
   label: string;
   children: ReactNode;
+  /** Optional public viewport handle for a caller's explicit panning controls. */
+  viewportRef?: Ref<HTMLDivElement>;
+  id?: string;
   className?: string;
   enabled?: boolean;
   /** New document/opening; never inherit a previously read document's offset. */
@@ -16,6 +19,7 @@ export function ScrollableReadingRegion({ label, children, className = '', enabl
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
+  useImperativeHandle(viewportRef, () => viewport.current!, []);
   const previousEnd = useRef<number>(undefined);
   const [axes, setAxes] = useState<ReadingScrollAxes>();
   const measure = () => {
@@ -62,7 +66,7 @@ export function ScrollableReadingRegion({ label, children, className = '', enabl
     };
   }, [enabled, children, followEnd]);
   useLayoutEffect(() => { invalidateShortcutPresentation(); }, [axes]);
-  return <div ref={viewport} role={enabled ? 'region' : undefined} aria-label={enabled ? label : undefined}
+  return <div ref={viewport} id={id} role={enabled ? 'region' : undefined} aria-label={enabled ? label : undefined}
     data-reading-scroll-region={enabled ? '' : undefined}
     tabIndex={enabled && axes ? 0 : -1}
     className={'min-w-0 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ' + className}>
