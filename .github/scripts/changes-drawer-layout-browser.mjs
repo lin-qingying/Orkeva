@@ -8,6 +8,51 @@ const labels = {
 };
 const paint = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
+const file = 'synthetic-diff.txt';
+const rawPatch = '@@ raw preview @@\n' + 'x'.repeat(1500);
+const patch = wide => [
+  `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`,
+  '@@ -1,2 +1,2 @@', '--- PREVIOUS_SQL_COMMENT', '+++ counter;', wide ? ' ' + 'long-context-'.repeat(120) : ' short',
+].join('\n');
+
+async function checkDiffReader(page, drawer, close, { locale, wide }) {
+  // Use the hunk heading to locate even the prior, unnamed overflow box.
+  const heading = drawer.getByText('@@ -1,2 +1,2 @@', { exact: true });
+  const facts = await heading.evaluate(el => {
+    let viewport = el.parentElement;
+    while (viewport && !['auto', 'scroll'].includes(getComputedStyle(viewport).overflowX)) viewport = viewport.parentElement;
+    const card = viewport?.parentElement;
+    return {
+      width: viewport?.clientWidth, content: viewport?.scrollWidth, tabIndex: viewport?.tabIndex,
+      counts: card?.querySelector('.tabular-nums')?.textContent,
+      removed: card?.textContent.includes('--- PREVIOUS_SQL_COMMENT'),
+      added: card?.textContent.includes('+++ counter;'),
+    };
+  });
+  const snapshot = await drawer.ariaSnapshot();
+  assert(facts.removed && facts.added && facts.counts === '+1-1'
+    && snapshot.includes('--- PREVIOUS_SQL_COMMENT') && snapshot.includes('+++ counter;'),
+    'Hunk edits must reach the visual and accessible diff with correct counts: ' + JSON.stringify(facts));
+  const region = drawer.getByRole('region', { name: (locale === 'zh-CN' ? '差异内容：' : 'Diff content: ') + file, exact: true });
+  assert.equal(await region.count(), 1);
+  assert.equal(facts.content > facts.width, wide, 'fixture geometry no longer exercises overflow');
+  assert.equal(facts.tabIndex, wide ? 0 : -1);
+  // Starting at the real initial focus, include only overflowing content
+  // in the tab cycle. No focus(), injected key event or script scrolling.
+  let reached = false;
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab');
+    if (await close.evaluate(el => el === document.activeElement)) break;
+    if (await region.evaluate(el => el === document.activeElement)) {
+      reached = true;
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(el => el.scrollLeft > 0 && el === document.activeElement, await region.elementHandle());
+    }
+  }
+  assert.equal(reached, wide);
+  await focused(page, close);
+}
+
 export async function exerciseChangesDrawerLayout(browser, { url, projectRoot }, { locale = 'en-US', width = 1280, overflowPath = false } = {}) {
   const text = labels[locale];
   const page = await makeIsolatedPage(browser, url, { viewport: { width, height: width < 500 ? 700 : 820 }, locale, hasTouch: width < 500 });
@@ -39,7 +84,7 @@ export async function exerciseChangesDrawerLayout(browser, { url, projectRoot },
       if (pathname.startsWith('/api/tasks/' + task.id + '/')) return route.fulfill({ json: { messages: [], revision: 0 } });
       if (pathname === '/api/projects/' + project.id + '/git-changes') {
         reads.push(pathname);
-        return route.fulfill({ json: { changes: [{ path: 'synthetic-diff.txt', status: 'M', staged: false }], diff: '' } });
+        return route.fulfill({ json: { changes: [{ path: file, status: 'M', staged: false }], diff: overflowPath ? '' : reads.length === 3 ? rawPatch : patch(reads.length === 1) } });
       }
       return route.continue();
     });
@@ -54,7 +99,7 @@ export async function exerciseChangesDrawerLayout(browser, { url, projectRoot },
     const close = button(drawer, text.close);
     const ide = button(drawer, text.ide);
     const checkHeader = async () => {
-      await drawer.getByText('synthetic-diff.txt', { exact: true }).waitFor();
+      await drawer.getByText(file, { exact: true }).first().waitFor();
       await paint(page);
       await focused(page, close);
       for (const [label, control] of [[text.ide, ide], [text.repo, button(drawer, text.repo)]]) {
@@ -99,15 +144,32 @@ export async function exerciseChangesDrawerLayout(browser, { url, projectRoot },
     };
     await changes.click();
     await checkHeader();
+    if (!overflowPath) await checkDiffReader(page, drawer, close, { locale, wide: true });
     await page.keyboard.press('Enter');
     await drawer.waitFor({ state: 'hidden' });
     await focused(page, changes);
     await changes.click();
     await checkHeader();
+    if (!overflowPath) {
+      await checkDiffReader(page, drawer, close, { locale, wide: false });
+      // Some artifacts have no git file headers. Their unaltered raw text is
+      // readable via the same native overflow mechanism.
+      await button(drawer, text.refresh).click();
+      const raw = drawer.getByRole('region', { name: locale === 'zh-CN' ? '差异内容' : 'Diff content', exact: true });
+      await raw.waitFor();
+      assert.equal(await raw.locator('pre').textContent(), rawPatch);
+      // Refresh can briefly disable its control; follow real Tab order
+      // rather than assuming refresh retained focus.
+      for (let i = 0; i < 12 && !(await raw.evaluate(el => document.activeElement === el)); i++)
+        await page.keyboard.press('Tab');
+      await focused(page, raw);
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(el => el.scrollLeft > 0, await raw.elementHandle());
+    }
     if (width < 500) await close.tap();
     else await close.click();
     await drawer.waitFor({ state: 'hidden' });
-    assert.equal(reads.length, 2);
+    assert.equal(reads.length, overflowPath ? 2 : 3);
     assert.deepEqual(writes, [], 'drawer exercise tried to mutate a user workspace');
     assert.deepEqual(errors, []);
     console.log('Changes drawer', locale, width, overflowPath ? 'long path' : 'official path', 'passed');

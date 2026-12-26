@@ -276,6 +276,8 @@ export const zhCN = {
   'project.newerSettingsUnsaved': '已保存，较新的修改尚未保存。',
 
   'changes.title': '变更与快照',
+  'changes.diffContent': '差异内容',
+  'changes.fileDiffContent': '差异内容：{file}',
   'changes.graphDiff': '节点变更',
   'changes.repoGit': '工作区 Git',
   'changes.checkpoints': '快照',

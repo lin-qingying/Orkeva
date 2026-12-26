@@ -1,56 +1,18 @@
 import { useMemo } from 'react';
 import { FileCode2 } from 'lucide-react';
-
-interface DiffFileBlock {
-  path: string;
-  additions: number;
-  deletions: number;
-  lines: Array<{ kind: 'hunk' | 'add' | 'del' | 'ctx'; text: string }>;
-}
-
-function parseUnifiedDiff(raw: string): DiffFileBlock[] {
-  const blocks: DiffFileBlock[] = [];
-  let current: DiffFileBlock | null = null;
-
-  for (const line of raw.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      const match = /^diff --git "?a\/.+?"? "?b\/(.+?)"?$/.exec(line.trim());
-      current = { path: match?.[1] ?? line.replace('diff --git ', ''), additions: 0, deletions: 0, lines: [] };
-      blocks.push(current);
-      continue;
-    }
-    if (!current) continue;
-    if (
-      line.startsWith('index ') ||
-      line.startsWith('new file mode') ||
-      line.startsWith('deleted file mode') ||
-      line.startsWith('--- ') ||
-      line.startsWith('+++ ')
-    ) {
-      continue;
-    }
-    if (line.startsWith('@@')) current.lines.push({ kind: 'hunk', text: line });
-    else if (line.startsWith('+')) {
-      current.additions++;
-      current.lines.push({ kind: 'add', text: line });
-    } else if (line.startsWith('-')) {
-      current.deletions++;
-      current.lines.push({ kind: 'del', text: line });
-    } else {
-      current.lines.push({ kind: 'ctx', text: line });
-    }
-  }
-  return blocks;
-}
+import { parseUnifiedDiff } from '@orkeva/shared';
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
+import { useI18n } from '../../subsystems/i18n';
 
 export function DiffViewer({ diff }: { diff: string }) {
+  const { t } = useI18n();
   const blocks = useMemo(() => parseUnifiedDiff(diff), [diff]);
 
   if (blocks.length === 0) {
     return (
-      <pre className="overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
-        {diff}
-      </pre>
+      <ScrollableReadingRegion label={t('changes.diffContent')} resetKey={diff} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+        <pre>{diff}</pre>
+      </ScrollableReadingRegion>
     );
   }
 
@@ -74,7 +36,7 @@ export function DiffViewer({ diff }: { diff: string }) {
             </div>
           </div>
 
-          <div className="overflow-x-auto py-1 font-mono text-[11px] leading-[1.55]">
+          <ScrollableReadingRegion label={t('changes.fileDiffContent', { file: block.path })} resetKey={diff} className="py-1 font-mono text-[11px] leading-[1.55]">
             {block.lines.map((line, i) => {
               const style =
                 line.kind === 'hunk'
@@ -94,7 +56,7 @@ export function DiffViewer({ diff }: { diff: string }) {
                 </div>
               );
             })}
-          </div>
+          </ScrollableReadingRegion>
         </div>
       ))}
     </div>

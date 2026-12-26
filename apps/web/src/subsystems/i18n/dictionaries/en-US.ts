@@ -278,6 +278,8 @@ export const enUS: Record<TranslationKey, string> = {
   'project.newerSettingsUnsaved': 'Saved. Newer changes are still unsaved.',
 
   'changes.title': 'Changes & Checkpoints',
+  'changes.diffContent': 'Diff content',
+  'changes.fileDiffContent': 'Diff content: {file}',
   'changes.graphDiff': 'Node diffs',
   'changes.repoGit': 'Working tree',
   'changes.checkpoints': 'Checkpoints',
