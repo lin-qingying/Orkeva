@@ -83,6 +83,9 @@ export async function exerciseKeybindingCaptureSave(browser, { url }, { locale =
     assert(await editor.isVisible(), 'Escape closed the pending save');
     rejectFirst.resolve();
     await editor.getByRole('alert').waitFor();
+    assert.equal(await settingsDialog.locator('[role=status]').filter({
+      hasText: zh ? '保存未成功。请检查连接后重试。' : 'Settings could not be saved. Check the connection and retry.',
+    }).count(), 0, 'still-owned modal error must not duplicate an independent retry');
     await page.waitForFunction(node => !node.disabled, await first.elementHandle());
     assert.equal(await first.getAttribute('data-shortcut-capture'), 'idle', 'rejected save reactivated capture without a gesture');
     assert.equal(await expression.inputValue(), 'F6', 'rejected save lost the captured draft');

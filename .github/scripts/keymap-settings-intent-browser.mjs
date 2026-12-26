@@ -15,7 +15,7 @@ const input = {
     unbind: '解绑', retry: /^重试保存：/, failed: '保存未成功。请检查连接后重试。',
     a: '打开设置', b: '切换侧边栏' },
 };
-export async function exerciseKeymapSettingsIntent(browser, { url }, { legacy = false } = {}) {
+export async function exerciseKeymapSettingsIntent(browser, { url }, { legacy = false, retiredEditorLegacy = false } = {}) {
   for (const locale of Object.keys(input)) {
     const zh = locale === 'zh-CN', labels = input[locale];
     const page = await browser.newPage({ viewport: { width: zh ? 392 : 1280, height: 820 }, locale, reducedMotion: 'reduce' });
@@ -136,6 +136,50 @@ export async function exerciseKeymapSettingsIntent(browser, { url }, { legacy = 
       await settings.getByRole('button', { name: labels.retry }).waitFor({ state: 'hidden' });
       assert.deepEqual(errors, []);
       console.log(locale + ' GREEN: rejected profile switch never redirects queued edit, independent retries save exact target');
+
+      // The dialog owns a distinct submitted draft. If its provisional scope
+      // disappears while queued, the dialog necessarily retires; its exact
+      // draft must remain independently retryable instead of disappearing.
+      current = { ...current, keymap: { version: 1, user: [], workspaces: [], activeProfileId: 'p1',
+        profiles: [{ id: 'p1', name: 'Fixture One', patches: [] }, { id: 'p2', name: 'Fixture Two', patches: [] }] } };
+      writes.length = 0;
+      firstReceipt = new Promise(resolve => { release = resolve; });
+      await open();
+      await settings.getByRole('button', { name: /^(?:Active shortcut scheme: |当前快捷键方案：)Fixture One/ }).click();
+      await page.getByRole('menuitemradio', { name: 'Fixture Two', exact: true }).click();
+      await wait(() => writes.length === 1, 'second profile selection is actually in flight');
+      await find('toggleSidebar');
+      await row('toggleSidebar').locator('[data-keymap-binding="toggleSidebar"]').click();
+      const editor = page.getByRole('dialog', { name: zh ? '键盘快捷键' : 'Keyboard Shortcut', exact: true });
+      await button(editor, zh ? '高级' : 'Advanced').click();
+      await editor.getByRole('textbox', { name: zh ? '快捷键表达式' : 'Shortcut expression', exact: true }).fill('F17');
+      await button(editor, zh ? '确定' : 'OK').click();
+      await button(editor, zh ? '保存中' : 'Saving…').waitFor();
+      release();
+      await editor.waitFor({ state: 'hidden' });
+      await settings.getByRole('button', { name: /^(?:Active shortcut scheme: |当前快捷键方案：)Fixture One/ }).waitFor();
+      if (retiredEditorLegacy) {
+        await failures.first().waitFor();
+        await frame(page);
+        assert.equal(writes.length, 1);
+        assert.equal(await failures.count(), 1, 'legacy retired editor no longer reproduces lost submitted draft');
+        console.log(locale + ' R61 RED: retired F17 editor disappears; only profile selection has independent retry, no wrong-profile PATCH');
+        continue;
+      }
+      await failures.nth(1).waitFor();
+      assert.equal(writes.length, 1, 'submitted editor intent was misrouted to old profile');
+      const retries = settings.getByRole('button', { name: labels.retry });
+      assert.equal(await retries.count(), 2, 'retired editor lost its independently retryable submitted draft');
+      await retries.first().click();
+      await wait(() => writes.length === 2, 'profile retry did not dispatch');
+      await failures.nth(1).waitFor({ state: 'hidden' });
+      await retries.click();
+      await wait(() => writes.length === 3, 'retired editor draft retry did not dispatch');
+      assert.deepEqual(writes[2].keymap.profiles[0].patches, []);
+      assert.equal(writes[2].keymap.profiles[1].patches[0]?.binding?.combo, 'F17');
+      await retries.waitFor({ state: 'hidden' });
+      assert.deepEqual(errors, []);
+      console.log(locale + ' GREEN: retired provisional-profile editor preserves exact F17 submitted draft and scope-specific retry');
     } finally { release(); await page.close(); }
   }
 }

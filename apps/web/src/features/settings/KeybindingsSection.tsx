@@ -18,7 +18,7 @@ import { macroBindingId, presentCommandMacro } from '../../subsystems/keybinding
 import {
   EMPTY_KEYMAP, MAX_KEYMAP_IMPORT_BYTES, exportKeymap, importKeymap, bindingComboForPlatform, resolveKeymapDefinitions, upsertKeymapPatch, resetKeymapPatch,
 } from '../../subsystems/keybindings/keymap';
-import { shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands, useShortcutWorkspace } from '../../subsystems/keybindings/runtime';
+import { currentShortcutWorkspace, shortcutPlatform, shortcutPlatformPatches, useShortcutExtensions, useShortcutCommands, useShortcutWorkspace } from '../../subsystems/keybindings/runtime';
 import { BindingCaptureButton } from './BindingCaptureButton';
 import { BindingEditor } from './BindingEditor';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
@@ -107,7 +107,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const menuId = useId();
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [editor, setEditor] = useState<KeymapBinding | null>(null);
-  const editorOwner = useRef<{ scope: KeymapEditScope; original: ReturnType<typeof resolveKeymapDefinitions>[number] | undefined } | null>(null);
+  const editorOwner = useRef<{ scope: KeymapEditScope; layerRevision: number; original: ReturnType<typeof resolveKeymapDefinitions>[number] | undefined } | null>(null);
   const resetOwner = useRef<KeymapEditScope | null>(null);
   const [failed, setFailed] = useState<{ id: number; intent: SettingsIntent; pending: boolean; label: string }[]>([]);
   const failureSequence = useRef(0);
@@ -126,7 +126,16 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const tree = useRef<KeybindingTreeHandle>(null);
   const launcher = useRef<HTMLElement | null>(null);
   const interval = settings.keybindingTapIntervalMs;
-  useEffect(() => { setEditor(null); }, [layer, workspaceId, map.activeProfileId]);
+  useEffect(() => {
+    if (!editorOwner.current) return;
+    // A scope transition ends this modal visit, but a submitted transaction
+    // may still settle after the dialog is gone.
+    editorOwner.current = null;
+    setEditor(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) restoreVisibleFocus(search.current);
+    });
+  }, [layer, workspaceId, map.activeProfileId]);
   const sourceLabel = (v: string) => knownSources[v as keyof typeof knownSources] ? t(knownSources[v as keyof typeof knownSources]) : v;
   const scopeLabel = (s: string) => s === 'file-picker' ? t('keybinding.scope.filePicker')
     : ['global', 'canvas', 'settings'].includes(s) ? t(('keybinding.scope.' + s) as TranslationKey) : s;
@@ -210,14 +219,15 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     environment: { platform, platformPatches: keymapInput.platformPatches,
       pluginPatches: keymapInput.pluginPatches, temporaryPatches: keymapInput.temporaryPatches },
   });
+  const showFailedIntent = (intent: SettingsIntent, label: string) => {
+    const id = ++failureSequence.current;
+    setFailed(previous => [...previous, { id, intent, pending: false, label }]);
+  };
   const persist = async (intent: SettingsIntent, reportFailure: string | false): Promise<boolean> => {
     try {
       if (await patchSettingsIntent(intent)) return true;
     } catch { /* Keep the initiating draft or show its retry action. */ }
-    if (reportFailure) {
-      const id = ++failureSequence.current;
-      setFailed(previous => [...previous, { id, intent, pending: false, label: reportFailure }]);
-    }
+    if (reportFailure) showFailedIntent(intent, reportFailure);
     return false;
   };
   const retry = async (entry: typeof failed[number]) => {
@@ -236,11 +246,11 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     });
   };
   const currentMap = () => useSettingsStore.getState().settings?.keymap ?? EMPTY_KEYMAP;
-  const saveRule = (binding: KeymapBinding, disable: string[]) => {
+  const saveRule = async (binding: KeymapBinding, disable: string[]) => {
     const owner = editorOwner.current;
-    if (!owner) return Promise.resolve(false);
+    if (!owner) return false;
     const conflicting = disable.filter(canReplace).map(id => definitions.find(rule => rule.id === id));
-    return persist(keymapLayerIntent(owner.scope, (current, view) => {
+    const intent = keymapLayerIntent(owner.scope, (current, view) => {
       // An editor opened from an optimistic binding must not reintroduce a
       // rejected or subsequently replaced version of that same binding.
       if (!settingsDataEqual(view.definitions.find(rule => rule.id === binding.id), owner.original)) return null;
@@ -250,7 +260,21 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         next = removeKeybinding(next, rule.id, view.inheritedIds);
       }
       return next;
-    }), false);
+    });
+    const accepted = await persist(intent, false);
+    // If this modal is still the owner, BindingEditor keeps the exact draft
+    // and its normal error action. A rejected earlier scope selection can
+    // retire it before settlement; retain its submitted intent separately
+    // rather than discard the only copy of a draft or repeat it silently.
+    if (!accepted && (editorOwner.current !== owner ||
+        layerRevision.current !== owner.layerRevision ||
+        currentMap().activeProfileId !== owner.scope.profileId ||
+        (currentShortcutWorkspace() ?? null) !== owner.scope.workspaceId)) {
+      const scopeName = owner.scope.layer === 'workspace' ? workspaceName ?? owner.scope.workspaceId :
+        owner.scope.layer === 'profile' ? activeProfile?.name ?? owner.scope.profileId : t(layerKeys.user);
+      showFailedIntent(intent, t('common.edit') + ': ' + (rows.get(binding.id)?.title ?? binding.commandId) + ' (' + scopeName + ')');
+    }
+    return accepted;
   };
   const selectProfile = async (id: string) => {
     if (id === (activeProfile?.id ?? '')) return;
@@ -317,7 +341,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     launcher.current = null;
     restoreVisibleFocus(trigger, search.current);
   };
-  const closeEditor = () => { setEditor(null); restoreLauncher(); };
+  const closeEditor = () => { editorOwner.current = null; setEditor(null); restoreLauncher(); };
   const closeSheet = () => { setSheet(null); restoreLauncher(); };
   const openSheet = (value: Sheet) => { rememberLauncher(); if (value === 'reset') { resetOwner.current = captureScope(); setResetFailed(false); } setSheet(value); };
   const openEditor = (row: Row, alternative = false, fromDetails = false) => {
@@ -325,7 +349,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     if (fromDetails) setSheet(null); else rememberLauncher();
     // The row shows an effective platform gesture; the editor needs the persisted fallback.
     const definition = definitions.find(binding => binding.id === row.binding.id);
-    editorOwner.current = { scope: captureScope(), original: alternative ? undefined : definition };
+    editorOwner.current = { scope: captureScope(), layerRevision: layerRevision.current, original: alternative ? undefined : definition };
     setEditor(alternative ? { ...row.binding, id: 'binding.' + crypto.randomUUID(), combo: '', platformCombos: undefined } :
       { ...row.binding, combo: definition?.combo ?? row.binding.combo });
   };
@@ -482,7 +506,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     {sheet === 'macro' && <Dialog open nested ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.macro')}>
       <div className="max-h-[70dvh] overflow-auto p-4">
         <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => {
-          editorOwner.current = { scope: captureScope(), original: definitions.find(rule => rule.id === binding.id) };
+          editorOwner.current = { scope: captureScope(), layerRevision: layerRevision.current, original: definitions.find(rule => rule.id === binding.id) };
           setSheet(null); setEditor(binding);
         }} save={async (macro, recordingBaseline) => {
           const baseline = recordingBaseline !== undefined ? recordingBaseline : macroFingerprint(currentMap().macros?.find(m => m.id === macro.id));
