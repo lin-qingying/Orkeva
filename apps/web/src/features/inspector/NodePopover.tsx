@@ -1,3 +1,4 @@
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { usePendingNodeDeletion } from '../canvas/node-delete-actions';
 import { ReviewProofFailureHistory } from './ReviewProofFailureHistory';
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
@@ -561,9 +562,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         exit {node.artifact.testResult.exitCode}
                       </span>
                     </div>
-                    <pre className="max-h-56 overflow-auto p-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
-                      {node.artifact.testResult.output}
-                    </pre>
+                    <ScrollableReadingRegion label={isZh ? '测试命令输出' : 'Test command output'}
+                      resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, node.latestRunId])}
+                      className="max-h-56 p-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <pre>{node.artifact.testResult.output}</pre>
+                    </ScrollableReadingRegion>
                   </div>
                 )}
 
@@ -636,9 +639,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                           )}
                         </div>
                         {f.snippet && (
-                          <pre className="max-h-36 overflow-auto p-2.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                            {f.snippet}
-                          </pre>
+                          <ScrollableReadingRegion label={isZh ? `文件片段：${f.path}` : `File snippet: ${f.path}`}
+                            resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, node.latestRunId, f.path])}
+                            className="max-h-36 p-2.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                            <pre>{f.snippet}</pre>
+                          </ScrollableReadingRegion>
                         )}
                       </div>
                     ))}
@@ -697,9 +702,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             </div>
 
             {showRawXml ? (
-              <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                {formatCompiledContextXml(compiledContext)}
-              </pre>
+              <ScrollableReadingRegion label={isZh ? '下次输入的 XML 预览' : 'Next input XML preview'}
+                resetKey={JSON.stringify([graph.id, graph.createdAt, node.id])}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                <pre>{formatCompiledContextXml(compiledContext)}</pre>
+              </ScrollableReadingRegion>
             ) : (
               <div className="space-y-2">
                 {incomingContextRows.map(({ edge, src }, index) => {
@@ -751,9 +758,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         </div>
 
                         {expanded && slice && (
-                          <pre className="max-h-36 overflow-auto border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] whitespace-pre-wrap text-[var(--text-secondary)]">
-                            {slice.content}
-                          </pre>
+                          <ScrollableReadingRegion label={(isZh ? '上下文预览：' : 'Context preview: ') + incomingActionTargets[index]}
+                            resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, edge.id])}
+                            className="max-h-36 border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                            <pre className="whitespace-pre-wrap">{slice.content}</pre>
+                          </ScrollableReadingRegion>
                         )}
                       </div>
                     );

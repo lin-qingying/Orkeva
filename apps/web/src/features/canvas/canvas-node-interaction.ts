@@ -1,3 +1,5 @@
+import { focusedReadingScrollAxes, nativeReadingScrollKey } from '../../subsystems/keybindings/native-reading-scroll';
+
 const nodeShell = '.react-flow__node[data-id]';
 const canvasBoundary = '[data-canvas-node-interaction]';
 const semanticControl = [
@@ -33,7 +35,13 @@ const temporaryMarkers = new WeakSet<Element>();
  * selection, and do not prevent default or stop propagation.
  */
 export function protectCanvasNodeControlKey(root: HTMLElement, target: EventTarget | null, key: string): boolean {
-  if (!canvasNodeKeys.has(key) || !isCanvasNodeControlTarget(target) || target.closest(canvasBoundary) !== root) return false;
+  if (!canvasNodeKeys.has(key) || !(target instanceof Element) || target.closest(canvasBoundary) !== root) return false;
+  // A focused passive reading viewport is also a native key owner, but
+  // only for a real overflow axis. Do not change the pointer hit/drag
+  // policy or give its nested controls the viewport's scroll ownership.
+  const ownsReadingKey = Boolean(target.closest(nodeShell) && target.ownerDocument.activeElement === target &&
+    nativeReadingScrollKey({ key }, focusedReadingScrollAxes(target)));
+  if (!isCanvasNodeControlTarget(target) && !ownsReadingKey) return false;
   const view = root.ownerDocument.defaultView;
   if (!view || target.closest('.nokey')) return true;
 

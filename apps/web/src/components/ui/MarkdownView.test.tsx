@@ -30,3 +30,21 @@ describe('Markdown code-copy action names', () => {
     }
   });
 });
+
+describe('Markdown reading semantics', () => {
+  it('preserves native heading levels 1–6 and native code, table and link semantics inside the shared reading region', () => {
+    const input = ['# One', '## Two', '### Three', '#### Four', '##### Five', '###### Six', '',
+      '```ts', 'fixture <code>', '```', '', '| A | B |', '| -- | -- |', '| [nested](https://fixture.invalid) | C |'].join('\n');
+    const html = renderToStaticMarkup(<MarkdownView content={input} replyNumber={1} />);
+    for (const [index, name] of ['One','Two','Three','Four','Five','Six'].entries()) {
+      const level = index + 1;
+      expect(html).toMatch(new RegExp(`<h${level}[^>]*>${name}</h${level}>`));
+    }
+    expect(html.match(/data-reading-scroll-region/g)).toHaveLength(2);
+    expect(html).toContain('<pre');
+    expect(html).toContain('<code>fixture &lt;code&gt;</code>');
+    expect(html).toContain('<table');
+    expect(html).toContain('<th');
+    expect(html).toContain('href="https://fixture.invalid"');
+  });
+});

@@ -1,3 +1,4 @@
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { useMemo } from 'react';
 import { ReviewProofFailureSchema, type Graph, type GraphNode, type ReviewProofFailure, type Run } from '@orkeva/shared';
 
@@ -32,7 +33,9 @@ export function ReviewProofFailureHistory({graph, node, runs, isZh}: {
     <summary className="cursor-pointer font-medium">{isZh ? '曾未取得的验证结果' : 'Verification results not received in past batches'} ({rows.length})</summary>
     <p>{isZh ? '这些批次中，此审查节点当时仍在等待指定的验证结果。这是来源执行的历史记录，不是当前状态或审查执行记录。' :
       'In these batches this Review was waiting for a result from the specified Verify. These are source attempt records, not current status or Review runs.'}</p>
-    <ul className="max-h-64 space-y-2 overflow-auto">{rows.map(({receipt:r, target, ended}) =>
+    <ScrollableReadingRegion label={isZh ? '未取得的验证结果记录' : 'Missing verification result records'}
+      resetKey={JSON.stringify([graph.id, graph.createdAt, node.id])} className="max-h-64">
+      <ul className="space-y-2">{rows.map(({receipt:r, target, ended}) =>
       <li key={r.sourceRunId} className="space-y-1 break-words border-t border-[var(--border-subtle)] pt-2">
         <p>{reasons[r.reason][isZh ? 0 : 1]}</p>
         <p className="text-[var(--text-secondary)]">{new Date(ended).toLocaleString(isZh ? 'zh-CN' : 'en')}</p>
@@ -43,5 +46,6 @@ export function ReviewProofFailureHistory({graph, node, runs, isZh}: {
           <dt>{isZh ? '当时的连线' : 'Recorded connection'}</dt><dd className="break-all">{target.edgeId} · verification → proof</dd>
         </dl>
       </li>)}</ul>
+    </ScrollableReadingRegion>
   </details>;
 }

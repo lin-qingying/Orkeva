@@ -1,3 +1,4 @@
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { useEffect, useId } from 'react';
 import { formatCompiledContextXml } from '@orkeva/core';
 import type { NodeInputManifest, Run } from '@orkeva/shared';
@@ -334,9 +335,11 @@ export function RunInputManifest({
       {run && (
         <details>
           <summary className="cursor-pointer font-medium">{local('已保存的编译包（不是最终请求）', 'Saved compiled packet (not the transport request)')}</summary>
-          <pre className="mt-2 max-h-36 overflow-auto rounded-lg bg-[var(--bg-input)] p-2 font-mono text-[10.5px]">
-            {formatCompiledContextXml(run.compiledContext)}
-          </pre>
+          <ScrollableReadingRegion label={local('已保存的编译包内容', 'Saved compiled packet content')}
+            resetKey={JSON.stringify([evidencePanelScope, run.id])}
+            className="mt-2 max-h-36 rounded-lg bg-[var(--bg-input)] p-2 font-mono text-[10.5px]">
+            <pre>{formatCompiledContextXml(run.compiledContext)}</pre>
+          </ScrollableReadingRegion>
         </details>
       )}
     </section>

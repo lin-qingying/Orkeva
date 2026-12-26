@@ -62,7 +62,7 @@ export async function exerciseConversationActionTargets(browser, { url, projectR
       const simple = zh ? '复制' : 'Copy';
       const copied = zh ? '已复制第 1 条回复中的第 2 个代码块' : 'Copied code block 2 in reply 1';
       const codeOwner = msg(1).locator('xpath=ancestor::*[@data-context-actions][1]');
-      const codeBlock = index => codeOwner.locator('pre').filter({ hasText: fences[index] }).locator('..');
+      const codeBlock = index => codeOwner.locator('pre').filter({ hasText: fences[index] }).locator('xpath=ancestor::div[.//button][1]');
       const first = btn(codeBlock(0), legacy ? simple : copyAction(1));
       const second = btn(codeBlock(1), legacy ? simple : copyAction(2));
       for (const [index, trigger] of [first, second].entries()) {

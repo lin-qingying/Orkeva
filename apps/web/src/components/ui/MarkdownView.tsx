@@ -3,6 +3,7 @@ import { Check, Copy } from 'lucide-react';
 import { platformBridge } from '../../services/platform-bridge';
 import { useI18n } from '../../subsystems/i18n';
 import { ActionButton } from './ActionButton';
+import { ScrollableReadingRegion } from './ScrollableReadingRegion';
 
 type Block =
   | { kind: 'code'; lang: string; content: string }
@@ -76,7 +77,7 @@ function parseMarkdownBlocks(raw: string): Block[] {
     }
 
     // Heading (handle empty trailing-space headings safely without infinite loops)
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       const text = heading[2]!.trim();
       if (text) {
@@ -126,7 +127,7 @@ function parseMarkdownBlocks(raw: string): Block[] {
       lines[i]!.trim() !== '' &&
       (paraLines.length === 0 ||
         (!lines[i]!.trim().startsWith('```') &&
-          !/^(#{1,4})\s+/.test(lines[i]!) &&
+          !/^(#{1,6})\s+/.test(lines[i]!) &&
           !/^\s*[-*•]\s+/.test(lines[i]!) &&
           !/^\s*\d+\.\s+/.test(lines[i]!) &&
           !lines[i]!.trimStart().startsWith('> ')))
@@ -242,9 +243,11 @@ function CodeBlock({ lang, content, number, replyNumber, artifactTarget }: {
           <span>{label}</span>
         </ActionButton>
       </div>
-      <pre className="overflow-x-auto p-2.5 font-mono text-[11px] leading-[1.55] text-[var(--text-secondary)]">
-        <code>{content}</code>
-      </pre>
+      <ScrollableReadingRegion label={(isZh ? '阅读' : 'Read') + target} resetKey={target}>
+        <pre className="p-2.5 font-mono text-[11px] leading-[1.55] text-[var(--text-secondary)]">
+          <code>{content}</code>
+        </pre>
+      </ScrollableReadingRegion>
     </div>
   );
 }
@@ -263,7 +266,11 @@ export function MarkdownView({
   className?: string;
 }) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content]);
-  let codeNumber = 0;
+  const { locale } = useI18n();
+  const isZh = locale === 'zh-CN';
+  const source = replyNumber !== undefined ? (isZh ? `第 ${replyNumber} 条回复` : `reply ${replyNumber}`) : artifactTarget;
+  const headings = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
+  let codeNumber = 0, tableNumber = 0;
 
   return (
     <div className={`space-y-2 break-words ${className}`}>
@@ -272,24 +279,28 @@ export function MarkdownView({
           case 'code':
             return <CodeBlock key={idx} lang={block.lang} content={block.content} number={++codeNumber}
               replyNumber={replyNumber} artifactTarget={artifactTarget} />;
-          case 'heading':
+          case 'heading': {
+            const Heading = headings[block.level - 1]!;
             return (
-              <div
+              <Heading
                 key={idx}
                 className={`font-semibold text-[var(--text-primary)] ${
                   block.level <= 2 ? 'text-[13.5px] pt-1' : 'text-[12.5px] pt-0.5'
                 }`}
               >
                 {renderInline(block.text)}
-              </div>
+              </Heading>
             );
+          }
           case 'hr':
             return <hr key={idx} className="my-2 border-t border-[var(--border-subtle)]" />;
-          case 'table':
+          case 'table': {
+            const number = ++tableNumber;
+            const label = isZh ? `阅读${source ? source + '中的' : ''}第 ${number} 个表格`
+              : `Read table ${number}${source ? ' in ' + source : ''}`;
             return (
-              <div
-                key={idx}
-                className="my-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
+              <ScrollableReadingRegion key={idx} label={label} resetKey={label}
+                className="my-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
               >
                 <table className="w-full text-left text-[12px]">
                   <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)]">
@@ -313,8 +324,9 @@ export function MarkdownView({
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </ScrollableReadingRegion>
             );
+          }
           case 'quote':
             return (
               <blockquote

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
 
 const deferred: Array<() => void> = [];
-type Part = 'canvas' | 'shell' | 'control' | 'svg' | 'chrome';
+type Part = 'canvas' | 'shell' | 'control' | 'svg' | 'chrome' | 'reader';
 
 // Minimal DOM topology for scope/cleanup tests. Actual selectors, trusted
 // keyboard propagation, geometry and React Flow writes are covered in Chromium.
@@ -12,7 +12,12 @@ class Child {
     add: (name: string) => this.markers.add(name),
     remove: (name: string) => this.markers.delete(name),
   };
-  readonly ownerDocument = { defaultView: { setTimeout: (fn: () => void) => deferred.push(fn) } };
+  readonly ownerDocument = { activeElement: null as Child | null, defaultView: {
+    setTimeout: (fn: () => void) => deferred.push(fn), HTMLElement: Child,
+    getComputedStyle: () => ({ overflowX: 'auto', overflowY: 'auto' }),
+  } };
+  clientWidth = 100; scrollWidth = 200; clientHeight = 100; scrollHeight = 100;
+  hasAttribute(name: string) { return name === 'data-reading-scroll-region' && this.part === 'reader'; }
   constructor(readonly part: Part, readonly parent?: Child) {}
   private parentWhere(fn: (node: Child) => boolean): Child | null {
     return fn(this) ? this : this.parent?.parentWhere(fn) ?? null;
@@ -72,6 +77,21 @@ describe('Canvas inner-control ownership', () => {
     expect(icon.markers.has('nokey')).toBe(true);
     deferred.shift()?.();
     expect(icon.markers.has('nokey')).toBe(false);
+  });
+
+  it('protects only the exact focused reading viewport and actual scroll axis, never its pointer surface', () => {
+    const { canvas, chrome } = makeTopology();
+    const reader = new Child('reader', chrome);
+    expect(isCanvasNodeControlTarget(reader.asDOM())).toBe(false);
+    expect(protectCanvasNodeControlKey(canvas.asDOM(), reader.asDOM(), 'ArrowRight')).toBe(false);
+    reader.ownerDocument.activeElement = reader;
+    expect(protectCanvasNodeControlKey(canvas.asDOM(), reader.asDOM(), 'ArrowDown')).toBe(false);
+    expect(protectCanvasNodeControlKey(canvas.asDOM(), reader.asDOM(), 'Tab')).toBe(false);
+    expect(protectCanvasNodeControlKey(canvas.asDOM(), reader.asDOM(), 'ArrowRight')).toBe(true);
+    expect(reader.markers.has('nokey')).toBe(true);
+    deferred.shift()?.();
+    reader.scrollWidth = reader.clientWidth;
+    expect(protectCanvasNodeControlKey(canvas.asDOM(), reader.asDOM(), 'ArrowRight')).toBe(false);
   });
 
   it('never cleans a permanent marker or crosses another Canvas boundary', () => {

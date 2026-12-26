@@ -1,3 +1,4 @@
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from '../canvas/review-document-edge-presentation';
 import { EdgeCutButton } from '../canvas/EdgeCutButton';
 import { useId, useMemo, type Ref, type KeyboardEvent } from 'react';
@@ -154,9 +155,10 @@ export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose,
               <span>{t('inspector.edgePayload')}</span>
               <span className="tabular-nums font-mono">{formatTokens(extracted.tokens)}</span>
             </div>
-            <pre className="max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 font-mono text-[10.5px] whitespace-pre-wrap text-[var(--text-secondary)]">
-              {extracted.content}
-            </pre>
+            <ScrollableReadingRegion label={t('inspector.edgePayload')} resetKey={JSON.stringify([graph.id, graph.createdAt, edge.id, edge.payloadMode])}
+              className="max-h-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+              <pre className="whitespace-pre-wrap">{extracted.content}</pre>
+            </ScrollableReadingRegion>
           </div>
         )}
       </div>
