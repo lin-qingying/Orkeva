@@ -1,4 +1,4 @@
-import { AutoFileReadOriginsSchema, isContextEdge, networkDiagnosticOrigin } from '@orkeva/shared';
+import { AutoFileReadOriginsSchema, DatabaseObservationSchema, isContextEdge, networkDiagnosticOrigin } from '@orkeva/shared';
 import type {
   CompiledContext,
   ContextSlice,
@@ -92,7 +92,12 @@ export function extractEdgePayload(
     const lines: string[] = [`[Tool:${cfg?.toolKind ?? 'tool'}] ${sourceNode.title}`];
     const details = mode === 'full';
     const diagnostics = mode === 'summary' || mode === 'error' || details;
-    if (diagnostics && snap) lines.push(`Status: ${snap.status}`);
+    // Database/HTTP inputs are editable independently of their last result.
+    // Keep the projected status inside the recorded snapshot section, never
+    // as an apparent outcome of the current (possibly newer) configuration.
+    if (diagnostics && snap && cfg?.toolKind !== 'database' && cfg?.toolKind !== 'http_client') {
+      lines.push(`Status: ${snap.status}`);
+    }
     if (cfg?.toolKind === 'terminal') {
       if (details && cfg.command) lines.push(`Command: ${cfg.command}`);
       if (snap?.ports?.length) lines.push(`Detected ports: ${snap.ports.map((p) => `:${p}`).join(', ')}`);
@@ -110,8 +115,12 @@ export function extractEdgePayload(
           } else {
             const method = cfg.method ?? 'GET';
             const knownMethod = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(method);
-            lines.push(`Request: ${knownMethod ? method : 'HTTP'} ${origin}`);
+            lines.push(`Current configured request: ${knownMethod ? method : 'HTTP'} ${origin}`);
           }
+        }
+        if (cfg.toolKind === 'http_client' && snap) {
+          lines.push('', 'Recorded HTTP snapshot (request source not verified against current configuration):',
+            `Status: ${snap.status}`);
         }
         if (snap?.httpStatus != null) lines.push(`HTTP ${snap.httpStatus} (${snap.latencyMs ?? 0}ms)`);
         if (snap?.consoleErrors?.length) lines.push('', ...snap.consoleErrors);
@@ -120,11 +129,22 @@ export function extractEdgePayload(
       if (snap?.screenshotUrl) lines.push(`Screenshot asset: ${snap.screenshotUrl}`);
       if (snap?.responsePreview) lines.push('', snap.responsePreview);
     } else if (cfg?.toolKind === 'database') {
-      if (details && cfg.dbPath) lines.push(`Database: ${cfg.dbPath}`);
+      if (details && cfg.dbPath) lines.push(`Current configured database: ${cfg.dbPath}`);
+      if (details && cfg.sql) lines.push(`Current configured SQL: ${cfg.sql}`);
+      if (diagnostics && snap) {
+        // This synchronous projection lacks the full graph/target verification;
+        // an observation's presence alone cannot attest equality with the
+        // current database path or SQL. Never forward its raw identifiers.
+        const capture = DatabaseObservationSchema.safeParse(sourceNode.toolSnapshot?.databaseObservation);
+        const hasCapture = capture.success && capture.data.nodeId === sourceNode.id;
+        lines.push('', hasCapture
+          ? 'Recorded database snapshot (source not verified against current configuration):'
+          : 'Recorded database snapshot (source unknown; current configuration is not provenance):',
+          `Status: ${snap.status}`);
+      }
       if (snap?.tables?.length) {
         lines.push('Tables:', ...snap.tables.map((t) => `- ${t.name}(${t.columns.join(', ')})`));
       }
-      if (details && cfg.sql) lines.push(`SQL: ${cfg.sql}`);
       if (snap?.rowsTruncated) lines.push('Query result limited to a preview; total row count was not calculated.');
       else if (!details && snap?.rowCount != null) lines.push(`Rows: ${snap.rowCount}`);
       if (snap?.columns?.length && snap.rows) {
