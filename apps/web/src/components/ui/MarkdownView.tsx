@@ -208,7 +208,7 @@ export function MarkdownView({
             );
           case 'ol':
             return (
-              <ol key={idx} className="list-decimal space-y-1 pl-4">
+              <ol key={idx} start={block.start} className="list-inside list-decimal space-y-1 pl-1">
                 {block.items.map((item, j) => (
                   <li key={j}>{renderInline(item)}</li>
                 ))}

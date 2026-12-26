@@ -73,6 +73,7 @@ import { exerciseConversationHistoryConfirmation } from './conversation-history-
 import { exerciseChatInstanceConflict } from './chat-instance-conflict-browser.mjs';
 import { exerciseHistoryEditOwnership } from './history-edit-ownership-browser.mjs';
 import { exerciseMarkdownReading } from './markdown-reading-browser.mjs';
+import { exerciseMarkdownOrderedLists } from './markdown-ordered-lists-browser.mjs';
 import { exerciseMarkdownFences } from './markdown-fences-browser.mjs';
 import { exerciseConversationComposerFit } from './conversation-composer-fit-browser.mjs';
 import { exerciseConversationActionTargets, exerciseConversationCodeFences } from './conversation-action-targets-browser.mjs';
@@ -513,6 +514,7 @@ try {
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });
     await exerciseMarkdownReading(browser, { url, projectRoot: latest });
     await exerciseMarkdownFences(browser, { url, projectRoot: latest });
+    await exerciseMarkdownOrderedLists(browser, { url });
     await exerciseConversationComposerFit(browser, { url, projectRoot: latest });
     await exerciseConversationHistoryConfirmation(browser, { url, projectRoot: latest });
     await exerciseChatInstanceConflict(browser, { url, projectRoot: latest });

@@ -38,7 +38,7 @@ export type MarkdownBlock =
   | { kind: 'table'; headers: string[]; rows: string[][] }
   | { kind: 'hr' }
   | { kind: 'ul'; items: string[] }
-  | { kind: 'ol'; items: string[] }
+  | { kind: 'ol'; start: number; items: string[] }
   | { kind: 'quote'; text: string }
   | { kind: 'paragraph'; text: string };
 
@@ -49,6 +49,34 @@ function splitTableRow(line: string): string[] {
     .replace(/\|$/, '')
     .split('|')
     .map((c) => c.trim());
+}
+
+interface OrderedListMarker {
+  start: number;
+  delimiter: '.' | ')';
+  text: string;
+}
+
+// MarkdownView is a top-level, single-line-item reader, not a nested list
+// parser. Recognize CommonMark's ordered marker syntax (1–9 ASCII digits,
+// . or ), up to three leading spaces, ASCII space/tab or end of line).
+// Leading zeroes and the number 0 are legal. The first marker sets the
+// list start; subsequent markers are conventional sequential numbering.
+function orderedListMarker(line: string): OrderedListMarker | undefined {
+  const match = /^ {0,3}([0-9]{1,9})([.)])(?:[ \t]+(.*)|$)/.exec(line);
+  if (!match) return undefined;
+  return {
+    start: Number(match[1]),
+    delimiter: match[2] === '.' ? '.' : ')',
+    text: match[3] ?? '',
+  };
+}
+
+// A non-1 ordered marker or an empty item cannot interrupt a paragraph.
+// At a new block either marker is accepted, including starts such as 0 or 7.
+function orderedListInterruptsParagraph(line: string): boolean {
+  const marker = orderedListMarker(line);
+  return marker?.start === 1 && marker.text.length > 0;
 }
 
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
@@ -140,14 +168,23 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
+    // Ordered list. Different marker styles begin different lists; blank
+    // lines between otherwise compatible single-line items don't restart
+    // numbering. Other blocks retain their own parsing/precedence.
+    const ordered = orderedListMarker(line);
+    if (ordered) {
       const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) {
-        items.push(lines[i]!.replace(/^\s*\d+\.\s+/, ''));
+      while (i < lines.length) {
+        const marker = orderedListMarker(lines[i]!);
+        if (!marker || marker.delimiter !== ordered.delimiter) break;
+        items.push(marker.text);
         i++;
+        let next = i;
+        while (next < lines.length && !lines[next]!.trim()) next++;
+        if (next > i && next < lines.length &&
+            orderedListMarker(lines[next]!)?.delimiter === ordered.delimiter) i = next;
       }
-      blocks.push({ kind: 'ol', items });
+      blocks.push({ kind: 'ol', start: ordered.start, items });
       continue;
     }
 
@@ -160,7 +197,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
         (!openingFence(lines[i]!) &&
           !/^(#{1,6})\s+/.test(lines[i]!) &&
           !/^\s*[-*•]\s+/.test(lines[i]!) &&
-          !/^\s*\d+\.\s+/.test(lines[i]!) &&
+          !orderedListInterruptsParagraph(lines[i]!) &&
           !lines[i]!.trimStart().startsWith('> ')))
     ) {
       paraLines.push(lines[i]!);
