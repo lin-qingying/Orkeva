@@ -130,6 +130,7 @@ export async function exerciseChangesDrawerLayout(browser, { url, projectRoot },
       });
       assert(pathGeometry.withinWidth, 'path glyphs overflow their horizontal boundary');
       assert(pathGeometry.scrollWidth <= pathGeometry.width + 1, 'path introduced horizontal overflow');
+      assert.equal(await region.evaluate(node => node.tabIndex), overflowPath ? 0 : -1, 'only actual path overflow should add a keyboard stop');
       if (overflowPath) {
         assert(pathGeometry.scrollHeight > pathGeometry.height, 'long path fixture must require keyboard scrolling');
         await page.keyboard.press('Tab');
@@ -138,6 +139,11 @@ export async function exerciseChangesDrawerLayout(browser, { url, projectRoot },
         await page.waitForFunction(node => node.scrollTop > 0, await region.elementHandle());
         // Even scrolling the entire path never moves the header actions.
         assert.equal((await hitSamples(close)).hits, 9);
+        await page.keyboard.press('Shift+Tab');
+        await focused(page, close);
+      } else {
+        await page.keyboard.press('Tab');
+        assert(!(await region.evaluate(node => node === document.activeElement)), 'a short path unexpectedly consumed Tab');
         await page.keyboard.press('Shift+Tab');
         await focused(page, close);
       }

@@ -4,6 +4,8 @@ import { ExternalLink, FileDiff, GitBranch, History, RefreshCw, RotateCcw, X } f
 import { isCurrentActiveProjectScope, useActiveProjectScope } from '../projects/active-project-scope';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
+import { FullPathText } from '../../components/ui/FullPathText';
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { Dialog } from '../../components/ui/Dialog';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
@@ -178,10 +180,10 @@ export function ChangesDrawer() {
             </div>
           </div>
           {activeProject && (
-            <div role="region" aria-label={t('project.pathLabel')} tabIndex={0}
-              className="mt-1 max-h-24 min-w-0 select-text overflow-y-auto break-all rounded-sm font-mono text-[11px] text-[var(--text-muted)] focus-visible:outline-1 focus-visible:outline-[var(--accent)]">
-              {activeProject.repoPath}
-            </div>
+            <ScrollableReadingRegion label={t('project.pathLabel')} resetKey={activeProject.repoPath}
+              className="mt-1 max-h-24 rounded-sm font-mono text-[11px] text-[var(--text-muted)]">
+              <FullPathText path={activeProject.repoPath} />
+            </ScrollableReadingRegion>
           )}
         </div>
 

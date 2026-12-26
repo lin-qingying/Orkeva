@@ -1,3 +1,4 @@
+import { exerciseStoragePathLayout } from './storage-path-layout-browser.mjs';
 import { exerciseTaskMoveReceipts } from './task-move-receipt-browser.mjs';
 import { exerciseComposerSendShortcut } from './composer-send-shortcut-browser.mjs';
 import { exerciseShortcutContrast } from './shortcut-contrast-browser.mjs';
@@ -543,7 +544,10 @@ try {
     await exerciseModelCurrency(browser, { url });
     await exerciseMcpRemovalTargets(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseMcpCatalogOwnership(browser, { url }, locale);
-    for (const locale of ['en-US', 'zh-CN']) await exerciseStorageOwnership(browser, { url }, locale);
+    for (const locale of ['en-US', 'zh-CN']) {
+      await exerciseStorageOwnership(browser, { url }, locale);
+      await exerciseStoragePathLayout(browser, { url }, { locale });
+    }
     await exerciseModelPricing(browser, { url });
     await exerciseModelPricingResetTargets(browser, { url });
     await exerciseModelPricingRecovery(browser, { url });

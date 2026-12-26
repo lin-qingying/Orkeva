@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createActionLeases } from '../../components/ui/action-leases';
 import type { DiskStorageOverview, StorageCategoryId } from '@orkeva/shared';
 import { FolderOpen, HardDrive, RefreshCw, Trash2 } from 'lucide-react';
-import { Button } from '../../components/ui/Button';
+import { FullPathText } from '../../components/ui/FullPathText';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { FieldRow, SectionCard } from '../../components/ui/SectionCard';
 import { apiClient } from '../../services/api-client';
@@ -89,14 +89,14 @@ export function StorageSection() {
   };
 
   return (
-    <div className="space-y-5">
-      <div role="region" aria-label={t('settings.storage.totalUsed')} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+    <div className="min-w-0 space-y-5">
+      <div role="region" aria-label={t('settings.storage.totalUsed')} className="min-w-0 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+          <div className="flex min-w-0 max-w-full items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
               <HardDrive className="h-5 w-5" strokeWidth={1.6} />
             </span>
-            <div>
+            <div className="min-w-0 [overflow-wrap:anywhere]">
               <div className="text-[12px] text-[var(--text-muted)]">
                 {t('settings.storage.totalUsed')}
               </div>
@@ -106,13 +106,13 @@ export function StorageSection() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <ActionButton label={failed ? t('settings.storage.retryScan') : t('settings.storage.rescan')}
-              icon={<RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />} variant="secondary" size="sm"
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" touchTarget="comfortable"
               aria-disabled={scanning || cleaningId !== null} className="aria-disabled:opacity-40 aria-disabled:cursor-default"
               onClick={scan} />
             <ActionButton label={t('settings.storage.openFolder')} icon={<FolderOpen className="h-3.5 w-3.5" />}
-              variant="secondary" size="sm" aria-disabled={openingFolder}
+              variant="secondary" size="sm" touchTarget="comfortable" aria-disabled={openingFolder}
               className="aria-disabled:opacity-40 aria-disabled:cursor-default" onClick={() => void openFolder()} />
           </div>
         </div>
@@ -149,9 +149,9 @@ export function StorageSection() {
 
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--text-secondary)]">
             {overview.categories.map((cat) => (
-              <span key={cat.id} className="inline-flex items-center gap-1.5">
+              <span key={cat.id} className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
                 <span
-                  className="h-2 w-2 rounded-full"
+                  className="h-2 w-2 shrink-0 rounded-full"
                   style={{ backgroundColor: CATEGORY_COLOR[cat.id] }}
                 />
                 <span>{catTitle(cat.id)}</span>
@@ -164,8 +164,8 @@ export function StorageSection() {
         </div>}
 
         {overview && (
-          <div className="mt-4 border-t border-[var(--border-subtle)] pt-3 font-mono text-[11px] text-[var(--text-muted)]">
-            {t('settings.storage.location', { path: overview.rootPath })}
+          <div className="mt-4 min-w-0 border-t border-[var(--border-subtle)] pt-3 font-mono text-[11px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap">{t('settings.storage.location', { path: '' })}</span><FullPathText path={overview.rootPath} />
           </div>
         )}
       </div>
@@ -177,12 +177,12 @@ export function StorageSection() {
           const isCleaning = cleaningId === cat.id;
           return (
             <div key={cat.id} role="group" aria-label={catTitle(cat.id)} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-              <div className="flex min-w-0 items-start gap-3">
+              <div className="flex min-w-0 max-w-full items-start gap-3">
                 <span
                   className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: CATEGORY_COLOR[cat.id] }}
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 [overflow-wrap:anywhere]">
                   <div className="text-[13px] font-medium text-[var(--text-primary)]">
                     {catTitle(cat.id)}
                   </div>
@@ -195,8 +195,8 @@ export function StorageSection() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-3">
-                <span className="tabular-nums font-mono text-[12.5px] font-medium text-[var(--text-primary)]">
+              <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-3">
+                <span className="min-w-0 [overflow-wrap:anywhere] tabular-nums font-mono text-[12.5px] font-medium text-[var(--text-primary)]">
                   {formatBytes(cat.bytes)}
                 </span>
                 {cat.cleanable && cleanupId && (
@@ -216,9 +216,7 @@ export function StorageSection() {
           label={t('settings.storage.resetPrefs')}
           description={t('settings.storage.resetPrefsDesc')}
           control={
-            <Button variant="danger" size="xs" onClick={() => setConfirmReset(true)}>
-              {t('settings.storage.resetBtn')}
-            </Button>
+            <ActionButton variant="danger" size="xs" touchTarget="comfortable" label={t('settings.storage.resetBtn')} onClick={() => setConfirmReset(true)} />
           }
         />
       </SectionCard>
