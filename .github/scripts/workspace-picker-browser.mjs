@@ -34,6 +34,7 @@ import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-brows
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseOrdinarySendReceipt } from './ordinary-send-receipt-browser.mjs';
 import { exerciseLastTaskStartup } from './last-task-startup-browser.mjs';
+import { exerciseSidebarRenameReceipts } from './sidebar-rename-receipt-browser.mjs';
 import { exerciseTaskSelectionAndProjectRetry } from './task-activation-project-loading-browser.mjs';
 import { exerciseTaskReadRecovery } from './task-read-recovery-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
@@ -447,6 +448,7 @@ try {
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseFilePreviewReading(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseLastTaskStartup(browser, { url }, locale);
+    for (const locale of ['en-US', 'zh-CN']) await exerciseSidebarRenameReceipts(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskSelectionAndProjectRetry(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskReadRecovery(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });

@@ -1,7 +1,7 @@
 import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
 import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
-import { useEditorComposition } from '../components/ui/editor-composition';
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { InlineRename, useInlineRename } from '../components/ui/InlineRename';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
   Archive,
@@ -39,7 +39,6 @@ import {
 } from '../components/ui/ContextMenu';
 import { Dialog } from '../components/ui/Dialog';
 import { restoreVisibleFocus } from '../components/ui/focus-visibility';
-import { consumeOwnedEscape } from '../components/ui/native-activation';
 import { ActionButton, ContextActionGroup, IconButton } from '../components/ui/ActionButton';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { apiClient } from '../services/api-client';
@@ -88,8 +87,7 @@ type MenuOwner = { kind: 'task'; task: TaskSummary } | { kind: 'project'; projec
 type MenuState = MenuOwner & { opening: ContextMenuOpening | AnchoredContextMenuOpening };
 
 export function Sidebar() {
-  const renameComposition = useEditorComposition();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -119,12 +117,17 @@ export function Sidebar() {
   const [menuState, setMenuState] = useState<MenuState | null>(null);
   const rowMenuId = useId();
   const rowMenuFallback = useRef<HTMLButtonElement>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
-  const [projectRenameDraft, setProjectRenameDraft] = useState('');
-  const renameOrigins = useRef<Partial<Record<MenuOwner['kind'], { id: string; opener?: HTMLElement | null; task?: TaskSummary; project?: Project }>>>({});
-  const cancelledRename = useRef<{ field: HTMLInputElement; opener?: HTMLElement | null }>(null);
+  const rename = useInlineRename(() => rowMenuFallback.current);
+  const taskRenameKey = (task: TaskSummary) => 'task:' + taskRecordKey(task);
+  const projectRenameKey = (project: Project) => 'project:' + projectActionKey(project);
+  useLayoutEffect(() => rename.retain(new Set([
+    ...tasks.map(taskRenameKey), ...projects.map(projectRenameKey),
+  ])), [tasks, projects]);
+  const renameEditorLabels = {
+    retryLabel: locale === 'zh-CN' ? '重试重命名' : 'Retry rename',
+    failureLabel: locale === 'zh-CN' ? '未能保存名称。可重试或取消。' : 'Could not save name. Retry or cancel.',
+    cancelLabel: t('common.cancel'),
+  };
   const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
   const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
@@ -170,65 +173,6 @@ export function Sidebar() {
     void activateTask(task);
   };
 
-  const finishRename = (kind: MenuOwner['kind'], id: string, field?: HTMLInputElement) => {
-    const origin = renameOrigins.current[kind];
-    if (origin?.id !== id) return false;
-    delete renameOrigins.current[kind];
-    if (field && field.ownerDocument.activeElement === field) cancelledRename.current = { field, opener: origin.opener };
-    if (kind === 'task') setRenamingId(null);
-    else setRenamingProjectId(null);
-    return true;
-  };
-
-  useLayoutEffect(() => {
-    const request = cancelledRename.current;
-    if (!request) return;
-    cancelledRename.current = null;
-    const doc = request.field.ownerDocument;
-    // Only explicit cancellation requests focus restoration. Never replace
-    // focus already transferred to another control (e.g. a pointer click).
-    if (!request.field.isConnected && doc.hasFocus() && doc.activeElement === doc.body) {
-      restoreVisibleFocus(request.opener, rowMenuFallback.current);
-    }
-  }, [renamingId, renamingProjectId]);
-
-  const handleRenameKey = (event: KeyboardEvent<HTMLInputElement>, kind: MenuOwner['kind'], id: string) => {
-    if (event.defaultPrevented || renameComposition.isProtected(event)) return;
-    const decision = renameComposition.plainEnterDecision(event);
-    if (decision !== 'pass') {
-      event.preventDefault();
-      if (decision === 'activate') event.currentTarget.blur();
-    } else if (event.key === 'Escape' && consumeOwnedEscape(event)) {
-      finishRename(kind, id, event.currentTarget);
-    }
-  };
-
-  const commitRename = async (taskId: string) => {
-    const expected = renameOrigins.current.task?.task;
-    if (!expected || !finishRename('task', taskId)) return;
-    const trimmed = renameDraft.trim();
-    if (!trimmed) return;
-    try {
-      await updateTask(taskId, { title: trimmed }, expected);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
-    }
-  };
-
-  const commitProjectRename = async (projectId: string) => {
-    const expected = renameOrigins.current.project?.project;
-    if (!expected || !finishRename('project', projectId)) return;
-    const trimmed = projectRenameDraft.trim();
-    if (!trimmed) return;
-    const project = projects.find((p) => p.id === projectId);
-    if (!project || !sameProjectRecord(project, expected) || project.name === trimmed) return;
-    try {
-      await updateProject(projectId, { name: trimmed });
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
-    }
-  };
-
   const handleArchive = async (task: TaskSummary) => {
     const key = taskRecordKey(task);
     const current = useTaskStore.getState().tasks.find(candidate => sameTaskRecord(candidate, task));
@@ -263,9 +207,11 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
-                renameOrigins.current.task = { id: task.id, task, opener: menuState.opening.returnFocus };
-                setRenamingId(task.id);
-                setRenameDraft(task.title);
+                const read = () => useTaskStore.getState().tasks.find(item => sameTaskRecord(item, task))?.title;
+                rename.begin(taskRenameKey(task), menuState.opening.returnFocus ?? null, read, async title => {
+                  const receipt = await updateTask(task.id, { title }, task);
+                  return sameTaskRecord(receipt, task) && receipt.title === title;
+                });
               },
             },
             {
@@ -318,9 +264,12 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
-                renameOrigins.current.project = { id: project.id, project, opener: menuState.opening.returnFocus };
-                setRenamingProjectId(project.id);
-                setProjectRenameDraft(project.name);
+                const read = () => useProjectStore.getState().projects.find(item => sameProjectRecord(item, project))?.name;
+                rename.begin(projectRenameKey(project), menuState.opening.returnFocus ?? null, read, async name => {
+                  if (read() === undefined) return false;
+                  const receipt = await updateProject(project.id, { name });
+                  return Boolean(receipt && sameProjectRecord(receipt, project) && receipt.name === name);
+                });
               },
             },
             {
@@ -345,13 +294,14 @@ export function Sidebar() {
   const renderTaskRow = (task: TaskSummary, taskTarget: string, projectTarget: string): ReactNode => {
     const active = route.kind === 'task' && route.taskId === task.id;
     const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'task' && menuState.task.id === task.id);
-    const isRenaming = renamingId === task.id;
+    const editing = rename.get(taskRenameKey(task));
+    const isRenaming = Boolean(editing);
     const status = STATUS_META[task.status];
     const StatusIcon = status?.icon;
 
     return (
       <ContextActionGroup
-        key={task.id}
+        key={taskRenameKey(task)}
         style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
         onClick={() => {
           if (!isRenaming) handleOpenTask(task);
@@ -365,25 +315,7 @@ export function Sidebar() {
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         }`}
       >
-        {isRenaming && (
-          <input
-            type="text"
-            autoFocus
-            aria-label={t('common.rename') + ': ' + task.title}
-            value={renameDraft}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => setRenameDraft(e.target.value)}
-            onFocus={(e) => e.currentTarget.select()}
-            {...renameComposition.bindings}
-            onBlur={event => {
-              const provisional = renameComposition.isActive(event.currentTarget);
-              renameComposition.bindings.onBlur(event);
-              if (!provisional) void commitRename(task.id);
-            }}
-            onKeyDown={event => handleRenameKey(event, 'task', task.id)}
-            className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-          />
-        )}
+        {editing && <InlineRename session={editing} label={t('common.rename') + ': ' + task.title} {...renameEditorLabels} />}
         {/* Keep the live row triggers mounted so Escape can return to the exact opener. */}
         <ActionButton label={task.title} tooltip={false} variant="plain"
           hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}
@@ -533,7 +465,8 @@ export function Sidebar() {
                 const projectTarget = projectTargets[projectIndex]!;
                 const isExpanded = expandedProjectIds[proj.id] ?? false;
                 const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'project' && menuState.project.id === proj.id);
-                const isRenamingProject = renamingProjectId === proj.id;
+                const projectEditing = rename.get(projectRenameKey(proj));
+                const isRenamingProject = Boolean(projectEditing);
                 const projTasks = tasks.filter((x) => x.projectId === proj.id).slice(0, 6);
                 const taskTargets = isExpanded ? sidebarTargetNames(projTasks.map(task => task.title), 'task', t) : [];
                 const gitBranch = proj.gitStatus?.branch ?? '';
@@ -541,7 +474,7 @@ export function Sidebar() {
                 const hasGit = Boolean(proj.gitStatus?.isGitRepo && gitBranch);
 
                 return (
-                  <div key={proj.id}>
+                  <div key={projectRenameKey(proj)}>
                     <ContextActionGroup
                       style={{
                         paddingTop: 'var(--list-item-py)',
@@ -568,25 +501,7 @@ export function Sidebar() {
                         )}
                       </span>
 
-                      {isRenamingProject && (
-                        <input
-                          type="text"
-                          autoFocus
-                          aria-label={t('common.rename') + ': ' + proj.name}
-                          value={projectRenameDraft}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setProjectRenameDraft(e.target.value)}
-                          onFocus={(e) => e.currentTarget.select()}
-                          {...renameComposition.bindings}
-                          onBlur={event => {
-                            const provisional = renameComposition.isActive(event.currentTarget);
-                            renameComposition.bindings.onBlur(event);
-                            if (!provisional) void commitProjectRename(proj.id);
-                          }}
-                          onKeyDown={event => handleRenameKey(event, 'project', proj.id)}
-                          className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-                        />
-                      )}
+                      {projectEditing && <InlineRename session={projectEditing} label={t('common.rename') + ': ' + proj.name} {...renameEditorLabels} />}
                       <ActionButton label={proj.name} tooltip={false} variant="plain"
                         hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
                         aria-expanded={isExpanded} data-row-navigation=""

@@ -249,7 +249,9 @@ export async function exerciseSidebarMenuAnchors(browser, { url, projectRoot }) 
     assert.equal(blur.status(), 409);
     const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
     await settings.waitFor();
-    await field.waitFor({ state: 'hidden' });
+    // A failed blur commit retains the owned draft behind the modal.
+    const retained = sidebar.locator('.orkeva-sidebar-task-row input[type=text]');
+    assert.equal(await retained.inputValue(), 'Dirty task title whose request is intercepted');
     await paint(page);
     assert(await settings.evaluate(element => element.contains(document.activeElement)), 'Rename blur stole the deliberate Settings focus');
     assert.deepEqual(writes, [['PATCH', '/api/tasks/' + tasks[0].id]]);
