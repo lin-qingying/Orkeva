@@ -9,7 +9,7 @@ for(const [locale,narrow] of cases){
  const task={id:'edge-controls-task',title:'Edge control task',projectId:project.id,status:'idle',createdAt:now,updatedAt:now,archived:false,pinned:false,model:'',nodeCount:2,hasGraph:true};
  const node=(id,title,x)=>({id,title,type:'code',nodeKind:'workflow',status:'pending',position:{x,y:100},userPositioned:true,activeTools:[],completedTools:[],tokensUsed:0,prompt:'Synthetic',config:{model:'',reasoningEffort:'',inheritGoal:true,toolPermissions:'read-only',budgetTokens:16000}});
  const edge={id:'edge-control-connection',source:'source-control-node',target:'target-control-node',edgeKind:'context',payloadMode:'summary',enabled:true,label:'',tokenEstimate:0};
- const graph={id:task.id+'-graph',taskId:task.id,title:task.title,rootGoal:'Synthetic',repoPath:projectRoot,status:'idle',createdAt:now,updatedAt:now,edges:[edge],nodes:[node(edge.source,'Control source',80),node(edge.target,'Control target',500)]};
+ const graph={id:task.id+'-graph',taskId:task.id,title:task.title,rootGoal:'Synthetic',repoPath:projectRoot,status:'idle',createdAt:now,updatedAt:now,edges:[edge],nodes:[node(edge.source,'Control source',80),node(edge.target,'Control target',800)]};
  const otherTask={...task,id:task.id+'-other',title:'Other edge control task'};
  const otherGraph={...graph,taskId:otherTask.id,id:otherTask.id+'-graph',title:otherTask.title};
  graph.nodes[1].latestRunId='edge-control-run';
@@ -69,12 +69,13 @@ for(const [locale,narrow] of cases){
    console.log(locale,'392px GREEN inspector shared mode, XML, source, reasoning, Disclosure and exact acknowledgement');
  } else {
  const link=page.getByTestId('rf__edge-'+edge.id);
- const center=()=>link.evaluate(el=>{
+ const pathPoint=(fraction=.5)=>link.evaluate((el,fraction)=>{
    const path=el.querySelector('path.react-flow__edge-interaction')||el.querySelector('path[stroke="transparent"]');
    if(!path)return null;
-   const point=path.getPointAtLength(path.getTotalLength()*.5).matrixTransform(path.getScreenCTM());
+   const point=path.getPointAtLength(path.getTotalLength()*fraction).matrixTransform(path.getScreenCTM());
    return {x:point.x,y:point.y,owned:el.contains(document.elementFromPoint(point.x,point.y))};
- });
+ },fraction);
+ const center=()=>pathPoint(.5);
  const edgePanel=page.getByRole('region',{name:locale==='zh-CN'?'连线详情':'Connection details',exact:true});
  const closeEdge=btn(edgePanel,locale==='zh-CN'?'关闭连线详情':'Close connection details');
  const pill=btn(page,locale==='zh-CN'?'代码变更':'Git diff');
@@ -90,15 +91,47 @@ for(const [locale,narrow] of cases){
    const trace=await readTrace();
    assert(trace.some(e=>e.type==='pointerdown'&&e.edge)&&trace.some(e=>e.type==='pointerup'&&e.edge)&&trace.some(e=>e.type==='click'&&e.edge),JSON.stringify(trace));
  };
- // Original natural path: pointerdown on the exact midpoint after closing the
- // inspector, while the hover-created label would otherwise steal pointerup.
- const hit=await center();assert(hit?.owned,'expected actual hit-tested SVG midpoint');
- await resetTrace();await page.mouse.click(hit.x,hit.y);await assertSelected();
- await closeEdge.click();await edgePanel.waitFor({state:'hidden'});
- for(let i=0;i<3;i++){
-   const point=await freshCenter();await resetTrace();await page.mouse.click(point.x,point.y);await assertSelected();
+ // mouse.click(x,y) first moves the pointer. An HTML pill can legitimately
+ // settle over the previously hit-tested SVG point between that move and
+ // mousePressed. Test actual native SVG presses without introducing an
+ // intervening move; the separate ordinary mouse test below exercises a
+ // settled exposed path, and the pill test exercises the settled HTML target.
+ const exactMouse=await page.context().newCDPSession(page);
+ const centerClick=async(point)=>{
+   assert(point?.owned,'expected actual hit-tested SVG midpoint');
+   await resetTrace();
+   await exactMouse.send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,x:point.x,y:point.y});
+   await exactMouse.send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:point.x,y:point.y});
+   await assertSelected();
+   assert.equal(await pill.getAttribute('aria-expanded'),'false','SVG press must inspect, not open the pill menu');
+ };
+ try {
+   const hit=await center();
+   await centerClick(hit);
    await closeEdge.click();await edgePanel.waitFor({state:'hidden'});
- }
+   for(let i=0;i<3;i++){
+     const point=await freshCenter();await centerClick(point);
+     await closeEdge.click();await edgePanel.waitFor({state:'hidden'});
+   }
+ }finally{await exactMouse.detach();}
+ // An ordinary physical pointer move followed by click must remain usable
+ // on the uncovered edge even after its hover label has settled at midpoint.
+ const middle=await freshCenter();
+ await page.mouse.move(middle.x,middle.y);
+ await pill.waitFor();
+ await paint(page);
+ assert(!(await center()).owned,'settled hover pill did not cover the fixture midpoint');
+ const bare=await pathPoint(.18);
+ assert(bare?.owned,'fixture must expose its SVG edge segment beside the settled label');
+ await page.mouse.move(bare.x,bare.y);
+ await paint(page);
+ const actual=await page.evaluate(({x,y,id})=>Boolean(document.elementFromPoint(x,y)?.closest('[data-testid="rf__edge-'+id+'"]')),{...bare,id:edge.id});
+ assert(actual,'real pointer movement must leave the exposed SVG segment as hit target');
+ await resetTrace();
+ await page.mouse.down();await page.mouse.up();
+ await assertSelected();
+ assert.equal(await pill.getAttribute('aria-expanded'),'false','uncovered SVG click opened pill menu');
+ await closeEdge.click();await edgePanel.waitFor({state:'hidden'});
  // Observe the actual hover label during a held press: never activate on down.
  let point=await freshCenter();await resetTrace();
  const mouseProtocol=await page.context().newCDPSession(page);
@@ -157,7 +190,13 @@ for(const [locale,narrow] of cases){
  await closeEdge.click();await edgePanel.waitFor({state:'hidden'});
  point=await freshCenter();await page.mouse.move(point.x,point.y);await pill.waitFor();await paint(page);
  assert(!(await center()).owned,'settled hover pill must be pointer reachable');
- await pill.click();await edgePanel.waitFor();assert.equal(await pill.getAttribute('aria-expanded'),'true');
+ const mousePill=await currentPillPoint();assert(mousePill.owned,'settled hover action must own its visible center');
+ await page.mouse.move(mousePill.x,mousePill.y);await paint(page);
+ assert((await currentPillPoint()).owned,'hover-stable pill lost its actual pointer target');
+ await resetTrace();await page.mouse.down();await page.mouse.up();
+ await edgePanel.waitFor();assert.equal(await pill.getAttribute('aria-expanded'),'true');
+ const pillTrace=await readTrace();
+ assert(['pointerdown','pointerup','click'].every(type=>pillTrace.some(event=>event.type===type&&event.pill&&!event.edge)),JSON.stringify(pillTrace));
  await pill.focus();await page.keyboard.press('Enter');assert.equal(await pill.getAttribute('aria-expanded'),'false');
  await page.keyboard.press('Enter');assert.equal(await pill.getAttribute('aria-expanded'),'true');
  await page.keyboard.press('Enter');assert.equal(await pill.getAttribute('aria-expanded'),'false');
@@ -182,7 +221,7 @@ for(const [locale,narrow] of cases){
  });
  assert(blank,'fixture must expose a real blank pane');await page.mouse.move(blank.x,blank.y);await page.mouse.down();await page.mouse.move(blank.x+35,blank.y+20,{steps:4});await page.mouse.up();await paint(page);
  assert.notEqual(await viewport.evaluate(el=>getComputedStyle(el).transform),beforePan,'edge press ownership blocked native canvas pan');
- console.log(locale,'GREEN center x4, held press, drag/return, right-click, touch cancel/multitouch/tap, stable label mouse/touch/keyboard, intercepted cut, simulated blur, cross-visit guard and pan');
+ console.log(locale,'GREEN exact center x4, exposed SVG down/up, held press, drag/return, right-click, touch cancel/multitouch/tap, stable label mouse/touch/keyboard, intercepted cut, simulated blur, cross-visit guard and pan');
 
  console.log(locale,'1280px GREEN shared edge selector, XML, source, no-op selected reasoning, tool disclosure, exact receipt and no duplicate');
  }
