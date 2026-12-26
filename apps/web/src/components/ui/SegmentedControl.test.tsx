@@ -68,3 +68,14 @@ describe('compact and chip selection controls', () => {
     expect(buttons[1]).toContain('aria-pressed="true"');
   });
 });
+
+it('uses the shared touch-target contract for wrapping toolbar options without duplicating accessible names', () => {
+  const html = renderToStaticMarkup(<SegmentedControl value="manual" options={options} onChange={vi.fn()}
+    ariaLabel="Model filter" wrap touchTarget="comfortable" />);
+  expect(html).toContain('role="group" aria-label="Model filter"');
+  expect(html).toContain('max-w-full flex-wrap');
+  expect(html.match(/data-action-touch-target="comfortable"/g)).toHaveLength(2);
+  expect(html.match(/>Manual</g)).toHaveLength(1);
+  expect(html.match(/>System</g)).toHaveLength(1);
+  expect(html.match(/aria-pressed="true"/g)).toHaveLength(1);
+});

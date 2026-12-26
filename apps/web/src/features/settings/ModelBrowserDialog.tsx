@@ -13,7 +13,6 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react';
-import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -132,22 +131,27 @@ export function ModelBrowserDialog({
       }
       maxWidthClass="max-w-[780px]"
     >
-      <div className="flex h-[580px] max-h-[78vh] flex-col">
+      <div className="flex h-[580px] min-h-0 max-h-[min(78dvh,calc(100dvh-7rem))] flex-col">
+        {/* Small or short viewports scroll the entire filter/results surface.
+            A roomy desktop keeps the filters in place while browsing results. */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-sidebar)]">
         {/* Top Search & Filters */}
-        <div className="space-y-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+        <div className="min-w-0 shrink-0 space-y-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="relative min-w-0 flex-[1_1_16rem]">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <Input
                 data-dialog-initial-focus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={isZh ? '输入关键字快速搜索模型 ID 或别名…' : 'Search model ID or name…'}
-                className="pl-8"
+                aria-label={isZh ? '搜索模型' : 'Search models'}
+                className="min-w-0 pl-8 [@media(any-pointer:coarse)]:min-h-[32px]"
               />
             </div>
 
-            <SegmentedControl<FilterStatus>
+            <SegmentedControl<FilterStatus> wrap touchTarget="comfortable"
+              ariaLabel={isZh ? '模型添加状态筛选' : 'Model addition status filter'}
               value={statusFilter}
               onChange={setStatusFilter}
               options={[
@@ -157,12 +161,12 @@ export function ModelBrowserDialog({
               ]}
             />
 
-            <ActionButton label={fetching ? (isZh ? '拉取中…' : 'Fetching…') : isZh ? '重新拉取' : 'Refresh'} icon={<RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" disabled={fetching} onClick={() => void onRefresh()} />
+            <ActionButton label={fetching ? (isZh ? '拉取中…' : 'Fetching…') : isZh ? '重新拉取' : 'Refresh'} icon={<RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" touchTarget="comfortable" disabled={fetching} onClick={() => void onRefresh()} />
           </div>
 
           {/* Capability & Maker Filter Row */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div role="group" aria-label={isZh ? '模型能力筛选' : 'Model capability filter'} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               {(
                 [
                   ['reasoning', isZh ? '深度思考' : 'Reasoning', Brain],
@@ -173,7 +177,7 @@ export function ModelBrowserDialog({
               ).map(([cap, label, Icon]) => {
                 const active = capFilters.has(cap);
                 return (
-                  <ActionButton label={label} variant="plain" aria-pressed={active} icon={<Icon className="h-3 w-3" />}
+                  <ActionButton label={label} variant="plain" aria-pressed={active} touchTarget="comfortable" icon={<Icon className="h-3 w-3" />}
                     key={cap}
                     type="button"
                     onClick={() => toggleCap(cap)}
@@ -182,16 +186,13 @@ export function ModelBrowserDialog({
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
-                  >
-
-                    <span>{label}</span>
-                  </ActionButton>
+                  />
                 );
               })}
             </div>
 
             {makers.length > 1 && (
-              <SegmentedControl appearance="chips"
+              <SegmentedControl appearance="chips" wrap touchTarget="comfortable"
                 ariaLabel={isZh ? '模型厂商筛选' : 'Model maker filter'}
                 value={activeMaker === null ? 'all' : 'maker:' + activeMaker}
                 onChange={value => setMakerFilter(value === 'all' ? null : value.slice('maker:'.length))}
@@ -204,15 +205,15 @@ export function ModelBrowserDialog({
 
           {probeResult && !probeResult.ok && (
             <div role="alert" className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-500 dark:text-rose-300">
-              <XCircle className="h-3.5 w-3.5 shrink-0" />
+              <XCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 break-words">{probeResult.message}</span>
             </div>
           )}
 
           {probeResult && probeResult.ok && (
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-              <span role="status" className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-3 w-3" />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+              <span role="status" className="inline-flex min-w-0 items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0" />
                 <span>
                   {isZh
                     ? `连接成功（${probeResult.latencyMs}ms）· 匹配到 ${filtered.length} 个模型`
@@ -220,7 +221,7 @@ export function ModelBrowserDialog({
                 </span>
               </span>
               {unaddedInFilter.length > 0 && unaddedInFilter.length <= 50 && (
-                <ActionButton variant="plain" size="auto" tooltip={false}
+                <ActionButton variant="plain" size="auto" tooltip={false} touchTarget="comfortable"
                   label={isZh ? `添加当前筛选全部 (${unaddedInFilter.length})` : `Add all filtered (${unaddedInFilter.length})`}
                   onClick={() => onAddBatch(unaddedInFilter)}
                   className="cursor-pointer text-[var(--accent)] hover:underline" />
@@ -230,7 +231,7 @@ export function ModelBrowserDialog({
         </div>
 
         {/* Clean Card-Separated Model Rows */}
-        <div className="flex-1 space-y-1.5 overflow-y-auto bg-[var(--bg-sidebar)] p-3">
+        <div className="min-w-0 shrink-0 space-y-1.5 p-3 [@media(min-width:640px)_and_(min-height:640px)]:min-h-32 [@media(min-width:640px)_and_(min-height:640px)]:flex-1 [@media(min-width:640px)_and_(min-height:640px)]:overflow-y-auto">
           {fetching && catalogModels.length === 0 ? (
             <div role="status" className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
               {isZh ? '正在从上游接口拉取可用模型列表…' : 'Fetching upstream models…'}
@@ -332,15 +333,14 @@ export function ModelBrowserDialog({
             </>
           )}
         </div>
+        </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
           <span className="tabular-nums text-[12px] text-[var(--text-secondary)]">
             {isZh ? `当前已添加 ${addedModelIds.size} 个模型` : `${addedModelIds.size} models added`}
           </span>
-          <Button variant="primary" size="sm" onClick={onClose}>
-            {isZh ? '完成' : 'Done'}
-          </Button>
+          <ActionButton label={isZh ? '完成' : 'Done'} variant="primary" size="sm" touchTarget="comfortable" tooltip={false} onClick={onClose} />
         </div>
       </div>
     </Dialog>

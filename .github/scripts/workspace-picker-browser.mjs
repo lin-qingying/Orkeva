@@ -1,4 +1,5 @@
 import { exerciseShortcutContrast } from './shortcut-contrast-browser.mjs';
+import { exerciseModelBrowserLayout } from './model-browser-layout-browser.mjs';
 import { exerciseWelcomeProjectWorkspace } from './welcome-project-workspace-browser.mjs';
 import { exerciseBrowserCaptureFix } from './browser-capture-fix.mjs';
 import assert from 'node:assert/strict';
@@ -518,6 +519,7 @@ try {
     await exerciseDialogTabVisibility(browser, { url });
     await exerciseProviderModelActions(browser, { url });
     await exerciseProviderDiscoveryOwnership(browser, { url });
+    for (const locale of ['en-US','zh-CN']) for (const [width,height] of [[1280,820],[390,820],[720,390]]) await exerciseModelBrowserLayout(browser,{url},{locale,width,height});
     await exerciseProviderResourceLoading(browser, { url });
     await exerciseProviderTemplateActions(browser, { url });
     await exerciseProviderEnabledOwnership(browser, { url });
