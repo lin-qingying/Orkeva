@@ -1,38 +1,17 @@
 // Kept in shared so browser previews and the model context compiler use the same policy.
 export { networkDiagnosticOrigin } from '@orkeva/shared';
 
-export const NETWORK_DIAGNOSTICS = {
-  cancelled: 'Execution aborted',
-  invalidUrl: 'Invalid network URL',
-  invalidProxy: 'Invalid proxy address; use an HTTP/HTTPS proxy.',
-  socksProxy: 'SOCKS5 proxy is not supported; use an HTTP/HTTPS proxy.',
-  fetchFailed: 'Network fetch failed',
-  historicalFailure: 'Previous provider check failed; run the check again for details.',
-} as const;
-
-const TRANSPORT_CODES = new Set([
-  'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH',
-  'EHOSTUNREACH', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID',
-  'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
-]);
-const SAFE_MESSAGES = new Set<string>([
-  ...Object.values(NETWORK_DIAGNOSTICS),
-  ...Array.from(TRANSPORT_CODES, (code) => `${NETWORK_DIAGNOSTICS.fetchFailed} (${code})`),
-]);
-
-function trustedMessage(message: string): boolean {
-  return SAFE_MESSAGES.has(message) || /^Request timed out after \d{1,6}ms$/.test(message);
-}
+import { NETWORK_DIAGNOSTICS, isKnownNetworkTransportCode, isTrustedNetworkDiagnostic } from '@orkeva/shared';
+export { NETWORK_DIAGNOSTICS } from '@orkeva/shared';
 
 /** Extract only known error categories, never raw exception messages, input or causes. */
 export function networkErrorDiagnostic(error: unknown): string {
-  if (error instanceof Error && trustedMessage(error.message)) return error.message;
+  if (error instanceof Error && isTrustedNetworkDiagnostic(error.message)) return error.message;
   for (const detail of [error, error instanceof Error ? error.cause : undefined]) {
     if (!detail || typeof detail !== 'object' || !('code' in detail) || typeof detail.code !== 'string') continue;
     if (detail.code === 'ERR_INVALID_URL') return NETWORK_DIAGNOSTICS.invalidUrl;
     if (detail.code === 'UND_ERR_INVALID_ARG') return NETWORK_DIAGNOSTICS.invalidProxy;
-    if (TRANSPORT_CODES.has(detail.code)) return `${NETWORK_DIAGNOSTICS.fetchFailed} (${detail.code})`;
+    if (isKnownNetworkTransportCode(detail.code)) return `${NETWORK_DIAGNOSTICS.fetchFailed} (${detail.code})`;
   }
   return NETWORK_DIAGNOSTICS.fetchFailed;
 }
@@ -44,7 +23,7 @@ export function httpFailureDiagnostic(response: { status: number; body: { cancel
 }
 
 export function storedProbeDiagnostic(message: string | undefined): string | undefined {
-  if (!message || trustedMessage(message)) return message;
+  if (!message || isTrustedNetworkDiagnostic(message)) return message;
   const status = /^HTTP ([1-5]\d\d)(?:$|[:\s])/.exec(message)?.[1];
   return status ? `HTTP ${status}` : NETWORK_DIAGNOSTICS.historicalFailure;
 }

@@ -253,6 +253,19 @@ describe('network diagnostics and provider probes', () => {
     });
   });
 
+  it.each([['HEAD', 204], ['GET', 200]] as const)(
+    'records the explicitly empty successful HTTP body (%s %i) via the mocked transport', async (method, status) => {
+      mockedFetch.mockResolvedValueOnce(new Response(null, { status }));
+      const result = await executeHttpClientToolNode({ toolKind: 'http_client', url: target, method }, direct);
+      expect(result).toMatchObject({
+        status: 'ok', httpStatus: status, responsePreview: '', responseHeaders: {},
+      });
+      expect(typeof result.latencyMs).toBe('number');
+      expect(result.error).toBeUndefined();
+      expect(mockedFetch).toHaveBeenCalledExactlyOnceWith(target, expect.objectContaining({ method }));
+    },
+  );
+
   it('never forwards arbitrary HTTP error bodies or status phrases to models or live diagnostics', async () => {
     const response = () => new Response('sample-error-details', {
       status: 502, statusText: 'sample-upstream-status', headers: { 'Set-Cookie': 'sample-cookie=1' },

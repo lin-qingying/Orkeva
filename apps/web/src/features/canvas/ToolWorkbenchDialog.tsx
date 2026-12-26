@@ -38,6 +38,11 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { namedCanvasAction, useCanvasNodeActionTarget } from './node-action-target';
 import { useCanvasNodeAction } from './nodes/use-canvas-node-action';
 import {
+  httpResponseResult, httpResponseStateText, httpResponseMetaText, httpResultHasRecord,
+  httpRequestIdentity, httpSnapshotIdentity, httpTerminalReceipt, httpReceiptOwner, ownsHttpReceipt,
+  type HttpResponseResult, type HttpReceiptOwner,
+} from './http-response-state';
+import {
   acceptedTerminalInput, confirmedFixNode, currentToolWorkbenchNode, runningTerminalSession,
   sameWorkbenchRuntime, settleTerminalInputDraft, workbenchLeaseKey, type TerminalInputDraft, type ToolWorkbenchOpening,
 } from './tool-workbench-session';
@@ -171,7 +176,7 @@ function WorkbenchPortButton({ opening, sessionId, port, isZh, onActivate }: {
   </ActionButton>;
 }
 
-type WorkbenchFeedback = Readonly<{ sessionId: string | undefined; kind: 'error' | 'success'; message: string }>;
+type WorkbenchFeedback = Readonly<{ sessionId: string | undefined; kind: 'error' | 'success'; message: string; httpSnapshot?: string }>;
 
 function OpenToolWorkbench({ opening, node, cfg }: {
   opening: ToolWorkbenchOpening;
@@ -221,6 +226,11 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const runLeaseKey = workbenchLeaseKey(opening, 'run');
   const running = useWorkbenchBusy(runLeaseKey);
   const [runFeedback, setRunFeedback] = useState<WorkbenchFeedback>();
+  const canvasRun = useCanvasNodeAction(cfg.toolKind === 'http_client' ? node.id : undefined, 'run', isZh);
+  const httpPending = running || canvasRun.pending || (cfg.toolKind === 'http_client' && snap?.status === 'running');
+  const activeRunFeedback = runFeedback?.sessionId === (cfg.toolKind === 'terminal' ? snap?.sessionId : undefined) &&
+    (cfg.toolKind !== 'http_client' || runFeedback?.httpSnapshot === httpSnapshotIdentity(snap))
+    ? runFeedback : undefined;
   const queryConfirmation = useFixedEditorConfirmation<HTMLTextAreaElement>(cfg.toolKind === 'database' && !running);
   const previewCodeId = useId();
   const runtimeSessionId = cfg.toolKind === 'terminal' ? snap?.sessionId : undefined;
@@ -260,18 +270,21 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const persistAndRun = async (patch: Partial<ToolNodeConfig>) => {
     const target = liveNode();
     if (!target?.toolConfig || !sameWorkbenchRuntime(opening, target, runtimeSessionId)) return;
+    if (opening.toolKind === 'http_client' && httpPending) return;
     const release = workbenchLeases.begin(runLeaseKey);
     if (!release) return;
     setRunFeedback(undefined);
+    const submitted = { ...target.toolConfig, ...patch, toolKind: target.toolConfig.toolKind };
+    let httpOwner: HttpReceiptOwner | undefined = opening.toolKind === 'http_client' ? httpReceiptOwner(target, submitted) : undefined;
     const reportFailure = () => {
-      if (ownsRuntime()) setRunFeedback({
+      const current = liveNode();
+      if (ownsRuntime() && (!httpOwner || (current && ownsHttpReceipt(current, httpOwner)))) setRunFeedback({
         sessionId: runtimeSessionId, kind: 'error', message: label('Execution failed', '执行失败'),
+        ...(opening.toolKind === 'http_client' ? { httpSnapshot: httpSnapshotIdentity(liveNode()?.toolSnapshot) } : {}),
       });
     };
     try {
-      const acknowledgement = await apiClient.updateNode(activeTaskId, target.id, {
-        toolConfig: { ...target.toolConfig, ...patch, toolKind: target.toolConfig.toolKind },
-      });
+      const acknowledgement = await apiClient.updateNode(activeTaskId, target.id, { toolConfig: submitted });
       // Persisting the configuration cannot authorize a later run after
       // closing/reopening or changing the target/process while it was pending.
       if (!ownsRuntime()) return;
@@ -279,7 +292,37 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         reportFailure();
         return;
       }
-      await apiClient.runToolNode(activeTaskId, target.id, patch);
+      if (opening.toolKind === 'http_client') {
+        // A configuration acknowledgement, even a successful one, must not
+        // authorize a different HTTP request than the submitted draft.
+        if (httpRequestIdentity(acknowledgement.node.toolConfig) !== httpRequestIdentity(submitted)) {
+          reportFailure();
+          return;
+        }
+        const beforeRun = liveNode();
+        if (!beforeRun || !ownsRuntime()) return;
+        const beforeConfig = httpRequestIdentity(beforeRun.toolConfig);
+        if (beforeConfig !== httpRequestIdentity(target.toolConfig) && beforeConfig !== httpRequestIdentity(submitted)) return;
+        const owner = httpReceiptOwner(beforeRun, submitted);
+        httpOwner = owner;
+        const reply = await apiClient.runToolNode(activeTaskId, target.id, patch);
+        if (!ownsRuntime()) return;
+        const snapshot = httpTerminalReceipt(reply?.snapshot);
+        if (!snapshot) {
+          reportFailure();
+          return;
+        }
+        // A real HTTP receipt can arrive before its graph.patched event.
+        // Reuse the task/graph/node reconciliation boundary; do not override
+        // a newer websocket result or a newly edited persisted request.
+        useGraphStore.getState().reconcileCanvasNodeAcknowledgement(opening.visit, target.id, current =>
+          ownsHttpReceipt(current, owner) ? {
+            ...current, toolSnapshot: snapshot,
+            status: snapshot.status === 'error' ? 'failed' : 'completed',
+          } : null);
+      } else {
+        await apiClient.runToolNode(activeTaskId, target.id, patch);
+      }
     } catch {
       reportFailure();
     } finally {
@@ -649,7 +692,20 @@ function OpenToolWorkbench({ opening, node, cfg }: {
     );
   };
 
-  const renderHttpClient = () => (
+  const renderHttpClient = () => {
+    const recorded = httpResponseResult(snap);
+    const hasRecord = httpResultHasRecord(recorded);
+    const result: HttpResponseResult = !hasRecord && httpPending ? { kind: 'running' }
+      : !hasRecord && activeRunFeedback ? { kind: 'failed' } : recorded;
+    const stateText = result.kind === 'idle'
+      ? (isZh ? '尚未发送请求。点击「发送请求」查看响应。' : 'No request sent yet. Click Send to inspect response…')
+      : httpResponseStateText(result, isZh);
+    const metaText = httpResponseMetaText(result);
+    const responseText = result.kind === 'body' ? result.body
+      : result.kind === 'unconfirmed' && result.preview !== undefined ? stateText + '\n\n' + result.preview
+      : result.kind === 'failed' && result.detail ? stateText + '\n' + result.detail
+      : stateText;
+    return (
     <div className="flex h-[560px] max-h-[78vh] flex-col">
       <div className="flex items-end gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5">
         <FieldRow layout="stacked" label={isZh ? 'HTTP 方法' : 'HTTP method'} control={
@@ -664,10 +720,10 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         <FieldRow layout="stacked" label={isZh ? '请求地址' : 'Request URL'} className="flex-1" control={
           <Input mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder={localToolExample()} />
         } />
-        <ActionButton label={running ? (isZh ? '请求中…' : 'Sending…') : isZh ? '发送请求' : 'Send'} icon={<Send className="h-3.5 w-3.5" />}
+        <ActionButton label={httpPending ? (isZh ? '请求中…' : 'Sending…') : isZh ? '发送请求' : 'Send'} icon={<Send className="h-3.5 w-3.5" />}
           variant="primary"
           size="sm"
-          disabled={running}
+          disabled={httpPending} aria-busy={httpPending || undefined}
           onClick={() => {
             let parsedHeaders: Record<string, string> | undefined;
             try {
@@ -702,24 +758,33 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         </div>
 
         <div className="flex min-h-0 flex-col overflow-hidden p-4">
-          <div className="mb-2 flex items-center justify-between font-mono text-ui-11px">
-            <span className="font-medium text-[var(--text-primary)]">Response</span>
-            {snap?.httpStatus != null && (
-              <span className={snap.httpStatus < 400 ? 'text-emerald-500' : 'text-rose-500'}>
-                HTTP {snap.httpStatus} · {snap.latencyMs}ms
-              </span>
-            )}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-1 font-mono text-ui-11px">
+            <span className="font-medium text-[var(--text-primary)]">
+              {hasRecord ? (result.kind === 'failed' ? (isZh ? '上次请求结果' : 'Last request result') :
+                (isZh ? '上次记录的响应' : 'Last recorded response')) : (isZh ? '响应' : 'Response')}
+            </span>
+            {metaText && <span className={result.kind === 'failed' ? 'text-rose-500' :
+              result.kind === 'body' || result.kind === 'empty' ? 'text-emerald-500' : 'text-[var(--text-muted)]'}>
+              {metaText}
+            </span>}
           </div>
+          {hasRecord && httpPending && <p role="status" className="mb-2 text-ui-11px text-[var(--text-muted)]">
+            {isZh ? '请求处理中… 暂显示上次记录。' : 'Request in progress… Showing the previous record.'}
+          </p>}
           <ScrollableReadingRegion label={isZh ? 'HTTP 响应' : 'HTTP response'}
+            resetKey={snap?.updatedAt}
             className="min-h-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-            <pre className="p-3 font-mono text-ui-11px leading-relaxed text-[var(--text-secondary)]">
-              {snap?.responsePreview || snap?.error || (isZh ? '点击「发送请求」查看响应…' : 'Click Send to inspect response…')}
+            <pre role={result.kind === 'failed' && !activeRunFeedback ? 'alert' :
+              result.kind === 'running' || result.kind === 'empty' ? 'status' : undefined}
+              className="p-3 font-mono text-ui-11px leading-relaxed text-[var(--text-secondary)]">
+              {responseText}
             </pre>
           </ScrollableReadingRegion>
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   const renderDatabase = () => (
     <div className="flex h-[580px] max-h-[80vh] flex-col">
@@ -903,7 +968,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
           : cfg.toolKind === 'browser'
             ? cfg.url || 'Browser workbench'
             : cfg.toolKind === 'http_client'
-              ? `${cfg.method ?? 'GET'} ${cfg.url ?? ''}`
+              ? (isZh ? 'HTTP 接口调试工作台' : 'HTTP request workbench')
               : cfg.toolKind === 'database'
                 ? 'SQLite Workbench'
                 : 'Live Preview Sandbox'
@@ -913,10 +978,10 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       <div className="relative">
         <span className="sr-only">{headerIcon}</span>
         {fixPending && <p role="status" className="sr-only">{label('Creating fix node', '正在创建修复节点')}</p>}
-        {running && <p role="status" className="sr-only">{label('Running tool', '正在运行工具')}</p>}
-        {runFeedback?.sessionId === runtimeSessionId && runFeedback && <p role="alert"
+        {running && cfg.toolKind !== 'http_client' && <p role="status" className="sr-only">{label('Running tool', '正在运行工具')}</p>}
+        {activeRunFeedback && <p role="alert"
           className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2 text-ui-11px text-rose-500">
-          {runFeedback.message}
+          {activeRunFeedback.message}
         </p>}
         {cfg.toolKind === 'terminal' && renderTerminal()}
         {cfg.toolKind === 'browser' && renderBrowser()}

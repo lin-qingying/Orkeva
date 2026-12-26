@@ -19,6 +19,7 @@ import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
+import { httpResponseResult, httpResponseStateText, httpResponseMetaText, httpResultHasRecord } from '../http-response-state';
 import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import {
   getNodeFrameClasses,
@@ -87,6 +88,9 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const run = useCanvasNodeAction(node.id, 'run', isZh);
   const showStop = stop.pending || (!run.pending && snap?.status === 'running');
   const pending = run.pending || stop.pending;
+  const httpRecorded = kind === 'http_client' ? httpResponseResult(snap) : undefined;
+  const httpResult = run.pending && httpRecorded?.kind === 'idle' ? { kind: 'running' as const } : httpRecorded;
+  const httpMeta = httpResult && httpResponseMetaText(httpResult);
   const unavailable = !activeTaskId || (!showStop && !canRunCanvasTool(node));
 
   const handleRunToggle = (e: React.MouseEvent) => {
@@ -153,12 +157,17 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
             </div>
             <div className="flex items-center gap-1.5 font-mono text-ui-10px text-[var(--text-muted)]">
               <span>{isZh ? meta.zh : meta.en}</span>
-              {snap?.httpStatus != null && (
-                <span className={snap.httpStatus < 400 ? 'text-emerald-500' : 'text-rose-500'}>
-                  · HTTP {snap.httpStatus}
-                </span>
-              )}
-              {snap?.latencyMs != null && <span>· {snap.latencyMs}ms</span>}
+              {httpResult ? (httpMeta && <span className={httpResult.kind === 'failed' ? 'text-rose-500' :
+                httpResult.kind === 'empty' || httpResult.kind === 'body' ? 'text-emerald-500' : 'text-[var(--text-muted)]'}>
+                · {httpMeta}
+              </span>) : <>
+                {snap?.httpStatus != null && (
+                  <span className={snap.httpStatus < 400 ? 'text-emerald-500' : 'text-rose-500'}>
+                    · HTTP {snap.httpStatus}
+                  </span>
+                )}
+                {snap?.latencyMs != null && <span>· {snap.latencyMs}ms</span>}
+              </>}
             </div>
           </div>
         </div>
@@ -247,11 +256,23 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
                 {cfg?.url || localToolExample()}
               </span>
             </div>
-            {snap?.responsePreview && (
-              <pre className="max-h-[76px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-ui-10px text-[var(--text-secondary)]">
-                {snap.responsePreview.slice(0, 320)}
-              </pre>
-            )}
+            {httpResult && <>
+              {httpResultHasRecord(httpResult) && <div className="text-ui-10px text-[var(--text-muted)]">
+                {httpResult.kind === 'failed' ? (isZh ? '上次请求结果' : 'Last request result') :
+                  (isZh ? '上次记录的响应' : 'Last recorded response')}
+              </div>}
+              {run.pending && httpResultHasRecord(httpResult) && <div className="text-ui-10px text-[var(--text-muted)]">
+                {isZh ? '请求处理中… 暂显示上次记录。' : 'Request in progress… Showing the previous record.'}
+              </div>}
+              {httpResponseStateText(httpResult, isZh) && <div className="text-ui-10px text-[var(--text-secondary)]">
+                {httpResponseStateText(httpResult, isZh)}
+              </div>}
+              {(httpResult.kind === 'body' || (httpResult.kind === 'unconfirmed' && httpResult.preview !== undefined)) && (
+                <pre className="max-h-[76px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-ui-10px text-[var(--text-secondary)]">
+                  {(httpResult.kind === 'body' ? httpResult.body : httpResult.preview ?? '').slice(0, 320)}
+                </pre>
+              )}
+            </>}
           </div>
         )}
 

@@ -35,6 +35,7 @@ import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } f
 import { exerciseEdgeKeyboardInspection } from './edge-keyboard-inspection-browser.mjs';
 import { exerciseInspectorViewportFit } from './inspector-viewport-fit-browser.mjs';
 import { exerciseInspectorNavigationSwitch } from './inspector-navigation-switch-browser.mjs';
+import { exerciseHttpResponseState } from './http-response-state-browser.mjs';
 import { exerciseToolWorkbenchReading } from './tool-workbench-reading-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseWorkbenchControlSemantics } from './workbench-control-semantics-browser.mjs';
@@ -483,6 +484,7 @@ try {
     await exerciseBrowserWorkbenchViewport(browser, { url, projectRoot: latest });
     await exerciseBrowserPreviewRapidPan(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
+    await exerciseHttpResponseState(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseToolWorkbenchReading(browser, { url, projectRoot: latest }, locale);
     await exerciseWorkbenchControlSemantics(browser, { url, projectRoot: latest });
     await exerciseDatabaseObservation(browser, { url, projectRoot: latest });
