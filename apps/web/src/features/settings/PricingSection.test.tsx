@@ -64,6 +64,10 @@ describe('pricing table labels', () => {
       expect(markup).toContain(`<table aria-label="${tableName}"`);
       expect(markup.match(/<button\b[^>]*>/g)?.some(tag =>
         tag.includes(`aria-label="${modelAction}"`) && tag.includes(`data-tooltip-content="${reset}"`))).toBe(true);
+      const edit = locale === 'zh-CN' ? '编辑：Synthetic Provider QA · Safe fixture model'
+        : 'Edit: Synthetic Provider QA · Safe fixture model';
+      expect(markup).toContain(`aria-label="${edit}"`);
+
     });
   }
 });
@@ -89,6 +93,7 @@ describe('disambiguating model pricing actions', () => {
         for (const model of [1, 2]) {
           const name = `Reset to synced price: Same provider (provider ${provider}) · Same model (model ${model})`;
           expect(actions.some(tag => tag.includes(`aria-label="${name}"`))).toBe(true);
+          expect(html).toContain(`aria-label="Edit: Same provider (provider ${provider}) · Same model (model ${model})"`);
         }
       }
       expect(actions.join('')).not.toMatch(/routing-code-only|inert-/);

@@ -88,6 +88,7 @@ interface ProviderState {
   providerEnabledChanges: ReadonlyMap<string, ProviderEnabledChange>;
   providerDeleteChanges: ReadonlyMap<string, ProviderDeleteChange>;
   getProviderMembership: (id: string) => symbol | undefined;
+  getModelPricingMembership: (providerId: string, modelId: string) => symbol | undefined;
   setProviderEnabled: (id: string, enabled: boolean) => Promise<boolean>;
   modelPricingIssues: ReadonlyMap<string, ModelPricingIssue>;
   presets: ProviderPreset[];
@@ -117,6 +118,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
   const enabledRequests = new Map<string, ProviderEnabledOwner>();
   const deleteRequests = new Map<string, ProviderDeleteOwner>();
   const memberships = new Map<string, symbol>();
+  const modelPricingMemberships = new Map<string, symbol>();
   const enabledVersions = new Map<string, number>();
   let enabledVersion = 0;
   let rateVersion = 0;
@@ -286,8 +288,9 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     const providerDeleteChanges = new Map([...state.providerDeleteChanges].filter(([id]) => liveProviders.has(id)));
     const membership = { providers, ...(providerEnabledChanges.size !== state.providerEnabledChanges.size && { providerEnabledChanges }),
       ...(providerDeleteChanges.size !== state.providerDeleteChanges.size && { providerDeleteChanges }) };
-    if (!pricingRequests.size && !state.modelPricingIssues.size) return membership;
     const live = new Set(providers.flatMap(provider => provider.models.map(model => modelPricingRowKey(provider.id, model.id))));
+    for (const key of modelPricingMemberships.keys()) if (!live.has(key)) modelPricingMemberships.delete(key);
+    if (!pricingRequests.size && !state.modelPricingIssues.size) return membership;
     for (const key of pricingRequests.keys()) {
       if (!live.has(key)) pricingRequests.delete(key);
     }
@@ -346,6 +349,14 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     if (!get().providers.some(provider => provider.id === id)) return undefined;
     let token = memberships.get(id);
     if (!token) { token = Symbol(); memberships.set(id, token); }
+    return token;
+  }
+
+  function getModelPricingMembership(providerId: string, modelId: string): symbol | undefined {
+    if (!get().providers.find(provider => provider.id === providerId)?.models.some(model => model.id === modelId)) return;
+    const key = modelPricingRowKey(providerId, modelId);
+    let token = modelPricingMemberships.get(key);
+    if (!token) { token = Symbol(); modelPricingMemberships.set(key, token); }
     return token;
   }
 
@@ -441,6 +452,7 @@ export const useProviderStore = create<ProviderState>((set, get) => {
     providerEnabledChanges: new Map(),
     providerDeleteChanges: new Map(),
     getProviderMembership,
+    getModelPricingMembership,
     setProviderEnabled,
     modelPricingIssues: new Map(),
     presets: [],
@@ -481,12 +493,26 @@ export const useProviderStore = create<ProviderState>((set, get) => {
       markRecord(provider.id);
       // A successful create is a new membership, even if an old ID is reused.
       memberships.delete(provider.id);
+      // Create is an explicit new provider incarnation even if the old
+      // provider was still in the list and returned the same model IDs.
+      const replacedModelKeys = new Set(get().providers.find(entry => entry.id === provider.id)?.models
+        .map(model => modelPricingRowKey(provider.id, model.id)));
       deleteRequests.delete(provider.id);
       setDeleteChange(provider.id);
       enabledRequests.delete(provider.id);
       enabledVersions.delete(provider.id);
       setEnabledChange(provider.id);
-      set((s) => replaceProviderMembership(s, [...s.providers.filter(entry => entry.id !== provider.id), provider]));
+      for (const key of replacedModelKeys) {
+        modelPricingMemberships.delete(key);
+        pricingRequests.delete(key);
+      }
+      set(s => {
+        const modelPricingIssues = new Map([...s.modelPricingIssues].filter(([key]) => !replacedModelKeys.has(key)));
+        return {
+          modelPricingIssues,
+          ...replaceProviderMembership({ ...s, modelPricingIssues }, [...s.providers.filter(entry => entry.id !== provider.id), provider]),
+        };
+      });
       return provider;
     },
 

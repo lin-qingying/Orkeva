@@ -33,7 +33,8 @@ async function setupPricing(page, { url, locale = 'en-US', legacy = false, recov
   const find = key => record.models.find(model => model.id === modelId(key));
   const requests = [], accepted = [], lookups = [], unexpected = [];
   const gate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
-  let manualGate;
+  let manualGate, stagedSync;
+  const syncRequests = [];
   const pendingManual = new Set();
   const endpoint = url + '/api/settings';
   const previous = await page.request.get(endpoint);
@@ -61,6 +62,13 @@ async function setupPricing(page, { url, locale = 'en-US', legacy = false, recov
         return route.fulfill({ json: { fact: item === modelId('absent') ? null : { pricing: synced } } });
       }
       return route.continue();
+    }
+    if (method === 'POST' && path === '/api/catalog/sync' && stagedSync) {
+      record.models = stagedSync;
+      stagedSync = undefined;
+      syncRequests.push(path);
+      return route.fulfill({ json: { status: { sourceUrl: 'https://fixture.invalid', syncedAt: null,
+        providerCount: 1, modelCount: record.models.length, cacheBytes: 0 }, providers: [record] } });
     }
     const body = request.postDataJSON();
     requests.push({ method, path, body });
@@ -127,7 +135,9 @@ async function setupPricing(page, { url, locale = 'en-US', legacy = false, recov
     unexpected.push({ method, path });
     return reply(route, 409, 'No real writes or provider operations from pricing QA', 'forbidden_fixture_write');
   });
-  return { find, requests, accepted, lookups, unexpected, gate,
+  return { find, requests, accepted, lookups, unexpected, gate, syncRequests,
+    models: () => structuredClone(record.models),
+    stageSync(models) { assert.equal(stagedSync, undefined); stagedSync = structuredClone(models); },
     holdManual(key) {
       assert.equal(manualGate, undefined);
       const hold = { key: modelId(key), arrived: Promise.withResolvers(), release: Promise.withResolvers() };
@@ -161,6 +171,8 @@ const priceResponse = (page, path, method) => page.waitForResponse(response =>
   new URL(response.url()).pathname === path && response.request().method() === method);
 const editorName = (lang, index, key) => lang.fields[index] + ' ' + names[key] + ' ' + modelId(key);
 const scopedReset = key => priceLabels.english.reset + ': Pricing-only mock provider · ' + names[key];
+const scopedAction = (lang, key, action) => action + (lang === priceLabels.chinese ? '：' : ': ') + 'Pricing-only mock provider · ' + names[key];
+const resumeLabel = lang => lang === priceLabels.chinese ? '继续编辑' : 'Resume editing';
 
 async function inspectPricingAX(page, targets) {
   const cdp = await page.context().newCDPSession(page);
@@ -239,13 +251,13 @@ export async function exerciseModelPricing(browser, { url }) {
     await Promise.all([page.waitForRequest(req => new URL(req.url()).pathname === pricePath && req.method() === 'PATCH'),
       interact(button(row('a'), scopedReset('a')))]);
     await fixture.gate.arrived.promise;
-    await interact(button(row('b'), lang.edit));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.edit)));
     await inspectPricingAX(page, lang.fields.map((_, index) => {
       const name = editorName(lang, index, 'b');
       return [name, row('b').getByRole('spinbutton', { name, exact: true })];
     }));
     await field('b').fill('77');
-    const [saveB] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), lang.save))]);
+    const [saveB] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), scopedAction(lang, 'b', lang.save)))]);
     assert(saveB.ok(), await saveB.text());
     await row('b').getByRole('cell', { name: '$77.00', exact: true }).waitFor();
     assert.equal(fixture.find('b').pricing.reasoning, 9, 'changing Input overwrote unedited reasoning');
@@ -276,10 +288,10 @@ export async function exerciseModelPricing(browser, { url }) {
     await row('absent').getByRole('cell', { name: '$3.00', exact: true }).waitFor();
     assert.deepEqual(fixture.find('absent').pricing, customPrice(3, 10));
 
-    await interact(button(row('b'), lang.edit));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.edit)));
     await field('b').fill('-1');
     const beforeInvalid = fixture.requests.length;
-    await interact(button(row('b'), lang.save));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.save)));
     await paint(page);
     await page.getByText('Enter a non-negative price or leave it blank to clear.', { exact: true }).waitFor();
     assert.equal(await field('b').inputValue(), '-1', 'invalid manual rate discarded the active draft');
@@ -288,7 +300,7 @@ export async function exerciseModelPricing(browser, { url }) {
 
     await field('b').fill('85');
     fixture.find('b').pricing.input = 91; // Independent remote change in the synthetic server only.
-    const [conflict] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), lang.save))]);
+    const [conflict] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), interact(button(row('b'), scopedAction(lang, 'b', lang.save)))]);
     assert.equal(conflict.status(), 409);
     assert.equal((await conflict.json()).code, 'pricing_conflict');
     await row('b').getByRole('alert').filter({ hasText: /^This price changed elsewhere\.$/ }).waitFor();
@@ -300,11 +312,11 @@ export async function exerciseModelPricing(browser, { url }) {
     assert.deepEqual(fixture.requests.at(-1).body, { modelId: modelId('b'), operation: {
       kind: 'manual', expectedCurrency: 'USD', changes: { input: { expected: 77, value: 85 } },
     } });
-    await interact(button(row('b'), lang.cancel));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.cancel)));
     await row('b').getByRole('cell', { name: '$91.00', exact: true }).waitFor();
-    await interact(button(row('b'), lang.edit));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.edit)));
     assert.equal(await field('b').inputValue(), '91', 'explicit Cancel did not discard the recovered attempt');
-    await interact(button(row('b'), lang.cancel));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.cancel)));
     assert.equal(fixture.requests.length, beforeInvalid + 1);
     assert.deepEqual(fixture.lookups, [], 'browser Reset still issued a catalog-fetch request');
     assert.deepEqual(fixture.unexpected, [], 'pricing table attempted a whole-provider or unrelated actual write');
@@ -331,7 +343,7 @@ export async function exerciseModelPricingTouch(browser, { url }) {
     assert.equal(await rateCaption.getAttribute('for'), await rate.getAttribute('id'));
     assert.equal(await rate.inputValue(), '1');
     await inspectPricingAX(page, [[lang.rate, rate]]);
-    await interact(button(row('b'), lang.edit));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.edit)));
     const targets = lang.fields.map((_, index) => {
       const name = editorName(lang, index, 'b');
       return [name, row('b').getByRole('spinbutton', { name, exact: true })];
@@ -340,7 +352,7 @@ export async function exerciseModelPricingTouch(browser, { url }) {
     await interact(targets[0][1]);
     await focused(page, targets[0][1]);
     assert.equal(await targets[0][1].inputValue(), '2');
-    await interact(button(row('b'), lang.cancel));
+    await interact(button(row('b'), scopedAction(lang, 'b', lang.cancel)));
     assert.deepEqual(fixture.requests, []);
     assert.deepEqual(fixture.lookups, []);
     assert.deepEqual(fixture.unexpected, []);
@@ -373,7 +385,7 @@ export async function exerciseModelPricingRecovery(browser, { url }, { legacy = 
   try {
     const { modal, row, interact } = await openPricing(page, url, lang);
     const field = key => row(key).getByRole('spinbutton', { name: editorName(lang, 0, key), exact: true });
-    const click = (key, label) => interact(button(row(key), label));
+    const click = (key, label) => interact(button(row(key), legacy ? label : scopedAction(lang, key, label)));
     const saveHeld = async (expected, value) => {
       const before = await page.evaluate(() => window.qaPricingSettled);
       const held = fixture.holdManual('a');
@@ -427,13 +439,14 @@ export async function exerciseModelPricingRecovery(browser, { url }, { legacy = 
 
     await row('a').getByText('Price not saved', { exact: true }).waitFor();
     assert.equal(await row('b').getByText('Price not saved', { exact: true }).count(), 0);
-    await click('a', lang.edit);
+    await click('a', resumeLabel(lang));
     await recovery('1.5', '32.125');
     assert.equal(fixture.requests.length, 1, 'opening the recovered editor retried a failed mutation without consent');
     await retry(1.5, 32.125);
     assert.equal(await row('a').getByText('Price not saved', { exact: true }).count(), 0);
-    await click('b', lang.edit);
-    assert.equal(await field('b').inputValue(), '2', 'merely typed Beta was retained as a failed submission');
+    await click('b', resumeLabel(lang));
+    assert.equal(await field('b').inputValue(), '14.875', 'unsaved Beta draft disappeared while Alpha was saved');
+    assert.equal(fixture.requests.length, 2, 'resuming an unsaved Beta draft caused a pricing write');
     await click('b', lang.cancel);
 
     await click('a', lang.edit);
@@ -449,15 +462,15 @@ export async function exerciseModelPricingRecovery(browser, { url }, { legacy = 
     await interact(button(modal, lang.section));
     await row('a').getByText('Price conflict', { exact: true }).waitFor();
     await row('a').getByRole('cell', { name: '$50.88', exact: true }).waitFor();
-    await click('a', lang.edit);
-    await recovery('50.875', '53.875');
+    await click('a', resumeLabel(lang));
+    await recovery('50.875', '99.75');
     assert.equal(fixture.requests.length, 3, 'reading conflict state caused an unauthorized retry');
-    await retry(50.875, 53.875);
+    await retry(50.875, 99.75);
     assert.equal(await row('a').getByText('Price conflict', { exact: true }).count(), 0);
 
     await click('a', lang.edit);
     await field('a').fill('60');
-    const inPlaceConflict = await saveHeld(53.875, 60);
+    const inPlaceConflict = await saveHeld(99.75, 60);
     await inPlaceConflict({ status: 409, authoritativeInput: 59 });
     await row('a').getByRole('alert').filter({ hasText: /^This price changed elsewhere\.$/ }).waitFor();
     await row('a').getByText('Current · Input / 1M: USD 59', { exact: true }).waitFor();
@@ -465,13 +478,13 @@ export async function exerciseModelPricingRecovery(browser, { url }, { legacy = 
     assert.equal(fixture.requests.length, 5);
     await retry(59, 60);
     assert.deepEqual(fixture.requests.map(request => request.body), [
-      intent(1.5, 32.125), intent(1.5, 32.125), intent(32.125, 53.875), intent(50.875, 53.875),
-      intent(53.875, 60), intent(59, 60),
+      intent(1.5, 32.125), intent(1.5, 32.125), intent(32.125, 53.875), intent(50.875, 99.75),
+      intent(99.75, 60), intent(59, 60),
     ]);
     assert.deepEqual(fixture.unexpected, []);
     assert.deepEqual(fixture.lookups, []);
     assert.deepEqual(issues, []);
-    console.log('Model pricing: row-scope feedback and submitted values survive switched rows and closed Settings; exact deliberate retries use reviewed authority and never keep merely typed prices');
+    console.log('Model pricing: row-scope feedback and submitted values survive switched rows and closed Settings; exact deliberate retries use reviewed authority and preserve unsaved newer text without automatic mutation');
   } finally {
     fixture.releaseManual();
     await page.close();
@@ -634,14 +647,14 @@ export async function exerciseModelPricingResetTargets(browser, { url }, { legac
     const accepted = await start(target, 0, 1);
     await accepted(200);
     await target.waitFor({ state: 'hidden' });
-    const next = button(row(0, 1), 'Edit');
+    const next = button(row(0, 1), legacy ? 'Edit' : 'Edit: ' + providers[0].name + ' · ' + modelNames[1]);
     await focused(page, next);
     assert((await hitSamples(next)).center);
     await originalTrigger.dispose();
 
     const other = reset(1, 0);
     const authorize = await start(other, 1, 0);
-    const deliberate = button(row(1, 1), 'Edit');
+    const deliberate = button(row(1, 1), legacy ? 'Edit' : 'Edit: ' + providers[1].name + ' · ' + modelNames[1]);
     await deliberate.focus();
     await authorize(200);
     await other.waitFor({ state: 'hidden' });
@@ -659,16 +672,148 @@ export async function exerciseModelPricingResetTargets(browser, { url }, { legac
     await competed(409);
     await conflictTarget.waitFor({ state: 'hidden' });
     await page.getByText('This price changed elsewhere.', { exact: true }).waitFor();
-    await focused(page, button(row(0, 0), 'Edit'));
+    await focused(page, button(row(0, 0), legacy ? 'Edit' : 'Edit: ' + providers[0].name + ' · ' + modelNames[0]));
     await row(0, 0).getByRole('cell', { name: '$53.00', exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.qaSuccessfulResetToasts), 2, 'an authoritative 409 was announced as a successful reset');
     assert.equal(providers[0].models[0].pricing.currency, 'USD');
     assert.equal(calls.length, 4);
+    // Both providers deliberately contain the same model IDs. A draft in
+    // one cannot resume or cancel the other provider's draft.
+    const edit = (p, m, label) => button(row(p, m), label + ': ' + providers[p].name + ' · ' + modelNames[m]);
+    await edit(0, 0, 'Edit').click();
+    await row(0, 0).getByRole('spinbutton').first().fill('17.125');
+    await edit(1, 0, 'Edit').click();
+    await row(1, 0).getByRole('spinbutton').first().fill('29.125');
+    await edit(0, 0, 'Resume editing').click();
+    assert.equal(await row(0, 0).getByRole('spinbutton').first().inputValue(), '17.125');
+    await edit(0, 0, 'Cancel').click();
+    await edit(1, 0, 'Resume editing').click();
+    assert.equal(await row(1, 0).getByRole('spinbutton').first().inputValue(), '29.125');
+    await edit(1, 0, 'Cancel').click();
+    assert.equal(calls.length, 4, 'cross-provider draft switching must make no pricing writes');
     assert.deepEqual(unexpected, []);
     assert.deepEqual(errors, []);
     console.log('Model Pricing Reset: four target-rich AX names under two named tables, short hover; actual keyboard failure keeps its exact opener, success focuses same row or preserves deliberate newer focus, leaving currencies and other targets intact.');
   } finally {
     for (const hold of pending) hold.release.resolve(503);
     await page.close();
+  }
+}
+
+export async function exerciseModelPricingDraftParking(browser, { url }, { legacy = false } = {}) {
+  for (const locale of ['en-US', 'zh-CN']) {
+    const zh = locale === 'zh-CN', lang = zh ? priceLabels.chinese : priceLabels.english;
+    const page = await makeIsolatedPage(browser, url, { locale, viewport: { width: zh ? 392 : 1280, height: 820 },
+      hasTouch: zh, isMobile: zh, deviceScaleFactor: 1 });
+    const fixture = await setupPricing(page, { url, locale });
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    try {
+      const { modal, row, interact } = await openPricing(page, url, lang, zh);
+      const click = (key, action) => interact(button(row(key), legacy ? action : scopedAction(lang, key, action)));
+      const field = key => row(key).getByRole('spinbutton', { name: editorName(lang, 0, key), exact: true });
+      await click('a', lang.edit);
+      await field('a').fill('17.123');
+      await click('b', lang.edit);
+      await field('b').fill('24.567');
+      if (legacy) {
+        await click('a', lang.edit);
+        assert.equal(await field('a').inputValue(), '1');
+        assert.deepEqual(fixture.requests, []);
+        console.log(locale + ' RED: editing Beta discarded unsubmitted Alpha 17.123, no network write');
+        continue;
+      }
+      await row('a').getByRole('status').filter({ hasText: zh ? /未保存草稿$/ : /Unsaved draft$/ }).waitFor();
+      assert.equal(await field('b').inputValue(), '24.567');
+      await click('a', resumeLabel(lang));
+      assert.equal(await field('a').inputValue(), '17.123');
+      await row('b').getByRole('status').filter({ hasText: zh ? /未保存草稿$/ : /Unsaved draft$/ }).waitFor();
+      assert.deepEqual(fixture.requests, []);
+      await page.keyboard.press('Escape');
+      await modal.waitFor({ state: 'hidden' });
+      await interact(button(page, lang.settings));
+      await interact(button(modal, lang.section));
+      await click('b', resumeLabel(lang));
+      assert.equal(await field('b').inputValue(), '24.567');
+      await click('b', lang.cancel);
+      await click('b', lang.edit);
+      assert.equal(await field('b').inputValue(), '2', 'explicit Cancel did not discard Beta');
+      await click('b', lang.cancel);
+      await click('a', resumeLabel(lang));
+      assert.equal(await field('a').inputValue(), '17.123');
+      const [response] = await Promise.all([priceResponse(page, pricePath, 'PATCH'), click('a', lang.save)]);
+      assert(response.ok());
+      assert.deepEqual(fixture.requests.map(request => request.body), [{modelId:modelId('a'),operation:{
+        kind:'manual',expectedCurrency:'USD',changes:{input:{expected:1,value:17.123}},
+      }}]);
+      assert.equal(fixture.find('a').pricing.input, 17.123);
+      assert.equal(fixture.find('b').pricing.input, 2);
+      assert.deepEqual(fixture.unexpected, []);
+      assert.deepEqual(fixture.lookups, []);
+      assert.deepEqual(errors, []);
+      console.log(locale + ' GREEN: Alpha and Beta unsaved drafts survive row switch/Settings remount; explicit Cancel only discards exact row; Save writes only Alpha');
+
+      // A deliberately intercepted catalog receipt provides authoritative
+      // removal and re-creation of the same provider/model ID. The delayed
+      // prior manual response must not affect the new record or its editor.
+      const alphaBefore = fixture.models().find(model => model.id === modelId('a'));
+      await click('a', lang.edit);
+      await field('a').fill('44.125');
+      const held = fixture.holdManual('a');
+      const late = priceResponse(page, pricePath, 'PATCH');
+      await click('a', lang.save);
+      assert.deepEqual(await held.arrived.promise, {modelId:modelId('a'),operation:{
+        kind:'manual',expectedCurrency:'USD',changes:{input:{expected:17.123,value:44.125}},
+      }});
+      const sync = async models => {
+        fixture.stageSync(models);
+        const result = priceResponse(page, '/api/catalog/sync', 'POST');
+        await interact(button(modal, zh ? '立即同步最新价格' : 'Sync latest pricing'));
+        assert((await result).ok());
+      };
+      await sync(fixture.models().filter(model => model.id !== modelId('a')));
+      await row('a').waitFor({ state: 'hidden' });
+      await sync([{...alphaBefore,pricing:{...alphaBefore.pricing,input:9.75}},...fixture.models()]);
+      await row('a').waitFor();
+      await click('a', lang.edit);
+      assert.equal(await field('a').inputValue(), '9.75', 'new incarnation inherited the old draft');
+      await field('a').fill('19.875');
+      held.release.resolve({ status: 200 });
+      assert((await late).ok());
+      await paint(page);
+      assert.equal(await field('a').inputValue(), '19.875', 'old response replaced the new occurrence draft');
+      assert.equal(fixture.find('a').pricing.input, 9.75);
+      assert.equal(await row('a').getByText(zh ? '价格未保存' : 'Price not saved', {exact:true}).count(), 0);
+      await click('a', lang.cancel);
+      await click('a', lang.edit);
+      assert.equal(await field('a').inputValue(), '9.75');
+      await click('a', lang.cancel);
+      assert.equal(fixture.requests.length, 2, 'new occurrence dispatched a price without explicit Save');
+      assert.equal(fixture.syncRequests.length, 2);
+      assert.deepEqual(fixture.unexpected, []);
+      assert.deepEqual(errors, []);
+      console.log(locale + ' GREEN: intercepted catalog removal/re-add retires old price owner, late success cannot alter new occurrence');
+
+      // A parked amount is expressed in its opening currency. A later price
+      // currency change must not silently reinterpret those raw numbers.
+      await click('b', lang.edit);
+      await field('b').fill('12.345');
+      await click('a', lang.edit);
+      await click('a', lang.cancel);
+      await sync(fixture.models().map(model => model.id === modelId('b')
+        ? {...model,pricing:{...model.pricing,currency:'CNY',input:5.25}} : model));
+      await row('b').getByRole('cell', {name:'¥5.25',exact:true}).waitFor();
+      await click('b', resumeLabel(lang));
+      assert.equal(await field('b').inputValue(), '12.345');
+      await click('b', lang.save);
+      await row('b').getByRole('alert').waitFor();
+      assert.equal(await field('b').inputValue(), '5.25');
+      await row('b').getByText(/USD 12[.]345/).waitFor();
+      assert.equal(fixture.requests.length, 2, 'old currency was reinterpreted in a pricing request');
+      await click('b', lang.cancel);
+      assert.equal(fixture.syncRequests.length, 3);
+      assert.deepEqual(errors, []);
+      console.log(locale + ' GREEN: parked old-currency text remains reviewable, requires explicit current-currency input, zero unintended pricing writes');
+    } finally { fixture.gate.release.resolve(); fixture.releaseManual(); await page.close(); }
   }
 }

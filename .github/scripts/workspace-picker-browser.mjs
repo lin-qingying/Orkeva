@@ -101,7 +101,7 @@ import { exerciseRoleModelRecovery } from './role-model-recovery-browser.mjs';
 import { exerciseAssistantRoutingIntents } from './assistant-routing-intents-browser.mjs';
 import { exerciseDetachedProviderRate, exerciseProviderGeneralPricingIsolation, exerciseProviderRate } from './provider-rate-browser.mjs';
 import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProviderEditorNestedDraft, exerciseProviderEditorRawValidation, exerciseProviderEditorLifetime, exerciseProviderPasswordTargets } from './provider-editor-save-browser.mjs';
-import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
+import { exerciseModelPricing, exerciseModelPricingDraftParking, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
 import { exerciseProviderModelActions } from './provider-model-actions-browser.mjs';
 import { exerciseProviderDiscoveryOwnership } from './provider-discovery-ownership-browser.mjs';
 import { exerciseProviderResourceLoading } from './provider-resource-loading-browser.mjs';
@@ -561,6 +561,7 @@ try {
     await exerciseModelPricing(browser, { url });
     await exerciseModelPricingResetTargets(browser, { url });
     await exerciseModelPricingRecovery(browser, { url });
+    await exerciseModelPricingDraftParking(browser, { url });
     await exerciseModelPricingTouch(browser, { url });
     await exerciseProviderRate(browser, { url });
     await exerciseDetachedProviderRate(browser, { url });

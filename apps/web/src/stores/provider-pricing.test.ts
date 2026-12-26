@@ -29,6 +29,20 @@ beforeEach(() => useProviderStore.setState({ providers: [provider()], modelPrici
 afterEach(() => vi.restoreAllMocks());
 
 describe('single-target pricing result merge', () => {
+  it('scopes same model ID across providers and explicitly replaces membership on a new provider creation', async () => {
+    const initial = provider();
+    useProviderStore.setState({ providers: [initial, { ...initial, id: 'other' }] });
+    const a = state().getModelPricingMembership('fixture', 'A');
+    const other = state().getModelPricingMembership('other', 'A');
+    expect(a).toBeDefined();
+    expect(other).toBeDefined();
+    expect(a).not.toBe(other);
+    vi.spyOn(apiClient, 'createProvider').mockResolvedValueOnce({ provider: initial });
+    await state().createProvider(initial);
+    expect(state().getModelPricingMembership('fixture', 'A')).not.toBe(a);
+    expect(state().getModelPricingMembership('other', 'A')).toBe(other);
+  });
+
   it('keeps the later B edit when A reset returns last, and rejects another request for the same row', async () => {
     const resetA = deferred<ModelPricingMutationResponse>();
     const patch = vi.spyOn(apiClient, 'patchModelPricing').mockReturnValueOnce(resetA.promise)
@@ -201,6 +215,9 @@ describe('retaining only the failed submitted Model Pricing intent', () => {
 
   it.each(['model', 'provider'])('removing the %s retires an issue and a stale owner even if IDs are later reused', async kind => {
     const initial = provider();
+    const initialMembership = state().getModelPricingMembership('fixture', 'B');
+    expect(initialMembership).toBeDefined();
+    expect(state().getModelPricingMembership('fixture', 'B')).toBe(initialMembership);
     const stalled = deferred<ModelPricingMutationResponse>();
     vi.spyOn(apiClient, 'patchModelPricing').mockRejectedValueOnce(new Error('A offline')).mockReturnValueOnce(stalled.promise)
       .mockResolvedValueOnce({ modelId: 'B', pricing: { ...base, input: 90 } });
@@ -219,6 +236,9 @@ describe('retaining only the failed submitted Model Pricing intent', () => {
       expect(update).toHaveBeenCalledTimes(2);
     }
     expect(issue('A')).toBeUndefined();
+    const replacementMembership = state().getModelPricingMembership('fixture', 'B');
+    expect(replacementMembership).toBeDefined();
+    expect(replacementMembership).not.toBe(initialMembership);
     await state().patchModelPricing('fixture', manual('B', 90));
     stalled.reject(new Error('B offline'));
     await oldB;
