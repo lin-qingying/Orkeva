@@ -23,6 +23,19 @@ describe('shared gesture keycaps', () => {
     expect(sequence).toMatch(/font-semibold[^>]*>Ctrl</);
     expect(sequence).not.toContain('Seq:');
   });
+  it.each(['default', 'compact'] as const)('uses readable semantic contrast and only emphasizes the held key (%s)', variant => {
+    for (const layout of ['grouped', 'individual'] as const) {
+      const held = renderToStaticMarkup(<ShortcutKeycap combo="Hold:500:Shift+Alt+J" matched={[0]} variant={variant} layout={layout} />);
+      expect(held).not.toContain('opacity-50');
+      expect(held).toContain('text-[var(--text-secondary)]');
+      expect(held).toMatch(/font-semibold[^>]*text-\[var\(--text-primary\)\][^>]*>Shift</);
+      expect(held.match(/font-semibold/g)).toHaveLength(1);
+      const normal = renderToStaticMarkup(<ShortcutKeycap combo="Shift+Alt+J" variant={variant} layout={layout} />);
+      expect(normal).toContain('text-[var(--text-secondary)]');
+      expect(normal).not.toContain('font-semibold');
+      expect(normal).not.toContain('opacity-50');
+    }
+  });
   it('treats simultaneous chord keys as one-to-one matches, independent of base key order', () => {
     const j = shortcutKeyFromEvent({key: 'j', code: 'KeyJ'}, false);
     const k = shortcutKeyFromEvent({key: 'k', code: 'KeyK'}, false);

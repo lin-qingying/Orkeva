@@ -42,21 +42,22 @@ export function ShortcutKeycap({ combo, className, variant, matched, layout = 'g
   const gesture = describeGestureLabel(combo, t);
   if (!gesture) return null;
   const individual = layout === 'individual';
-  const dim = matched ? 'opacity-50' : '';
+  // The remaining keys are instructions, not disabled controls. Preserve
+  // full legibility while distinguishing only currently held keys.
   const content = <>
     {gesture.steps.map((tokens, stage) => <Fragment key={stage}>
-      {stage > 0 && <span aria-hidden="true" className={individual ? 'px-0.5 text-[var(--text-muted)]' : dim}>{individual ? '→' : ' → '}</span>}
+      {stage > 0 && <span aria-hidden="true" className={individual ? 'px-0.5 text-[var(--text-secondary)]' : undefined}>{individual ? '→' : ' → '}</span>}
       {tokens.map((token, i) => {
-        const emphasis = matched ? stage === 0 && matched.includes(i) ? 'font-semibold' : 'opacity-50' : '';
+        const held = stage === 0 && Boolean(matched?.includes(i));
         return <Fragment key={i}>
-          {!individual && i > 0 && gesture.chordSeparator && <span className={dim}>{gesture.chordSeparator}</span>}
-          {individual ? <Kbd variant={variant} className={'max-w-full h-auto! min-h-[18px] whitespace-normal! [overflow-wrap:anywhere] ' + emphasis}>{token}</Kbd> :
-            <span className={emphasis}>{token}</span>}
+          {!individual && i > 0 && gesture.chordSeparator && <span>{gesture.chordSeparator}</span>}
+          {individual ? <Kbd variant={variant} held={held} className="max-w-full h-auto! min-h-[18px] whitespace-normal! [overflow-wrap:anywhere]">{token}</Kbd> :
+            <span className={held ? 'font-semibold text-[var(--text-primary)]' : undefined}>{token}</span>}
         </Fragment>;
       })}
     </Fragment>)}
-    {gesture.phaseBadge && <span className={['ml-1 text-[10px]', individual && 'max-w-full whitespace-normal [overflow-wrap:anywhere]', dim].filter(Boolean).join(' ')}>{gesture.phaseBadge}</span>}
-    {qualification && <span className="ml-1 text-[10px]">{qualification}</span>}
+    {gesture.phaseBadge && <span className={['ml-1 text-[10px]', individual && 'max-w-full whitespace-normal [overflow-wrap:anywhere] text-[var(--text-secondary)]'].filter(Boolean).join(' ')}>{gesture.phaseBadge}</span>}
+    {qualification && <span className={individual ? "ml-1 text-[10px] text-[var(--text-secondary)]" : "ml-1 text-[10px]"}>{qualification}</span>}
   </>;
   return individual
     ? <span className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5 whitespace-nowrap ${className ?? ''}`} title={gesture.label}>{content}</span>

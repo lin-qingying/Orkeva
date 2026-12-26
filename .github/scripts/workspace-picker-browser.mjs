@@ -1,3 +1,4 @@
+import { exerciseShortcutContrast } from './shortcut-contrast-browser.mjs';
 import { exerciseWelcomeProjectWorkspace } from './welcome-project-workspace-browser.mjs';
 import { exerciseBrowserCaptureFix } from './browser-capture-fix.mjs';
 import assert from 'node:assert/strict';
@@ -507,6 +508,7 @@ try {
       }
     }
     for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeProjectWorkspace(browser, { url, projectRoot: latest }, locale);
+    for (const theme of ['dark', 'light']) for (const width of [1280,392]) await exerciseShortcutContrast(browser, { url }, { theme, width });
     await exerciseWorkingTreeReadiness(browser, { url, projectRoot: latest });
     await exercisePlanningRecovery(browser, { url, projectRoot: latest });
     await exerciseDialogTabVisibility(browser, { url });
