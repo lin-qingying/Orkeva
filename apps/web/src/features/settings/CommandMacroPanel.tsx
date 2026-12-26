@@ -91,7 +91,7 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
     }
     setSaving(true);
     let accepted = false;
-    try { accepted = await save(macro); } catch { /* The draft always remains available for an explicit retry. */ }
+    try { accepted = await save(macro, macroFingerprint(localBaseline.current)); } catch { /* The draft always remains available for an explicit retry. */ }
     const result = owner.finish(ticket!);
     setSaving(false);
     if (result === 'retired') return;

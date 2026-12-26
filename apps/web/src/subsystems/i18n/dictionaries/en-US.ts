@@ -577,6 +577,8 @@ export const enUS: Record<TranslationKey, string> = {
   "kb.conflictConditional": "May overlap in some contexts",
   "kb.conflictReplace": "Save and unbind exact conflicts in this layer",
   "kb.invalidFile": "Import rejected. Existing bindings were not replaced.",
+  "kb.retrySaveFor": "Retry save: {action}",
+  "kb.retrySave": "Retry save",
   "kb.saveFailed": "Settings could not be saved. Check the connection and retry.",
   "kb.layerReset": "Clear overrides in this layer",
   "kb.layerResetConfirm": "Clear overrides for this layer? Other layers will remain unchanged.",

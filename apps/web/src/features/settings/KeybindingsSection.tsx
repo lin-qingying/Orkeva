@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronsDown, ChevronsUp, Download, Ellipsis, Info, Layers, Pencil, Plus, RotateCcw, Search, Settings2, Upload, X } from 'lucide-react';
-import { KeymapSettingsSchema, RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, type AppSettingsPatch, type KeymapBinding, type KeymapPatch, type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
+import { RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, type KeymapBinding, type KeymapPresetId } from '@orkeva/shared';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
 import { useEditorComposition } from '../../components/ui/editor-composition';
+import { settingsDataEqual, type SettingsIntent } from '../../stores/settings-transaction';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { chooseFile } from '../../subsystems/file-chooser';
@@ -29,7 +30,9 @@ import { KeybindingPreferencesDialog } from './KeybindingPreferencesDialog';
 import { KeybindingTree, commandDetailTarget, primaryCommandRow, type KeybindingTreeCommand, type KeybindingTreeHandle, type TreeMenuTarget } from './KeybindingTree';
 import { buildKeybindingTree, keybindingProductCategory, type KeybindingTreeRow } from './keybinding-tree';
 import { removeKeybinding, resolveKeybindingEditLayer } from './keybinding-edit-layer';
-import { belongsTo, readLayer, validCondition, writeLayer, type Layer } from './keybinding-settings-model';
+import { belongsTo, readLayer, validCondition, type Layer } from './keybinding-settings-model';
+
+import { keymapLayerIntent, type KeymapEditScope } from './keymap-settings-intents';
 
 const knownSources = {
   default: 'kb.source.default', platform: 'kb.source.platform', preset: 'kb.source.preset', plugin: 'kb.source.plugin',
@@ -86,14 +89,16 @@ export function KeybindingsSection() {
 
 function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const { t, locale } = useI18n();
-  const patchSettings = useSettingsStore(s => s.patchSettings);
+  const patchSettingsIntent = useSettingsStore(s => s.patchSettingsIntent);
   const workspaceId = useShortcutWorkspace() ?? null;
   const workspaceName = useProjectStore(s => s.projects.find(project => project.id === workspaceId)?.name);
   const catalog = useShortcutCommands();
   const extensions = useShortcutExtensions();
   const map = settings.keymap ?? EMPTY_KEYMAP;
   const activeProfile = map.profiles.find(p => p.id === map.activeProfileId);
-  const [layerChoice, setLayer] = useState<Layer>(() => activeProfile ? 'profile' : 'user');
+  const [layerChoice, setLayerChoice] = useState<Layer>(() => activeProfile ? 'profile' : 'user');
+  const layerRevision = useRef(0);
+  const setLayer = (value: Layer) => { layerRevision.current++; setLayerChoice(value); };
   const layer = layerChoice === 'profile' && !activeProfile || layerChoice === 'workspace' && !workspaceId ? 'user' : layerChoice;
   const [query, setQuery] = useState('');
   const [gestureQuery, setGestureQuery] = useState('');
@@ -102,8 +107,14 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const menuId = useId();
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [editor, setEditor] = useState<KeymapBinding | null>(null);
+  const editorOwner = useRef<{ scope: KeymapEditScope; original: ReturnType<typeof resolveKeymapDefinitions>[number] | undefined } | null>(null);
+  const resetOwner = useRef<KeymapEditScope | null>(null);
+  const [failed, setFailed] = useState<{ id: number; intent: SettingsIntent; pending: boolean; label: string }[]>([]);
+  const failureSequence = useRef(0);
+  const retrying = useRef(new Set<number>());
   const [message, setMessage] = useState('');
   const [resetting, setResetting] = useState(false);
+  const [resetFailed, setResetFailed] = useState(false);
   const pendingImport = useRef<AbortController | null>(null);
   useEffect(() => () => {
     const request = pendingImport.current;
@@ -127,7 +138,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   };
   const definitions = resolveKeymapDefinitions(keymapInput);
   const effective = definitions.map(binding => ({ ...binding, combo: bindingComboForPlatform(binding, platform) }));
-  const { baseBindings, inheritedIds } = resolveKeybindingEditLayer(keymapInput, layer);
+  const { baseBindings } = resolveKeybindingEditLayer(keymapInput, layer);
   const catalogById = new Map(catalog.map(c => [c.id, c]));
   const defaults = new Map<string, typeof KEYBINDING_DEFINITIONS[number]>(KEYBINDING_DEFINITIONS.map(d => [d.id, d]));
   const rows = new Map<string, Row>();
@@ -194,55 +205,83 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const detailTitle = detailBinding?.title ?? detailCommand?.title;
   const shownLayer = layer !== (activeProfile ? 'profile' : 'user');
   const resetAvailable = patches.length > 0 || (layer === 'user' && Object.keys(settings.keybindings).length > 0);
-  const persist = async (patch: AppSettingsPatch, reportFailure = true): Promise<boolean> => {
+  const captureScope = (): KeymapEditScope => ({
+    layer, profileId: map.activeProfileId, workspaceId,
+    environment: { platform, platformPatches: keymapInput.platformPatches,
+      pluginPatches: keymapInput.pluginPatches, temporaryPatches: keymapInput.temporaryPatches },
+  });
+  const persist = async (intent: SettingsIntent, reportFailure: string | false): Promise<boolean> => {
     try {
-      if (patch.keymap) KeymapSettingsSchema.parse(patch.keymap);
-      if (await patchSettings(patch)) return true;
-    } catch { /* Show the failed save without dismissing the editor. */ }
-    if (reportFailure) setMessage(t('kb.saveFailed'));
+      if (await patchSettingsIntent(intent)) return true;
+    } catch { /* Keep the initiating draft or show its retry action. */ }
+    if (reportFailure) {
+      const id = ++failureSequence.current;
+      setFailed(previous => [...previous, { id, intent, pending: false, label: reportFailure }]);
+    }
     return false;
   };
-  const saveMap = (next: KeymapSettings) => persist({ keymap: next });
-  const currentMap = () => useSettingsStore.getState().settings?.keymap ?? EMPTY_KEYMAP;
-  const apply = (fn: (current: KeymapPatch[]) => KeymapPatch[], legacyIds: string[] = []) => {
-    const current = currentMap(), nextLayer = fn(readLayer(current, layer, workspaceId));
-    const next = writeLayer(current, layer, workspaceId, nextLayer);
-    const patch: AppSettingsPatch = { keymap: next };
-    if (layer === 'user' && legacyIds.length) {
-      const legacy = { ...useSettingsStore.getState().settings?.keybindings };
-      for (const id of legacyIds) delete legacy[id];
-      patch.keybindings = legacy;
-    }
-    return persist(patch);
-  };
-  const saveRule = (binding: KeymapBinding, disable: string[]) => {
-    const conflicting = disable.filter(canReplace);
-    return apply(current => {
-      let next = upsertKeymapPatch(current, { op: 'bind', binding });
-      for (const id of conflicting) next = removeKeybinding(next, id, inheritedIds);
-      return next;
+  const retry = async (entry: typeof failed[number]) => {
+    if (retrying.current.has(entry.id)) return;
+    retrying.current.add(entry.id);
+    const trigger = document.activeElement;
+    setFailed(previous => previous.map(item => item.id === entry.id ? { ...item, pending: true } : item));
+    const accepted = await persist(entry.intent, false);
+    retrying.current.delete(entry.id);
+    setFailed(previous => accepted ? previous.filter(item => item.id !== entry.id) :
+      previous.map(item => item.id === entry.id ? { ...item, pending: false } : item));
+    requestAnimationFrame(() => {
+      if (trigger instanceof HTMLElement && document.activeElement === document.body) {
+        restoreVisibleFocus(accepted ? null : trigger, search.current);
+      }
     });
+  };
+  const currentMap = () => useSettingsStore.getState().settings?.keymap ?? EMPTY_KEYMAP;
+  const saveRule = (binding: KeymapBinding, disable: string[]) => {
+    const owner = editorOwner.current;
+    if (!owner) return Promise.resolve(false);
+    const conflicting = disable.filter(canReplace).map(id => definitions.find(rule => rule.id === id));
+    return persist(keymapLayerIntent(owner.scope, (current, view) => {
+      // An editor opened from an optimistic binding must not reintroduce a
+      // rejected or subsequently replaced version of that same binding.
+      if (!settingsDataEqual(view.definitions.find(rule => rule.id === binding.id), owner.original)) return null;
+      let next = upsertKeymapPatch(current, { op: 'bind', binding });
+      for (const rule of conflicting) {
+        if (!rule || !settingsDataEqual(view.definitions.find(item => item.id === rule.id), rule)) return null;
+        next = removeKeybinding(next, rule.id, view.inheritedIds);
+      }
+      return next;
+    }), false);
   };
   const selectProfile = async (id: string) => {
     if (id === (activeProfile?.id ?? '')) return;
-    if (await saveMap({ ...currentMap(), activeProfileId: id || undefined })) setLayer(id ? 'profile' : 'user');
+    const revision = layerRevision.current;
+    const saved = await persist(base => !id || base.keymap.profiles.some(p => p.id === id)
+      ? { keymap: { ...base.keymap, activeProfileId: id || undefined } } : null,
+      t('kb.schemeLabel', { name: map.profiles.find(p => p.id === id)?.name ?? presetName(defaultPreset) }));
+    if (saved && layerRevision.current === revision && currentMap().activeProfileId === (id || undefined)) setLayer(id ? 'profile' : 'user');
   };
   const createProfile = async (title: string): Promise<boolean> => {
-    const current = currentMap();
-    if (!title || current.profiles.some(p => p.name === title)) return false;
+    if (!title) return false;
     const id = 'profile.' + crypto.randomUUID();
-    const saved = await saveMap({ ...current, activeProfileId: id, profiles: [...current.profiles, { id, name: title, patches: [] }] });
-    if (saved) setLayer('profile');
+    const revision = layerRevision.current;
+    const saved = await persist(base => base.keymap.profiles.some(p => p.name === title || p.id === id) ? null :
+      { keymap: { ...base.keymap, activeProfileId: id, profiles: [...base.keymap.profiles, { id, name: title, patches: [] }] } }, false);
+    if (saved && layerRevision.current === revision && currentMap().activeProfileId === id) setLayer('profile');
     return saved;
   };
   const choosePreset = (id: KeymapPresetId | undefined) => {
-    const current = currentMap();
-    return saveMap(activeProfile ? { ...current, profiles: current.profiles.map(p => p.id === activeProfile.id ? { ...p, presetId: id } : p) }
-      : { ...current, presetId: id });
+    const profileId = activeProfile?.id;
+    return persist(base => {
+      const current = base.keymap;
+      if (current.activeProfileId !== profileId || (profileId && !current.profiles.some(p => p.id === profileId))) return null;
+      return { keymap: profileId ? { ...current, profiles: current.profiles.map(p => p.id === profileId ? { ...p, presetId: id } : p) }
+        : { ...current, presetId: id } };
+    }, false);
   };
   const pickImport = async (returnFocus: HTMLElement | null) => {
     if (pendingImport.current) return;
     const request = new AbortController();
+    const revision = layerRevision.current;
     pendingImport.current = request;
     try {
       const result = await chooseKeymapImport(returnFocus, request.signal);
@@ -251,9 +290,8 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         setMessage(result.reason === 'too-many' ? t('fileChooser.tooMany') : t('kb.invalidFile'));
         return;
       }
-      if (await persist(result.patch) && !request.signal.aborted) {
-        setEditor(null);
-        setLayer('user');
+      if (await persist(() => result.patch, t('settings.keybindings.import')) && !request.signal.aborted) {
+        if (layerRevision.current === revision) setLayer('user');
         setMessage(t('settings.keybindings.importSuccess'));
       }
     } catch {
@@ -281,12 +319,13 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   };
   const closeEditor = () => { setEditor(null); restoreLauncher(); };
   const closeSheet = () => { setSheet(null); restoreLauncher(); };
-  const openSheet = (value: Sheet) => { rememberLauncher(); setSheet(value); };
+  const openSheet = (value: Sheet) => { rememberLauncher(); if (value === 'reset') { resetOwner.current = captureScope(); setResetFailed(false); } setSheet(value); };
   const openEditor = (row: Row, alternative = false, fromDetails = false) => {
     if (!row.editable) return;
     if (fromDetails) setSheet(null); else rememberLauncher();
     // The row shows an effective platform gesture; the editor needs the persisted fallback.
     const definition = definitions.find(binding => binding.id === row.binding.id);
+    editorOwner.current = { scope: captureScope(), original: alternative ? undefined : definition };
     setEditor(alternative ? { ...row.binding, id: 'binding.' + crypto.randomUUID(), combo: '', platformCombos: undefined } :
       { ...row.binding, combo: definition?.combo ?? row.binding.combo });
   };
@@ -303,10 +342,25 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     setMenu({ type, anchor });
   };
   const unbindRule = (id: string) => {
-    if (canReplace(id)) void apply(current => removeKeybinding(current, id, inheritedIds));
+    if (!canReplace(id)) return;
+    const expected = definitions.find(rule => rule.id === id);
+    void persist(keymapLayerIntent(captureScope(), (current, view) => {
+      const actual = view.definitions.find(rule => rule.id === id);
+      if (!actual || !bindingComboForPlatform(actual, platform)) return current;
+      if (!settingsDataEqual(actual, expected)) return null;
+      return removeKeybinding(current, id, view.inheritedIds);
+    }), t('settings.keybindings.unbind') + ': ' + (rows.get(id)?.title ?? id));
   };
   const resetRule = (id: string) => {
-    if (overridden(id)) void apply(current => resetKeymapPatch(current, id), [id]);
+    if (!overridden(id)) return;
+    const expected = patches.find(p => belongsTo(p, id)), legacy = settings.keybindings[id];
+    void persist(keymapLayerIntent(captureScope(), (current, _view, base) => {
+      const actual = current.find(p => belongsTo(p, id));
+      const actualLegacy = layer === 'user' ? base.keybindings[id] : undefined;
+      if (!actual && actualLegacy === undefined) return current;
+      return settingsDataEqual(actual, expected) && (layer !== 'user' || actualLegacy === legacy)
+        ? resetKeymapPatch(current, id) : null;
+    }, [id]), t('kb.resetLayer') + ': ' + (rows.get(id)?.title ?? id));
   };
   const rowActions = (row: Row, detail: TreeMenuTarget, showBindingActions = true): ShortcutMenuItem[] => {
     const { id, combo } = row.binding;
@@ -412,6 +466,11 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     {message && <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
       <span>{message}</span><IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setMessage('')} />
     </div>}
+    {failed.map(entry => <div key={entry.id} role="status" className="flex shrink-0 items-center gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
+      <span className="flex-1">{entry.label}: {t('kb.saveFailed')}</span>
+      <Button variant="ghost" size="xs" aria-label={t('kb.retrySaveFor', { action: entry.label })} disabled={entry.pending} onClick={() => void retry(entry)}>{t('kb.retrySave')}</Button>
+      <IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setFailed(previous => previous.filter(item => item.id !== entry.id))} />
+    </div>)}
     {menu && <ShortcutSettingsMenu key={menuIdentity(menu.type)} id={menuId} anchor={menu.anchor} fallbackFocus={search.current}
       label={t(menu.type === 'profile' ? 'kb.profile' : menu.type === 'tools' ? 'kb.more' : 'kb.actions')} items={menuItems()} onDismiss={dismissMenu} />}
     {editor && <BindingEditor key={editor.id} initial={editor} siblings={effective} interval={interval} onSave={saveRule}
@@ -419,14 +478,19 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       bindingLabel={bindingLabel} bindingGroup={bindingGroup} canReplace={canReplace} />}
     {(sheet === 'profile' || sheet === 'options') && <KeybindingPreferencesDialog view={sheet} close={closeSheet}
       activeProfile={activeProfile} defaultPreset={defaultPreset} profiles={map.profiles} onCreateProfile={createProfile}
-      onChoosePreset={choosePreset} interval={interval} onSaveInterval={value => persist({ keybindingTapIntervalMs: value })} />}
+      onChoosePreset={choosePreset} interval={interval} onSaveInterval={value => persist(() => ({ keybindingTapIntervalMs: value }), false)} />}
     {sheet === 'macro' && <Dialog open nested ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.macro')}>
       <div className="max-h-[70dvh] overflow-auto p-4">
-        <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => { setSheet(null); setEditor(binding); }} save={async (macro, recordingBaseline) => {
-          const current = currentMap();
-          if (recordingBaseline !== undefined &&
-              macroFingerprint(current.macros?.find(m => m.id === macro.id)) !== recordingBaseline) return false;
-          const accepted = await persist({ keymap: { ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] } }, false);
+        <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => {
+          editorOwner.current = { scope: captureScope(), original: definitions.find(rule => rule.id === binding.id) };
+          setSheet(null); setEditor(binding);
+        }} save={async (macro, recordingBaseline) => {
+          const baseline = recordingBaseline !== undefined ? recordingBaseline : macroFingerprint(currentMap().macros?.find(m => m.id === macro.id));
+          const accepted = await persist(base => {
+            const current = base.keymap;
+            if (macroFingerprint(current.macros?.find(m => m.id === macro.id)) !== baseline) return null;
+            return { keymap: { ...current, macros: [...(current.macros ?? []).filter(m => m.id !== macro.id), macro] } };
+          }, false);
           return accepted && (recordingBaseline === undefined ||
             macroFingerprint(currentMap().macros?.find(m => m.id === macro.id)) === macroFingerprint(macro));
         }} />
@@ -460,11 +524,15 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       onClose={closeSheet} title={t('kb.layerReset')} maxWidthClass="max-w-[400px]">
       <div className="space-y-4 p-5">
         <p className="text-[12px] text-[var(--text-secondary)]">{t('kb.layerResetConfirm')}</p>
+        {resetFailed && <p role="alert">{t('kb.saveFailed')}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={closeSheet} data-dialog-initial-focus>{t('common.cancel')}</Button>
           <Button variant="danger" disabled={resetting} onClick={() => {
-            setResetting(true);
-            void apply(() => [], Object.keys(settings.keybindings)).then(saved => { if (saved) closeSheet(); }).finally(() => setResetting(false));
+            setResetting(true); setResetFailed(false);
+            const owner = resetOwner.current;
+            if (!owner) { setResetting(false); return; }
+            void persist(keymapLayerIntent(owner, () => [], 'all'), false)
+              .then(saved => { if (saved) closeSheet(); else setResetFailed(true); }).finally(() => setResetting(false));
           }}>{t('common.reset')}</Button>
         </div>
       </div>

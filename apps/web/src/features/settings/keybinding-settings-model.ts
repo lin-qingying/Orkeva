@@ -16,10 +16,10 @@ export function writeLayer(map: KeymapSettings, layer: Layer, workspaceId: strin
     return { ...map, profiles: map.profiles.map(p => p.id === map.activeProfileId ? { ...p, patches } : p) };
   }
   if (!workspaceId) throw new Error('No active workspace');
-  return {
-    ...map, workspaces: [...map.workspaces.filter(w => w.workspaceId !== workspaceId),
-    ...(patches.length ? [{ workspaceId, patches }] : [])]
-  };
+  const present = map.workspaces.some(w => w.workspaceId === workspaceId);
+  return { ...map, workspaces: present
+    ? map.workspaces.flatMap(w => w.workspaceId !== workspaceId ? [w] : patches.length ? [{ ...w, patches }] : [])
+    : patches.length ? [...map.workspaces, { workspaceId, patches }] : map.workspaces };
 }
 export function belongsTo(p: KeymapPatch, id: string): boolean {
   return (p.op === 'bind' ? p.binding.id : p.id) === id;

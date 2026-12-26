@@ -8,7 +8,7 @@ import { KeybindingsSection, chooseKeymapImport } from './KeybindingsSection';
 const chooser = vi.hoisted(() => ({ choose: vi.fn() }));
 vi.mock('../../subsystems/file-chooser', () => ({ chooseFile: chooser.choose }));
 
-const fixture = vi.hoisted(() => ({ settings: null as AppSettings | null, patchSettings: vi.fn() }));
+const fixture = vi.hoisted(() => ({ settings: null as AppSettings | null, patchSettingsIntent: vi.fn() }));
 vi.mock('../../stores/settingsStore', () => ({
   useSettingsStore: Object.assign(
     (select: (state: typeof fixture) => unknown) => select(fixture), { getState: () => fixture })
@@ -42,7 +42,7 @@ describe('Settings > Keybindings action tree', () => {
     expect(html).not.toContain('canvasFocus');
     expect(html).not.toContain('Shortcut diagnostics');
     expect(html).not.toContain('<table');
-    expect(fixture.patchSettings).not.toHaveBeenCalled();
+    expect(fixture.patchSettingsIntent).not.toHaveBeenCalled();
   });
 
   it('uses localized categories and alternative separators in Chinese', () => {
@@ -54,13 +54,13 @@ describe('Settings > Keybindings action tree', () => {
     expect(html).toContain('aria-label="工作台"'); expect(html).toContain('aria-label="画布"');
     expect(html).toContain('>或</span>');
     expect(html).toContain('当前快捷键方案：'); expect(html).toContain('更多快捷键操作');
-    expect(fixture.patchSettings).not.toHaveBeenCalled();
+    expect(fixture.patchSettingsIntent).not.toHaveBeenCalled();
   });
 });
 
 describe('keymap input through the shared chooser', () => {
   it('requests one bounded JSON file and does not mutate settings when selection is cancelled', async () => {
-    fixture.patchSettings.mockClear();
+    fixture.patchSettingsIntent.mockClear();
     const controller = new AbortController();
     chooser.choose.mockResolvedValueOnce({ status: 'cancelled' });
     expect(await chooseKeymapImport(null, controller.signal)).toEqual({ status: 'cancelled' });
@@ -68,7 +68,7 @@ describe('keymap input through the shared chooser', () => {
       kind: 'open-files', accept: ['.json', 'application/json'], multiple: false, maxFiles: 1,
       maxFileBytes: MAX_KEYMAP_IMPORT_BYTES, returnFocus: null,
     }, { signal: controller.signal });
-    expect(fixture.patchSettings).not.toHaveBeenCalled();
+    expect(fixture.patchSettingsIntent).not.toHaveBeenCalled();
   });
 
   it('checks the import byte cap before reading and parses a selected valid JSON document', async () => {

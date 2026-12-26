@@ -575,6 +575,8 @@ export const zhCN = {
   "kb.conflictConditional": "可能在部分上下文中重叠",
   "kb.conflictReplace": "保存并在本层解绑完全冲突的项",
   "kb.invalidFile": "导入数据无效。原有绑定未被替换。",
+  "kb.retrySaveFor": "重试保存：{action}",
+  "kb.retrySave": "重试保存",
   "kb.saveFailed": "保存未成功。请检查连接后重试。",
   "kb.layerReset": "清除此层的覆盖",
   "kb.layerResetConfirm": "确定清除此层的覆盖吗？其他层不受影响。",
