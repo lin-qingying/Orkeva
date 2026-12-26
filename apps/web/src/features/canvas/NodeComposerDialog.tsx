@@ -1,3 +1,4 @@
+import { sameToolReturnSurface } from './tool-workbench-session';
 import { EditorForm, EditorCreationStatus, useEditorSubmission } from '../../components/ui/EditorForm';
 import { localToolExample } from '../../services/tool-example';
 import { useId, useState } from 'react';
@@ -231,15 +232,11 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
       latest.closeNodeComposer();
       latest = useGraphStore.getState();
       if (!latest.nodeComposerRequest && isCurrentCanvasTaskVisit(historyOrigin, latest) &&
-          latest.selectedNodeId === opening.selectedNodeId && latest.selectedEdgeId === opening.selectedEdgeId &&
-          latest.boxMoveSelection === opening.boxMoveSelection && latest.reviewInputInspection === opening.reviewInputInspection &&
-          latest.inspectorTab === opening.inspectorTab && latest.activeToolWorkbenchNodeId === opening.activeToolWorkbenchNodeId) {
-        latest.selectNode(createdId);
-        const afterSelection = useGraphStore.getState();
-        if (isTool && !afterSelection.nodeComposerRequest && isCurrentCanvasTaskVisit(historyOrigin, afterSelection) &&
-            afterSelection.selectedNodeId === createdId && afterSelection.activeToolWorkbenchNodeId === opening.activeToolWorkbenchNodeId) {
-          afterSelection.openToolWorkbench(createdId);
-        }
+          sameToolReturnSurface(opening, latest)) {
+        // A Create & Open action hands off directly to the workbench. For
+        // ordinary nodes, creation still selects the new inspector as before.
+        if (isTool) latest.openToolWorkbench(createdId);
+        else latest.selectNode(createdId);
       }
     } catch (err) {
       const latest = useGraphStore.getState();

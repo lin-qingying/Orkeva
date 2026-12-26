@@ -5,7 +5,7 @@ import { createActionLeases } from '../../components/ui/action-leases';
 import { useGraphStore } from '../../stores/graphStore';
 import {
   acceptedTerminalInput, confirmedFixNode, currentToolWorkbenchNode, runningTerminalSession,
-  sameWorkbenchRuntime, settleTerminalInputDraft, workbenchLeaseKey, type ToolWorkbenchOpening,
+  sameToolReturnSurface, sameWorkbenchRuntime, settleTerminalInputDraft, workbenchLeaseKey, type ToolWorkbenchOpening,
 } from './tool-workbench-session';
 
 const terminal = NodeSchema.parse({
@@ -27,6 +27,18 @@ const state = {
 };
 
 describe('tool workbench opening and terminal transport', () => {
+  it('keeps a direct editor independent of the active return surface', () => {
+    const origin = { selectedNodeId: 'existing-inspector', selectedEdgeId: null, boxMoveSelection: null,
+      reviewInputInspection: null, inspectorTab: 'config', activeToolWorkbenchNodeId: null, toolWorkbenchOpening: 1 };
+    expect(sameToolReturnSurface(origin, { ...origin })).toBe(true);
+    for (const changed of [
+      { ...origin, selectedNodeId: 'new-selection' }, { ...origin, selectedEdgeId: 'edge-a' },
+      { ...origin, boxMoveSelection: { nodeIds: ['a'] } }, { ...origin, reviewInputInspection: {} },
+      { ...origin, inspectorTab: 'execution' }, { ...origin, activeToolWorkbenchNodeId: 'new-modal' },
+      { ...origin, toolWorkbenchOpening: 2 },
+    ]) expect(sameToolReturnSurface(origin, changed)).toBe(false);
+  });
+
   it('owns only the same workbench opening, exact graph visit and current node/tool kind', () => {
     expect(currentToolWorkbenchNode(opening, state)?.id).toBe(terminal.id);
     for (const stale of [

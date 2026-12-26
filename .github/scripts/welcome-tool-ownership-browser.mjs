@@ -120,6 +120,12 @@ export async function exerciseWelcomeToolOwnership(browser, { url, projectRoot }
     if (await projectRow.getAttribute('aria-expanded') === 'false') await projectRow.click();
     const read = page.waitForResponse(res => new URL(res.url()).pathname === detailPath(existing.id));
     void read.catch(() => {});
+    await row.scrollIntoViewIfNeeded(); await paint(page);
+    const hit = await row.evaluate(el => {
+      const r = el.getBoundingClientRect(), target = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return { hit: el.contains(target), target: target?.tagName, inspector: !!target?.closest('[data-node-inspector-region]') };
+    });
+    assert(hit.hit, 'visible navigation row was covered: ' + JSON.stringify(hit));
     await row.click(); assert((await read).ok()); await welcome.waitFor({ state: 'hidden' }); await draft().waitFor();
     if (writeDraft) await draft().fill('Newer B draft');
     else await draft().focus();
@@ -239,6 +245,9 @@ export async function exerciseWelcomeToolOwnership(browser, { url, projectRoot }
     assert.equal((await live.node.started.promise).body.autoRun, false);
     assert(await page.getByTestId('rf__node-' + live.id + '-node').count());
     await button(browserDialog, text.close).click();
+    await browserDialog.waitFor({state:'hidden'});
+    // The direct Welcome command owns only the tool editor, not an inspector.
+    assert.equal(await page.locator('[data-node-inspector-region]').count(),0,'closing direct workbench revealed an unrequested inspector');
     await visitB(false); await unchangedB();
     assert.deepEqual(unexpected, []); assert.deepEqual(errors, []);
     console.log('Welcome tool ownership', locale, { creates: writes.filter(w => w.path === '/api/tasks').length,

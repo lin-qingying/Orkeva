@@ -53,6 +53,7 @@ import { exerciseTitlebarProjectRetry } from './titlebar-project-retry-browser.m
 import { exerciseTaskReadRecovery } from './task-read-recovery-browser.mjs';
 import { exerciseSearchProjectReadRecovery } from './search-project-read-browser.mjs';
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
+import { exerciseDirectToolReturnSurface } from './direct-tool-return-surface-browser.mjs';
 import { exerciseWelcomeToolOwnership } from './welcome-tool-ownership-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
 import { exerciseFilePreviewReading } from './file-preview-reading-browser.mjs';
@@ -491,6 +492,7 @@ try {
     for (const locale of ['en-US','zh-CN']) await exerciseOrdinarySendReceipt(browser, { url }, locale);
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseWelcomeToolOwnership(browser, { url, projectRoot: latest }, { locale });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseDirectToolReturnSurface(browser, { url, projectRoot: latest }, locale);
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest });
     await exerciseConversationDisclosure(browser, { url, projectRoot: latest }, { locale: 'zh-CN' });
     await exerciseConversationActionTargets(browser, { url, projectRoot: latest });

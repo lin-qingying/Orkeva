@@ -42,6 +42,8 @@ import { chatGenerationBusy, chatTurnOwner, useChatGenerationControl } from './c
 import { acknowledgedHistory, captureHistoryScope, currentHistoryAction, historyLeaseKey, laterHistoryMessages, sameHistoryVisit, type HistoryScope, type HistoryActionKind } from './chat-history-action';
 import { historyEditDrafts, noHistoryEditDraft, type HistoryEdit } from './history-edit-draft';
 import { chatCardTarget } from './chat-card-target';
+import { sameToolReturnSurface } from '../canvas/tool-workbench-session';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit } from '../canvas/canvas-task-visit';
 import { spawnToolNodeOnTask } from './spawnToolNode';
 
 function ThinkingDisclosure({
@@ -291,15 +293,24 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     if (!activeTaskId) return;
     const isCurrent = guardTaskVisit(activeTaskId);
     if (!isCurrent() || isChatTaskInstanceConflicted(taskModel)) return;
+    const opening = useGraphStore.getState();
+    const graphVisit = captureCanvasTaskVisit(opening);
+    let retired = false;
+    const ownsSurface = (state: typeof opening) => !retired && sameToolReturnSurface(opening, state) &&
+      opening.nodeComposerRequest === state.nodeComposerRequest &&
+      (!graphVisit || isCurrentCanvasTaskVisit(graphVisit, state));
+    // Observe even a selection A→B→A during the create. A late result may
+    // retain its created node, but may not reopen over a newer interaction.
+    const dispose = useGraphStore.subscribe(state => { if (!ownsSurface(state)) retired = true; });
     try {
       const node = await spawnToolNodeOnTask(activeTaskId, toolKind, isZh);
-      if (!isCurrent()) return;
+      if (!isCurrent() || !ownsSurface(useGraphStore.getState())) return;
+      if (!node?.id?.trim() || node.type !== 'tool' || node.toolConfig?.toolKind !== toolKind) throw new Error('Unconfirmed tool target');
       setForceCanvasTask(activeTaskId);
-      selectNode(node.id);
-      openToolWorkbench(node.id);
+      if (isCurrent() && ownsSurface(useGraphStore.getState())) openToolWorkbench(node.id);
     } catch (err) {
-      if (isCurrent()) notify(err instanceof Error ? err.message : 'Failed to add tool node', { kind: 'error' });
-    }
+      if (isCurrent() && ownsSurface(useGraphStore.getState())) notify(err instanceof Error ? err.message : 'Failed to add tool node', { kind: 'error' });
+    } finally { dispose(); }
   };
 
   const captureLiveHistory = () => {

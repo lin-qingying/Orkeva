@@ -15,6 +15,24 @@ type WorkbenchState = Omit<VisitState, 'graph'> & {
   toolWorkbenchOpening: number;
 };
 
+// A tool editor and the inspector/edge selection are independent surfaces.
+type ToolReturnSurface = {
+  selectedNodeId: string | null;
+  selectedEdgeId: string | null;
+  boxMoveSelection: unknown;
+  reviewInputInspection: unknown;
+  inspectorTab: unknown;
+  activeToolWorkbenchNodeId: string | null;
+  toolWorkbenchOpening: number;
+};
+
+export function sameToolReturnSurface(opening: ToolReturnSurface, current: ToolReturnSurface): boolean {
+  return opening.selectedNodeId === current.selectedNodeId && opening.selectedEdgeId === current.selectedEdgeId &&
+    opening.boxMoveSelection === current.boxMoveSelection && opening.reviewInputInspection === current.reviewInputInspection &&
+    opening.inspectorTab === current.inspectorTab && opening.activeToolWorkbenchNodeId === current.activeToolWorkbenchNodeId &&
+    opening.toolWorkbenchOpening === current.toolWorkbenchOpening;
+}
+
 export function currentToolWorkbenchNode(opening: ToolWorkbenchOpening, state: WorkbenchState): GraphNode | undefined {
   if (!isCurrentCanvasTaskVisit(opening.visit, state) || state.activeToolWorkbenchNodeId !== opening.nodeId ||
       state.toolWorkbenchOpening !== opening.generation) return;

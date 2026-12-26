@@ -22,6 +22,7 @@ import { useProjectRegistrationStore } from '../../stores/projectRegistrationSto
 import { RichComposer, type ComposerSubmitPayload, type ComposerSubmission } from './RichComposer';
 import { captureOrdinarySend, sendOrdinaryChat, type OrdinaryRetry } from './ordinary-send';
 import { spawnToolNodeOnTask } from './spawnToolNode';
+import { sameToolReturnSurface } from '../canvas/tool-workbench-session';
 import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit } from '../canvas/canvas-task-visit';
 
 type WelcomeOpening = Readonly<{
@@ -140,11 +141,13 @@ export function NewTaskWelcome() {
           item.type === 'tool' && item.toolConfig?.toolKind === toolKind);
         const graphVisit = captureCanvasTaskVisit(current);
         if (!confirmed || !graphVisit) throw new Error('Unconfirmed tool detail');
-        current.selectNode(node.id);
-        // Check again at the workbench opening boundary, including exact graph
-        // incarnation and the selected target in that graph.
+        // A direct tool command opens its workbench, not a second inspector
+        // behind it. Do not replace a surface the user has already opened.
+        if (current.selectedNodeId || current.selectedEdgeId || current.boxMoveSelection ||
+            current.reviewInputInspection || current.nodeComposerRequest || current.activeToolWorkbenchNodeId) return;
         const latest = useGraphStore.getState();
-        if (ownsDestination(true) && isCurrentCanvasTaskVisit(graphVisit, latest) && latest.selectedNodeId === node.id &&
+        if (ownsDestination(true) && isCurrentCanvasTaskVisit(graphVisit, latest) && sameToolReturnSurface(current, latest) &&
+            !latest.nodeComposerRequest &&
             latest.graph?.nodes.some(item => item.id === confirmed.id && item.type === 'tool' && item.toolConfig?.toolKind === toolKind)) {
           openToolWorkbench(node.id);
         }
