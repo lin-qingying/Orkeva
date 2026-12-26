@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GraphNode, WorkspaceGitFileChange } from '@orkeva/shared';
 import { ExternalLink, FileDiff, GitBranch, History, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { isCurrentActiveProjectScope, useActiveProjectScope } from '../projects/active-project-scope';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -42,7 +43,7 @@ function ChangesNodeNavigationAction({ node, target, titleOnly, onNavigate }: {
   </ActionButton>;
 }
 
-type RepoScope = { taskId: string; projectId: string; visit: number };
+type RepoScope = { taskId: string; projectId: string; projectVersion: number; visit: number };
 type RepoRead = RepoScope & (
   | { status: 'pending' }
   | { status: 'success'; changes: WorkspaceGitFileChange[]; diff: string }
@@ -54,7 +55,9 @@ export function ChangesDrawer() {
   const open = useLayoutStore((s) => s.changesDrawerOpen);
   const setOpen = useLayoutStore((s) => s.setChangesDrawerOpen);
   const { taskId, graph, project: activeProject, enabled } = useChangesAvailability();
-  const projectId = activeProject?.id;
+  const projectScope = useActiveProjectScope();
+  const projectId = projectScope?.project.id;
+  const projectVersion = projectScope?.version;
   const visit = useGraphStore(state => state.getTaskVisit());
   const navigation = useRef<NavigationTarget | null>(null);
 
@@ -83,14 +86,14 @@ export function ChangesDrawer() {
   const repoRequest = useRef(0);
 
   const refreshRepoGit = useCallback(() => {
-    if (!taskId || !projectId) return;
+    if (!taskId || !projectId || projectVersion === undefined) return;
     const matchesCurrent = () => {
       const target = currentChangesAvailability();
       return useLayoutStore.getState().changesDrawerOpen && target.taskId === taskId &&
-        target.project?.id === projectId && useGraphStore.getState().getTaskVisit() === visit;
+        target.project?.id === projectId && isCurrentActiveProjectScope(projectScope) && useGraphStore.getState().getTaskVisit() === visit;
     };
     if (!matchesCurrent()) return;
-    const scope = { taskId, projectId, visit };
+    const scope = { taskId, projectId, projectVersion, visit };
     const request = ++repoRequest.current;
     setRepoRead({ ...scope, status: 'pending' });
     const isCurrent = () => repoRequest.current === request && matchesCurrent();
@@ -101,7 +104,7 @@ export function ChangesDrawer() {
       .catch((err) => {
         if (isCurrent()) setRepoRead({ ...scope, status: 'error', detail: err instanceof Error ? err.message : undefined });
       });
-  }, [taskId, projectId, visit]);
+  }, [taskId, projectId, projectVersion, visit]);
 
   useEffect(() => {
     setRepoRead(null);
@@ -115,7 +118,7 @@ export function ChangesDrawer() {
     if (open && !enabled) setOpen(false);
   }, [open, enabled, setOpen]);
 
-  const currentRepo = repoRead?.taskId === taskId && repoRead.projectId === projectId && repoRead.visit === visit
+  const currentRepo = repoRead?.taskId === taskId && repoRead.projectId === projectId && repoRead.projectVersion === projectVersion && repoRead.visit === visit
     ? repoRead : null;
   const repoResult = currentRepo?.status === 'success' ? currentRepo : null;
   const repoProblem = currentRepo?.status === 'error' ? currentRepo : null;
@@ -163,7 +166,7 @@ export function ChangesDrawer() {
             <div className="flex shrink-0 items-center gap-2">
               {activeProject && (
                 <ActionButton label={t('common.openInIde')} icon={<ExternalLink className="h-3 w-3 shrink-0" />}
-                  variant="secondary" size="xs" onClick={() => platformBridge.openInExternalIde(activeProject.repoPath)} />
+                  variant="secondary" size="xs" onClick={() => { if (isCurrentActiveProjectScope(projectScope)) platformBridge.openInExternalIde(activeProject.repoPath); }} />
               )}
               <IconButton
                 size="sm"

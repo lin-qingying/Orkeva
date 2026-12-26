@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { CreateProjectRequest, Project, ProjectRegistrationResponse, UpdateProjectRequest } from '@orkeva/shared';
+import { ProjectSchema, type CreateProjectRequest, type Project, type ProjectRegistrationResponse, type UpdateProjectRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
 import { readProjectRegistrationAcknowledgement } from './project-registration-acknowledgement';
 import { readProjectUpdateAcknowledgement, sameProjectRecord } from './project-update-acknowledgement';
@@ -10,6 +10,7 @@ interface ProjectState {
   loadStatus: 'idle' | 'loading' | 'ready' | 'error';
   loadProjects: () => Promise<Project[]>;
   createProject: (input: CreateProjectRequest) => Promise<ProjectRegistrationResponse | null>;
+  acceptProjectRead: (project: Project, opening: Project | undefined) => Project | null;
   acceptRegisteredProject: (project: Project, opening: Project | null) => Project | null;
   updateProject: (id: string, patch: UpdateProjectRequest) => Promise<Project | null>;
   deleteProject: (id: string) => Promise<void>;
@@ -41,7 +42,27 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
         }
         for (const id of initial.keys()) changed.add(id);
       }
-      const next = [...now.filter(p => changed.has(p.id)), ...projects.filter(p => !changed.has(p.id))];
+      const currentById = new Map(now.map(project => [project.id, project]));
+      const receivedById = new Map(projects.map(project => [project.id, project]));
+      const newest = (current: Project, received: Project, changedDuringRead: boolean) => {
+        if (received.createdAt > current.createdAt) return received;
+        if (!sameProjectRecord(current, received) || current.updatedAt > received.updatedAt ||
+            changedDuringRead && current.updatedAt === received.updatedAt) return current;
+        return received;
+      };
+      // A task-detail/narrow read can establish a missing row during a list
+      // refresh. Preserve local creates/deletes and newer confirmed edits,
+      // without treating an older read insertion as a newer mutation.
+      const next = [
+        ...now.filter(project => changed.has(project.id)).map(project => {
+          const received = receivedById.get(project.id);
+          return received ? newest(project, received, true) : project;
+        }),
+        ...projects.filter(project => !changed.has(project.id)).map(project => {
+          const current = currentById.get(project.id);
+          return current ? newest(current, project, false) : project;
+        }),
+      ];
       set({ projects: next, loading: false, loadStatus: 'ready' });
       return next;
     }).catch(() => {
@@ -61,6 +82,25 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     if (before.some(project => project.id === receipt.project.id)) return null;
     const project = get().acceptRegisteredProject(receipt.project, null);
     return project ? { ...receipt, project } : null;
+  },
+
+  // Task-detail and narrow project GET receipts feed the same registered
+  // collection. A read may not resurrect a row removed since it began or
+  // replace a different/newer project incarnation already known here.
+  acceptProjectRead: (project, opening) => {
+    const parsed = ProjectSchema.safeParse(project);
+    if (!parsed.success || !parsed.data.id.trim()) return null;
+    const received = parsed.data;
+    const current = get().projects.find(item => item.id === received.id);
+    if (current) {
+      if (current !== opening || current.createdAt > received.createdAt ||
+          (current.createdAt === received.createdAt &&
+            (!sameProjectRecord(current, received) || current.updatedAt >= received.updatedAt))) return current;
+    } else if (opening) return null;
+    const replacement = { ...received, taskCount: received.taskCount ?? (current && sameProjectRecord(current, received) ? current.taskCount : undefined) };
+    set(state => ({ projects: current ? state.projects.map(item => item === current ? replacement : item)
+      : [...state.projects, replacement] }));
+    return replacement;
   },
 
   acceptRegisteredProject: (project, opening) => {

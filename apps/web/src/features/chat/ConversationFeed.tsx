@@ -26,6 +26,7 @@ import { Disclosure } from '../../components/ui/Disclosure';
 import { ToolStepStatus } from '../../components/ui/ToolStepStatus';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
+import { isCurrentActiveProjectScope, useActiveProjectScope } from '../projects/active-project-scope';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
 import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
 import { isChatTaskInstanceConflicted, markChatTaskInstanceConflict, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
@@ -156,7 +157,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeTask = useGraphStore((s) => s.activeTask);
   const taskModel = activeTask?.id === activeTaskId ? activeTask : null;
-  const activeProject = useGraphStore((s) => s.activeProject);
+  const projectScope = useActiveProjectScope();
+  const activeProject = projectScope?.project ?? null;
   const messages = useGraphStore((s) => s.messages);
   const chatRevision = useGraphStore((s) => s.chatRevision);
   const chatVisit = useGraphStore(s => s.getTaskVisit());
@@ -524,7 +526,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                               path: att.label,
                                               content: att.content,
                                             });
-                                          } else if (activeProject) {
+                                          } else if (activeProject && isCurrentActiveProjectScope(projectScope)) {
                                             setFilePreview({ projectId: activeProject.id, path: att.value });
                                           }
                                         }

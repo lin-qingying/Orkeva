@@ -1,4 +1,6 @@
 import { InlineRename, useInlineRename } from '../components/ui/InlineRename';
+import { restoreVisibleFocus } from '../components/ui/focus-visibility';
+import { isCurrentActiveProjectScope, useActiveProjectScope } from '../features/projects/active-project-scope';
 import { SidebarReveal } from './SidebarReveal';
 import { isWorkflowProcess } from '@orkeva/shared';
 import { useLayoutEffect, useMemo, useRef } from 'react';
@@ -36,7 +38,9 @@ export function TitleBar() {
   const archivedTasks = useTaskStore(s => s.archivedTasks);
 
   const activeTask = useGraphStore((s) => s.activeTask);
-  const activeProject = useGraphStore((s) => s.activeProject);
+  const projectScope = useActiveProjectScope();
+  const projectReadStatus = useGraphStore(state => state.activeProjectReadStatus);
+  const projectVersion = useGraphStore(state => state.activeProjectVersion);
   const graph = useGraphStore((s) => s.graph);
   const execution = useGraphExecutionControls();
   const changes = useChangesAvailability();
@@ -91,7 +95,8 @@ export function TitleBar() {
     return { insertions, deletions, files, totalTokens, totalCostUsd, runnableNodes };
   }, [graph]);
 
-  const currentProject = activeProject;
+  const currentProject = projectScope?.project;
+  const projectProblem = projectReadStatus === 'missing' || projectReadStatus === 'error';
 
   const isRunning = graph?.status === 'running';
   const isPaused = graph?.status === 'paused';
@@ -128,7 +133,7 @@ export function TitleBar() {
             {currentProject && (
               <div className="orkeva-titlebar-project-slot">
                 <ActionButton variant="ghost" size="xs" label={t('project.settings')}
-                  onClick={() => openProjectSettings(currentProject.id)} touchTarget="comfortable">
+                  onClick={() => { if (isCurrentActiveProjectScope(projectScope)) openProjectSettings(currentProject.id); }} touchTarget="comfortable">
                   <span className="truncate">{currentProject.name}</span>
                 </ActionButton>
               </div>
@@ -248,6 +253,31 @@ export function TitleBar() {
           )}
         </div>
       </div>
+      {route.kind === 'task' && activeTask?.id === route.taskId && activeTask.projectId && !currentProject &&
+        projectReadStatus !== 'idle' && (
+        <div className="flex flex-wrap items-center gap-1 px-3 pb-1 text-xs text-[var(--text-secondary)]">
+          <span role={projectProblem ? 'alert' : 'status'}>{projectReadStatus === 'missing'
+            ? (isZh ? '当前任务的项目不存在。' : 'The task project is unavailable.')
+            : projectReadStatus === 'error' ? (isZh ? '无法加载当前任务的项目。' : 'Could not load the task project.')
+              : (isZh ? '正在加载当前任务的项目…' : 'Loading the task project…')}</span>
+          {projectProblem && <ActionButton variant="ghost" size="xs" tooltip={false}
+            label={isZh ? '重试加载当前项目' : 'Retry task project'} onClick={event => {
+              const state = useGraphStore.getState(), liveRoute = useLayoutStore.getState().route;
+              if (state.activeProjectVersion !== projectVersion || liveRoute.kind !== 'task' ||
+                  liveRoute.taskId !== activeTask.id || !state.activeTask || !sameTaskRecord(state.activeTask, activeTask) ||
+                  state.activeTask.projectId !== activeTask.projectId) return;
+              // Retry disappears when its GET starts. Prefer the visible title
+              // editor (if open) without selecting its text, then the stable
+              // title control; never maroon keyboard focus on document.body.
+              const header = event.currentTarget.closest('header');
+              restoreVisibleFocus(header?.querySelector<HTMLInputElement>('.orkeva-titlebar-task-slot input'),
+                renameButton.current, header?.querySelector<HTMLElement>('.orkeva-titlebar-task-slot button'),
+                header?.querySelector<HTMLElement>('[aria-controls="workbench-sidebar"]'),
+                header?.ownerDocument.querySelector<HTMLElement>('main'));
+              state.retryActiveProject();
+            }} />}
+        </div>
+      )}
     </header>
   );
 }

@@ -26,9 +26,12 @@ import {
 import { reconcileArtifactGraphNode } from '../features/canvas/nodes/artifact-save-acknowledgement';
 import { reconcileDecisionGraphNode } from '../features/canvas/nodes/canvas-decision-choice';
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
-import { apiClient, CanvasEdgeGraphChanged, LockedReviewEdgeConflict } from '../services/api-client';
+import { apiClient, ApiRequestError, CanvasEdgeGraphChanged, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useTaskStore } from './taskStore';
+import { useProjectStore } from './projectStore';
+import { sameProjectRecord } from './project-update-acknowledgement';
+import { currentTaskMetadata, projectReceiptFor, projectRecordKey, type ActiveProjectReadStatus } from './active-task-project';
 import { useSettingsStore } from './settingsStore';
 import { sameTaskRecord, type TaskIdentity } from './task-update-acknowledgement';
 import { useLayoutStore, type MainRoute } from './layoutStore';
@@ -83,6 +86,9 @@ interface GraphWorkspaceState {
   activeTaskId: string | null;
   activeTask: TaskSummary | null;
   activeProject: Project | null;
+  activeProjectReadStatus: ActiveProjectReadStatus;
+  activeProjectVersion: number;
+  retryActiveProject: () => void;
   messages: ChatMessage[];
   chatRevision: number;
   /** Live streaming assistant replies (text + thinking + inline toolSteps) keyed by messageId */
@@ -194,6 +200,108 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   let coldDetailVisit = -1;
   let refreshRead = 0;
   let openingCreatedAt: TaskSummary['createdAt'] | undefined;
+  let openingSummary: TaskSummary | null = null;
+  let metadataRevision = 0;
+  let projectEpoch = 0;
+  let projectFlight: object | null = null;
+  const retiredProjects = new Set<string>();
+  const findTaskSummary = (taskId: string) => {
+    const state = useTaskStore.getState();
+    return state.tasks.find(task => task.id === taskId) ?? state.archivedTasks.find(task => task.id === taskId);
+  };
+  const resetProjectBinding = () => {
+    projectEpoch++;
+    projectFlight = null;
+    return { activeProject: null, activeProjectReadStatus: 'idle' as const, activeProjectVersion: projectEpoch };
+  };
+  function taskProjectState(task: TaskSummary, receipt?: Project | null, openingProjects?: readonly Project[]) {
+    const state = get();
+    const bindingChanged = !state.activeTask || !sameTaskRecord(state.activeTask, task) ||
+      state.activeTask.projectId !== task.projectId;
+    if (bindingChanged) { projectEpoch++; projectFlight = null; }
+    if (!task.projectId) return { activeProject: null, activeProjectReadStatus: 'idle' as const, activeProjectVersion: projectEpoch };
+    const projects = useProjectStore.getState();
+    const cached = projects.projects.find(project => project.id === task.projectId);
+    const opening = openingProjects?.find(project => project.id === task.projectId);
+    const detail = projectReceiptFor(task, receipt);
+    let project = cached;
+    // Prefer the current registered record. A task detail can establish a
+    // previously unknown record (or update an unchanged known record), but
+    // cannot revive a removed project or outrank a replacement incarnation.
+    if (detail && !retiredProjects.has(projectRecordKey(detail)) &&
+        (!cached && !opening || cached && cached === opening && (detail.createdAt > cached.createdAt ||
+          sameProjectRecord(cached, detail) && detail.updatedAt > cached.updatedAt))) {
+      project = projects.acceptProjectRead(detail, opening) ?? cached;
+    }
+    if (project) {
+      const previous = get().activeProject;
+      if (!bindingChanged && previous && !sameProjectRecord(previous, project)) { projectEpoch++; projectFlight = null; }
+      return { activeProject: project, activeProjectReadStatus: 'ready' as const, activeProjectVersion: projectEpoch };
+    }
+    const previousStatus = state.activeProjectReadStatus;
+    return { activeProject: null,
+      activeProjectReadStatus: bindingChanged || previousStatus === 'idle' || previousStatus === 'ready'
+        ? 'loading' as const : previousStatus, activeProjectVersion: projectEpoch };
+  }
+  function ensureActiveProject(retry = false) {
+    const state = get(), task = state.activeTask;
+    if (!task?.projectId || state.activeTaskId !== task.id || state.loadingTask || projectFlight ||
+      (retry ? !['error', 'missing'].includes(state.activeProjectReadStatus) : state.activeProjectReadStatus !== 'loading')) return;
+    const projectId = task.projectId, visit = taskVisit, epoch = projectEpoch;
+    const route = useLayoutStore.getState().route;
+    if (route.kind !== 'task' || route.taskId !== task.id) return;
+    const flight = {};
+    projectFlight = flight;
+    if (retry) set({ activeProject: null, activeProjectReadStatus: 'loading' });
+    const owns = () => {
+      const current = get(), liveRoute = useLayoutStore.getState().route;
+      return projectFlight === flight && projectEpoch === epoch && taskVisit === visit &&
+        liveRoute.kind === 'task' && liveRoute.taskId === task.id && !!current.activeTask &&
+        sameTaskRecord(current.activeTask, task) && current.activeTask.projectId === projectId;
+    };
+    void apiClient.getProject(projectId).then(result => {
+      if (!owns()) return;
+      const project = projectReceiptFor(task, result?.project);
+      if (!project) throw new Error('Project identity was not confirmed');
+      // An exact, fresh narrow GET can establish a record after an absent row.
+      retiredProjects.delete(projectRecordKey(project));
+      const accepted = useProjectStore.getState().acceptProjectRead(project, undefined);
+      // Inserting a confirmed project synchronously notifies the collection
+      // subscriber below, which may already retire this read and publish it.
+      if (!owns() || !accepted) return;
+      set({ activeProject: accepted, activeProjectReadStatus: 'ready' });
+    }).catch(error => {
+      if (owns()) {
+        projectFlight = null;
+        set({ activeProject: null,
+          activeProjectReadStatus: error instanceof ApiRequestError && error.status === 404 ? 'missing' : 'error' });
+      }
+    }).finally(() => { if (projectFlight === flight) projectFlight = null; });
+  }
+  useProjectStore.subscribe((state, previous) => {
+    if (state.projects === previous.projects) return;
+    const byId = new Map(state.projects.map(project => [project.id, project]));
+    for (const old of previous.projects) {
+      const replacement = byId.get(old.id);
+      if (!replacement || !sameProjectRecord(old, replacement)) retiredProjects.add(projectRecordKey(old));
+    }
+    const current = get(), task = current.activeTask;
+    if (!task?.projectId) return;
+    const project = byId.get(task.projectId);
+    if (project) {
+      // A collection/detail acknowledgement is an independent proof. An
+      // older narrow GET (even a later failure) no longer owns this binding.
+      if (projectFlight || current.activeProject && !sameProjectRecord(current.activeProject, project)) {
+        projectEpoch++; projectFlight = null;
+      }
+      set({ activeProject: project, activeProjectReadStatus: 'ready', activeProjectVersion: projectEpoch });
+    } else if (previous.projects.some(item => item.id === task.projectId)) {
+      // A confirmed collection removal retires the old settings/path target.
+      projectEpoch++; projectFlight = null;
+      set({ activeProject: null, activeProjectReadStatus: 'missing', activeProjectVersion: projectEpoch });
+    }
+  });
+
   let resumeOwner: { route: Extract<MainRoute, { kind: 'task' }>; task: TaskIdentity } | null = null;
   // Unlike deliberate navigation, an automatic open cannot adopt a replacement
   // between the list and detail reads, including a WS or reconnect receipt.
@@ -415,6 +523,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     activeTaskId: null,
     activeTask: null,
     activeProject: null,
+    activeProjectReadStatus: 'idle',
+    activeProjectVersion: 0,
+    retryActiveProject: () => ensureActiveProject(true),
     messages: [],
     chatRevision: -1,
     streamingMessages: {},
@@ -521,7 +632,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       set({
         activeTaskId: null,
         activeTask: null,
-        activeProject: null,
+        ...resetProjectBinding(),
         messages: [],
         chatRevision: -1,
         streamingMessages: {},
@@ -570,6 +681,9 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       const replaced = priorIdentity !== undefined && createdAt !== undefined && createdAt > priorIdentity;
       if (replaced) replacementFloors.set(taskId, createdAt!);
       openingCreatedAt = createdAt ?? priorIdentity;
+      openingSummary = findTaskSummary(taskId) ?? null;
+      const metadataAtRead = metadataRevision;
+      const projectsAtRead = useProjectStore.getState().projects;
       const visit = ++taskVisit;
       replacementLoadingVisit = replaced || replacementFloors.has(taskId) ? visit : undefined;
       replacementNeedsRefresh = false;
@@ -590,7 +704,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       set({
         activeTaskId: taskId,
         activeTask: null,
-        activeProject: null,
+        ...resetProjectBinding(),
         messages: [],
         chatRevision: -1,
         graph: null,
@@ -622,6 +736,11 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         // A task ID can be selected again before its old request settles.
         if (taskVisit !== visit || get().activeTaskId !== taskId) return;
         if (rejectChangedResume(detail.task)) return;
+        const knownSummary = findTaskSummary(taskId);
+        if (detail.task.id === taskId && knownSummary && knownSummary.createdAt > detail.task.createdAt) {
+          void get().activateTask(knownSummary);
+          return;
+        }
         if (detail.task.id !== taskId || (detail.graph !== null && detail.graph.taskId !== taskId) ||
             (openingCreatedAt !== undefined && detail.task.createdAt < openingCreatedAt) ||
             (replacementFloors.get(taskId) ?? -Infinity) > detail.task.createdAt) {
@@ -641,11 +760,12 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           }
         }
 
+        const task = currentTaskMetadata(detail.task, [findTaskSummary(taskId), openingSummary, get().activeTask], metadataAtRead !== metadataRevision);
         loadedVisit = visit;
         resumeOwner = null;
         set({
-          activeTask: detail.task,
-          activeProject: detail.project,
+          activeTask: task,
+          ...taskProjectState(task, detail.project, projectsAtRead),
           ...(receiptReplaced ? { forceCanvasTaskId: null, planningPendingTaskId: null } : {}),
           ...((detail.chatRevision ?? -1) >= get().chatRevision
             ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
@@ -657,6 +777,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           taskReadStatus: 'ready',
           taskRefreshStatus: 'idle',
         });
+        ensureActiveProject();
 
         if (detail.graph && detail.graph.nodes.length > 0) {
           const allHaveSavedPos = detail.graph.nodes.every((n) => n.userPositioned);
@@ -683,6 +804,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           const confirmed = coldDetailVisit === visit && get().activeTask !== null;
           if (confirmed) { loadedVisit = visit; resumeOwner = null; }
           set({ loadingTask: false, taskReadStatus: confirmed ? 'ready' : 'error' });
+          if (confirmed) ensureActiveProject();
         }
       }
     },
@@ -714,6 +836,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       const loaded = loadedVisit === visit && !loadingTask && activeTask?.id === taskId;
       const request = loaded ? ++detailOrder : 0;
       const refresh = ++refreshRead;
+      const metadataAtRead = metadataRevision;
+      const projectsAtRead = useProjectStore.getState().projects;
       if (loaded) set({ taskRefreshStatus: get().taskRefreshStatus === 'error' || get().taskRefreshStatus === 'retrying'
         ? 'retrying' : 'loading' });
       try {
@@ -722,6 +846,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         if (taskVisit !== visit || state.activeTaskId !== taskId) return;
         if (rejectChangedResume(detail.task)) return;
         if (detail.task.id !== taskId) throw new Error('Task identity was not confirmed');
+        const knownSummary = findTaskSummary(taskId);
+        if (knownSummary && knownSummary.createdAt > detail.task.createdAt) { void state.activateTask(knownSummary); return; }
         const known = state.activeTask?.createdAt ?? openingCreatedAt;
         if (known !== undefined && detail.task.createdAt !== known) {
           if (detail.task.createdAt > known) { void state.activateTask(detail.task); return; }
@@ -752,9 +878,10 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           (state.graph?.edges.length ?? 0) !== (detail.graph?.edges.length ?? 0)
         );
 
+        const task = currentTaskMetadata(detail.task, [findTaskSummary(taskId), openingSummary, state.activeTask], metadataAtRead !== metadataRevision);
         set({
-          activeTask: detail.task,
-          activeProject: detail.project,
+          activeTask: task,
+          ...taskProjectState(task, detail.project, projectsAtRead),
           ...((detail.chatRevision ?? -1) >= state.chatRevision
             ? { messages: detail.messages, chatRevision: detail.chatRevision ?? -1 }
             : {}),
@@ -768,6 +895,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           ...(refresh === refreshRead ? { taskRefreshStatus: 'idle' as const } : {}),
         });
 
+        ensureActiveProject();
         if (taskVisit !== visit || get().activeTaskId !== taskId) return;
         if (!get().loadingTask) loadedVisit = visit;
         if (topologyChanged && detail.graph && detail.graph.nodes.length > 0) {
@@ -1025,9 +1153,16 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         }
         if (current.activeTask && current.activeTask.createdAt === event.task.createdAt &&
             current.activeTask.updatedAt <= event.task.updatedAt && current.activeTask !== event.task) {
-          set({ activeTask: event.task });
-        } else if (known === undefined && current.loadingTask) {
+          metadataRevision++;
+          openingSummary = event.task;
+          set({ activeTask: event.task, ...taskProjectState(event.task) });
+          ensureActiveProject();
+        } else if (current.loadingTask && (known === undefined || event.task.createdAt === known)) {
           openingCreatedAt = event.task.createdAt;
+          if (!openingSummary || !sameTaskRecord(openingSummary, event.task) || event.task.updatedAt >= openingSummary.updatedAt) {
+            metadataRevision++;
+            openingSummary = event.task;
+          }
         }
         return;
       }

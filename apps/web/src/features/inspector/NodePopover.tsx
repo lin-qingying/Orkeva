@@ -1,5 +1,6 @@
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { useNodeConfigDrafts } from './node-config-drafts';
+import { isCurrentActiveProjectScope, useActiveProjectScope } from '../projects/active-project-scope';
 import { usePendingNodeDeletion } from '../canvas/node-delete-actions';
 import { ReviewProofFailureHistory } from './ReviewProofFailureHistory';
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
@@ -153,7 +154,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const { getInternalNode } = useReactFlow();
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const activeProject = useGraphStore((s) => s.activeProject);
+  const projectScope = useActiveProjectScope();
+  const activeProject = projectScope?.project;
   const graph = useGraphStore((s) => s.graph);
   const runs = useGraphStore((s) => s.runs);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
@@ -484,7 +486,12 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           )}
           {activeProject && (
             <IconButton size="auto" label={t('common.openInIde')} icon={<ExternalLink className="h-3.5 w-3.5" />}
-              onClick={() => platformBridge.openInExternalIde(node.meta?.worktreePath || activeProject.repoPath)}
+              onClick={() => {
+                const state = useGraphStore.getState();
+                if (!isCurrentActiveProjectScope(projectScope) || state.selectedNodeId !== node.id ||
+                    state.graph?.id !== graph.id || state.graph.createdAt !== graph.createdAt) return;
+                platformBridge.openInExternalIde(node.meta?.worktreePath || activeProject.repoPath);
+              }}
               className="rounded p-1" />
           )}
         </div>

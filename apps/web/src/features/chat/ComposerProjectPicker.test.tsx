@@ -4,9 +4,16 @@ import { ProjectSchema, type Project } from '@orkeva/shared';
 import { ComposerProjectPicker, composerProjectOptions } from './ComposerProjectPicker';
 
 const state = vi.hoisted(() => ({ settings: { locale: 'en-US' } }));
-vi.mock('../../stores/projectStore', () => ({
-  useProjectStore: (select: (store: { loadStatus: 'ready' }) => unknown) => select({ loadStatus: 'ready' }),
-}));
+vi.mock('../../stores/projectStore', async () => {
+  // The picker is rendered with a confirmed collection, but downstream
+  // consumers also subscribe/read the bound store. Keep the actual Zustand
+  // surface instead of a selector-only function that cannot own updates.
+  const { create } = await import('zustand');
+  return { useProjectStore: create(() => ({
+    projects: [] as Project[], loading: false, loadStatus: 'ready' as const,
+    loadProjects: async () => [] as Project[],
+  })) };
+});
 vi.mock('../../stores/settingsStore', () => ({
   useSettingsStore: (select: (store: typeof state) => unknown) => select(state),
 }));

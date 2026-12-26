@@ -84,9 +84,14 @@ export class ChatTaskInstanceChangedError extends Error {
   }
 }
 
+/** Generic HTTP rejection retains its status for read-state recovery. */
+export class ApiRequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
 
-async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
+async function request<T>(url: string, init?: RequestInit, reviewStart = false, preserveStatus = false): Promise<T> {
   const res = await sessionFetch(url, {
     ...init,
     headers: {
@@ -112,7 +117,7 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
       const current = ModelPricingMutationResponseSchema.safeParse(data.current);
       throw new ModelPricingMutationError(data.code, message, current.success ? current.data : undefined);
     }
-    throw new Error(message);
+    throw preserveStatus ? new ApiRequestError(message, res.status) : new Error(message);
   }
   return data as T;
 }
@@ -126,7 +131,7 @@ export const apiClient = {
 
   // Projects
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
-  getProject: (id: string) => request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`),
+  getProject: (id: string) => request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, undefined, false, true),
   createProject: (body: CreateProjectRequest) =>
     request<unknown>('/api/projects', {
       method: 'POST',
