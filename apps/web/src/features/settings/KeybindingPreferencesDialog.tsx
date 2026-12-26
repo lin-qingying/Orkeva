@@ -41,6 +41,12 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
   const revision = useRef(0);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    // A freshly reopened options visit may have initially painted another
+    // visit's optimistic value. Follow its eventual authority until this
+    // editor has its own raw input or submitted save.
+    if (view === 'options' && revision.current === 0 && !pendingRef.current) setDelay(String(interval));
+  }, [view, interval]);
   const edited = () => { revision.current++; setError(''); setNotice(''); };
   const save = async (action: () => Promise<boolean>, closeOnSuccess = false) => {
     if (pendingRef.current) return;
@@ -90,7 +96,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
       </> : <EditorForm className="space-y-3" onSubmit={e => {
         e.preventDefault(); if (pendingRef.current) return; const n = Number(delay);
         if (!delay || !Number.isInteger(n) || n < 150 || n > 1500) return;
-        if (n === interval) { close(); return; }
+        // The shared transaction, not an optimistic interval prop, decides no-op acceptance.
         void save(() => onSaveInterval(n), true);
       }}>
         <label className="grid gap-1.5 text-ui-12px text-[var(--text-secondary)]">

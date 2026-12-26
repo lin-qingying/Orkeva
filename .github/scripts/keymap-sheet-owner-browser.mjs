@@ -118,7 +118,16 @@ export async function exerciseKeymapSheetOwner(browser, {url}, {legacy=false}={}
       await show(l.options);assert.equal(await delay.inputValue(),'1125');
       await delay.fill('1200');const explicitAfterClose=await start(1200);
       await explicitAfterClose(200);await options.waitFor({state:'hidden'});
-      assert.deepEqual(writes.map(w=>w.keybindingTapIntervalMs),[712,800,834,900,900,950,1000,1050,1100,1100,1125,1200,1200]);
+      // A pristine ABA editor may initially show the older optimistic
+      // value, but its failure must restore the last confirmed interval.
+      await show(l.options);await delay.fill('1250');const pristine=await start(1250);
+      await close(options);await show(l.options);await delay.focus();
+      await pristine(503);await page.waitForFunction(el=>el.value==='1200',await delay.elementHandle());
+      await focused(page,delay);assert.equal(await options.getByRole('alert').count(),0);
+      // Explicit no-op Save joins the confirmed transaction contract and
+      // does not create a redundant PATCH.
+      await button(options,l.save).click();await options.waitFor({state:'hidden'});
+      assert.deepEqual(writes.map(w=>w.keybindingTapIntervalMs),[712,800,834,900,900,950,1000,1050,1100,1100,1125,1200,1200,1250]);
       assert.deepEqual(denied,[]);assert.deepEqual(errors,[]);
       console.log(locale+' GREEN: late success/retired failure, same-opening newer input, ABA/new diagnostics focus, exact retry and same-owner close');
     }finally{for(const ticket of held)ticket.reply.resolve(503);await page.close();}
