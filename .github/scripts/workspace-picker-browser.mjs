@@ -17,6 +17,7 @@ import { exerciseNodeComposerHistory } from './node-composer-history-browser.mjs
 import { exerciseNodeConfigReceipts } from './node-config-receipts-browser.mjs';
 import { exerciseCanvasEditing } from './canvas-editing-browser.mjs';
 import { exerciseEdgeControlSemantics } from './edge-control-semantics-browser.mjs';
+import { exerciseNodeConfigFields } from './node-config-fields-browser.mjs';
 import { exerciseCutEdgeOwnership } from './cut-edge-ownership-browser.mjs';
 import { exerciseExplicitAutoLayoutEntries } from './explicit-auto-layout-browser.mjs';
 import { exerciseGuardConsentOwnership } from './guard-consent-ownership-browser.mjs';
@@ -419,6 +420,7 @@ try {
     await exerciseCanvasEditing(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseNodeConfigReceipts(browser, { url }, locale);
     await exerciseEdgeControlSemantics(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseNodeConfigFields(browser, { url, projectRoot: latest }, { locale });
     await exerciseCutEdgeOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseGuardConsentOwnership(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseExplicitAutoLayoutEntries(browser, { url, projectRoot: latest }, locale);

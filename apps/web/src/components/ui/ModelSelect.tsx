@@ -284,6 +284,7 @@ interface ModelSelectProps {
   ariaLabel?: string;
   ariaDescribedBy?: string;
   ariaBusy?: boolean;
+  lockWhileBusy?: boolean;
   options?: CatalogModelOption[];
   onChange: (modelId: string) => void;
   allowUnset?: boolean;
@@ -299,6 +300,7 @@ export function ModelSelect({
   ariaLabel,
   ariaDescribedBy,
   ariaBusy,
+  lockWhileBusy = false,
   options: providedOptions,
   onChange,
   allowUnset = false,
@@ -372,15 +374,18 @@ export function ModelSelect({
         aria-labelledby={labelledBy}
         aria-describedby={[labelledBy || ariaLabel ? valueId : undefined, describedBy, ariaDescribedBy].filter(Boolean).join(' ') || undefined}
         aria-busy={ariaBusy || undefined}
+        aria-disabled={ariaBusy && lockWhileBusy || undefined}
         aria-expanded={open}
         aria-controls={open && pos ? popoverId : undefined}
         onClick={event => {
+          if (ariaBusy && lockWhileBusy) return;
           if (open) { popup.close(true); return; }
           event.currentTarget.focus({ preventScroll: true });
           setPos(null); setOpen(true);
         }}
         onKeyDown={event => {
           if (!plainPopoverKey(event.nativeEvent) || event.shiftKey) return;
+          if (ariaBusy && lockWhileBusy && ['ArrowDown', 'Enter', ' '].includes(event.key)) { event.preventDefault(); event.stopPropagation(); return; }
           if (event.key === 'Enter' || event.key === ' ') {
             if (!consumeRepeatedNativeActivation(event)) event.stopPropagation(); // Keep the first native launcher click.
             return;

@@ -11,6 +11,8 @@ interface SegmentedControlProps<T extends string> {
   options: Array<SegmentedOption<T>>;
   onChange: (value: T) => void;
   ariaLabel?: string;
+  /** Keep the confirmed selection and focus while its acknowledgement is pending. */
+  busy?: boolean;
   /** Shared selection semantics; only the track and spacing differ by surface. */
   appearance?: 'field' | 'compact' | 'chips';
   /** Permit a toolbar group to reflow instead of clipping adjacent controls. */
@@ -23,6 +25,7 @@ export function SegmentedControl<T extends string>({
   options,
   onChange,
   ariaLabel,
+  busy = false,
   appearance = 'field',
   wrap = false,
   touchTarget,
@@ -36,6 +39,7 @@ export function SegmentedControl<T extends string>({
       aria-label={label}
       aria-labelledby={labelledBy}
       aria-describedby={field.describedBy}
+      aria-busy={busy || undefined}
       style={appearance === 'field' ? { backgroundColor: 'var(--seg-track)' } : undefined}
       className={appearance === 'field'
         ? 'inline-flex items-center gap-0.5 rounded-[10px] border border-[var(--border-subtle)] p-[3px]' + (wrap ? ' min-w-0 max-w-full flex-wrap' : '')
@@ -51,7 +55,8 @@ export function SegmentedControl<T extends string>({
             type="button"
             variant="plain"
             aria-pressed={active}
-            onClick={() => onChange(opt.value)}
+            aria-disabled={busy || undefined}
+            onClick={() => { if (!busy) onChange(opt.value); }}
             style={
               active && appearance === 'field'
                 ? { backgroundColor: 'var(--seg-thumb)', boxShadow: 'var(--seg-thumb-shadow)' }

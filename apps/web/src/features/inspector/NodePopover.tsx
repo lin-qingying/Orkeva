@@ -40,10 +40,7 @@ import { Input, Textarea } from '../../components/ui/Input';
 import { FieldRow } from '../../components/ui/SectionCard';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { MenuSurface } from '../../components/ui/MenuSurface';
-import { ModelSelect } from '../../components/ui/ModelSelect';
-import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { TabView } from '../../components/ui/TabView';
-import { Switch } from '../../components/ui/Switch';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
@@ -51,7 +48,6 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 import { invokeShortcutCommand } from '../../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
-import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
 import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import { EdgeCutButton } from '../canvas/EdgeCutButton';
@@ -69,6 +65,8 @@ import { DiffViewer } from './DiffViewer';
 import { recordedAttempts, RunInputManifest } from './RunInputManifest';
 import { useExpandedInspectorFocus } from './expanded-inspector-focus';
 import { CheckpointRestoreAction } from '../changes/CheckpointRestoreAction';
+import { NodeConfigFields } from './NodeConfigFields';
+import { useNodeConfigFields } from './node-config-fields';
 
 type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 
@@ -150,7 +148,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   placement: inspectorPlacement = 'anchored', onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const modelOverrideLabel = isZh ? '节点模型覆盖' : 'Model override';
   const notify = useNotificationStore((s) => s.notify);
   const viewport = useViewport();
   const { getInternalNode } = useReactFlow();
@@ -186,9 +183,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [applyingWorktree, setApplyingWorktree] = useState(false);
-  const { options: catalogModels } = useModelCatalog();
-  const budgetEditorRef = useRef<HTMLDivElement>(null);
-  const editedBudgetField = useRef<HTMLInputElement | null>(null);
   const appendMenuId = useId();
   const activeAppendMenu = appendMenu?.taskId === activeTaskId && appendMenu.nodeId === selectedNodeId ? appendMenu : null;
   useEffect(() => { setAppendMenu(null); }, [activeTaskId, selectedNodeId]);
@@ -199,6 +193,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   );
 
   const { owner: nodeConfig, snapshot: configDrafts } = useNodeConfigDrafts(node);
+  const configFields = useNodeConfigFields(node);
   const titleDraft = configDrafts.drafts.title?.text ?? node?.title ?? '';
   const promptDraft = configDrafts.drafts.prompt?.text ?? node?.prompt ?? '';
   const titleSavingError = configDrafts.drafts.title?.phase === 'failed';
@@ -215,17 +210,16 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   useLayoutEffect(() => {
     if (!modelRepairDraftReader || !node) return;
     const readDraft = () => {
-      const budget = budgetEditorRef.current?.querySelector('input');
-      return hasInspectorFieldDraft(
+      return Boolean(configFields?.hasDirtyDraft()) || hasInspectorFieldDraft(
         { title: node.type === 'goal' ? undefined : node.title, prompt: node.prompt, budget: node.config.budgetTokens },
-        { title: titleDraft, prompt: promptDraft, budget: budget && budget === editedBudgetField.current ? budget.value : undefined },
+        { title: titleDraft, prompt: promptDraft },
       );
     };
     modelRepairDraftReader.current = readDraft;
     return () => {
       if (modelRepairDraftReader.current === readDraft) modelRepairDraftReader.current = null;
     };
-  }, [modelRepairDraftReader, node, titleDraft, promptDraft]);
+  }, [modelRepairDraftReader, node, titleDraft, promptDraft, configFields]);
 
   useLayoutEffect(() => {
     if (!reviewInputInspection) return;
@@ -854,151 +848,9 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               }} />
             </div>}
 
-            {!isGoal && (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {modelOverrideLabel}
-                  </span>
-                  <ModelSelect
-                    ariaLabel={modelOverrideLabel}
-                    size="xs"
-                    align="right"
-                    allowUnset
-                    unsetLabel={t('common.inherit')}
-                    value={node.config.model}
-                    onChange={(model) =>
-                      void apiClient.updateNode(activeTaskId, node.id, {
-                        model,
-                        modelLockedByUser: Boolean(model),
-                      })
-                    }
-                    className="w-[180px]"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '思考强度覆盖' : 'Reasoning effort'}
-                  </span>
-                  <div role="group" aria-label={isZh ? '思考强度覆盖' : 'Reasoning effort'} className="flex flex-wrap justify-end gap-1">
-                    {(() => {
-                      const matchedModel = catalogModels.find(
-                        (m) => m.value === (node.config.model || node.meta?.lastModelUsed),
-                      );
-                      const dynamicLevels =
-                        matchedModel?.supportedEfforts && matchedModel.supportedEfforts.length > 0
-                          ? matchedModel.supportedEfforts
-                          : ['low', 'medium', 'high'];
-                      const labelsZh: Record<string, string> = {
-                        '': '默认',
-                        none: '关闭',
-                        minimal: '极低',
-                        low: '低',
-                        medium: '中',
-                        high: '高',
-                        xhigh: '极高',
-                        max: '最高',
-                      };
-                      return ['', ...dynamicLevels].map((eff) => (
-                        <ActionButton key={eff || 'default'} label={isZh ? (labelsZh[eff] ?? eff) : eff || 'auto'}
-                          variant="plain" size="auto" tooltip={false} aria-pressed={(node.config.reasoningEffort ?? '') === eff}
-                          onClick={() => {
-                            if ((node.config.reasoningEffort ?? '') === eff) return;
-                            void apiClient
-                              .updateNode(activeTaskId, node.id, { reasoningEffort: eff })
-                              .catch((err) =>
-                                notify(err instanceof Error ? err.message : 'Update failed', {
-                                  kind: 'error',
-                                }),
-                              );
-                          }}
-                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] transition ${
-                            (node.config.reasoningEffort ?? '') === eff
-                              ? 'border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {isZh ? (labelsZh[eff] ?? eff) : eff || 'auto'}
-                        </ActionButton>
-                      ));
-                    })()}
-                  </div>
-                </div>
-
-                {(node.nodeKind === 'tool' || node.toolConfig) && (
-                  <ActionButton label={isZh ? '打开交互工作台' : 'Open interactive workbench'} icon={<Terminal className="h-3.5 w-3.5" />}
-                    variant="primary"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => openToolWorkbench(node.id)} />
-                )}
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '上下文预算 (tokens)' : 'Context budget'}
-                  </span>
-                  <div ref={budgetEditorRef} className="w-24">
-                    <Input
-                      mono
-                      type="number"
-                      min={2000}
-                      max={200000}
-                      defaultValue={node.config.budgetTokens}
-                      key={`${node.id}-budget`}
-                      onInput={(e) => { editedBudgetField.current = e.currentTarget; }}
-                      onBlur={(e) => {
-                        if (isReviewModelSettingsFocusTarget(e.relatedTarget)) return;
-                        const raw = Number(e.target.value);
-                        if (!Number.isFinite(raw)) {
-                          e.target.value = String(node.config.budgetTokens);
-                          return;
-                        }
-                        const clamped = Math.max(2000, Math.min(200000, Math.round(raw)));
-                        e.target.value = String(clamped);
-                        if (clamped !== node.config.budgetTokens) {
-                          void apiClient
-                            .updateNode(activeTaskId, node.id, { budgetTokens: clamped })
-                            .catch((err) =>
-                              notify(err instanceof Error ? err.message : 'Update failed', {
-                                kind: 'error',
-                              }),
-                            );
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '工具权限' : 'Tool permissions'}
-                  </span>
-                  <SegmentedControl<'read-only' | 'workspace-write'>
-                    value={node.config.toolPermissions === 'read-only' ? 'read-only' : 'workspace-write'}
-                    onChange={(toolPermissions) =>
-                      void apiClient.updateNode(activeTaskId, node.id, { toolPermissions })
-                    }
-                    options={[
-                      { value: 'read-only', label: isZh ? '只读' : 'Read-only' },
-                      { value: 'workspace-write', label: isZh ? '可写代码' : 'Write' },
-                    ]}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
-                  </span>
-                  <Switch
-                    aria-label={isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
-                    checked={node.config.inheritGoal}
-                    onChange={(inheritGoal) =>
-                      void apiClient.updateNode(activeTaskId, node.id, { inheritGoal })
-                    }
-                  />
-                </div>
-              </>
+            {!isGoal && configFields && (
+              <NodeConfigFields node={node} owner={configFields}
+                onOpenTool={node.nodeKind === 'tool' || node.toolConfig ? () => openToolWorkbench(node.id) : undefined} />
             )}
           </div>
         )}
