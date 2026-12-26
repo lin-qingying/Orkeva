@@ -48,3 +48,17 @@ describe('Markdown reading semantics', () => {
     expect(html).toContain('href="https://fixture.invalid"');
   });
 });
+
+describe('Markdown literal fenced examples', () => {
+  it('renders nested Markdown as a single inert native code block, retaining all source lines', () => {
+    const source = ['a real readme', '', '```ts', '  const sample = "<b>literal</b>";  ', '```', '',
+      '### Not a heading', '[not a link](https://fixture.invalid)', ''].join('\n');
+    const html = renderToStaticMarkup(<MarkdownView content={'````markdown meta="readme"\n' + source + '\n````'} replyNumber={1} />);
+    expect(html.match(/<pre\b/g)).toHaveLength(1);
+    expect(html.match(/<button\b/g)).toHaveLength(1);
+    expect(html).toContain('a real readme\n\n```ts\n  const sample = &quot;&lt;b&gt;literal&lt;/b&gt;&quot;;  \n```');
+    expect(html).toContain('### Not a heading\n[not a link](https://fixture.invalid)\n</code>');
+    expect(html).not.toContain('<h3');
+    expect(html).not.toContain('href="https://fixture.invalid"');
+  });
+});
