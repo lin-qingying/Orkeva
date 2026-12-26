@@ -113,6 +113,7 @@ export async function createServerApp() {
   );
 
   // Abort active chat turns and clean up live terminals before deleting any task
+  wsHub.setChatActivityReader(taskId => chatService.getChatActivity(taskId));
   taskService.setBeforeDeleteHook((taskId) => {
     chatService.cleanupTask(taskId);
     terminalManager.stopByTask(taskId);

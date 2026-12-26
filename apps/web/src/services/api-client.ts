@@ -3,10 +3,11 @@ import { readMcpCatalogSnapshot } from './mcp-tool-catalog';
 import { readStorageOverview, readStorageCleanup, readStorageFolderOpen, type DisposableStorageCategory } from './storage-snapshot';
 import { reviewDocumentStartError } from './review-document-start-error';
 import {
-  CHAT_TASK_INSTANCE_CHANGED, ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
+  CHAT_TASK_INSTANCE_CHANGED, CHAT_TURN_CANCELLED, ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
 } from '@orkeva/shared';
 import type {
   AppSettings,
+  AbortChatMessageRequest,
   ArtifactEntity,
   CatalogStatus,
   ChatHistorySnapshot,
@@ -84,6 +85,8 @@ export class ChatTaskInstanceChangedError extends Error {
   }
 }
 
+export class ChatTurnCancelledError extends Error {}
+
 /** Generic HTTP rejection retains its status for read-state recovery. */
 export class ApiRequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -109,6 +112,7 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false, 
     const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
     if (res.status === 409 && data?.code === 'canvas-edge-graph-changed') throw new CanvasEdgeGraphChanged(message);
     if (res.status === 409 && data?.code === CHAT_TASK_INSTANCE_CHANGED) throw new ChatTaskInstanceChangedError(message);
+    if (res.status === 409 && data?.code === CHAT_TURN_CANCELLED) throw new ChatTurnCancelledError(message);
     if (res.status === 409 && data?.code === 'provider_rate_conflict') {
       const current = ProviderRateMutationResponseSchema.safeParse(data.current);
       if (current.success) throw new ProviderRateConflict(message, current.data.priceRate);
@@ -199,16 +203,17 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
 
   // Conversational Orchestrator
+  getChatActivity: (taskId: string) => request<unknown>(`/api/tasks/${encodeURIComponent(taskId)}/messages/activity`),
   getChatHistory: (taskId: string) =>
     request<ChatHistorySnapshot>(`/api/tasks/${encodeURIComponent(taskId)}/messages`),
   sendChatMessage: (taskId: string, body: SendChatMessageRequest) =>
-    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }>(
+    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number; cancelled?: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/messages`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  abortChatMessage: (taskId: string) =>
-    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/messages/abort`, {
-      method: 'POST',
+  abortChatMessage: (taskId: string, body: AbortChatMessageRequest) =>
+    request<unknown>(`/api/tasks/${encodeURIComponent(taskId)}/messages/abort`, {
+      method: 'POST', body: JSON.stringify(body),
     }),
   regenerateChatMessage: (
     taskId: string,

@@ -3,6 +3,7 @@ import { focused, makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
 const btn=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const paint=page=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 const deferred=()=>Promise.withResolvers();
+const chatRequest = record => { const { chatTurnId, ...body } = record.body; assert.match(chatTurnId, /^[0-9a-f]{32}$/); return { ...record, body }; };
 
 async function exercise(browser,{url,locale,projectRoot}){
   const zh=locale==='zh-CN',page=await makeIsolatedPage(browser,url,{locale,viewport:{width:zh?392:1280,height:840},...(zh?{hasTouch:true,isMobile:true}:{})});
@@ -93,7 +94,7 @@ async function exercise(browser,{url,locale,projectRoot}){
       assert.equal(writes.length,before);assert(await page.getByText('Later reply synthetic',{exact:true}).isVisible());
       await first.focus();await page.keyboard.press('Enter');await firstDialog.waitFor();
       const request=take();await btn(firstDialog,confirmRegen).click();await firstDialog.waitFor({state:'hidden'});
-      assert.deepEqual(await request.arrive.promise,{path:olderPath,method:'POST',body:{expectedChatRevision:3,expectedTaskCreatedAt:a.createdAt}});
+      assert.deepEqual(chatRequest(await request.arrive.promise),{path:olderPath,method:'POST',body:{expectedChatRevision:3,expectedTaskCreatedAt:a.createdAt}});
       await releaseAfterFailure(request);
       await page.getByRole('alert').filter({hasText:zh?'重新生成失败':'Could not regenerate'}).waitFor();
       assert.equal(writes.length,before+1);assert(await page.getByText('Later reply synthetic',{exact:true}).isVisible());
@@ -112,7 +113,7 @@ async function exercise(browser,{url,locale,projectRoot}){
       await save().click();await editDialog.waitFor();const request=take();
       await btn(editDialog,confirmEdit).click();await editDialog.waitFor({state:'hidden'});
       const record=await request.arrive.promise;
-      assert.equal(record.path,aPath);assert.deepEqual(record.body,{content:'Explicit older edit draft',attachments:[],replaceFromMessageId:messages[0].id,expectedChatRevision:3,expectedTaskCreatedAt:a.createdAt});
+      assert.equal(record.path,aPath);assert.deepEqual(chatRequest(record).body,{content:'Explicit older edit draft',attachments:[],replaceFromMessageId:messages[0].id,expectedChatRevision:3,expectedTaskCreatedAt:a.createdAt});
       await releaseAfterFailure(request);
       await page.getByRole('alert').filter({hasText:zh?'重发失败':'Could not resend'}).waitFor();
       assert.equal(await editor().inputValue(),'Explicit older edit draft');assert.equal(writes.length,editStart+1);
@@ -129,12 +130,12 @@ async function exercise(browser,{url,locale,projectRoot}){
     }
     // Latest turn needs no extra confirmation; still uses the exact live revision.
     const newReq=take();await regen(2).click();const latest=await newReq.arrive.promise;
-    assert.deepEqual(latest,{path:latestPath,method:'POST',body:{expectedChatRevision:revision,expectedTaskCreatedAt:a.createdAt}});
+    assert.deepEqual(chatRequest(latest),{path:latestPath,method:'POST',body:{expectedChatRevision:revision,expectedTaskCreatedAt:a.createdAt}});
     assert.equal(await firstDialog.count(),0);await settle(newReq);
     await waitEnabled(regen(2));
     await edit(2).focus();await page.keyboard.press('Enter');await editor().fill('Latest edit synthetic draft');
     const lastEdit=take();await save().click();
-    assert.deepEqual(await lastEdit.arrive.promise,{path:aPath,method:'POST',body:{content:'Latest edit synthetic draft',attachments:[],replaceFromMessageId:messages[2].id,expectedChatRevision:revision,expectedTaskCreatedAt:a.createdAt}});
+    assert.deepEqual(chatRequest(await lastEdit.arrive.promise),{path:aPath,method:'POST',body:{content:'Latest edit synthetic draft',attachments:[],replaceFromMessageId:messages[2].id,expectedChatRevision:revision,expectedTaskCreatedAt:a.createdAt}});
     assert.equal(await editDialog.count(),0);await settle(lastEdit);await waitEnabled(save());
     assert.equal(await editor().inputValue(),'Latest edit synthetic draft');await btn(page,cancel).click();
     // Scope confirmation/receipt to A. A real later A response cannot mutate B or steal focus.

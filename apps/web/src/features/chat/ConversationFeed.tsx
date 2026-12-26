@@ -28,7 +28,7 @@ import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
 import { isCurrentActiveProjectScope, useActiveProjectScope } from '../projects/active-project-scope';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
-import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
+import { apiClient, ChatTaskInstanceChangedError, ChatTurnCancelledError } from '../../services/api-client';
 import { isChatTaskInstanceConflicted, markChatTaskInstanceConflict, useChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore, type StreamingChatDraft } from '../../stores/graphStore';
@@ -38,6 +38,7 @@ import { useNotificationStore } from '../../subsystems/notifications/notificatio
 import { formatCostUsd, formatDuration, formatTokens } from '../canvas/theme';
 import { RichComposer, type ComposerSubmission, type ComposerSubmitPayload } from './RichComposer';
 import { captureOrdinarySend, sendOrdinaryChat } from './ordinary-send';
+import { chatGenerationBusy, chatTurnOwner, useChatGenerationControl } from './chat-turn-control';
 import { acknowledgedHistory, captureHistoryScope, currentHistoryAction, historyLeaseKey, laterHistoryMessages, sameHistoryVisit, type HistoryScope, type HistoryActionKind } from './chat-history-action';
 import { historyEditDrafts, noHistoryEditDraft, type HistoryEdit } from './history-edit-draft';
 import { chatCardTarget } from './chat-card-target';
@@ -163,7 +164,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const chatRevision = useGraphStore((s) => s.chatRevision);
   const chatVisit = useGraphStore(s => s.getTaskVisit());
   const streamingMessages = useGraphStore((s) => s.streamingMessages);
-  const sendingMessage = useGraphStore((s) => s.sendingMessage);
+  const sendingMessage = useChatGenerationControl().busy;
   const selectNode = useGraphStore((s) => s.selectNode);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const setSendingMessage = useGraphStore((s) => s.setSendingMessage);
@@ -256,13 +257,14 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     if (!targetTaskId) return false;
     const isCurrent = guardTaskVisit(targetTaskId);
     const scope = captureOrdinarySend(useGraphStore.getState());
-    if (!scope || !isCurrent() || isChatTaskInstanceConflicted(taskModel)) return false;
+    if (!scope || !isCurrent() || chatGenerationBusy() || isChatTaskInstanceConflicted(taskModel)) return false;
     setSendingMessage(true);
     setAtBottom(true);
     try {
       const result = await sendOrdinaryChat(scope, payload, submission.retry);
       if (isCurrent()) {
-        if (!result.accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+        if (result.cancelled) notify(isZh ? '生成已取消。' : 'Generation was cancelled.', { kind: 'info', announce: true });
+        else if (!result.accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
           : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
         else if (result.recordedOnly) notify(isZh ? '消息已记录，回复尚未确认。请查看对话。'
           : 'Your message was recorded; the reply is not confirmed. Check the conversation.', { kind: 'warning', announce: true });
@@ -278,10 +280,6 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     }
   };
 
-  const handleStop = () => {
-    if (!activeTaskId || !guardTaskVisit(activeTaskId)() || isChatTaskInstanceConflicted(taskModel)) return;
-    void apiClient.abortChatMessage(activeTaskId).catch(() => {});
-  };
 
   const handleOpenCanvas = () => {
     if (!activeTaskId || !guardTaskVisit(activeTaskId)()) return false;
@@ -334,7 +332,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     const scope = intent.scope;
     const taskIdentity = { id: scope.taskId, createdAt: scope.createdAt };
     if (isChatTaskInstanceConflicted(taskIdentity)) return;
-    if (!currentHistoryAction(scope, useGraphStore.getState(), intent.kind, intent.messageId)) {
+    if (chatGenerationBusy() || !currentHistoryAction(scope, useGraphStore.getState(), intent.kind, intent.messageId)) {
       reportChangedHistory(scope);
       return;
     }
@@ -342,11 +340,15 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     if (!release) return;
     const isCurrent = () => sameHistoryVisit(scope, useGraphStore.getState());
     setSendingMessage(true);
+    const turn = chatTurnOwner.begin(scope);
+    if (!turn) { release(); if (isCurrent()) setSendingMessage(false); return; }
     setAtBottom(true);
+    let terminal = false;
     try {
       if (intent.kind === 'regenerate') {
-        const res = await apiClient.regenerateChatMessage(scope.taskId, intent.messageId, { expectedChatRevision: scope.revision, expectedTaskCreatedAt: scope.createdAt });
+        const res = await apiClient.regenerateChatMessage(scope.taskId, intent.messageId, { expectedChatRevision: scope.revision, expectedTaskCreatedAt: scope.createdAt, chatTurnId: turn.chatTurnId });
         if (!acknowledgedHistory(scope, res)) throw new Error('History receipt not confirmed');
+        terminal = true;
         if (isCurrent()) replaceMessages(res.messages, res.chatRevision);
       } else {
         const res = await apiClient.sendChatMessage(scope.taskId, {
@@ -356,8 +358,10 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
           replaceFromMessageId: intent.messageId,
           expectedChatRevision: scope.revision,
           expectedTaskCreatedAt: scope.createdAt,
+          chatTurnId: turn.chatTurnId,
         });
         if (!acknowledgedHistory(scope, res)) throw new Error('History receipt not confirmed');
+        terminal = true;
         if (isCurrent() && res.messages && res.chatRevision !== undefined &&
             res.chatRevision >= useGraphStore.getState().chatRevision) {
           replaceMessages(res.messages, res.chatRevision);
@@ -365,7 +369,11 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         if (intent.edit) historyEditDrafts.clear(historyLeaseKey(scope), intent.edit);
       }
     } catch (err) {
-      if (err instanceof ChatTaskInstanceChangedError) {
+      terminal = err instanceof ChatTurnCancelledError;
+      chatTurnOwner.finish(turn, terminal);
+      if (err instanceof ChatTurnCancelledError) {
+        if (isCurrent()) notify(isZh ? '生成已取消，原聊天记录保留。' : 'Generation was cancelled. The original conversation was retained.', { kind: 'info', announce: true });
+      } else if (err instanceof ChatTaskInstanceChangedError) {
         // The same ID now names a different record. Even a read of its
         // transcript would be misattributed to the retired editor.
         markChatTaskInstanceConflict(taskIdentity);
@@ -381,6 +389,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         } catch { /* An explicit retry will still require its live revision. */ }
       }
     } finally {
+      chatTurnOwner.finish(turn, terminal);
       release();
       if (isCurrent()) setSendingMessage(false);
     }
@@ -613,6 +622,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                       <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
                         Orkeva
                       </span>
+                      {msg.completion === 'cancelled' && <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]">{isZh ? '生成已取消 · 部分回复' : 'Cancelled · Partial reply'}</span>}
                       {shortModel && (
                         <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
                           {shortModel}
@@ -779,7 +789,6 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
               taskProject={activeProject}
               showModeSelector
               onSubmit={handleSend}
-              onStop={handleStop}
               onOpenCanvas={handleOpenCanvas}
               onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
               placeholder={
@@ -798,7 +807,6 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
             taskProject={activeProject}
             showModeSelector
             onSubmit={handleSend}
-            onStop={handleStop}
             onOpenCanvas={handleOpenCanvas}
             onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
             placeholder={

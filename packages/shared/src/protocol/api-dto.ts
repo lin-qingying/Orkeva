@@ -4,6 +4,7 @@ import {
   ArtifactEntitySchema,
   ChatSubmitAttachmentsSchema,
   ChatMessageSchema,
+  ChatActivitySchema, ChatTurnIdSchema,
   DecisionStateSchema,
   EdgeKindSchema,
   EdgePayloadModeSchema,
@@ -73,11 +74,25 @@ export const TaskDetailResponseSchema = z.object({
   chatRevision: z.number().int().nonnegative(),
   graph: GraphSchema.nullable(),
   runs: z.record(z.string(), RunSchema),
+  /** Older local fixtures/hosts may omit activity, which is unknown, not idle. */
+  chatActivity: ChatActivitySchema.optional(),
 });
 export type TaskDetailResponse = z.infer<typeof TaskDetailResponseSchema>;
 
 // Conversational Orchestrator
 export const CHAT_TASK_INSTANCE_CHANGED = 'task_instance_changed' as const;
+export const CHAT_TURN_CANCELLED = 'chat_turn_cancelled' as const;
+export const AbortChatMessageRequestSchema = z.object({
+  expectedTaskCreatedAt: z.number().finite(),
+  chatTurnId: ChatTurnIdSchema,
+}).strict();
+export type AbortChatMessageRequest = z.infer<typeof AbortChatMessageRequestSchema>;
+/** A request was accepted by this exact active turn, not a claim that generation ended. */
+export const AbortChatMessageReceiptSchema = z.object({
+  ok: z.literal(true), status: z.literal('requested'), taskId: z.string().min(1),
+  taskCreatedAt: z.number().finite(), chatTurnId: ChatTurnIdSchema,
+});
+export type AbortChatMessageReceipt = z.infer<typeof AbortChatMessageReceiptSchema>;
 export const SendChatMessageRequestSchema = z.object({
   content: z.string().trim().min(1),
   model: z.string().optional(),
@@ -94,6 +109,8 @@ export const SendChatMessageRequestSchema = z.object({
   expectedTaskCreatedAt: z.number().finite().optional(),
   /** Opaque random 128-bit identity for one ordinary send; edits use their own revision contract. */
   submissionId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  /** One transport attempt; unlike submissionId, a deliberate retry gets a new turn ID. */
+  chatTurnId: ChatTurnIdSchema.optional(),
 });
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 
@@ -103,6 +120,7 @@ export const RegenerateChatMessageRequestSchema = SendChatMessageRequestSchema.p
   executionMode: true,
   expectedChatRevision: true,
   expectedTaskCreatedAt: true,
+  chatTurnId: true,
 }).required({ expectedChatRevision: true });
 export type RegenerateChatMessageRequest = z.infer<typeof RegenerateChatMessageRequestSchema>;
 

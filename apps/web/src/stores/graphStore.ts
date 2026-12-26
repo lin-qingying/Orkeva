@@ -1,6 +1,7 @@
 import { create } from 'zustand';
-import { equalChatAttachments } from '@orkeva/shared';
+import { ChatActivitySchema, equalChatAttachments } from '@orkeva/shared';
 import type {
+  ChatActivity,
   ChatMessage,
   ChatToolStep,
   EdgePayloadMode,
@@ -80,6 +81,7 @@ export interface StreamingChatDraft {
   thinking: string;
   thinkingStartedAt?: number;
   toolSteps: ChatToolStep[];
+  chatTurnId?: string;
 }
 
 interface GraphWorkspaceState {
@@ -93,6 +95,9 @@ interface GraphWorkspaceState {
   chatRevision: number;
   /** Live streaming assistant replies (text + thinking + inline toolSteps) keyed by messageId */
   streamingMessages: Record<string, StreamingChatDraft>;
+  chatActivity: ChatActivity | null;
+  chatActivityStatus: 'unknown' | 'loading' | 'ready' | 'error';
+  syncChatActivity: () => Promise<void>;
   /** Allows user to open visual canvas manually even before any nodes exist */
   forceCanvasTaskId: string | null;
   graph: Graph | null;
@@ -320,6 +325,45 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   let replacementLoadingVisit: number | undefined;
   let replacementNeedsRefresh = false;
   let detailOrder = 0;
+  let activityObservation = 0;
+  const retiredActivityEpochs = new Set<string>();
+  const checkedUnscopedStreams = new Set<string>();
+  let activityRead: { visit: number; promise: Promise<void> } | null = null;
+  const resetChatActivity = () => {
+    activityObservation++;
+    retiredActivityEpochs.clear(); checkedUnscopedStreams.clear();
+    activityRead = null;
+    return { chatActivity: null, chatActivityStatus: 'unknown' as const };
+  };
+  const acceptChatActivity = (raw: unknown, observedAtRead?: number): boolean => {
+    const parsed = ChatActivitySchema.safeParse(raw);
+    if (!parsed.success) return false;
+    const next = parsed.data, state = get(), previous = state.chatActivity;
+    const createdAt = state.activeTask?.createdAt ?? openingCreatedAt;
+    if (next.taskId !== state.activeTaskId || createdAt === undefined || next.taskCreatedAt !== createdAt ||
+        retiredActivityEpochs.has(next.epoch)) return false;
+    if (previous) {
+      if (previous.epoch === next.epoch) {
+        if (previous.revision > next.revision) return false;
+        if (previous.revision === next.revision) {
+          if (previous.turn?.chatTurnId !== next.turn?.chatTurnId || previous.turn?.phase !== next.turn?.phase ||
+              previous.endedTurnId !== next.endedTurnId) return false;
+          if (next.turn === null && Object.keys(state.streamingMessages).length) set({ chatActivityStatus: 'ready', streamingMessages: {} });
+          else if (state.chatActivityStatus !== 'ready') set({ chatActivityStatus: 'ready' });
+          return true;
+        }
+      } else {
+        if (observedAtRead !== undefined && activityObservation !== observedAtRead) return false;
+        retiredActivityEpochs.add(previous.epoch);
+      }
+    }
+    activityObservation++;
+    const drafts = next.turn === null ? {} : Object.fromEntries(Object.entries(state.streamingMessages).filter(([, draft]) =>
+      !draft.chatTurnId || draft.chatTurnId === next.turn?.chatTurnId));
+    set({ chatActivity: next, chatActivityStatus: 'ready', streamingMessages: drafts });
+    return true;
+  };
+
   const historyOrigins = new WeakMap<CanvasUndoEntry, CanvasTaskVisit>();
   let pendingHistory: { origin: CanvasTaskVisit } | null = null;
   const historyEntryIsCurrent = (entry: CanvasUndoEntry, state: GraphWorkspaceState) => {
@@ -529,6 +573,8 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     messages: [],
     chatRevision: -1,
     streamingMessages: {},
+    chatActivity: null,
+    chatActivityStatus: 'unknown',
     forceCanvasTaskId: null,
     graph: null,
     runs: {},
@@ -580,6 +626,29 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       } catch {
         // The next event or task details reload after reconnect can catch up.
       }
+    },
+    syncChatActivity: () => {
+      const { activeTaskId: taskId, activeTask, loadingTask } = get();
+      const visit = taskVisit;
+      if (!taskId || !activeTask || loadingTask || isChatTaskInstanceConflicted(activeTask)) return Promise.resolve();
+      if (activityRead?.visit === visit) return activityRead.promise;
+      const observed = activityObservation;
+      set({ chatActivityStatus: 'loading' });
+      const owns = () => taskVisit === visit && get().activeTaskId === taskId &&
+        get().activeTask?.createdAt === activeTask.createdAt && !get().loadingTask && !isChatTaskInstanceConflicted(get().activeTask);
+      let promise!: Promise<void>;
+      promise = (async () => {
+        try {
+          const response = await apiClient.getChatActivity(taskId) as { chatActivity?: unknown } | null;
+          if (owns() && !acceptChatActivity(response?.chatActivity, observed) && activityObservation === observed) {
+            set({ chatActivityStatus: 'error' });
+          }
+        } catch {
+          if (owns() && activityObservation === observed) set({ chatActivityStatus: 'error' });
+        } finally { if (activityRead?.promise === promise) activityRead = null; }
+      })();
+      activityRead = { visit, promise };
+      return promise;
     },
     setForceCanvasTask: (forceCanvasTaskId) => set({ forceCanvasTaskId }),
     openNodeComposer: (nodeComposerRequest) => set({ nodeComposerRequest }),
@@ -636,6 +705,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         messages: [],
         chatRevision: -1,
         streamingMessages: {},
+        ...resetChatActivity(),
         loadingTask: false,
         taskReadStatus: 'idle',
         taskRefreshStatus: 'idle',
@@ -719,6 +789,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         boxMoveSelection: null,
         reviewInputInspection: null,
         streamingMessages: {},
+        ...resetChatActivity(),
         layoutPositions: {},
         userPositions: {},
         lastActiveNodeId: null,
@@ -731,6 +802,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         redoStack: [],
       });
 
+      const observedActivity = activityObservation;
       try {
         const detail = await apiClient.getTaskDetail(taskId);
         // A task ID can be selected again before its old request settles.
@@ -777,6 +849,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           taskReadStatus: 'ready',
           taskRefreshStatus: 'idle',
         });
+        acceptChatActivity(detail.chatActivity, observedActivity);
         ensureActiveProject();
 
         if (detail.graph && detail.graph.nodes.length > 0) {
@@ -838,6 +911,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       const refresh = ++refreshRead;
       const metadataAtRead = metadataRevision;
       const projectsAtRead = useProjectStore.getState().projects;
+      const observedActivity = activityObservation;
       if (loaded) set({ taskRefreshStatus: get().taskRefreshStatus === 'error' || get().taskRefreshStatus === 'retrying'
         ? 'retrying' : 'loading' });
       try {
@@ -895,6 +969,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           ...(refresh === refreshRead ? { taskRefreshStatus: 'idle' as const } : {}),
         });
 
+        acceptChatActivity(detail.chatActivity, observedActivity);
         ensureActiveProject();
         if (taskVisit !== visit || get().activeTaskId !== taskId) return;
         if (!get().loadingTask) loadedVisit = visit;
@@ -1178,7 +1253,28 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       }
 
       switch (event.type) {
+        case 'chat.activity': {
+          if (event.chatActivity.taskId === event.taskId) acceptChatActivity(event.chatActivity);
+          break;
+        }
         case 'chat.delta': {
+          const state = get();
+          const createdAt = state.activeTask?.createdAt ?? openingCreatedAt;
+          if (event.taskCreatedAt !== undefined && event.taskCreatedAt !== createdAt) return;
+          if (event.chatActivity && event.taskId === event.chatActivity.taskId &&
+              event.taskCreatedAt === event.chatActivity.taskCreatedAt &&
+              event.chatTurnId === event.chatActivity.turn?.chatTurnId) acceptChatActivity(event.chatActivity);
+          const confirmed = get().chatActivity;
+          // A known obsolete or unscoped stream must not displace the active turn.
+          if (confirmed?.turn && !event.chatTurnId) return;
+          if (event.chatTurnId && confirmed && confirmed.turn?.chatTurnId !== event.chatTurnId &&
+              (confirmed.turn !== null || confirmed.endedTurnId === event.chatTurnId)) return;
+          // Old/unscoped deltas are preview data, not authority to abort. One
+          // read-only confirmation per observed stream fills a missed activity.
+          if (!event.done && !confirmed?.turn && !checkedUnscopedStreams.has(event.messageId) && !get().loadingTask) {
+            checkedUnscopedStreams.add(event.messageId);
+            void get().syncChatActivity();
+          }
           if (!event.done || get().streamingMessages[event.messageId]) latest.drafts = ++detailOrder;
           set((s) => {
             if (event.done) {
@@ -1192,6 +1288,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
               toolSteps: [],
             };
             const nextDraft: StreamingChatDraft = {
+              ...(event.chatTurnId ? { chatTurnId: event.chatTurnId } : prev.chatTurnId ? { chatTurnId: prev.chatTurnId } : {}),
               text: event.kind === 'thinking' ? prev.text : prev.text + event.delta,
               thinking: event.kind === 'thinking' ? prev.thinking + event.delta : prev.thinking,
               thinkingStartedAt:

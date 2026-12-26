@@ -45,6 +45,7 @@ interface StoredMessageMeta {
   durationMs?: number;
   usage?: ChatMessageUsage;
   submissionFingerprint?: string;
+  completion?: ChatMessage['completion'];
 }
 
 export class SqliteTaskRepository implements TaskRepository {
@@ -145,6 +146,7 @@ export class SqliteTaskRepository implements TaskRepository {
         durationMs: meta.durationMs,
         usage: meta.usage,
         ...(meta.submissionFingerprint ? { submissionFingerprint: meta.submissionFingerprint } : {}),
+        ...(meta.completion === 'cancelled' ? { completion: meta.completion } : {}),
         eventKind: r.event_kind ?? undefined,
         attachments: safeJson<ChatAttachment[]>(r.attachments_json, []),
         actionCards: safeJson<ChatActionCard[]>(r.action_cards_json, []),
@@ -221,6 +223,7 @@ export class SqliteTaskRepository implements TaskRepository {
       ...(message.durationMs != null ? { durationMs: message.durationMs } : {}),
       ...(message.usage ? { usage: message.usage } : {}),
       ...(message.submissionFingerprint ? { submissionFingerprint: message.submissionFingerprint } : {}),
+      ...(message.completion === 'cancelled' ? { completion: message.completion } : {}),
     };
     this.db
       .prepare(

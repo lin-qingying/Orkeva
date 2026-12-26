@@ -1,6 +1,17 @@
 import { z } from 'zod';
 import { EdgePayloadModeSchema } from './graph.js';
 
+export const ChatTurnIdSchema = z.string().regex(/^[a-f0-9]{32}$/);
+/** Server activity is scoped to a task incarnation and ordered within a
+ * server epoch. A null turn explicitly confirms no currently active turn. */
+export const ChatActivitySchema = z.object({
+  taskId: z.string().min(1), taskCreatedAt: z.number().finite(),
+  epoch: ChatTurnIdSchema, revision: z.number().int().nonnegative(),
+  turn: z.object({ chatTurnId: ChatTurnIdSchema, phase: z.enum(['running', 'stop-requested']) }).nullable(),
+  endedTurnId: ChatTurnIdSchema.nullable(),
+});
+export type ChatActivity = z.infer<typeof ChatActivitySchema>;
+
 export const ChatAttachmentSchema = z.object({
   kind: z.enum(['file', 'node', 'image']),
   label: z.string(),
@@ -92,6 +103,8 @@ export const ChatMessageSchema = z.object({
   durationMs: z.number().int().nonnegative().optional(),
   usage: ChatMessageUsageSchema.optional(),
   eventKind: z.enum(['message', 'orchestration']).optional(),
+  /** A genuine partial assistant reply retained after explicit cancellation. */
+  completion: z.literal('cancelled').optional(),
   attachments: z.array(ChatAttachmentSchema).default([]),
   actionCards: z.array(ChatActionCardSchema).default([]),
   model: z.string().optional(),

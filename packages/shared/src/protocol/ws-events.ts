@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   ArtifactSchema,
   ChatMessageSchema,
+  ChatActivitySchema, ChatTurnIdSchema,
   ChatToolStepSchema,
   EdgePayloadModeSchema,
   EdgeSchema,
@@ -155,6 +156,12 @@ export const ChatHistoryChangedEventSchema = z.object({
 });
 export type ChatHistoryChangedEvent = z.infer<typeof ChatHistoryChangedEventSchema>;
 
+export const ChatActivityEventSchema = z.object({
+  type: z.literal('chat.activity'), taskId: z.string(), timestamp: z.number(),
+  chatActivity: ChatActivitySchema,
+});
+export type ChatActivityEvent = z.infer<typeof ChatActivityEventSchema>;
+
 export const ChatDeltaEventSchema = z.object({
   type: z.literal('chat.delta'),
   taskId: z.string(),
@@ -164,6 +171,10 @@ export const ChatDeltaEventSchema = z.object({
   delta: z.string(),
   toolStep: ChatToolStepSchema.optional(),
   done: z.boolean().optional(),
+  /** Scoped preview; old unscoped deltas never authorize Stop. */
+  taskCreatedAt: z.number().finite().optional(),
+  chatTurnId: ChatTurnIdSchema.optional(),
+  chatActivity: ChatActivitySchema.optional(),
 });
 export type ChatDeltaEvent = z.infer<typeof ChatDeltaEventSchema>;
 
@@ -198,6 +209,7 @@ export const WsServerEventSchema = z.discriminatedUnion('type', [
   GuardAskEventSchema,
   ChatMessageEventSchema,
   ChatHistoryChangedEventSchema,
+  ChatActivityEventSchema,
   ChatDeltaEventSchema,
   TerminalOutputEventSchema,
   TaskUpdatedEventSchema,

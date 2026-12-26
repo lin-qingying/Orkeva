@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import {
+  AbortChatMessageRequestSchema,
   AppendNodeRequestSchema,
   CreateEdgeRequestSchema,
   CreateNodeRequestSchema,
@@ -87,7 +88,8 @@ export function createTaskRoutes(
   router.get('/:taskId', async (c) => {
     const detail = await taskService.getTaskDetail(c.req.param('taskId'));
     if (!detail) return c.json({ error: 'Task not found' }, 404);
-    return c.json(detail);
+    const chatActivity = chatService.getChatActivity?.(c.req.param('taskId'));
+    return c.json({ ...detail, ...(chatActivity?.taskCreatedAt === detail.task.createdAt ? { chatActivity } : {}) });
   });
 
   router.patch('/:taskId', async (c) => {
@@ -113,6 +115,11 @@ export function createTaskRoutes(
     return history ? c.json(history) : c.json({ error: 'Task not found' }, 404);
   });
 
+  router.get('/:taskId/messages/activity', (c) => {
+    const chatActivity = chatService.getChatActivity(c.req.param('taskId'));
+    return chatActivity ? c.json({ chatActivity }) : c.json({ error: 'Task not found' }, 404);
+  });
+
   router.post('/:taskId/messages', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const parsed = SendChatMessageRequestSchema.safeParse(body);
@@ -131,9 +138,11 @@ export function createTaskRoutes(
     }
   });
 
-  router.post('/:taskId/messages/abort', (c) => {
-    const ok = chatService.abortChat(c.req.param('taskId'));
-    return c.json({ ok });
+  router.post('/:taskId/messages/abort', async (c) => {
+    const parsed = AbortChatMessageRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'A chat turn identity is required to request a stop.' }, 400);
+    const receipt = chatService.requestChatAbort(c.req.param('taskId'), parsed.data);
+    return receipt ? c.json(receipt) : c.json({ error: 'The requested chat turn is no longer active.' }, 409);
   });
 
   router.post('/:taskId/messages/:messageId/regenerate', async (c) => {

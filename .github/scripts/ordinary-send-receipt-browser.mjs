@@ -23,6 +23,7 @@ export async function exerciseOrdinarySendReceipt(browser, { url }, locale = 'en
     models:[{id:'bravo',displayName:'Bravo',source:'manual',picked:true}]});
   const settings=AppSettingsSchema.parse({locale,filePickerProvider:'system',roleModels:{assistant:'fixture/bravo'},appearance:{startupBehavior:'new_task',reduceMotion:true}});
   const records=[a,b,p], histories=syntheticChatHistories(), phases=[], writes=[], errors=[], reads=[], creates=[];
+  const transportTurns=new Set();
   let detailFailure=false;
   page.on('pageerror',error=>errors.push(error.message));
   await page.routeWebSocket('**/*',socket=>socket.onMessage(()=>{})); // no chat events, deliberately
@@ -99,7 +100,11 @@ export async function exerciseOrdinarySendReceipt(browser, { url }, locale = 'en
     const arrival=page.waitForRequest(req=>req.method()==='POST'&&/\/api\/tasks\/[^/]+\/messages$/.test(new URL(req.url()).pathname));
     void arrival.catch(()=>{});
     await (action?action():send().click());await arrival;
-    return item.arrival.promise;
+    const actual=await item.arrival.promise;
+    assert.match(actual.body.chatTurnId,/^[a-f0-9]{32}$/,'each actual POST needs a scoped transport turn');
+    assert(!transportTurns.has(actual.body.chatTurnId),'a retry/repeated send must not reuse an old transport turn, even when submissionId is stable');
+    transportTurns.add(actual.body.chatTurnId);
+    return actual;
   };
   const settle=async(item,mode)=>{
     item.release.resolve(mode);
@@ -196,6 +201,7 @@ export async function exerciseOrdinarySendReceipt(browser, { url }, locale = 'en
     const welcomeRetry=phase('Welcome confirmed'), welcomeAgain=await start(welcomeRetry);sameId(welcomeBody,welcomeAgain);
     await settle(welcomeRetry,'valid');await textGone();await transcript('Welcome confirmed').waitFor();
     assert.equal(creates.length,1);assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
+    assert.equal(transportTurns.size,phases.filter(item=>item.used).length);
     console.log('Ordinary chat receipts',locale,{posts:phases.filter(item=>item.used).length,reads:reads.length,created:creates.length});
   }finally{for(const item of phases)item.release.resolve('weak');await page.close();}
 }

@@ -129,7 +129,8 @@ export async function exerciseConversationActionTargets(browser, { url, projectR
       await btn(confirm, 'Regenerate and replace later messages').click();
     }
     assert.equal((await response).status(), 409);
-    assert.deepEqual(intercepted, [{ method: 'POST', path: firstPath, body: { expectedChatRevision: 3, ...(!legacy && { expectedTaskCreatedAt: task.createdAt }) } }]);
+    if (!legacy) assert.match(intercepted[0]?.body.chatTurnId, /^[0-9a-f]{32}$/);
+    assert.deepEqual(intercepted.map(({ body: { chatTurnId, ...body }, ...entry }) => ({ ...entry, body })), [{ method: 'POST', path: firstPath, body: { expectedChatRevision: 3, ...(!legacy && { expectedTaskCreatedAt: task.createdAt }) } }]);
     assert.deepEqual(errors, []);
     console.log(legacy ? 'Old exact Chromium: repeated message/reply actions have identical AX labels but real earlier Regenerate requests the exact blocked message.'
       : 'Conversation: ordinal message and reply AX actions retain short tips; fake clipboard and edit pick the exact later message, earlier Regenerate hits only its precise intercepted endpoint.');

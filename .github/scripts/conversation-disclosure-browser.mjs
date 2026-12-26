@@ -20,7 +20,7 @@ export async function exerciseConversationDisclosure(browser, { url, projectRoot
   const zh = locale === 'zh-CN';
   const page = await makeIsolatedPage(browser, url, { locale, viewport: { width: zh ? 392 : 1280, height: 880 }, hasTouch: zh });
   const status = zh ? { running: '运行中', recordedRunning: '最后记录时仍在运行', ok: '成功', error: '失败' } : { running: 'Running', recordedRunning: 'Last recorded as running', ok: 'Succeeded', error: 'Failed' };
-  const writes = [], errors = [], sockets = new Map(), panelIds = new Set();
+  const writes = [], errors = [], sockets = new Map(), panelIds = new Set(), activityReads = [];
   page.on('pageerror', error => errors.push(error.message));
   let cdp;
   try {
@@ -33,6 +33,9 @@ export async function exerciseConversationDisclosure(browser, { url, projectRoot
       createdAt: now, updatedAt: now };
     const task = { id: 'disclosure-task', title: 'QA chat disclosure task', projectId: project.id, status: 'idle',
       archived: false, pinned: false, model: '', nodeCount: 0, hasGraph: false, createdAt: now, updatedAt: now };
+    const chatTurnId = 'a'.repeat(32);
+    const activity = { taskId: task.id, taskCreatedAt: task.createdAt, epoch: 'b'.repeat(32), revision: 1,
+      turn: { chatTurnId, phase: 'running' }, endedTurnId: null };
     const base = { taskId: task.id, attachments: [], toolSteps: [], actionCards: [] };
     const reasoning = 'Synthetic explanatory detail';
     const toolPreview = 'Synthetic completed tool result';
@@ -72,6 +75,13 @@ export async function exerciseConversationDisclosure(browser, { url, projectRoot
       if (pathname === '/api/tasks') return route.fulfill({ json: { tasks: [task] } });
       if (pathname === '/api/tasks/' + task.id) return route.fulfill({ json: { task, project, graph: null, messages, chatRevision: 3, runs: {} } });
       if (pathname === '/api/tasks/' + task.id + '/messages') return route.fulfill({ json: { messages, revision: 3 } });
+      if (pathname === '/api/tasks/' + task.id + '/messages/activity') {
+        activityReads.push(request.method());
+        // The original unscoped stream is a legitimate preview, but an old
+        // server without the activity endpoint cannot authorize Stop.
+        if (activityReads.length === 1) return route.fulfill({ status: 404, json: { error: 'Synthetic read unavailable' } });
+        return route.fulfill({ json: { chatActivity: activity } });
+      }
       if (pathname === '/api/providers') return route.fulfill({ json: { providers: [] } });
       if (pathname === '/api/providers/presets') return route.fulfill({ json: { presets: [] } });
       if (pathname === '/api/catalog/status') return route.fulfill({ json: { status: { modelCount: 0, lastSyncAt: 0 } } });
@@ -215,6 +225,22 @@ export async function exerciseConversationDisclosure(browser, { url, projectRoot
       await page.getByText('Synthetic streamed explanation with next token', { exact: true }).waitFor();
       await check(live, true, liveId);
       await focused(page, live);
+      // Keep all original disclosure/keyboard assertions using real legacy
+      // unscoped preview data. That preview must not be an abort capability.
+      await page.getByRole('alert').filter({ hasText: zh ? '无法确认当前生成状态。' : 'Could not verify the current generation.' }).waitFor();
+      const stop = button(page, zh ? '停止生成' : 'Stop generating');
+      assert.equal(await stop.count(), 0, 'legacy unscoped preview authorized Stop');
+      assert.deepEqual(activityReads, ['GET'], 'one legacy stream should only obtain one read-only confirmation');
+      await button(page, zh ? '重试确认生成状态' : 'Retry generation status').click();
+      await stop.waitFor();
+      assert(await stop.isEnabled());
+      assert.deepEqual(activityReads, ['GET', 'GET'], 'explicit generation retry must only read exact activity');
+      delta({ kind: 'thinking', delta: ' ignored unscoped text' });
+      delta({ kind: 'thinking', delta: ' scoped token', chatTurnId, taskCreatedAt: task.createdAt, chatActivity: activity });
+      await page.getByText('Synthetic streamed explanation with next token scoped token', { exact: true }).waitFor();
+      assert.equal(await page.getByText(/ignored unscoped text/).count(), 0, 'unscoped delta displaced confirmed scoped stream');
+      assert.deepEqual(activityReads, ['GET', 'GET']);
+      assert.equal(await stop.count(), 1);
     }
     await paint(page);
     assert.deepEqual(writes, []);

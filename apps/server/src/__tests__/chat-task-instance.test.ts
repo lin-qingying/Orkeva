@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TaskRepository, WorkspaceFsPort } from '@orkeva/core';
 import {
-  AppSettingsSchema, CHAT_TASK_INSTANCE_CHANGED, ChatMessageSchema, ProviderConfigSchema, TaskSummarySchema,
+  AppSettingsSchema, CHAT_TASK_INSTANCE_CHANGED, CHAT_TURN_CANCELLED, ChatActivitySchema, ChatMessageSchema, ProviderConfigSchema, TaskSummarySchema,
   type TaskSummary,
 } from '@orkeva/shared';
 import type { LlmTurnResult, MultiProtocolLlmClient } from '../infrastructure/llm/llm-client.js';
@@ -92,6 +92,8 @@ function setup(options: { createdAt?: number; attachment?: boolean } = {}) {
       }),
     });
   return { taskId, oldAt, revision, makeTask, repo, getById, replaceInstance, graph, bus,
+    abort: (body: Record<string, unknown>) => router.request('/'+taskId+'/messages/abort', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    activity: () => router.request('/'+taskId+'/messages/activity', { method: 'GET' }),
     started: started.promise, streamTurn, model, reading: reading.promise, file, fsPort, post, chat,
     history: () => repo.getChatHistory!(taskId)! };
 }
@@ -214,5 +216,57 @@ describe('chat request task-instance preconditions', () => {
     f.model.resolve(response('Must never run'));
     expect((await f.post(action, { expectedTaskCreatedAt: '10' })).status).toBe(400);
     expectNoDispatch(f);
+  });
+});
+
+describe('scoped chat stop receipts', () => {
+  const turn = '1'.repeat(32), other = '2'.repeat(32);
+  it('owns attachment preparation, rejects loose/wrong leases, and records no invented assistant reply', async () => {
+    const f = setup({ attachment: true });
+    const pending = f.post('send', { expectedTaskCreatedAt: f.oldAt, chatTurnId: turn });
+    await f.reading;
+    const observed = ChatActivitySchema.parse((await (await f.activity()).json() as { chatActivity: unknown }).chatActivity);
+    expect(observed).toMatchObject({ taskId: f.taskId, taskCreatedAt: f.oldAt, turn: { chatTurnId: turn, phase: 'running' } });
+    expect((await f.abort({})).status).toBe(400);
+    expect((await f.abort({ expectedTaskCreatedAt: f.oldAt, chatTurnId: other })).status).toBe(409);
+    expect((await f.abort({ expectedTaskCreatedAt: f.oldAt + 1, chatTurnId: turn })).status).toBe(409);
+    const request = { expectedTaskCreatedAt: f.oldAt, chatTurnId: turn };
+    const receipt = { ok: true, status: 'requested', taskId: f.taskId, taskCreatedAt: f.oldAt, chatTurnId: turn };
+    expect(await (await f.abort(request)).json()).toEqual(receipt);
+    expect(await (await f.abort(request)).json()).toEqual(receipt);
+    const stopping = ChatActivitySchema.parse((await (await f.activity()).json() as { chatActivity: unknown }).chatActivity);
+    expect(stopping).toMatchObject({ turn: { chatTurnId: turn, phase: 'stop-requested' }, revision: observed.revision + 1 });
+    f.file.resolve('Synthetic file');
+    const reply = await pending;
+    expect(reply.status).toBe(409);
+    expect(await reply.json()).toMatchObject({ code: CHAT_TURN_CANCELLED });
+    expect(f.streamTurn).not.toHaveBeenCalled();
+    expect(f.history().messages.map(m=>m.role)).toEqual(['user','assistant','user']);
+    expect((await (await f.activity()).json() as { chatActivity: unknown }).chatActivity).toMatchObject({ turn: null, endedTurnId: turn, revision: stopping.revision + 1 });
+    expect((await f.abort(request)).status).toBe(409);
+  });
+  it('does not publish old completion or cancellation to a same-ID replacement', async () => {
+    const f = setup({ attachment: true });
+    const pending = f.post('send', { expectedTaskCreatedAt: f.oldAt, chatTurnId: turn });
+    await f.reading;
+    f.replaceInstance(); const prior = f.history();
+    f.bus.emit.mockClear();
+    expect((await f.abort({ expectedTaskCreatedAt: f.oldAt, chatTurnId: turn })).status).toBe(409);
+    expect((await (await f.activity()).json() as { chatActivity: unknown }).chatActivity).toMatchObject({ taskCreatedAt: f.oldAt + 1, turn: null, endedTurnId: null });
+    f.file.resolve('Synthetic retired file');
+    expect((await pending).status).toBe(409);
+    expect(f.history()).toEqual(prior);
+    expect(f.streamTurn).not.toHaveBeenCalled();
+    expect(f.bus.emit).not.toHaveBeenCalled();
+  });
+  it('internal discard while reading attachments never writes a stop/success assistant', async () => {
+    const f = setup({ attachment: true });
+    const pending = f.post('send', { expectedTaskCreatedAt: f.oldAt, chatTurnId: turn });
+    await f.reading;
+    f.chat.abortChat(f.taskId);
+    f.file.resolve('Synthetic discarded attachment');
+    expect((await pending).status).toBe(409);
+    expect(f.streamTurn).not.toHaveBeenCalled();
+    expect(f.history().messages.map(m=>m.role)).toEqual(['user','assistant','user']);
   });
 });

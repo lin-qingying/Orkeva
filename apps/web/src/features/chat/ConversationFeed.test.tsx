@@ -8,7 +8,7 @@ const scenario = vi.hoisted(() => ({ busy: false }));
 vi.mock('../../stores/graphStore', async (original) => {
   const mod = await original<typeof import('../../stores/graphStore')>();
   type State = ReturnType<typeof mod.useGraphStore.getState>;
-  return { ...mod, useGraphStore: <T,>(select: (state: State) => T) => select({
+  return { ...mod, useGraphStore: Object.assign(<T,>(select: (state: State) => T) => select({
     ...mod.useGraphStore.getInitialState(), activeTaskId: 'fixture', chatRevision: 1,
     sendingMessage: scenario.busy,
     messages: (['user', 'assistant', 'system', 'user', 'assistant'] as const).map((role, index) => ChatMessageSchema.parse({
@@ -16,7 +16,7 @@ vi.mock('../../stores/graphStore', async (original) => {
       content: role === 'assistant' ? ['fixture body', '```ts', 'fixture A', '```', 'later', '```ts', 'fixture B', '```'].join('\n') : 'fixture body ' + index,
       eventKind: role === 'system' ? 'orchestration' : 'message',
     })),
-  }) };
+  }), { subscribe: mod.useGraphStore.subscribe }) };
 });
 vi.mock('./RichComposer', () => ({ RichComposer: () => null }));
 

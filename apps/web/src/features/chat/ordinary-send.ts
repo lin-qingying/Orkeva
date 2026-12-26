@@ -1,14 +1,15 @@
 import { ChatHistorySnapshotSchema, ChatMessageSchema, equalChatAttachments, ordinaryChatMessageId,
   type ChatMessage, type SendChatMessageRequest } from '@orkeva/shared';
 import { createActionLeases } from '../../components/ui/action-leases';
-import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
+import { apiClient, ChatTaskInstanceChangedError, ChatTurnCancelledError } from '../../services/api-client';
 import { useGraphStore } from '../../stores/graphStore';
 import { isChatTaskInstanceConflicted } from './chat-task-instance-conflict';
+import { chatTurnOwner } from './chat-turn-control';
 
-type Input = Omit<SendChatMessageRequest, 'replaceFromMessageId' | 'expectedChatRevision' | 'expectedTaskCreatedAt' | 'submissionId'>;
+type Input = Omit<SendChatMessageRequest, 'replaceFromMessageId' | 'expectedChatRevision' | 'expectedTaskCreatedAt' | 'submissionId' | 'chatTurnId'>;
 export type OrdinaryRetry = Readonly<{ taskId: string; createdAt: number; projectId: string | null;
   wire: SendChatMessageRequest & { submissionId: string } }>;
-export type OrdinarySendResult = { accepted: boolean; retry?: OrdinaryRetry; assistantMessage?: ChatMessage; recordedOnly?: boolean };
+export type OrdinarySendResult = { accepted: boolean; retry?: OrdinaryRetry; assistantMessage?: ChatMessage; recordedOnly?: boolean; cancelled?: boolean };
 type Scope = Readonly<{ taskId: string; createdAt: number; projectId: string | null; visit: number;
   revision: number; priorIds: readonly string[] }>;
 type Store = ReturnType<typeof useGraphStore.getState>;
@@ -98,7 +99,7 @@ function recordedSubmission(messages: readonly ChatMessage[], retry: OrdinaryRet
     item.taskId === retry.taskId && matchesUser(item, retry.wire));
   if (!recorded) return null;
   const assistant = messages.find(item => item.id === assistantId && item.role === 'assistant' && item.taskId === retry.taskId);
-  return { accepted: true, assistantMessage: assistant, recordedOnly: !assistant };
+  return { accepted: true, assistantMessage: assistant, recordedOnly: !assistant, cancelled: assistant?.completion === 'cancelled' };
 }
 
 async function readBack(scope: Scope, retry: OrdinaryRetry, pair?: Pair): Promise<OrdinarySendResult | null> {
@@ -147,11 +148,17 @@ async function executeOrdinarySend(scope: Scope, input: Input, recovery?: Ordina
     if (recorded) return recorded;
     if (!owns(scope) || retry.projectId !== scope.projectId) return { accepted: false, retry };
   }
+  const turn = chatTurnOwner.begin(scope);
+  if (!turn) return { accepted: false, retry };
   let raw: Awaited<ReturnType<typeof apiClient.sendChatMessage>> | undefined;
+  let cancelled = false;
   try {
-    raw = await apiClient.sendChatMessage(scope.taskId, retry.wire);
+    raw = await apiClient.sendChatMessage(scope.taskId, { ...retry.wire, chatTurnId: turn.chatTurnId });
   } catch (error) {
     if (error instanceof ChatTaskInstanceChangedError) throw error;
+    cancelled = error instanceof ChatTurnCancelledError;
+  } finally {
+    chatTurnOwner.finish(turn, cancelled || Boolean(readOrdinaryReceipt(scope, retry.wire, raw)));
   }
   const pair = readOrdinaryReceipt(scope, retry.wire, raw);
   if (pair) {
@@ -166,8 +173,9 @@ async function executeOrdinarySend(scope: Scope, input: Input, recovery?: Ordina
         if (!published || raw?.chatRevision === undefined) void readBack(scope, retry, pair);
       }
     }
-    return { accepted: true, assistantMessage: pair.assistantMessage };
+    return { accepted: true, assistantMessage: pair.assistantMessage, cancelled: raw?.cancelled === true || pair.assistantMessage.completion === 'cancelled' };
   }
   const recorded = await readBack(scope, retry);
+  if (cancelled) return { ...(recorded ?? { accepted: false, retry }), cancelled: true };
   return recorded ?? { accepted: false, retry };
 }

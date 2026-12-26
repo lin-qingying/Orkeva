@@ -1,4 +1,4 @@
-import { TaskDetailResponseSchema, type TaskDetailResponse } from '@orkeva/shared';
+import { TaskDetailResponseSchema, type TaskDetailResponse, type ChatActivity } from '@orkeva/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as canvasLayout from '../features/canvas/layout';
 import { apiClient } from '../services/api-client';
@@ -40,6 +40,43 @@ describe('silent refresh of a loaded task', () => {
     state().clearActiveTask();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('orders exact activity by epoch, revision and task instance, ignoring stale scoped deltas', async () => {
+    const api = await setup();
+    const epoch = 'a'.repeat(32), nextEpoch = 'b'.repeat(32), first = '1'.repeat(32), next = '2'.repeat(32);
+    const activity = (id: string | null, revision: number, endedTurnId: string | null = null): ChatActivity => ({
+      taskId: 'a', taskCreatedAt: 1, epoch, revision, turn: id ? { chatTurnId: id, phase: 'running' } : null, endedTurnId,
+    });
+    const publish = (chatActivity: ChatActivity) => state().applyEvent({type:'chat.activity',taskId:'a',timestamp:10,chatActivity});
+    publish(activity(first,1));
+    const old = pendingDetail(); api.mockReturnValueOnce(old.promise);
+    const reading = state().syncActiveTaskSilently();
+    publish(activity(null,2,first)); publish(activity(next,3,first));
+    state().applyEvent({ type:'chat.delta',taskId:'a',taskCreatedAt:1,chatTurnId:first,chatActivity:activity(first,1),messageId:'old',timestamp:10,delta:'obsolete' });
+    state().applyEvent({ type:'chat.delta',taskId:'a',taskCreatedAt:1,chatTurnId:next,chatActivity:activity(next,3,first),messageId:'new',timestamp:10,delta:'current' });
+    const stale=detail('stale'); stale.chatActivity=activity(first,1); old.resolve(stale); await reading;
+    expect(state().chatActivity).toEqual(activity(next,3,first));
+    expect(state().streamingMessages).toMatchObject({new:{text:'current'}});
+    expect(state().streamingMessages.old).toBeUndefined();
+    publish({...activity(next,3,first),taskCreatedAt:0});
+    expect(state().chatActivity?.taskCreatedAt).toBe(1);
+    publish({...activity(null,0),epoch:nextEpoch}); publish(activity(next,4,first));
+    expect(state().chatActivity).toMatchObject({epoch:nextEpoch,turn:null});
+    expect(state().streamingMessages).toEqual({});
+  });
+
+  it('confirms idle after an unscoped preview via one read and discards the stale running preview', async()=>{
+    await setup();
+    const idle: ChatActivity={taskId:'a',taskCreatedAt:1,epoch:'a'.repeat(32),revision:0,turn:null,endedTurnId:null};
+    state().applyEvent({type:'chat.activity',taskId:'a',timestamp:10,chatActivity:idle});
+    const read=vi.spyOn(apiClient,'getChatActivity').mockResolvedValue({chatActivity:idle});
+    state().applyEvent({type:'chat.delta',taskId:'a',messageId:'legacy',delta:'stale fragment',timestamp:11});
+    await state().syncChatActivity();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(state().chatActivity).toEqual(idle);
+    expect(state().chatActivityStatus).toBe('ready');
+    expect(state().streamingMessages).toEqual({});
   });
 
   it('refreshes an uncontested detail and clears an old disconnected chat draft', async () => {

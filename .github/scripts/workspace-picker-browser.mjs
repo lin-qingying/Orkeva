@@ -43,6 +43,7 @@ import { exerciseCanvasGuardrailDrafts } from './canvas-guardrail-drafts-browser
 import { exerciseComposerAttachmentCapacity } from './composer-attachment-capacity-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
+import { exerciseChatStopVisit, exerciseChatStopReceipts } from './chat-stop-visit-browser.mjs';
 import { exerciseOrdinarySendReceipt } from './ordinary-send-receipt-browser.mjs';
 import { exerciseLastTaskStartup } from './last-task-startup-browser.mjs';
 import { exerciseSidebarRenameReceipts } from './sidebar-rename-receipt-browser.mjs';
@@ -482,6 +483,8 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exerciseTaskReadRecovery(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseSearchProjectReadRecovery(browser, { url }, locale);
     await exerciseComposerDraftOwner(browser, { url });
+    await exerciseChatStopReceipts(browser, { url });
+    await exerciseChatStopVisit(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
     await exerciseComposerAttachmentCapacity(browser, { url });
     await exerciseComposerSendShortcut(browser, { url });

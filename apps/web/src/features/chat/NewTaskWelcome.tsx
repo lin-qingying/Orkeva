@@ -229,7 +229,8 @@ export function NewTaskWelcome() {
         accepted = result.accepted;
         retry = result.retry;
         if (ownsTask()) {
-          if (!accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+          if (result.cancelled) notify(isZh ? '生成已取消。' : 'Generation was cancelled.', { kind: 'info', announce: true });
+          else if (!accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
             : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
           else if (result.recordedOnly) notify(isZh ? '消息已记录，回复尚未确认。请查看对话。'
             : 'Your message was recorded; the reply is not confirmed. Check the conversation.', { kind: 'warning', announce: true });

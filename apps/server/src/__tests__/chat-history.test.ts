@@ -196,10 +196,11 @@ describe('editing and regenerating retain chat history', () => {
 
   it('retains the original answer and following messages on cancellation even after deltas', async () => {
     const f = setup();
-    const pending = f.post('/a1/regenerate');
+    const chatTurnId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const pending = f.post('/a1/regenerate', { chatTurnId, expectedTaskCreatedAt: f.task.createdAt });
     const llm = await f.started;
     llm.onTextDelta?.('A partial answer');
-    expect((await (await f.post('/abort')).json() as { ok: boolean }).ok).toBe(true);
+    expect(await (await f.post('/abort', { chatTurnId, expectedTaskCreatedAt: f.task.createdAt })).json()).toEqual({ ok: true, status: 'requested', taskId: f.task.id, taskCreatedAt: f.task.createdAt, chatTurnId });
     f.model.resolve(response('A partial answer'));
     const res = await pending;
     expect(f.repo.listMessages(f.task.id)).toEqual(f.original);
@@ -215,12 +216,13 @@ describe('editing and regenerating retain chat history', () => {
         return file.promise;
       },
     });
+    const chatTurnId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     const pending = f.post('', {
-      content: 'Read a local note', replaceFromMessageId: 'u1',
+      chatTurnId, expectedTaskCreatedAt: f.task.createdAt, content: 'Read a local note', replaceFromMessageId: 'u1',
       attachments: [{ kind: 'file', label: 'Note', value: 'note.txt' }],
     });
     await reading.promise;
-    expect((await (await f.post('/abort')).json() as { ok: boolean }).ok).toBe(true);
+    expect(await (await f.post('/abort', { chatTurnId, expectedTaskCreatedAt: f.task.createdAt })).json()).toEqual({ ok: true, status: 'requested', taskId: f.task.id, taskCreatedAt: f.task.createdAt, chatTurnId });
     file.resolve('A synthetic note');
     expect((await pending).status).toBe(409);
     expect(f.streamTurn).not.toHaveBeenCalled();
@@ -431,4 +433,24 @@ describe('ordinary submission identity', () => {
     expect((await f.post('',input)).status).toBe(409);
     expect(f.streamTurn).toHaveBeenCalledTimes(1);
   });
+});
+
+it('persists only actual partial text with a machine-readable cancelled outcome on explicit ordinary stop', async () => {
+  const f = setup();
+  const chatTurnId = 'dddddddddddddddddddddddddddddddd';
+  const pending = f.post('', { content:'Synthetic question', expectedTaskCreatedAt:f.task.createdAt, chatTurnId });
+  const llm = await f.started;
+  llm.onTextDelta?.('Exactly this streamed partial text');
+  expect((await f.post('/abort', { expectedTaskCreatedAt:f.task.createdAt, chatTurnId })).status).toBe(200);
+  llm.onTextDelta?.('Never delivered after stop');
+  f.model.resolve(response('Unconfirmed late complete answer'));
+  const result = await pending;
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ cancelled:true, assistantMessage:{content:'Exactly this streamed partial text',completion:'cancelled'} });
+  const messages = f.repo.listMessages(f.task.id);
+  expect(messages.at(-1)).toMatchObject({ role:'assistant',content:'Exactly this streamed partial text',completion:'cancelled' });
+  expect(await (await f.get('/messages')).json()).toMatchObject({messages:JSON.parse(JSON.stringify(messages))});
+  const {db: reopened}=openFixtureDatabase(f.dir);
+  try { expect(new SqliteTaskRepository(reopened).listMessages(f.task.id).at(-1)).toMatchObject({content:'Exactly this streamed partial text',completion:'cancelled'}); }
+  finally { reopened.close(); }
 });

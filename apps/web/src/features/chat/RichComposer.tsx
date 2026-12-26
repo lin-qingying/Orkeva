@@ -1,3 +1,5 @@
+import { ChatStopButton, ChatStopFeedback } from './ChatStopAction';
+import { chatGenerationBusy, useChatGenerationControl } from './chat-turn-control';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -19,7 +21,6 @@ import {
   Plus,
   Search,
   Sparkles,
-  Square,
   Terminal,
   Workflow,
   Wrench,
@@ -292,7 +293,6 @@ interface RichComposerProps {
   openingBusy?: boolean;
   onOpenCanvas?: () => void | boolean;
   onSpawnToolNode?: (toolKind: ToolNodeKind) => void | boolean;
-  onStop?: () => void;
   onSubmit: (payload: ComposerSubmitPayload, submission: ComposerSubmission) => Promise<boolean | OrdinarySendResult>;
 }
 
@@ -318,7 +318,6 @@ function OwnedRichComposer({
   openingBusy = false,
   onOpenCanvas,
   onSpawnToolNode,
-  onStop,
   onSubmit, owner, drafts,
 }: RichComposerProps & {owner: string; drafts: ComposerDrafts}) {
   const { t, locale } = useI18n();
@@ -343,7 +342,9 @@ function OwnedRichComposer({
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
   const loadingTask = useGraphStore((s) => s.loadingTask);
   const visit = useGraphStore((s) => s.getTaskVisit());
-  const sending = useGraphStore((s) => s.sendingMessage);
+  const generation = useChatGenerationControl();
+  const sending = generation.busy;
+  const stopFeedbackId = useId();
   const setFilePreview = useLayoutStore((s) => s.setFilePreview);
 
   const contextProjectId = taskModel ? taskModel.projectId : projectId;
@@ -822,7 +823,7 @@ function OwnedRichComposer({
     const currentMode = useSettingsStore.getState().executionMode;
     if (!canSend || currentMode.phase !== 'ready' || currentMode.value !== executionMode) return;
     const state = useGraphStore.getState();
-    if (state.sendingMessage || state.loadingTask || isChatTaskInstanceConflicted(taskModel)) return;
+    if (chatGenerationBusy() || state.loadingTask || isChatTaskInstanceConflicted(taskModel)) return;
     if (taskModel && (state.activeTaskId !== taskModel.id || state.activeTask?.createdAt !== taskModel.createdAt ||
         state.activeTask.projectId !== contextProjectId || state.getTaskVisit() !== visit)) return;
     const current = drafts.get(owner);
@@ -1305,6 +1306,7 @@ function OwnedRichComposer({
           />
 
           <ExecutionModeFeedback />
+          <ChatStopFeedback control={generation} id={stopFeedbackId} />
           {unresolvedRetry && !draftPending && (
             <p role="status" className="text-[11px] text-[var(--text-muted)]">
               {isZh ? '上次发送未获确认。重试会检查同一次提交；编辑草稿可新建独立消息。'
@@ -1405,10 +1407,8 @@ function OwnedRichComposer({
               )}
             </div>
 
-            {sending && onStop ? (
-              <IconButton size="md" variant="primary" touchTarget="comfortable" label={isZh ? '停止生成' : 'Stop generating'}
-                icon={<Square className="h-3 w-3 fill-current" />} onClick={onStop}
-                className="!size-8 !rounded-full !p-0" />
+            {generation.stop ? (
+              <ChatStopButton control={generation.stop} feedbackId={stopFeedbackId} />
             ) : (
               <IconButton size="md" variant="primary" touchTarget="comfortable" label={t('composer.send')}
                 icon={<ArrowUp className="h-4 w-4 stroke-[2.2]" />} fixedShortcut={sendConfirmation.shortcut} hintPlacement="above-end" disabled={!canSend} aria-busy={draftPending || undefined} onClick={() => void handleSend()}
