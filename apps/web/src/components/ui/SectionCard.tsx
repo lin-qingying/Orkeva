@@ -15,7 +15,7 @@ export function SectionCard({
       {(title || action) && (
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-2.5">
           {title && (
-            <h3 className="text-[12.5px] font-medium text-[var(--text-primary)]">{title}</h3>
+            <h3 className="text-ui-12-5px font-medium text-[var(--text-primary)]">{title}</h3>
           )}
           {action}
         </div>
@@ -52,9 +52,9 @@ export function FieldRow({
   </FieldControlLabelContext.Provider>;
   if (layout === 'stacked') return (
     <div className={'min-w-0 ' + className}>
-      {labelElement("mb-1 text-[11px] font-medium text-[var(--text-secondary)]")}
+      {labelElement("mb-1 text-ui-11px font-medium text-[var(--text-secondary)]")}
       {labeledControl}
-      {description && <div id={describedBy} className="mt-0.5 text-[11px] text-[var(--text-muted)]">{description}</div>}
+      {description && <div id={describedBy} className="mt-0.5 text-ui-11px text-[var(--text-muted)]">{description}</div>}
     </div>
   );
   return (
@@ -63,9 +63,9 @@ export function FieldRow({
       className={'flex items-center justify-between gap-4 px-4 ' + className}
     >
       <div className="min-w-0">
-        {labelElement("text-[12.5px] font-medium text-[var(--text-primary)]")}
+        {labelElement("text-ui-12-5px font-medium text-[var(--text-primary)]")}
         {description && (
-          <div id={describedBy} className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">{description}</div>
+          <div id={describedBy} className="mt-0.5 text-ui-11-5px text-[var(--text-muted)]">{description}</div>
         )}
       </div>
       <div className="shrink-0">{labeledControl}</div>

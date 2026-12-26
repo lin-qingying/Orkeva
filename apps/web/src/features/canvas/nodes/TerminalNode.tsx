@@ -55,10 +55,10 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
             <NodeRoleIcon type={node.type} className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+            <div className="truncate text-ui-12-5px font-semibold text-[var(--text-primary)]">
               {node.title}
             </div>
-            <div className="font-mono text-[10px] text-[var(--text-muted)]">{meta.label}</div>
+            <div className="font-mono text-ui-10px text-[var(--text-muted)]">{meta.label}</div>
           </div>
         </div>
         <NodeStatusIndicator node={node} />
@@ -67,18 +67,18 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
       {/* Body: Terminal Command & Pass/Fail Progress (live stream takes precedence during reruns) */}
       <div className="space-y-2 px-3.5 pb-2.5">
         {node.status === 'running' ? (
-          <p className="line-clamp-2 min-h-[30px] font-mono text-[11px] text-[var(--text-primary)]">
+          <p className="line-clamp-2 min-h-[30px] font-mono text-ui-11px text-[var(--text-primary)]">
             {node.streamPreview || '$ running…'}
           </p>
         ) : tr ? (
           <>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[10.5px]">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-ui-10-5px">
               <span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--text-secondary)]">
                 <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                 <span className="truncate">{tr.command}</span>
               </span>
               <span
-                className={`shrink-0 rounded px-1.5 py-0.2 text-[9.5px] font-semibold ${
+                className={`shrink-0 rounded px-1.5 py-0.2 text-ui-9-5px font-semibold ${
                   tr.exitCode === 0
                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
                     : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
@@ -90,7 +90,7 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
 
             {totalTests > 0 && (
               <div className="space-y-1">
-                <div className="tabular-nums flex justify-between font-mono text-[10px]">
+                <div className="tabular-nums flex justify-between font-mono text-ui-10px">
                   <span className={tr.failed > 0 ? 'text-rose-500' : 'text-emerald-500'}>
                     {tr.passed}/{totalTests} passed
                   </span>
@@ -106,13 +106,13 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
             )}
 
             {tr.failed > 0 && tr.errorSummary && (
-              <div className="line-clamp-2 rounded-md border border-rose-500/25 bg-rose-500/[0.07] px-2 py-1 font-mono text-[10px] leading-snug text-rose-600 dark:text-rose-300">
+              <div className="line-clamp-2 rounded-md border border-rose-500/25 bg-rose-500/[0.07] px-2 py-1 font-mono text-ui-10px leading-snug text-rose-600 dark:text-rose-300">
                 {tr.errorSummary}
               </div>
             )}
           </>
         ) : (
-          <p className="line-clamp-2 text-[11.5px] text-[var(--text-secondary)]">{node.prompt}</p>
+          <p className="line-clamp-2 text-ui-11-5px text-[var(--text-secondary)]">{node.prompt}</p>
         )}
 
         <InlineGuardStrip node={node} />
@@ -120,7 +120,7 @@ export function TerminalNode({ node, highlightState, isShaking }: Props) {
 
       {/* Footer */}
       <div className="flex items-center justify-between rounded-b-xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5">
-        <span className="font-mono text-[10px] text-[var(--text-muted)]">
+        <span className="font-mono text-ui-10px text-[var(--text-muted)]">
           {tr?.durationMs ? `${tr.durationMs}ms` : node.status}
         </span>
         <NodeHoverActions node={node} />

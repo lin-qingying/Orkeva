@@ -55,11 +55,11 @@ export function TabView<T extends string>({ value, options, onChange, ariaLabel,
           ref={element => { if (element) buttons.current.set(option.id, element); else buttons.current.delete(option.id); }}
           id={tabId(option.id)} aria-controls={panelId(option.id)} aria-selected={selected} tabIndex={selected ? 0 : -1}
           onClick={() => onChange(option.id)} onKeyDown={event => onKeyDown(event, index)}
-          className={`relative flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 py-2 text-[11.5px] font-medium transition focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
+          className={`relative flex min-w-0 flex-1 cursor-pointer items-center justify-center gap-1 py-2 text-ui-11-5px font-medium transition focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
             selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
           }`}>
           <span>{option.label}</span>
-          {option.count != null && option.count > 0 && <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">{option.count}</span>}
+          {option.count != null && option.count > 0 && <span className="tabular-nums font-mono text-ui-10px text-[var(--text-muted)]">{option.count}</span>}
           {selected && <span aria-hidden="true" className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />}
         </Button>;
       })}

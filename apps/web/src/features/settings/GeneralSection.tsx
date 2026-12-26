@@ -36,7 +36,7 @@ function SystemWorkspacePickerStatus() {
   }, []);
   const Icon = capability === 'available' ? CheckCircle2 : Info;
   return (
-    <div role="status" className="flex items-start gap-2 px-4 py-2.5 text-[11.5px] text-[var(--text-muted)]">
+    <div role="status" className="flex items-start gap-2 px-4 py-2.5 text-ui-11-5px text-[var(--text-muted)]">
       <Icon size={14} aria-hidden className="mt-px shrink-0" />
       <span>{t(systemPickerStatus[capability])}</span>
     </div>

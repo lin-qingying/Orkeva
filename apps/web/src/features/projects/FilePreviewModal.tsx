@@ -33,9 +33,9 @@ export function FilePreviewModal() {
           <ReadFeedback error={error} retrying={read.retrying} comfortable retryVariant="secondary"
             message={error ? t('project.filePreviewFailed') + (read.message ? ': ' + read.message : '') : t('project.filePreviewLoading')}
             retryLabel={t('project.filePreviewRetry')} onRetry={read.retry}
-            className="flex min-w-0 flex-col items-center gap-2 py-10 text-center text-[12px] text-[var(--text-secondary)]" />
+            className="flex min-w-0 flex-col items-center gap-2 py-10 text-center text-ui-12px text-[var(--text-secondary)]" />
         ) : (
-          <pre className="font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)]">
+          <pre className="font-mono text-ui-11-5px leading-relaxed whitespace-pre-wrap text-[var(--text-primary)]">
             {content === '' ? t('project.filePreviewEmpty') : content}
           </pre>
         )}

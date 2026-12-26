@@ -63,7 +63,7 @@ export function ShadowCompatibilityCheck({ draft, isZh }: { draft: ShadowCompari
         <p>{text('只比较此处的 V2 影子描述。不导入图，不保存，不执行。', 'Only compare a V2 shadow description. Nothing is imported, saved, or executed.')}</p>
         <details>
           <summary className="cursor-pointer">{text('查看本地生成的描述', 'View the locally generated description')}</summary>
-          <ScrollableReadingRegion label={text('本地生成的描述内容', 'Locally generated description content')} className="max-h-32 text-[10px]">
+          <ScrollableReadingRegion label={text('本地生成的描述内容', 'Locally generated description content')} className="max-h-32 text-ui-10px">
             <pre className="break-all whitespace-pre-wrap">{JSON.stringify(draft, null, 2)}</pre>
           </ScrollableReadingRegion>
         </details>

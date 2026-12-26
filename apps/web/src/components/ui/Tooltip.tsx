@@ -162,7 +162,7 @@ export function Tooltip({ content, children, decorative = false, disabled = fals
         top: below ? rect.bottom + 6 : rect.top - 6,
         transform: below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
       }}
-      className="pointer-events-none fixed z-[9999] max-w-[min(280px,calc(100vw_-_16px))] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+      className="pointer-events-none fixed z-[9999] max-w-[min(280px,calc(100vw_-_16px))] rounded-md border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-ui-11px leading-snug font-sans font-normal break-words text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
     >
       {content}
     </div>, anchorDocument.body,

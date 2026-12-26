@@ -186,7 +186,7 @@ export function NodeStatusIndicator({ node }: { node: GraphNode }) {
     <div className="flex shrink-0 items-center gap-1.5">
       <span className="sr-only">{t(`node.status.${node.status}`)}</span>
       {node.durationMs != null && node.status !== 'running' && (
-        <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
+        <span className="tabular-nums font-mono text-ui-10px text-[var(--text-muted)]">
           {formatDuration(node.durationMs)}
         </span>
       )}
@@ -281,7 +281,7 @@ export function ActiveToolBubble({ node }: { node: GraphNode }) {
   return (
     <div
       key={activeTool.callId}
-      className="orkeva-bubble-pop pointer-events-none absolute -right-2 -bottom-3.5 z-20 flex max-w-[236px] items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[10.5px] text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
+      className="orkeva-bubble-pop pointer-events-none absolute -right-2 -bottom-3.5 z-20 flex max-w-[236px] items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-ui-10-5px text-[var(--text-primary)] shadow-[var(--shadow-popover)]"
     >
       <ToolVectorIcon tool={activeTool.tool} className="h-3 w-3 shrink-0 text-[var(--accent)]" />
       <span className="truncate font-mono">{activeTool.argsSummary}</span>
@@ -298,8 +298,8 @@ export function InlineGuardStrip({ node }: { node: GraphNode }) {
   return (
     <div role="group" aria-label={t('canvas.guardTitle')} className="nodrag nopan nokey mt-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2"
       onClick={event => event.stopPropagation()}>
-      <div className="mb-1 text-[10.5px] font-medium text-amber-500">{t('canvas.guardTitle')}</div>
-      <div className="mb-2 break-all font-mono text-[10px] text-[var(--text-primary)]">
+      <div className="mb-1 text-ui-10-5px font-medium text-amber-500">{t('canvas.guardTitle')}</div>
+      <div className="mb-2 break-all font-mono text-ui-10px text-[var(--text-primary)]">
         {action}
         <div className="text-[var(--text-secondary)]">{reason}</div>
       </div>
@@ -309,7 +309,7 @@ export function InlineGuardStrip({ node }: { node: GraphNode }) {
           return <ActionButton key={label} label={label} variant="plain" size="auto" tooltip={false}
             aria-disabled={!choice.available || undefined} aria-busy={choice.phase === 'pending' || undefined}
             onClick={() => { void choice.decide(approved); }}
-            className={'flex-1 cursor-pointer rounded px-2 py-1 text-[10.5px] font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ' +
+            className={'flex-1 cursor-pointer rounded px-2 py-1 text-ui-10-5px font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ' +
               (approved ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/30' :
                 'bg-rose-500/20 text-rose-600 dark:text-rose-300 hover:bg-rose-500/30')}>{label}</ActionButton>;
         })}

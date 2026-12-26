@@ -254,7 +254,7 @@ export function McpSection() {
           </div>}
           {groupedTools.map((group) => (
             <div key={group.category} className="space-y-1.5">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">
+              <div className="text-ui-11px font-medium text-[var(--text-muted)]">
                 {isZh ? CATEGORY_LABELS[group.category].zh : CATEGORY_LABELS[group.category].en}
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -264,18 +264,18 @@ export function McpSection() {
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono text-[11.5px] font-medium text-[var(--text-primary)]">
+                      <span className="truncate font-mono text-ui-11-5px font-medium text-[var(--text-primary)]">
                         {tool.name}
                       </span>
                       <span
-                        className={`shrink-0 rounded px-1.5 py-0.2 font-mono text-[9.5px] ${
+                        className={`shrink-0 rounded px-1.5 py-0.2 font-mono text-ui-9-5px ${
                           PERMISSION_CLASS[tool.permission]
                         }`}
                       >
                         {tool.source === 'mcp' ? `MCP` : tool.permission}
                       </span>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    <p className="mt-1 line-clamp-2 text-ui-11px leading-relaxed text-[var(--text-muted)]">
                       {isZh ? tool.descriptionZh : tool.description}
                     </p>
                   </div>
@@ -320,7 +320,7 @@ export function McpSection() {
               size="sm"
               disabled={reloading || adding || Boolean(pending) || !draft.name.trim() || !draft.command.trim()} />
           </div>
-          {addFailed && <p role="alert" className="text-[12px] text-rose-600 dark:text-rose-300">
+          {addFailed && <p role="alert" className="text-ui-12px text-rose-600 dark:text-rose-300">
             {isZh ? '无法添加 MCP 服务，已保留填写内容。请重试。' : 'Could not add the MCP server. Your draft was kept. Try again.'}
           </p>}
         </EditorForm>
@@ -345,7 +345,7 @@ export function McpSection() {
         <div ref={serverList} tabIndex={-1} role="region" aria-label={t('mcp.configuredServers')}
           className="divide-y divide-[var(--border-subtle)] focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
           {servers.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[12px] text-[var(--text-muted)]">
+            <div className="px-4 py-8 text-center text-ui-12px text-[var(--text-muted)]">
               {isZh
                 ? '尚未挂载外部 MCP 服务。挂载后执行节点可直接调用其提供的工具。'
                 : 'No external MCP servers configured yet.'}
@@ -379,29 +379,29 @@ export function McpSection() {
                   className="flex items-center justify-between gap-3 px-4 py-3 focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="text-[12.5px] font-medium text-[var(--text-primary)]">{s.name}</span>
-                      <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${badge.cls}`}>
+                      <span className="text-ui-12-5px font-medium text-[var(--text-primary)]">{s.name}</span>
+                      <span className={`rounded px-1.5 py-0.5 font-mono text-ui-10px ${badge.cls}`}>
                         {badge.label}
                       </span>
                     </div>
-                    <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                    <div className="mt-0.5 truncate font-mono text-ui-11px text-[var(--text-muted)]">
                       {s.command}
                     </div>
                     {failures[s.id] === 'toggle' && (
-                      <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
+                      <p role="alert" className="mt-1 text-ui-11px text-rose-600 dark:text-rose-300">
                         {isZh ? '无法更改 MCP 服务状态，请重试。' : 'Could not change the MCP server. Try again.'}
                       </p>
                     )}
                     {pendingIntents.some(item=>item.kind === 'toggle' && item.server.id === s.id) && (
-                      <p role="status" className="text-[11px] text-[var(--text-muted)]">
+                      <p role="status" className="text-ui-11px text-[var(--text-muted)]">
                         {isZh ? '正在保存状态…' : 'Saving server state…'}
                       </p>
                     )}
                     {st?.error && (
-                      <div className="mt-1 truncate text-[11px] text-rose-500">{st.error}</div>
+                      <div className="mt-1 truncate text-ui-11px text-rose-500">{st.error}</div>
                     )}
                     {failures[s.id] === 'remove' && (
-                      <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">{t('mcp.removeServerFailed')}</p>
+                      <p role="alert" className="mt-1 text-ui-11px text-rose-600 dark:text-rose-300">{t('mcp.removeServerFailed')}</p>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2.5">

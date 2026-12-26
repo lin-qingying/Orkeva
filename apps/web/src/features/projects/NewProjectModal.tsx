@@ -195,10 +195,10 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
       dismissDisabled={submitting} closeLabel={t('common.close')} returnFocus={returnFocus} description={t('project.newDesc')}
       maxWidthClass="max-w-[560px]">
       <EditorCreationStatus pending={submitting && !confirmingExisting} />
-      {confirmingExisting && <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[12px] text-[var(--text-secondary)]">{t('project.registrationChecking')}</div>}
+      {confirmingExisting && <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-ui-12px text-[var(--text-secondary)]">{t('project.registrationChecking')}</div>}
       <EditorForm onSubmit={handleSubmit} pending={submitting} className="max-h-[calc(100dvh-9rem)] space-y-4 overflow-y-auto p-5">
         <div>
-          <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+          <label htmlFor={fieldId + '-path'} className="mb-1.5 block text-ui-12px font-medium text-[var(--text-secondary)]">
             {t('project.pathLabel')}
           </label>
           <div className="flex flex-wrap items-center gap-2">
@@ -211,14 +211,14 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-ui-12px font-medium text-[var(--text-secondary)]">
               {t('project.nameLabel')}
             </label>
             <Input id={fieldId + '-name'} data-dialog-initial-focus="" value={name} readOnly={submitting || Boolean(existing)}
               onChange={e => setName(e.target.value)} placeholder={t('project.namePlaceholder')} />
           </div>
           <div>
-            <label htmlFor={fieldId + '-desc'} className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-desc'} className="mb-1.5 block text-ui-12px font-medium text-[var(--text-secondary)]">
               {t('project.descLabel')}
             </label>
             <Input id={fieldId + '-desc'} value={description} readOnly={submitting || Boolean(existing)} onChange={e => setDescription(e.target.value)}
@@ -226,14 +226,14 @@ export function NewProjectDialog({ open, onClose, onCreated, returnFocus, initia
           </div>
         </div>
 
-        {existing && <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-[12px]">
+        {existing && <div className="space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-ui-12px">
           <p role="status" className="font-medium text-[var(--text-primary)]">{t('project.alreadyRegistered')}</p>
           <p className="break-words text-[var(--text-primary)]">{existing.name}</p>
           <p className="break-all font-mono text-[var(--text-muted)]">{existing.repoPath}</p>
           {existing.description && <p className="break-words text-[var(--text-secondary)]">{existing.description}</p>}
           <p className="text-[var(--text-muted)]">{t('project.existingDraftHint')}</p>
         </div>}
-        {error && <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-200">{error}</div>}
+        {error && <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-ui-12px text-rose-500 dark:text-rose-200">{error}</div>}
         <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
           <Button variant="ghost" onClick={dismiss} disabled={submitting}>{t('common.cancel')}</Button>
           {existing

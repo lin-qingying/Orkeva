@@ -13,7 +13,7 @@ export function MoveDestinationAction({ projectId, currentProjectId, label, onSe
       icon={projectId === null ? undefined : <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
       trailing={selected ? <Check aria-hidden="true" className="ml-auto h-3.5 w-3.5 shrink-0 text-[var(--accent)]" /> : undefined}
       onClick={onSelect}
-      className={`flex w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-[12.5px] transition ${
+      className={`flex w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-ui-12-5px transition ${
         selected
           ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
           : projectId === null

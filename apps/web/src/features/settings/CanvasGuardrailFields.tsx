@@ -34,8 +34,8 @@ export function GuardrailRoundsField({ id, label }: { id: string; label: string 
         void guardrailRounds.commit('explicit');
         if (guardrailRounds.isValid()) event.currentTarget.blur();
       }} />
-    {pending && <p role="status" className="mt-1 text-[11px] text-[var(--text-muted)]">{zh ? '正在保存…' : 'Saving…'}</p>}
-    {failed && <p id={failedId} role="alert" className="mt-1 break-words text-[11px] text-rose-600 dark:text-rose-300">
+    {pending && <p role="status" className="mt-1 text-ui-11px text-[var(--text-muted)]">{zh ? '正在保存…' : 'Saving…'}</p>}
+    {failed && <p id={failedId} role="alert" className="mt-1 break-words text-ui-11px text-rose-600 dark:text-rose-300">
       {zh ? '无法保存自动修复轮次' : 'Could not save auto-fix rounds'}
     </p>}
     {recovery && <div className="mt-1 flex flex-wrap gap-1">
@@ -63,14 +63,14 @@ export function ProtectedCommandPatterns() {
   const submit = () => { if (canAdd) void protectedPatterns.add(); };
   return <div ref={host} className="space-y-2.5 px-4 py-3">
     <div>
-      <div className="text-[12.5px] font-medium text-[var(--text-primary)]">{zh ? '高危命令拦截模式' : 'Protected command patterns'}</div>
-      <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+      <div className="text-ui-12-5px font-medium text-[var(--text-primary)]">{zh ? '高危命令拦截模式' : 'Protected command patterns'}</div>
+      <div className="mt-0.5 text-ui-11-5px text-[var(--text-muted)]">
         {zh ? '命中下列关键字的 Shell 命令将触发原地轻确认' : 'Matching shell commands require inline confirmation'}
       </div>
     </div>
     <div className="flex flex-wrap gap-1.5" aria-busy={!!draft.pending || undefined}>
       {known.map(pattern => <span key={pattern}
-        className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+        className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-0.5 font-mono text-ui-11px text-[var(--text-secondary)]">
         <span className="min-w-0 break-all">{pattern}</span>
         <IconButton size="auto" tone="danger" label={zh ? '移除规则 ' + pattern : 'Remove pattern ' + pattern}
           icon={<X className="h-2.5 w-2.5" />} aria-disabled={locked || undefined}
@@ -86,9 +86,9 @@ export function ProtectedCommandPatterns() {
         aria-disabled={!canAdd || undefined} aria-busy={draft.pending?.kind === 'add' || undefined}
         onClick={submit} className="aria-disabled:cursor-not-allowed aria-disabled:opacity-45" />
     </div>
-    {draft.pending && <p role="status" className="text-[11px] text-[var(--text-muted)]">{zh ? '正在保存拦截规则…' : 'Saving protected pattern change…'}</p>}
+    {draft.pending && <p role="status" className="text-ui-11px text-[var(--text-muted)]">{zh ? '正在保存拦截规则…' : 'Saving protected pattern change…'}</p>}
     {draft.failed && <div className="space-y-1">
-      <p id={feedbackId} role="alert" className="break-words text-[11px] text-rose-600 dark:text-rose-300">
+      <p id={feedbackId} role="alert" className="break-words text-ui-11px text-rose-600 dark:text-rose-300">
         {zh ? '无法保存拦截规则修改' : 'Could not save protected pattern change'}
         {': '}{draft.failed.pattern}
       </p>

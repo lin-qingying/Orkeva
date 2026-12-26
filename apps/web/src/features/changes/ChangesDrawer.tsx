@@ -38,7 +38,7 @@ function ChangesNodeNavigationAction({ node, target, titleOnly, onNavigate }: {
   return <ActionButton label={label} aria-label={namedCanvasAction(label, target, locale === 'zh-CN')}
     variant={titleOnly ? 'plain' : 'ghost'} size={titleOnly ? 'auto' : 'xs'} touchTarget="comfortable"
     className={titleOnly
-      ? 'min-w-0 cursor-pointer break-all text-left text-[13px] font-medium text-[var(--text-primary)] hover:text-[var(--accent)]'
+      ? 'min-w-0 cursor-pointer break-all text-left text-ui-13px font-medium text-[var(--text-primary)] hover:text-[var(--accent)]'
       : undefined}
     onClick={() => onNavigate(node.id)}>
     {titleOnly ? target : label}
@@ -155,11 +155,11 @@ export function ChangesDrawer() {
         <div className="min-w-0 shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div className="flex min-w-0 items-start justify-between gap-3">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <h2 className="min-w-0 break-words text-[14px] font-semibold text-[var(--text-primary)]">
+              <h2 className="min-w-0 break-words text-ui-14px font-semibold text-[var(--text-primary)]">
                 {t('changes.title')}
               </h2>
               {usageTotals.tokens > 0 && (
-                <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="tabular-nums rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-ui-10px text-[var(--text-muted)]">
                   {formatTokens(usageTotals.tokens)}
                   {usageTotals.costLabel ? ` · ${usageTotals.costLabel}` : ''}
                 </span>
@@ -181,7 +181,7 @@ export function ChangesDrawer() {
           </div>
           {activeProject && (
             <ScrollableReadingRegion label={t('project.pathLabel')} resetKey={activeProject.repoPath}
-              className="mt-1 max-h-24 rounded-sm font-mono text-[11px] text-[var(--text-muted)]">
+              className="mt-1 max-h-24 rounded-sm font-mono text-ui-11px text-[var(--text-muted)]">
               <FullPathText path={activeProject.repoPath} />
             </ScrollableReadingRegion>
           )}
@@ -201,7 +201,7 @@ export function ChangesDrawer() {
                 variant="plain"
                 aria-pressed={active}
                 onClick={() => setTab(item.id)}
-                className={`relative flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[12px] font-medium transition ${
+                className={`relative flex cursor-pointer items-center gap-1.5 px-3 py-2 text-ui-12px font-medium transition ${
                   active
                     ? 'text-[var(--text-primary)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -224,7 +224,7 @@ export function ChangesDrawer() {
           {visibleTab === 'graph_diff' && (
             <div className="space-y-4">
               {diffNodes.length === 0 ? (
-                <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                <p className="py-10 text-center text-ui-12-5px text-[var(--text-muted)]">
                   {t('changes.noGraphDiff')}
                 </p>
               ) : (
@@ -233,7 +233,7 @@ export function ChangesDrawer() {
                     <div className="flex min-w-0 items-start justify-between gap-2">
                       <ChangesNodeNavigationAction node={n} target={canvasNodeTargetName(graph?.nodes, n, locale === 'zh-CN')}
                         titleOnly onNavigate={navigate} />
-                      <span className="shrink-0 tabular-nums font-mono text-[11px]">
+                      <span className="shrink-0 tabular-nums font-mono text-ui-11px">
                         <span className="text-emerald-500">+{n.artifact?.insertions ?? 0}</span>{' '}
                         <span className="text-rose-500">-{n.artifact?.deletions ?? 0}</span>
                       </span>
@@ -248,13 +248,13 @@ export function ChangesDrawer() {
           {visibleTab === 'repo_git' && (
             <div className="space-y-3">
               {repoPending && (
-                <p role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                <p role="status" className="py-10 text-center text-ui-12-5px text-[var(--text-muted)]">
                   {t('changes.loadingRepo')}
                 </p>
               )}
               {repoProblem && (
                 <div className="space-y-2 rounded-xl border border-rose-500/25 bg-rose-500/8 px-3.5 py-3">
-                  <div role="alert" className="text-[12px] text-rose-500">
+                  <div role="alert" className="text-ui-12px text-rose-500">
                     <p>{t('changes.repoReadError')}</p>
                     {repoProblem.detail && <p className="mt-1 break-words text-[var(--text-muted)]">{repoProblem.detail}</p>}
                   </div>
@@ -262,7 +262,7 @@ export function ChangesDrawer() {
                 </div>
               )}
               {repoResult && (repoResult.changes.length === 0 && !repoResult.diff ? (
-                <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                <p className="py-10 text-center text-ui-12-5px text-[var(--text-muted)]">
                   {t('changes.cleanRepo')}
                 </p>
               ) : (
@@ -272,10 +272,10 @@ export function ChangesDrawer() {
                       {repoResult.changes.map((ch) => (
                         <div
                           key={ch.path}
-                          className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-[11.5px]"
+                          className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-ui-11-5px"
                         >
                           <span className="truncate text-[var(--text-primary)]">{ch.path}</span>
-                          <span className="ml-2 shrink-0 text-[10.5px] text-amber-500">{ch.status}</span>
+                          <span className="ml-2 shrink-0 text-ui-10-5px text-amber-500">{ch.status}</span>
                         </div>
                       ))}
                     </div>
@@ -289,7 +289,7 @@ export function ChangesDrawer() {
           {visibleTab === 'checkpoints' && (
             <div className="space-y-2">
               {checkpointNodes.length === 0 ? (
-                <p className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+                <p className="py-10 text-center text-ui-12-5px text-[var(--text-muted)]">
                   {t('changes.noCheckpoints')}
                 </p>
               ) : (
@@ -299,10 +299,10 @@ export function ChangesDrawer() {
                     className="flex min-w-0 flex-wrap items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5"
                   >
                     <div className="min-w-0 flex-1 basis-32">
-                      <div className="break-all text-[12.5px] font-medium text-[var(--text-primary)]">
+                      <div className="break-all text-ui-12-5px font-medium text-[var(--text-primary)]">
                         {canvasNodeTargetName(graph?.nodes, n, locale === 'zh-CN')}
                       </div>
-                      <div className="mt-0.5 break-all font-mono text-[11px] text-[var(--text-muted)]">
+                      <div className="mt-0.5 break-all font-mono text-ui-11px text-[var(--text-muted)]">
                         {n.artifact?.gitCheckpoint}
                       </div>
                     </div>

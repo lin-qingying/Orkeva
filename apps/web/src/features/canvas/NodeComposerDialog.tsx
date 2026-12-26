@@ -271,7 +271,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
           className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5">
           {NODE_FAMILIES.map((fam) => (
             <div key={fam.id} role="group" aria-labelledby={selectionGroupId + '-' + fam.id} className="flex flex-wrap items-center gap-1.5">
-              <span id={selectionGroupId + '-' + fam.id} className="w-28 shrink-0 text-[10.5px] font-medium text-[var(--text-muted)]">
+              <span id={selectionGroupId + '-' + fam.id} className="w-28 shrink-0 text-ui-10-5px font-medium text-[var(--text-muted)]">
                 {isZh ? fam.labelZh : fam.labelEn}
               </span>
               <div className="flex flex-1 flex-wrap gap-1">
@@ -281,7 +281,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
                   return (
                     <Button key={nt} variant="plain" type="button" disabled={submitting} aria-pressed={active}
                       onClick={() => handleSelectType(nt)}
-                      className={`inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      className={`inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center gap-1 rounded-lg border px-2 py-1 text-ui-11px transition ${
                         active
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
@@ -394,14 +394,14 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
         {req.mode === 'append' && (
           <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <div role="group" aria-labelledby={selectionGroupId + '-edge-kind'} className="flex flex-wrap items-center justify-between gap-2">
-              <span id={selectionGroupId + '-edge-kind'} className="text-[11px] text-[var(--text-secondary)]">
+              <span id={selectionGroupId + '-edge-kind'} className="text-ui-11px text-[var(--text-secondary)]">
                 {isZh ? '连线语义类型' : 'Edge kind'}
               </span>
               <div className="flex flex-wrap gap-1">
                 {EDGE_KINDS.map((k) => (
                   <Button key={k} variant="plain" type="button" disabled={submitting} aria-pressed={edgeKind === k}
                     onClick={() => setEdgeKind(k)}
-                    className={`cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                    className={`cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 rounded-md border px-2 py-0.5 font-mono text-ui-10-5px transition ${
                       edgeKind === k
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)]'
@@ -413,14 +413,14 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
               </div>
             </div>
             <div role="group" aria-labelledby={selectionGroupId + '-edge-payload'} className="flex flex-wrap items-center justify-between gap-2">
-              <span id={selectionGroupId + '-edge-payload'} className="text-[11px] text-[var(--text-secondary)]">
+              <span id={selectionGroupId + '-edge-payload'} className="text-ui-11px text-[var(--text-secondary)]">
                 {isZh ? '上下文载荷模式' : 'Payload mode'}
               </span>
               <div className="flex flex-wrap gap-1">
                 {EDGE_MODES.map((m) => (
                   <Button key={m} variant="plain" type="button" disabled={submitting} aria-pressed={payloadMode === m}
                     onClick={() => setPayloadMode(m)}
-                    className={`inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                    className={`inline-flex cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-ui-10-5px transition ${
                       payloadMode === m
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)]'
@@ -442,10 +442,10 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
         {isProcess && (
           <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
             <div>
-              <div id={autoRunFieldId + '-label'} className="text-[12px] font-medium text-[var(--text-primary)]">
+              <div id={autoRunFieldId + '-label'} className="text-ui-12px font-medium text-[var(--text-primary)]">
                 {isZh ? '创建后立即开始执行' : 'Run immediately after creating'}
               </div>
-              <div id={autoRunFieldId + '-description'} className="text-[11px] text-[var(--text-muted)]">
+              <div id={autoRunFieldId + '-description'} className="text-ui-11px text-[var(--text-muted)]">
                 {isZh
                   ? '关闭时保持等待状态，方便你连线或调整模型后再运行'
                   : 'Leave off to keep pending while wiring edges'}
@@ -456,7 +456,7 @@ function NodeComposerEditor({ req, activeTaskId }: { req: NodeComposerRequest; a
           </div>
         )}
 
-        {error && <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-500 dark:text-rose-200">{error}</div>}
+        {error && <div role="alert" className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-ui-12px text-rose-500 dark:text-rose-200">{error}</div>}
         <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
           <Button variant="ghost" size="sm" onClick={closeNodeComposer}>
             {t(submitting ? 'common.close' : 'common.cancel')}

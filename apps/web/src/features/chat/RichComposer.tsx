@@ -958,7 +958,7 @@ function OwnedRichComposer({
       {/* Inline `/` Slash Command Menu (anchored cleanly above the entire composer) */}
       {slashOpen && (
         <div className="orkeva-pop-in absolute right-0 bottom-full left-0 z-40 mb-2 max-h-[280px] overflow-y-auto rounded-[18px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 shadow-[var(--shadow-dropdown)]">
-          <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+          <div className="px-2.5 py-1 text-ui-10-5px font-medium text-[var(--text-muted)]">
             {slashListLabel}
           </div>
           <div ref={slashResults.listRef} id={slashResults.listId} role="listbox" aria-label={slashListLabel}>
@@ -990,14 +990,14 @@ function OwnedRichComposer({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                    <span className="font-mono text-ui-12px font-medium text-[var(--text-primary)]">
                       {item.cmd}
                     </span>
-                    <span className="text-[12px] text-[var(--text-secondary)]">
+                    <span className="text-ui-12px text-[var(--text-secondary)]">
                       {isZh ? item.labelZh : item.labelEn}
                     </span>
                   </div>
-                  <div className="truncate text-[11px] text-[var(--text-muted)]">
+                  <div className="truncate text-ui-11px text-[var(--text-muted)]">
                     {isZh ? item.descZh : item.descEn}
                   </div>
                 </div>
@@ -1043,7 +1043,7 @@ function OwnedRichComposer({
               }}
               {...browseConfirmation.bind(() => openProjectFileBrowser(), handlePickerKeyDown)}
               placeholder={t('composer.searchFiles')}
-              className="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
+              className="w-full bg-transparent text-ui-12-5px text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
             />
             <IconButton size="xs" label={isZh ? '关闭文件搜索' : 'Close file search'}
               icon={<X className="h-3.5 w-3.5" />} onClick={() => filePopup.close(true)} />
@@ -1067,7 +1067,7 @@ function OwnedRichComposer({
                   onPointerMove={(event) => { if (event.pointerType !== 'touch' && filePopup.ownsFocus()) fileMatches.highlight(path); }}
                   onMouseDown={(event) => { if (event.button === 0) event.preventDefault(); }}
                   onClick={() => openProjectFileBrowser(path)}
-                  className={`flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left font-mono text-[11.5px] transition ${
+                  className={`flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left font-mono text-ui-11-5px transition ${
                     fileMatches.active === path
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -1079,7 +1079,7 @@ function OwnedRichComposer({
             </div>
             {fileSearch.phase === 'error' ? (
               <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                <p role="alert" className="text-[11.5px] text-rose-600 dark:text-rose-400">{t('composer.fileSearchFailed')}</p>
+                <p role="alert" className="text-ui-11-5px text-rose-600 dark:text-rose-400">{t('composer.fileSearchFailed')}</p>
                 <ActionButton label={t('composer.retryFileSearch')} variant="secondary" size="xs" touchTarget="comfortable"
                   onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
                   onClick={() => {
@@ -1089,7 +1089,7 @@ function OwnedRichComposer({
                   }} />
               </div>
             ) : (fileSearchBusy || (fileSearch.phase === 'ready' && !fileResults.length)) && (
-              <div role="status" className="px-3 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+              <div role="status" className="px-3 py-4 text-center text-ui-11-5px text-[var(--text-muted)]">
                 {fileSearchBusy ? (isZh ? '正在搜索…' : 'Searching files…') : t('composer.noFilesFound')}
               </div>
             )}
@@ -1097,7 +1097,7 @@ function OwnedRichComposer({
           <div className="border-t border-[var(--border-subtle)] p-1.5">
             <ActionButton ref={fileBrowseRef} variant="plain" label={browseProjectFilesLabel} fixedShortcut={browseConfirmation.shortcut} hintPlacement="row-end"
               onClick={() => openProjectFileBrowser()}
-              className="relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)]">
+              className="relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-ui-12px text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:outline-[var(--accent)]">
               <FolderOpen size={14} aria-hidden />
               {browseProjectFilesLabel}
             </ActionButton>
@@ -1140,7 +1140,7 @@ function OwnedRichComposer({
                     if (projectState.loadStatus === 'error' || projectState.loadStatus === 'idle') void projectState.loadProjects();
                     setProjectMenuOpen(true);
                   }}
-                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition ${
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-ui-12px transition ${
                     projectMenuOpen
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                       : activeProject
@@ -1188,7 +1188,7 @@ function OwnedRichComposer({
                     event.stopPropagation();
                     openModeMenu(event.currentTarget, event.nativeEvent, event.key === 'ArrowDown' ? 'first' : 'last');
                   }}
-                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[12px] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+                  className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-ui-12px transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                     modeMenuOpen
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                       : executionMode === 'plan_first'
@@ -1209,7 +1209,7 @@ function OwnedRichComposer({
 
             {/* Quiet Git Branch Indicator on Welcome Hero */}
             {showProjectSelector && activeProject?.gitStatus?.branch && (
-              <div className="hidden items-center gap-1.5 pr-1 font-mono text-[11px] text-[var(--text-muted)] sm:flex">
+              <div className="hidden items-center gap-1.5 pr-1 font-mono text-ui-11px text-[var(--text-muted)] sm:flex">
                 <GitBranch className="h-3 w-3" />
                 <span className="max-w-[120px] truncate">{activeProject.gitStatus.branch}</span>
                 {activeProject.gitStatus.dirtyCount > 0 && (
@@ -1234,7 +1234,7 @@ function OwnedRichComposer({
           {(attachments.length > 0 || activeHintMeta || offeredNode || boundNode) && (
             <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
               {boundNode ? (
-                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-ui-11px">
                   <Layers className="h-3 w-3 text-[var(--accent)]" />
                   <span>{isZh ? '本条消息引用：' : 'This message references:'}</span>
                   <span className="max-w-[180px] truncate" title={boundNode.id}>{boundNode.title} ({boundNode.id})</span>
@@ -1244,7 +1244,7 @@ function OwnedRichComposer({
                 </span>
               ) : offeredNode && (
                 <ActionButton label={(isZh ? '引用到本条消息：' : 'Reference in this message: ') + offeredNode.title + ' (' + offeredNode.id + ')'} variant="plain" icon={<Layers className="h-3 w-3" />} type="button" disabled={sending}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-2 py-0.5 text-ui-11px text-[var(--text-secondary)]"
                   onClick={() => setNodeReference(offered)}>
 
                   <span>{isZh ? '引用到本条消息：' : 'Reference in this message:'}</span>
@@ -1253,7 +1253,7 @@ function OwnedRichComposer({
               )}
 
               {activeHintMeta && ActiveHintIcon && (
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-soft)] px-2 py-0.5 text-ui-11px font-medium text-[var(--accent)]">
                   <ActiveHintIcon className="h-3 w-3" />
                   <span>{isZh ? activeHintMeta.zh : activeHintMeta.en}</span>
                   <IconButton size="xs" touchTarget="comfortable" className="!size-4 !rounded-full" label={isZh ? '移除模式提示' : 'Remove mode hint'}
@@ -1300,15 +1300,15 @@ function OwnedRichComposer({
             rows={size === 'hero' ? 2 : 1}
             className={`w-full resize-none bg-transparent text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none ${
               size === 'hero'
-                ? 'px-0.5 text-[14.5px] leading-[1.6]'
-                : 'px-0.5 text-[13.5px] leading-[1.55]'
+                ? 'px-0.5 text-ui-14-5px leading-[1.6]'
+                : 'px-0.5 text-ui-13-5px leading-[1.55]'
             }`}
           />
 
           <ExecutionModeFeedback />
           <ChatStopFeedback control={generation} id={stopFeedbackId} />
           {unresolvedRetry && !draftPending && (
-            <p role="status" className="text-[11px] text-[var(--text-muted)]">
+            <p role="status" className="text-ui-11px text-[var(--text-muted)]">
               {isZh ? '上次发送未获确认。重试会检查同一次提交；编辑草稿可新建独立消息。'
                 : 'Send unconfirmed. Retrying checks the same submission; editing starts a new message.'}
             </p>
@@ -1318,7 +1318,7 @@ function OwnedRichComposer({
               ? (isZh ? '恢复未确认草稿' : 'Restore unconfirmed draft')
               : (isZh ? '恢复保留草稿' : 'Restore retained draft');
             const named = retainedDrafts.length > 1 ? label + ' (' + (index + 1) + ')' : label;
-            return <div key={retained.id} className="flex min-w-0 flex-wrap items-center gap-1 text-[11px]">
+            return <div key={retained.id} className="flex min-w-0 flex-wrap items-center gap-1 text-ui-11px">
               <span className="min-w-0 flex-1 truncate text-[var(--text-muted)]">
                 {retained.kind === 'unconfirmed' ? (isZh ? '早先消息未获确认，请先检查对话。' : 'An earlier message was not confirmed. Check the conversation before retrying.')
                   : (isZh ? '还有一份保留草稿。' : 'Another unsent draft is retained.')}
@@ -1377,7 +1377,7 @@ function OwnedRichComposer({
               {activeModelMeta || (!loadingModelContext && enabledModels.length > 0) ? (
                 <>
                   {!activeModelMeta && (
-                    <span role="status" className="min-w-0 text-right text-[12px] break-words text-[var(--text-muted)]">
+                    <span role="status" className="min-w-0 text-right text-ui-12px break-words text-[var(--text-muted)]">
                       {t('composer.taskModelUnavailable')}
                     </span>
                   )}
@@ -1394,7 +1394,7 @@ function OwnedRichComposer({
                 <ProviderResourceFeedback resource="providers" focusAfterRetry={() => textareaRef.current?.focus({ preventScroll: true })} />
               ) : (
                 <>
-                  <span role="status" className="min-w-0 text-right text-[12px] break-words text-[var(--text-muted)]">
+                  <span role="status" className="min-w-0 text-right text-ui-12px break-words text-[var(--text-muted)]">
                     {t(loadingModelContext ? 'composer.loadingModels' : 'composer.noEnabledModel')}
                   </span>
                   {!loadingModelContext && (
@@ -1508,7 +1508,7 @@ function OwnedRichComposer({
             />
 
             {plusQuery.length > 0 && (
-              <div className="mb-1 flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+              <div className="mb-1 flex items-center justify-between gap-1.5 rounded-lg bg-[var(--bg-surface)] px-2.5 py-1 text-ui-11px text-[var(--text-secondary)]">
                 <span aria-hidden="true" className="truncate font-mono">{plusQuery}</span>
                 <IconButton ref={plusClearRef} size="xs" label={t('common.clear')} icon={<X className="h-3 w-3" />}
                   onClick={clearPlusFilter} />
@@ -1544,15 +1544,15 @@ function OwnedRichComposer({
                     >
                       <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" strokeWidth={1.75} />
                       <div className="min-w-0">
-                        <div className="truncate text-[13px] font-medium">{isZh ? item.labelZh : item.labelEn}</div>
-                        {details && <div id={option + '-description'} className="truncate text-[11px] text-[var(--text-muted)]">{details}</div>}
+                        <div className="truncate text-ui-13px font-medium">{isZh ? item.labelZh : item.labelEn}</div>
+                        {details && <div id={option + '-description'} className="truncate text-ui-11px text-[var(--text-muted)]">{details}</div>}
                       </div>
                     </button>
                   );
                 })}
               </div>
               {!filteredPlusItems.length && (
-                <div role="status" className="px-3 py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+                <div role="status" className="px-3 py-4 text-center text-ui-11-5px text-[var(--text-muted)]">
                   {isZh ? '未找到匹配项' : 'No matches'}
                 </div>
               )}

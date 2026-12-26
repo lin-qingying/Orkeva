@@ -87,10 +87,10 @@ export function EdgePayloadModeChoices({ edgeId, mode, compact = false, menu = f
     {EDGE_MODES.map(m => <ActionButton key={m} label={m} variant="plain" tooltip={false} size="auto"
       aria-pressed={mode === m} disabled={pending}
       onClick={event => { event.stopPropagation(); void update('payloadMode', { payloadMode: m }); onChoose?.(); }}
-      className={menu ? `flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-[11px] ${m===mode?'bg-[var(--bg-active)] font-medium':'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'}`
-        : `inline-flex items-center gap-1 rounded-md border font-mono ${compact?'px-1.5 py-0.5 text-[10px]':'px-2 py-1 text-[11px]'} ${m===mode?'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]':'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-default)]'}`}>
+      className={menu ? `flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-ui-11px ${m===mode?'bg-[var(--bg-active)] font-medium':'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'}`
+        : `inline-flex items-center gap-1 rounded-md border font-mono ${compact?'px-1.5 py-0.5 text-ui-10px':'px-2 py-1 text-ui-11px'} ${m===mode?'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]':'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-default)]'}`}>
       <span className="flex items-center gap-1.5 font-mono"><span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{backgroundColor: EDGE_MODE_META[m].stroke}} />{m}</span>
-      {menu && <span className="text-[10px] text-[var(--text-muted)]">{t(`edge.mode.${m}`)}</span>}
+      {menu && <span className="text-ui-10px text-[var(--text-muted)]">{t(`edge.mode.${m}`)}</span>}
     </ActionButton>)}
   </div>;
 }
@@ -100,7 +100,7 @@ export function EdgeKindChoices({ edgeId, kind }: {edgeId: string; kind: EdgeKin
   return <div role="group" aria-label={t('inspector.edgeKind')} aria-busy={pending || undefined} className="flex flex-wrap gap-1">
     {EDGE_KINDS.map(k => <ActionButton key={k} label={locale === 'zh-CN' ? EDGE_KIND_META[k].labelZh : EDGE_KIND_META[k].labelEn}
       variant="plain" size="auto" tooltip={false} aria-pressed={kind===k} disabled={pending} onClick={() => void update('edgeKind',{edgeKind:k})}
-      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] ${kind===k?'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]':'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`} />)}
+      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-ui-10-5px ${kind===k?'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]':'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`} />)}
   </div>;
 }
 

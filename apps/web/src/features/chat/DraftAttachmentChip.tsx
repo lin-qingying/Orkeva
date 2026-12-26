@@ -30,7 +30,7 @@ export function DraftAttachmentChip({
   const paperclip = <Paperclip className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
   const label = <span className="max-w-[160px] truncate">{attachment.label}</span>;
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+    <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-ui-11px text-[var(--text-secondary)]">
       {preview ? (
         <ActionButton label={attachment.label} icon={paperclip} variant="plain" touchTarget="comfortable"
           aria-haspopup="dialog" onClick={() => onPreview(preview)}

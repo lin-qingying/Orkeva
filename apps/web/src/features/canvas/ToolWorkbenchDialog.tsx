@@ -116,7 +116,7 @@ function TerminalInput({ opening, title, sessionId, running }: {
 
   return <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2.5">
     <div className="flex items-center gap-2">
-      <label htmlFor={stdinId} className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+      <label htmlFor={stdinId} className="shrink-0 text-ui-11px text-[var(--text-secondary)]">
         {isZh ? '终端输入' : 'Terminal input'}
       </label>
       <Input id={stdinId} mono value={input.draft.text} aria-busy={pending || undefined}
@@ -131,7 +131,7 @@ function TerminalInput({ opening, title, sessionId, running }: {
         disabled={!running} />
     </div>
     {feedbackText && <p id={feedbackId} role={feedback === 'failed' && !pending ? 'alert' : 'status'}
-      className={`mt-1 break-words text-[11px] ${feedback === 'failed' && !pending ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
+      className={`mt-1 break-words text-ui-11px ${feedback === 'failed' && !pending ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
       {feedbackText}
     </p>}
   </div>;
@@ -164,7 +164,7 @@ function WorkbenchPortButton({ opening, sessionId, port, isZh, onActivate }: {
   const pending = useWorkbenchBusy(workbenchLeaseKey(opening, 'port', sessionId, port));
   return <ActionButton label={isZh ? `为 localhost:${port} 创建浏览器节点` : `Create browser node for localhost:${port}`}
     variant="plain" size="auto" disabled={pending} aria-busy={pending || undefined} onClick={onActivate}
-    className="cursor-pointer rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10.5px] text-sky-500 hover:bg-sky-500/20 disabled:opacity-50">
+    className="cursor-pointer rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-ui-10-5px text-sky-500 hover:bg-sky-500/20 disabled:opacity-50">
     http://localhost:{port}
   </ActionButton>;
 }
@@ -231,7 +231,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
     if (!feedback || feedback.sessionId !== (index === 0 ? fixOwnerId : runtimeSessionId)) return null;
     const isError = feedback.kind === 'error';
     return <p key={index} role={isError ? 'alert' : 'status'}
-      className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-1.5 text-[11px] ${isError ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
+      className={`shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-1.5 text-ui-11px ${isError ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
       {feedback.message}
     </p>;
   });
@@ -354,7 +354,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       </div>
 
       {snap?.ports && snap.ports.length > 0 && (
-        <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-input)] px-4 py-1.5 text-[11px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-input)] px-4 py-1.5 text-ui-11px text-[var(--text-muted)]">
           <span>{isZh ? '检测到监听端口：' : 'Detected ports:'}</span>
           {snap.ports.map((p) => (
             <WorkbenchPortButton key={p} opening={opening} sessionId={runtimeSessionId} port={p} isZh={isZh} onActivate={() => void appendPortBrowser(p)} />
@@ -366,7 +366,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         {renderRuntimeFeedback()}
         <ScrollableReadingRegion label={isZh ? '终端输出' : 'Terminal output'} className="min-h-0 flex-1"
           followEnd resetKey={runtimeSessionId}>
-          <pre className="p-4 font-mono text-[11.5px] leading-[1.6] text-slate-200">
+          <pre className="p-4 font-mono text-ui-11-5px leading-[1.6] text-slate-200">
             {snap?.logTail?.join('\n') || (isZh ? '点击上方「运行」启动实时终端…' : 'Click Run to start live terminal…')}
           </pre>
         </ScrollableReadingRegion>
@@ -452,7 +452,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                   className="rounded-xl border border-[var(--border-default)] bg-white shadow-sm"
                 />
               ) : (
-                <div className="flex h-full min-h-[360px] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] p-6 text-center text-[12px] text-[var(--text-muted)]">
+                <div className="flex h-full min-h-[360px] w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] p-6 text-center text-ui-12px text-[var(--text-muted)]">
                   <span>
                     {isZh
                       ? '点击上方「刷新探测」由无头浏览器捕获真实页面截图与控制台诊断'
@@ -471,21 +471,21 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             )}
           </div>
 
-          <div className="flex w-[250px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3 text-[11.5px]">
+          <div className="flex w-[250px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3 text-ui-11-5px">
             <div className="mb-2 font-semibold text-[var(--text-primary)]">
               {isZh ? '页面状态与诊断' : 'Page Diagnostics'}
             </div>
-            <div className="space-y-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+            <div className="space-y-1.5 font-mono text-ui-10-5px text-[var(--text-secondary)]">
               <div>Title: {snap?.pageTitle || '—'}</div>
               <div>HTTP: {snap?.httpStatus ?? '—'} {snap?.latencyMs != null ? `(${snap.latencyMs}ms)` : ''}</div>
             </div>
             {(snap?.consoleErrors?.length || snap?.networkErrors?.length || (snap?.httpStatus ?? 0) >= 400) ? (
               <div className="mt-3 space-y-1.5">
-                <div className="flex items-center gap-1 text-[11px] font-medium text-rose-500">
+                <div className="flex items-center gap-1 text-ui-11px font-medium text-rose-500">
                   <AlertCircle className="h-3.5 w-3.5" />
                   <span>{isZh ? '异常记录' : 'Errors'}</span>
                 </div>
-                <div className="max-h-48 space-y-1 overflow-y-auto font-mono text-[10px] text-rose-500">
+                <div className="max-h-48 space-y-1 overflow-y-auto font-mono text-ui-10px text-rose-500">
                   {[...(snap?.consoleErrors ?? []), ...(snap?.networkErrors ?? [])].map((e, i) => (
                     <div key={i} className="rounded bg-rose-500/10 p-1.5">{e}</div>
                   ))}
@@ -499,7 +499,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                 {renderSendFix(capture?.prompt, true)}
               </div>
             ) : (
-              <p className="mt-3 text-[11px] text-[var(--text-muted)]">
+              <p className="mt-3 text-ui-11px text-[var(--text-muted)]">
                 {isZh
                   ? '提示：外部站点若禁止 iframe 嵌入，可优先用于本地开发服务（localhost）实时交互预览。'
                   : 'Note: best suited for local dev servers (localhost) and embeddable web pages.'}
@@ -564,7 +564,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         </div>
 
         <div className="flex min-h-0 flex-col overflow-hidden p-4">
-          <div className="mb-2 flex items-center justify-between font-mono text-[11px]">
+          <div className="mb-2 flex items-center justify-between font-mono text-ui-11px">
             <span className="font-medium text-[var(--text-primary)]">Response</span>
             {snap?.httpStatus != null && (
               <span className={snap.httpStatus < 400 ? 'text-emerald-500' : 'text-rose-500'}>
@@ -574,7 +574,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
           </div>
           <ScrollableReadingRegion label={isZh ? 'HTTP 响应' : 'HTTP response'}
             className="min-h-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-            <pre className="p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <pre className="p-3 font-mono text-ui-11px leading-relaxed text-[var(--text-secondary)]">
               {snap?.responsePreview || snap?.error || (isZh ? '点击「发送请求」查看响应…' : 'Click Send to inspect response…')}
             </pre>
           </ScrollableReadingRegion>
@@ -609,7 +609,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside className="w-[min(210px,30%)] shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
-          <div className="mb-2 text-[11px] font-semibold text-[var(--text-muted)]">
+          <div className="mb-2 text-ui-11px font-semibold text-[var(--text-muted)]">
             {isZh ? `数据表 (${snap?.tables?.length ?? 0})` : `Tables (${snap?.tables?.length ?? 0})`}
           </div>
           <div className="space-y-1">
@@ -623,10 +623,10 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                 }}
                 className="flex w-full cursor-pointer flex-col rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
               >
-                <span className="truncate font-mono text-[11.5px] font-medium text-[var(--text-primary)]">
+                <span className="truncate font-mono text-ui-11-5px font-medium text-[var(--text-primary)]">
                   {tb.name}
                 </span>
-                <span className="truncate font-mono text-[9.5px] text-[var(--text-muted)]">
+                <span className="truncate font-mono text-ui-9-5px text-[var(--text-muted)]">
                   {tb.columns.slice(0, 4).join(', ')}
                 </span>
               </ActionButton>
@@ -648,9 +648,9 @@ function OpenToolWorkbench({ opening, node, cfg }: {
           <ScrollableReadingRegion label={isZh ? '数据库查询结果' : 'Database query results'}
             className="mt-3 min-h-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
             {snap?.error ? (
-              <div className="p-4 font-mono text-[11.5px] text-rose-500">{snap.error}</div>
+              <div className="p-4 font-mono text-ui-11-5px text-rose-500">{snap.error}</div>
             ) : snap?.columns && snap.rows ? (
-              <table className="w-full text-left font-mono text-[11px]">
+              <table className="w-full text-left font-mono text-ui-11px">
                 {snap.rowsTruncated && (
                   <caption className="px-3 py-2 text-left text-[var(--text-muted)]">
                     {snap.rows.length === 0
@@ -678,7 +678,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
                 </tbody>
               </table>
             ) : (
-              <div className="py-12 text-center text-[12px] text-[var(--text-muted)]">
+              <div className="py-12 text-center text-ui-12px text-[var(--text-muted)]">
                 {isZh ? '点击「执行 SQL」或左侧表名查看结果' : 'Run SQL or click a table on the left'}
               </div>
             )}
@@ -709,14 +709,14 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
         <div className="flex min-h-0 flex-col bg-[var(--bg-input)]">
-          <label htmlFor={previewCodeId} className="px-4 pt-2.5 text-[11px] font-medium text-[var(--text-secondary)]">
+          <label htmlFor={previewCodeId} className="px-4 pt-2.5 text-ui-11px font-medium text-[var(--text-secondary)]">
             {isZh ? '预览代码' : 'Preview code'}
           </label>
           <textarea
             id={previewCodeId}
             value={previewCode}
             onChange={(e) => setPreviewCode(e.target.value)}
-            className="min-h-0 w-full flex-1 resize-none bg-[var(--bg-input)] p-4 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] outline-none"
+            className="min-h-0 w-full flex-1 resize-none bg-[var(--bg-input)] p-4 font-mono text-ui-11-5px leading-relaxed text-[var(--text-primary)] outline-none"
           />
         </div>
         <iframe
@@ -765,7 +765,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
         {fixPending && <p role="status" className="sr-only">{label('Creating fix node', '正在创建修复节点')}</p>}
         {running && <p role="status" className="sr-only">{label('Running tool', '正在运行工具')}</p>}
         {runFeedback?.sessionId === runtimeSessionId && runFeedback && <p role="alert"
-          className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2 text-[11px] text-rose-500">
+          className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 py-2 text-ui-11px text-rose-500">
           {runFeedback.message}
         </p>}
         {cfg.toolKind === 'terminal' && renderTerminal()}

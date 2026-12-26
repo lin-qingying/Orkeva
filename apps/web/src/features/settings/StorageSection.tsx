@@ -97,10 +97,10 @@ export function StorageSection() {
               <HardDrive className="h-5 w-5" strokeWidth={1.6} />
             </span>
             <div className="min-w-0 [overflow-wrap:anywhere]">
-              <div className="text-[12px] text-[var(--text-muted)]">
+              <div className="text-ui-12px text-[var(--text-muted)]">
                 {t('settings.storage.totalUsed')}
               </div>
-              <div className="tabular-nums mt-0.5 font-mono text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
+              <div className="tabular-nums mt-0.5 font-mono text-ui-20px font-semibold tracking-tight text-[var(--text-primary)]">
                 {overview ? formatBytes(overview.totalBytes) : t('settings.storage.unknown')}
               </div>
             </div>
@@ -147,7 +147,7 @@ export function StorageSection() {
             })}
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[var(--text-secondary)]">
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-ui-11px text-[var(--text-secondary)]">
             {overview.categories.map((cat) => (
               <span key={cat.id} className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 [overflow-wrap:anywhere]">
                 <span
@@ -164,7 +164,7 @@ export function StorageSection() {
         </div>}
 
         {overview && (
-          <div className="mt-4 min-w-0 border-t border-[var(--border-subtle)] pt-3 font-mono text-[11px] text-[var(--text-muted)]">
+          <div className="mt-4 min-w-0 border-t border-[var(--border-subtle)] pt-3 font-mono text-ui-11px text-[var(--text-muted)]">
             <span className="whitespace-nowrap">{t('settings.storage.location', { path: '' })}</span><FullPathText path={overview.rootPath} />
           </div>
         )}
@@ -183,20 +183,20 @@ export function StorageSection() {
                   style={{ backgroundColor: CATEGORY_COLOR[cat.id] }}
                 />
                 <div className="min-w-0 [overflow-wrap:anywhere]">
-                  <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                  <div className="text-ui-13px font-medium text-[var(--text-primary)]">
                     {catTitle(cat.id)}
                   </div>
-                  <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                  <div className="mt-0.5 text-ui-11-5px text-[var(--text-muted)]">
                     {catDesc(cat.id)}
                   </div>
-                  <div className="tabular-nums mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                  <div className="tabular-nums mt-0.5 font-mono text-ui-10-5px text-[var(--text-muted)]">
                     {t('settings.storage.fileCount', { count: cat.fileCount })}
                   </div>
                 </div>
               </div>
 
               <div className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-3">
-                <span className="min-w-0 [overflow-wrap:anywhere] tabular-nums font-mono text-[12.5px] font-medium text-[var(--text-primary)]">
+                <span className="min-w-0 [overflow-wrap:anywhere] tabular-nums font-mono text-ui-12-5px font-medium text-[var(--text-primary)]">
                   {formatBytes(cat.bytes)}
                 </span>
                 {cat.cleanable && cleanupId && (

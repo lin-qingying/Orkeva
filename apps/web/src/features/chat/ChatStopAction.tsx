@@ -20,18 +20,18 @@ export function ChatStopButton({ control, feedbackId }: { control: ChatStopContr
 export function ChatStopFeedback({ control, id }: { control: ReturnType<typeof useChatGenerationControl>; id: string }) {
   const zh = useI18n().locale === 'zh-CN';
   const stop = control.stop;
-  if (stop?.phase === 'failed') return <div className="flex min-w-0 flex-wrap items-center gap-1 py-1 text-[11px]">
+  if (stop?.phase === 'failed') return <div className="flex min-w-0 flex-wrap items-center gap-1 py-1 text-ui-11px">
     <p id={id} role="alert" className="min-w-0 flex-1 break-words text-rose-600 dark:text-rose-300">
       {zh ? '未能确认停止请求，生成可能仍在进行。' : 'The stop request could not be confirmed. Generation may still be running.'}
     </p>
     <ActionButton label={zh ? '重试停止请求' : 'Retry stop request'} variant="secondary" size="xs" touchTarget="comfortable"
       onClick={() => void chatTurnOwner.stop(stop.target)} />
   </div>;
-  if (stop?.phase === 'pending' || stop?.phase === 'requested') return <p id={id} role="status" className="break-words py-1 text-[11px] text-[var(--text-muted)]">
+  if (stop?.phase === 'pending' || stop?.phase === 'requested') return <p id={id} role="status" className="break-words py-1 text-ui-11px text-[var(--text-muted)]">
     {stop.phase === 'pending' ? (zh ? '正在发送停止请求…' : 'Sending stop request…')
       : (zh ? '已请求停止，正在等待生成结束。' : 'Stop requested. Waiting for generation to finish.')}
   </p>;
-  if (control.unverified) return <div className="flex min-w-0 flex-wrap items-center gap-1 py-1 text-[11px]">
+  if (control.unverified) return <div className="flex min-w-0 flex-wrap items-center gap-1 py-1 text-ui-11px">
     <p role={control.status === 'error' ? 'alert' : 'status'} className="min-w-0 flex-1 break-words text-[var(--text-muted)]">
       {control.status === 'error' ? (zh ? '无法确认当前生成状态。' : 'Could not verify the current generation.')
         : (zh ? '正在确认当前生成状态…' : 'Verifying the current generation…')}

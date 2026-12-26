@@ -11,7 +11,7 @@ export function NotificationToast({ item, dismiss }: { item: AppNotification; di
   return (
     <div
       data-canvas-read-only-preview={scoped}
-      className={`${scoped ? 'nokey ' : ''}pointer-events-auto flex max-w-[360px] items-center gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-[12.5px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop-blur-xl`}
+      className={`${scoped ? 'nokey ' : ''}pointer-events-auto flex max-w-[360px] items-center gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-ui-12-5px text-[var(--text-primary)] shadow-[var(--shadow-popover)] backdrop-blur-xl`}
     >
       {item.kind === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />}
       {item.kind === 'error' && <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />}
@@ -27,7 +27,7 @@ export function NotificationToast({ item, dismiss }: { item: AppNotification; di
             item.onAction?.();
             dismiss(item.id);
           }}
-          className="shrink-0 cursor-pointer rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
+          className="shrink-0 cursor-pointer rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-ui-11-5px font-medium text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
         />
       )}
 

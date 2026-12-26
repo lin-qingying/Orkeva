@@ -343,7 +343,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
           >
             <Layers className="h-3.5 w-3.5" />
           </span>
-          <span className="truncate text-[12.5px]">{task.title}</span>
+          <span className="truncate text-ui-12-5px">{task.title}</span>
         </ActionButton>
 
         <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5"
@@ -360,7 +360,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
               />
             </span>
           ) : (
-            <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+            <span className="text-ui-11px tabular-nums text-[var(--text-muted)]">
               {formatTaskTime(task.updatedAt)}
             </span>
           )}
@@ -424,7 +424,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
       <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
         <div className="flex min-w-0 items-center gap-2 px-1.5 py-1">
           <OrkevaMark size={22} className="shrink-0 shadow-xs" />
-          <span className="truncate text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="truncate text-ui-14px font-semibold tracking-tight text-[var(--text-primary)]">
             {t('app.name')}
           </span>
         </div>
@@ -467,7 +467,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
       <div className="space-y-1 px-2.5 pb-3.5">
         <ActionButton ref={rowMenuFallback} commandId="newTask" label={t('sidebar.newTask')} variant="plain"
           onClick={() => handleNewTask()} hintClassName="ml-auto" icon={<Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />}
-          className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-ui-12-5px font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
             isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
           }`}
         >
@@ -477,7 +477,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
         <ActionButton commandId="searchEverywhere" label={t('sidebar.search')} variant="plain"
           onClick={() => void invokeShortcutCommand('searchEverywhere')}
           icon={<Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />} hintClassName="ml-auto"
-          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         />
       </div>
 
@@ -489,7 +489,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
             <ActionButton ref={projectsHeading} label={t('sidebar.projects')} tooltip={false} variant="ghost" size="auto" touchTarget="comfortable"
               onClick={() => setProjectsExpanded((v) => !v)}
               aria-expanded={projectsExpanded}
-              className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+              className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-ui-12px font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
             >
               <span>{t('sidebar.projects')}</span>
               {projectsExpanded ? (
@@ -561,12 +561,12 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
                         }}
                         className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
                       >
-                        <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
+                        <span className="truncate text-ui-12-5px font-medium">{proj.name}</span>
                       </ActionButton>
 
                       <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5">
                         {hasGit && (
-                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-ui-11px text-[var(--text-muted)]">
                             <GitBranch className="h-3 w-3 shrink-0" />
                             <span className="truncate">{gitBranch}</span>
                             {gitDirty > 0 && (
@@ -603,7 +603,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
                     {isExpanded && (
                       <div className="orkeva-sidebar-project-tasks mt-0.5 ml-4 space-y-0.5 pl-1.5">
                         {projTasks.length === 0 ? (taskListStatus === 'ready' || taskListStatus === 'refreshing') && (
-                          <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
+                          <div className="px-2 py-1 text-ui-11px text-[var(--text-muted)]">
                             {t('sidebar.noProjectTasks')}
                           </div>
                         ) : (
@@ -633,7 +633,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
             <span role="status" aria-label={t('sidebar.disconnected')} title={t('sidebar.disconnected')}
               className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
           )}
-          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         />
       </div>
 
@@ -663,7 +663,7 @@ export function Sidebar({ detailsNavigation }: { detailsNavigation?: { revealed:
             ))}
             <MoveDestinationAction projectId={null} currentProjectId={currentMoveTask.projectId}
               label={t('sidebar.unassigned')} onSelect={() => void moveTaskToDestination(null)} />
-          </> : <p role="alert" className="text-[12px] text-[var(--text-muted)]">{t('sidebar.moveTaskUnavailable')}</p>}
+          </> : <p role="alert" className="text-ui-12px text-[var(--text-muted)]">{t('sidebar.moveTaskUnavailable')}</p>}
         </div>
       </Dialog>
 

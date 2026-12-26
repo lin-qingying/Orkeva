@@ -44,7 +44,7 @@ function ProviderPending({ session }: { session: ChooserSession }) {
   return <Dialog open onClose={() => cancelChoice(session)} title={title} ariaLabel={title}
     nested={session.nested} returnFocus={session.anchor} returnFocusAfterCommit
     closeLabel={t('common.close')} maxWidthClass="max-w-[460px]">
-    <div className="flex items-center gap-3 px-5 py-4 text-[13px] text-[var(--text-secondary)]">
+    <div className="flex items-center gap-3 px-5 py-4 text-ui-13px text-[var(--text-secondary)]">
       {!failed && !activation && <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />}
       <p role={failed ? 'alert' : 'status'}>{t(failed ? 'fileChooser.settingsFailed'
         : activation ? 'fileChooser.systemReady' : 'fileChooser.waitingSettings')}</p>
@@ -83,7 +83,7 @@ function NativePathPending({ session }: { session: ChooserSession }) {
     ? <Dialog open hideHeader ariaLabel={message} nested onClose={cancel} returnFocus={session.anchor}
         returnFocusAfterCommit maxWidthClass="max-w-[420px]">
         <div data-workspace-native-picker-pending="" className="flex flex-col gap-3 px-5 py-4">
-          <div className="flex items-center gap-3 text-[13px] text-[var(--text-secondary)]">
+          <div className="flex items-center gap-3 text-ui-13px text-[var(--text-secondary)]">
             <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />
             <span role="status">{message}</span>
           </div>
@@ -92,7 +92,7 @@ function NativePathPending({ session }: { session: ChooserSession }) {
           </footer>
         </div>
       </Dialog>
-    : <div data-workspace-native-picker-pending="" className="fixed right-4 bottom-4 z-[75] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-[12px] text-[var(--text-secondary)] shadow-lg">
+    : <div data-workspace-native-picker-pending="" className="fixed right-4 bottom-4 z-[75] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2 text-ui-12px text-[var(--text-secondary)] shadow-lg">
         <LoaderCircle aria-hidden size={14} className="shrink-0 animate-spin text-[var(--accent)]" />
         <span role="status">{message}</span>
         <ActionButton label={t('common.cancel')} size="xs" variant="ghost" onClick={cancel} />
@@ -121,11 +121,11 @@ function InteractiveSession({ session }: { session: ChooserSession }) {
     return <Dialog open onClose={close} title={title} ariaLabel={title} nested={session.nested}
       returnFocus={session.anchor} returnFocusAfterCommit closeLabel={t('common.close')} maxWidthClass="max-w-[460px]">
       <div className="space-y-3 px-5 py-4">
-        <div className="flex items-center gap-3 text-[13px] text-[var(--text-secondary)]">
+        <div className="flex items-center gap-3 text-ui-13px text-[var(--text-secondary)]">
           <FolderOpen size={19} aria-hidden className="shrink-0 text-[var(--accent)]" />
           <p>{t(supported ? 'fileChooser.grantDesc' : 'fileChooser.grantUnsupported')}</p>
         </div>
-        {session.grantFailed && <div role="alert" className="text-[12px] text-rose-600 dark:text-rose-300">{t('fileChooser.grantError')}</div>}
+        {session.grantFailed && <div role="alert" className="text-ui-12px text-rose-600 dark:text-rose-300">{t('fileChooser.grantError')}</div>}
         {supported && <ActionButton label={t('fileChooser.grantFolder')} icon={<Folder size={14} aria-hidden />} data-dialog-initial-focus="" variant="secondary" disabled={session.granting}
           onClick={() => grantBrowserFolder(session)} />}
       </div>

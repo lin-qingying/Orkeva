@@ -331,7 +331,7 @@ export const ContextEdge = memo(function ContextEdge({
             onMouseEnter={enterHover}
             onMouseLeave={leaveHover}
           >
-            <div className="tabular-nums flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
+            <div className="tabular-nums flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-ui-10px font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
               <ActionButton ref={pillRef} label={pillLabel}
                 variant="plain" size="auto" tooltip={false}
                 aria-expanded={!orderLabel ? modeMenuOpen : undefined}

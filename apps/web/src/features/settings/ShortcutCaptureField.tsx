@@ -121,13 +121,13 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
         onClick={activate} onBlur={pause}
         onCompositionStart={() => { if (session.current) current.current.onAcceptAvailableChange?.(false); }}
         onCompositionEnd={() => { if (session.current) current.current.onAcceptAvailableChange?.(Boolean(current.current.onAccept)); }}
-        className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-left text-[12px] outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${recording ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]'} ${props.className ?? ''}`}>
+        className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-left text-ui-12px outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${recording ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]'} ${props.className ?? ''}`}>
         <span className="min-w-0 shrink overflow-hidden">
           {display ? <ShortcutGesturePreview value={display} /> :
             <span className="whitespace-nowrap text-[var(--text-muted)]">{props.showStatus && !recording ? '—' : (props.placeholder ?? t('settings.pressKeys'))}</span>}
         </span>
         {props.showStatus && <span aria-hidden="true" data-capture-status-label title={status}
-          className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] leading-4 ${recording ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+          className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-ui-10px leading-4 ${recording ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
           <StatusIcon size={12} className={recording ? 'text-[var(--accent)]' : undefined} />
           <span className="sr-only @min-[9rem]/capture:not-sr-only">{status}</span>
         </span>}

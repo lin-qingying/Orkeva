@@ -34,13 +34,13 @@ function ConfigFieldRow({ label, field, native = false, render }: {
   return <div ref={row} className="min-w-0 space-y-1">
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       {native
-        ? <label id={labelId} htmlFor={controlId} className="text-[12px] text-[var(--text-secondary)]">{label}</label>
-        : <span id={labelId} className="text-[12px] text-[var(--text-secondary)]">{label}</span>}
+        ? <label id={labelId} htmlFor={controlId} className="text-ui-12px text-[var(--text-secondary)]">{label}</label>
+        : <span id={labelId} className="text-ui-12px text-[var(--text-secondary)]">{label}</span>}
       <FieldControlLabelContext.Provider value={{ labelledBy: labelId, describedBy: feedback ? feedbackId : undefined }}>
         {render(labelId, controlId, feedback ? feedbackId : undefined)}
       </FieldControlLabelContext.Provider>
     </div>
-    {feedback && <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-[11px]">
+    {feedback && <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-ui-11px">
       <span id={feedbackId} role={failed ? 'alert' : 'status'} className={failed ? 'text-rose-600 dark:text-rose-300' : 'text-[var(--text-muted)]'}>{feedback}</span>
       {failed && <ActionButton variant="secondary" size="xs" tooltip={false} label={zh ? '重试' : 'Retry'} data-config-retry
         aria-label={zh ? '重试：' + label : 'Retry: ' + label} onClick={retry} />}

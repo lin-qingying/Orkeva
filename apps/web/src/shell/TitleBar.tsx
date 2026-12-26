@@ -129,7 +129,7 @@ export function TitleBar() {
         <div className="orkeva-titlebar-identity">
           <SidebarReveal />
 
-          <div className="orkeva-titlebar-breadcrumbs text-[12.5px]">
+          <div className="orkeva-titlebar-breadcrumbs text-ui-12-5px">
             {currentProject && (
               <div className="orkeva-titlebar-project-slot">
                 <ActionButton variant="ghost" size="xs" label={t('project.settings')}
@@ -161,12 +161,12 @@ export function TitleBar() {
         {/* Telemetry and actions can wrap without covering the identity row. */}
         <div className="orkeva-titlebar-actions">
           {isBlocked && (
-            <span role="status" className="whitespace-nowrap text-[11px] text-amber-600 dark:text-amber-400">
+            <span role="status" className="whitespace-nowrap text-ui-11px text-amber-600 dark:text-amber-400">
               {isZh ? '流程受阻' : 'Workflow blocked'}
             </span>
           )}
           {route.kind === 'task' && (taskTelemetry.totalTokens > 0 || costLabel) && (
-            <div className="tabular-nums hidden items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] sm:flex">
+            <div className="tabular-nums hidden items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-ui-10-5px text-[var(--text-muted)] sm:flex">
               <span>{formatTokens(taskTelemetry.totalTokens)}</span>
               {costLabel && (
                 <>
@@ -181,7 +181,7 @@ export function TitleBar() {
             <ActionButton commandId="showChanges" label={changesLabel} variant="secondary" disabled={!changes.enabled} touchTarget="comfortable"
               aria-label={changesLabel} description={changesSummary}
               onClick={() => void invokeShortcutCommand('showChanges')}
-              hintPlacement="below-end" className="tabular-nums relative font-mono text-[11px]"
+              hintPlacement="below-end" className="tabular-nums relative font-mono text-ui-11px"
               icon={<FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             >
               {hasDiff ? (

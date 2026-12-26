@@ -108,7 +108,7 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
   const menuCommand = openMenu && 'commandId' in openMenu ? openMenu.commandId : undefined;
 
   return <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-    <div role="tree" aria-label={t('kb.shortcutList')} className="min-w-0 py-0.5 text-[12px]">
+    <div role="tree" aria-label={t('kb.shortcutList')} className="min-w-0 py-0.5 text-ui-12px">
       {groups.map(group => {
         const key = categoryKey(group.id), isOpen = isExpanded(group.id);
         const Chevron = isOpen ? ChevronDown : ChevronRight;
@@ -163,7 +163,7 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                 <span className="flex min-w-0 items-center gap-1.5">
                   {primary?.macroIdentity ? <span className="min-w-0 flex-1" title={command.title}>
                     <span className="block break-words">{primary.macroIdentity.name}</span>
-                    <span className="block break-all text-[10px] text-[var(--text-muted)]">{primary.macroIdentity.identity}</span>
+                    <span className="block break-all text-ui-10px text-[var(--text-muted)]">{primary.macroIdentity.identity}</span>
                   </span> : <span className="min-w-0 truncate" title={command.title}>{command.title}</span>}
                   {!primary?.registered && <CircleAlert size={12} aria-label={t('kb.inactive')} className="shrink-0 text-amber-600 dark:text-amber-400" />}
                 </span>
@@ -176,7 +176,7 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
                     const capClasses = 'inline-flex min-w-0 max-w-full items-center overflow-hidden rounded px-0.5 ' +
                       (matching ? 'bg-[var(--accent-soft)]' : '');
                     return <span key={id} className="inline-flex min-w-0 max-w-full items-center gap-1">
-                      {index > 0 && <span aria-hidden className="text-[10px] text-[var(--text-muted)]">{t('kb.shortcutOr')}</span>}
+                      {index > 0 && <span aria-hidden className="text-ui-10px text-[var(--text-muted)]">{t('kb.shortcutOr')}</span>}
                       {row.editable ? <ActionButton type="button" variant="plain" data-keymap-binding={id}
                         data-keymap-match={matching || undefined}
                         label={t('kb.editSpecific', { command: command.title, shortcut: label })}
@@ -201,7 +201,7 @@ export function KeybindingTree({ ref, groups, filterKey, emphasizeMatches, openM
         </div>;
       })}
     </div>
-    {!groups.length && <div role="status" className="grid min-h-20 place-items-center px-3 text-center text-[12px] text-[var(--text-muted)]">
+    {!groups.length && <div role="status" className="grid min-h-20 place-items-center px-3 text-center text-ui-12px text-[var(--text-muted)]">
       {t('settings.keybindings.noMatches')}
     </div>}
   </div>;

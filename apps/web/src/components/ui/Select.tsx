@@ -118,7 +118,7 @@ export function Select({
         className={`flex w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 items-center justify-between gap-1.5 rounded-lg border bg-[var(--bg-input)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
           open ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
             : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
-        } ${size === 'xs' ? 'h-7 px-2.5 text-[11.5px]' : 'h-8 px-2.5 text-[12px]'}`}
+        } ${size === 'xs' ? 'h-7 px-2.5 text-ui-11-5px' : 'h-8 px-2.5 text-ui-12px'}`}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {prefix}
@@ -148,14 +148,14 @@ export function Select({
                   onMouseDown={event => event.preventDefault()}
                   onMouseEnter={() => setActiveValue(opt.value)}
                   onClick={() => choose(opt.value)}
-                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-ui-12px transition ${
                     highlighted ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)]'
                   } ${selected ? 'font-medium text-[var(--text-primary)]' : ''}`}
                 >
                   <span className="min-w-0">
                     <span className="block truncate">{opt.label}</span>
-                    {opt.hint && <span className="block truncate text-[10.5px] text-[var(--text-muted)]">{opt.hint}</span>}
+                    {opt.hint && <span className="block truncate text-ui-10-5px text-[var(--text-muted)]">{opt.hint}</span>}
                   </span>
                   {selected && <Check aria-hidden className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
                 </button>
@@ -163,7 +163,7 @@ export function Select({
             })}
           </div>
           {!options.length && <div className="p-2 text-center">
-            <p role="status" className="text-[11.5px] text-[var(--text-muted)]">{placeholder}</p>
+            <p role="status" className="text-ui-11-5px text-[var(--text-muted)]">{placeholder}</p>
             {emptyAction && <EmptyChoiceAction ref={emptyActionRef} label={emptyAction.label} layout="block"
               onClick={() => { if (popup.close(true)) emptyAction.onClick(); }} />}
           </div>}

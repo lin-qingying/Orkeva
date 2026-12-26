@@ -269,7 +269,7 @@ export function NewTaskWelcome() {
         <div className="mb-7 flex flex-col items-center text-center">
           <div className="flex items-center gap-2.5">
             <OrkevaMark size={28} className="shrink-0" />
-            <h1 className="text-[26px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+            <h1 className="text-ui-26px font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
               {isZh ? '今天想构建什么？' : 'What are we building today?'}
             </h1>
           </div>
@@ -312,7 +312,7 @@ export function NewTaskWelcome() {
                     : 'Review all uncommitted changes in this repository for bugs and edge cases.',
                 )
               }
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
           )}
 
           <ActionButton label={isZh ? '梳理项目架构' : 'Explore codebase'} variant="plain" icon={<Compass className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
@@ -324,7 +324,7 @@ export function NewTaskWelcome() {
                   : 'Explore and map the repository architecture, core directories, and main flow.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
           <ActionButton label={isZh ? '补充并运行测试' : 'Write & verify tests'} variant="plain" icon={<FlaskConical className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
@@ -335,7 +335,7 @@ export function NewTaskWelcome() {
                   : 'Audit test coverage, add unit tests for core modules, and verify them.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
           <ActionButton label={isZh ? '启动服务与预览' : 'Run & preview'} variant="plain" icon={<Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
@@ -346,12 +346,12 @@ export function NewTaskWelcome() {
                   : 'Create a live terminal node to start the dev server and connect a browser preview node.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
           <ActionButton label={openCanvasLabel} tooltip={false} variant="plain" size="xs"
             aria-busy={blankBusy || undefined} aria-disabled={openingBusy || undefined}
             onClick={() => void handleOpenBlankCanvas()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] aria-disabled:opacity-60">
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] aria-disabled:opacity-60">
             <Workflow aria-hidden="true" className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             <span>{openCanvasLabel}</span>
           </ActionButton>

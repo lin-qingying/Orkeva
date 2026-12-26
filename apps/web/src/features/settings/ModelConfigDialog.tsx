@@ -61,7 +61,7 @@ function ModelOptionChip({ text, label, pressed, onClick, mono, removable }: {
 }) {
   return (
     <ActionButton label={label ?? text} icon={removable && <X aria-hidden="true" className="h-2.5 w-2.5" />} iconPosition="after" variant="plain" aria-label={label} aria-pressed={pressed} onClick={onClick}
-      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 transition ${mono ? 'font-mono text-[11px]' : 'text-[11.5px]'} ${
+      className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 transition ${mono ? 'font-mono text-ui-11px' : 'text-ui-11-5px'} ${
         pressed
           ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
           : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -227,7 +227,7 @@ export function ModelConfigDialog({
       <div className="max-h-[74vh] space-y-5 overflow-y-auto p-5">
         {/* Top Metadata + Auto-Fill from Catalog */}
         <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
-          <div className="text-[11.5px] text-[var(--text-secondary)]">
+          <div className="text-ui-11-5px text-[var(--text-secondary)]">
             {isZh ? '元数据来源：' : 'Metadata source: '}
             <span className="font-mono text-[var(--text-primary)]">{draft.metadataSource}</span>
             {draft.releaseDate && (
@@ -281,12 +281,12 @@ export function ModelConfigDialog({
 
         {/* 1. Standard Input / Output Modalities */}
         <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[12px] font-medium text-[var(--text-primary)]">
+          <div className="text-ui-12px font-medium text-[var(--text-primary)]">
             {isZh ? '输入与输出模态（Modalities）' : 'Input & Output Modalities'}
           </div>
 
           <fieldset className="min-w-0">
-            <legend className="mb-2 text-[11px] text-[var(--text-muted)]">
+            <legend className="mb-2 text-ui-11px text-[var(--text-muted)]">
               {isZh ? '输入模态（Input）' : 'Input modalities'}
             </legend>
             <div className="flex flex-wrap gap-1.5">
@@ -297,7 +297,7 @@ export function ModelConfigDialog({
           </fieldset>
 
           <fieldset className="min-w-0">
-            <legend className="mb-2 text-[11px] text-[var(--text-muted)]">
+            <legend className="mb-2 text-ui-11px text-[var(--text-muted)]">
               {isZh ? '输出模态（Output）' : 'Output modalities'}
             </legend>
             <div className="flex flex-wrap gap-1.5">
@@ -310,7 +310,7 @@ export function ModelConfigDialog({
 
         {/* 2. Functional Capabilities */}
         <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[12px] font-medium text-[var(--text-primary)]">
+          <div className="text-ui-12px font-medium text-[var(--text-primary)]">
             {isZh ? '功能能力（Capabilities）' : 'Capabilities'}
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -329,7 +329,7 @@ export function ModelConfigDialog({
                 key={key}
                 className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2"
               >
-                <span id={capabilityLabelId + '-' + key} className="text-[11.5px] text-[var(--text-secondary)]">{label}</span>
+                <span id={capabilityLabelId + '-' + key} className="text-ui-11-5px text-[var(--text-secondary)]">{label}</span>
                 <Switch aria-labelledby={capabilityLabelId + '-' + key}
                   checked={Boolean(draft.capabilities[key])}
                   onChange={(val) =>
@@ -344,12 +344,12 @@ export function ModelConfigDialog({
         {/* 3. Configurable Reasoning Effort Levels & Budget */}
         {draft.capabilities.reasoning && (
           <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-            <div className="text-[12px] font-medium text-[var(--text-primary)]">
+            <div className="text-ui-12px font-medium text-[var(--text-primary)]">
               {isZh ? '思考强度档位配置（Reasoning Effort）' : 'Reasoning Effort Configuration'}
             </div>
 
             <fieldset className="min-w-0">
-              <legend className="mb-1.5 text-[11px] text-[var(--text-muted)]">
+              <legend className="mb-1.5 text-ui-11px text-[var(--text-muted)]">
                 {isZh ? '支持的思考强度档位' : 'Supported effort levels'}
               </legend>
               <div className="flex flex-wrap gap-1.5">
@@ -408,7 +408,7 @@ export function ModelConfigDialog({
 
         {/* 4. Context & Token Limits */}
         <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-          <div className="text-[12px] font-medium text-[var(--text-primary)]">
+          <div className="text-ui-12px font-medium text-[var(--text-primary)]">
             {isZh ? '上下文容量与 Token 上限' : 'Context & Token Limits'}
           </div>
           <div className="grid grid-cols-3 gap-2.5">
@@ -420,7 +420,7 @@ export function ModelConfigDialog({
 
         {/* 5. Pricing Quick View (Links to Dedicated Pricing Page) */}
         <div className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-          <div className="tabular-nums text-[12px] text-[var(--text-secondary)]">
+          <div className="tabular-nums text-ui-12px text-[var(--text-secondary)]">
             <span className="font-medium text-[var(--text-primary)]">
               {isZh ? '当前定价：' : 'Pricing: '}
             </span>
@@ -447,7 +447,7 @@ export function ModelConfigDialog({
 
         {testResult && (
           <div
-            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11.5px] ${
+            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-ui-11-5px ${
               testResult.ok
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
                 : 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-300'
@@ -461,7 +461,7 @@ export function ModelConfigDialog({
               )}
               <span className="truncate">{testResult.message}</span>
             </div>
-            <span className="tabular-nums shrink-0 font-mono text-[10.5px]">
+            <span className="tabular-nums shrink-0 font-mono text-ui-10-5px">
               {testResult.latencyMs}ms
             </span>
           </div>

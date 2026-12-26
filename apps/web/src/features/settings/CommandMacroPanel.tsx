@@ -143,7 +143,7 @@ export function CommandMacroPanel({ macros, save, bind, embedded = false }: {
       {recording && recordingDraft && <Button size="xs" onClick={() => { edit(); recordingOwner.cancel(recordingDraft.visit); }}>{zh ? '取消录制' : 'Cancel recording'}</Button>}
     </div>
     {recording && <p role="status">{zh ? '正在录制当前命令宏。停止或取消录制后可保存或舍弃草稿。' : 'Recording this macro. Stop or cancel recording, then save or discard the draft.'}</p>}
-    {selected && <p aria-hidden="true" className="break-all text-[11px] text-[var(--text-muted)]">{presentCommandMacro(selected, t).identity}</p>}
+    {selected && <p aria-hidden="true" className="break-all text-ui-11px text-[var(--text-muted)]">{presentCommandMacro(selected, t).identity}</p>}
     <label className="grid gap-1">{zh ? '宏名称' : 'Macro name'}<input className={compactFieldClassName()} value={name} maxLength={120} onChange={e => change('name', e.target.value)} /></label>
     <label className="grid gap-1">{zh ? '有序命令步骤（JSON）' : 'Ordered command steps (JSON)'}
       <textarea className={compactFieldClassName('min-h-20 font-mono')} value={steps} maxLength={65536} onChange={e => change('steps', e.target.value)}

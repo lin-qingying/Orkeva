@@ -10,7 +10,7 @@ export function DiffViewer({ diff }: { diff: string }) {
 
   if (blocks.length === 0) {
     return (
-      <ScrollableReadingRegion label={t('changes.diffContent')} resetKey={diff} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+      <ScrollableReadingRegion label={t('changes.diffContent')} resetKey={diff} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-ui-11px leading-relaxed text-[var(--text-secondary)]">
         <pre>{diff}</pre>
       </ScrollableReadingRegion>
     );
@@ -26,17 +26,17 @@ export function DiffViewer({ diff }: { diff: string }) {
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-              <span className="truncate font-mono text-[11.5px] font-medium text-[var(--text-primary)]">
+              <span className="truncate font-mono text-ui-11-5px font-medium text-[var(--text-primary)]">
                 {block.path}
               </span>
             </div>
-            <div className="tabular-nums flex shrink-0 items-center gap-1.5 font-mono text-[10.5px]">
+            <div className="tabular-nums flex shrink-0 items-center gap-1.5 font-mono text-ui-10-5px">
               <span className="text-emerald-500">+{block.additions}</span>
               <span className="text-rose-500">-{block.deletions}</span>
             </div>
           </div>
 
-          <ScrollableReadingRegion label={t('changes.fileDiffContent', { file: block.path })} resetKey={diff} className="py-1 font-mono text-[11px] leading-[1.55]">
+          <ScrollableReadingRegion label={t('changes.fileDiffContent', { file: block.path })} resetKey={diff} className="py-1 font-mono text-ui-11px leading-[1.55]">
             {block.lines.map((line, i) => {
               const style =
                 line.kind === 'hunk'

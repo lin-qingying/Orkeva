@@ -19,7 +19,7 @@ type Props = {
   onSaveInterval: (interval: number) => Promise<boolean>;
 };
 
-const control = 'h-8 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
+const control = 'h-8 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-ui-12px text-[var(--text-primary)] outline-none focus:border-[var(--accent)]';
 
 export function KeybindingPreferencesDialog(props: Props) {
   const { t } = useI18n();
@@ -50,7 +50,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
   };
   return <div className="max-h-[76dvh] space-y-3 overflow-auto p-5">
       {view === 'profile' ? <>
-        <label className="grid gap-1.5 text-[12px] text-[var(--text-secondary)]">
+        <label className="grid gap-1.5 text-ui-12px text-[var(--text-secondary)]">
           {t('kb.preset')}
           <select className={control} data-dialog-initial-focus disabled={pending} value={activeProfile ? activeProfile.presetId ?? '' : defaultPreset}
             onChange={e => { const value = e.target.value; void save(() => onChoosePreset(value ? value as KeymapPresetId : undefined)); }}>
@@ -64,7 +64,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
           if (!title || profiles.some(profile => profile.name === title)) { setError(t('kb.enterName')); return; }
           void save(() => onCreateProfile(title), true);
         }}>
-          <label className="grid gap-1.5 text-[12px] text-[var(--text-secondary)]">
+          <label className="grid gap-1.5 text-ui-12px text-[var(--text-secondary)]">
             {t('kb.newProfile')}
             <input className={control} maxLength={120} value={profileName} onChange={e => setProfileName(e.target.value)} />
           </label>
@@ -79,7 +79,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
         if (n === interval) { close(); return; }
         void save(() => onSaveInterval(n), true);
       }}>
-        <label className="grid gap-1.5 text-[12px] text-[var(--text-secondary)]">
+        <label className="grid gap-1.5 text-ui-12px text-[var(--text-secondary)]">
           {t('settings.keybindings.tapInterval')}
           <input className={control + ' w-28'} data-dialog-initial-focus required type="number" min={150} max={1500} step={1}
             value={delay} onChange={e => setDelay(e.target.value)} />
@@ -89,6 +89,6 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
           <Button type="submit" variant="primary" disabled={pending}>{t('common.save')}</Button>
         </div>
       </EditorForm>}
-      {error && <p role="alert" className="text-[11px] text-rose-500 dark:text-rose-300">{error}</p>}
+      {error && <p role="alert" className="text-ui-11px text-rose-500 dark:text-rose-300">{error}</p>}
   </div>;
 }

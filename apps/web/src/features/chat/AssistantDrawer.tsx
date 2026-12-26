@@ -18,7 +18,7 @@ export function AssistantDrawer() {
     <section data-assistant-drawer="" className="flex h-full flex-col bg-[var(--bg-panel)]">
       {/* Compact Companion Drawer Header */}
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5">
-        <div className="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+        <div className="min-w-0 truncate text-ui-12-5px font-semibold text-[var(--text-primary)]">
           {t('assistant.title')}
         </div>
         <div className="flex shrink-0 items-center gap-1">

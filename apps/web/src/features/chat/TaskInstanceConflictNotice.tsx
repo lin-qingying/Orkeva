@@ -22,7 +22,7 @@ export function TaskInstanceConflictNotice() {
   };
   const label = isZh ? '重新打开任务' : 'Reopen task';
   return <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2">
-    <p role="alert" className="min-w-0 flex-1 basis-48 break-words text-[12px] text-[var(--text-primary)]">
+    <p role="alert" className="min-w-0 flex-1 basis-48 break-words text-ui-12px text-[var(--text-primary)]">
       {isZh
         ? '任务实例已变更。原草稿仍在旧任务内，已禁止发送；如需保留其文本，请先手动复制。重新打开任务将加载新记录，不会移交或自动重发原草稿。'
         : 'This task was replaced. Sending is blocked and your previous draft remains in the old task. Copy any text you want to keep before reopening. Reopening loads the current record without transferring or resending the draft.'}

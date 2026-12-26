@@ -55,10 +55,10 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
             <GitFork className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+            <div className="truncate text-ui-12-5px font-semibold text-[var(--text-primary)]">
               {node.title}
             </div>
-            <div className="font-mono text-[10px] text-amber-500">
+            <div className="font-mono text-ui-10px text-amber-500">
               {ds?.decidedAt !== undefined
                 ? isZh
                   ? '已拍板'
@@ -73,7 +73,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
       </div>
 
       <div className="nodrag nopan space-y-2 px-3.5 pb-3" onClick={(e) => e.stopPropagation()}>
-        <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+        <p className="text-ui-11-5px leading-relaxed text-[var(--text-secondary)]">
           {ds?.question || node.prompt}
         </p>
 
@@ -104,16 +104,16 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-[11.5px] font-medium">
+                    <div className="flex items-center gap-1.5 text-ui-11-5px font-medium">
                       <span>{opt.label}</span>
                       {opt.recommended && (
-                        <span id={description + '-recommended'} className="rounded bg-emerald-500/15 px-1 py-0.2 font-mono text-[9.5px] text-emerald-500">
+                        <span id={description + '-recommended'} className="rounded bg-emerald-500/15 px-1 py-0.2 font-mono text-ui-9-5px text-emerald-500">
                           {isZh ? '推荐' : 'Rec'}
                         </span>
                       )}
                     </div>
                     {opt.description && (
-                      <div id={description} className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">
+                      <div id={description} className="mt-0.5 text-ui-10-5px text-[var(--text-muted)]">
                         {opt.description}
                       </div>
                     )}
@@ -140,7 +140,7 @@ export function DecisionNode({ node, highlightState, isShaking }: Props) {
               value={customInput}
               onChange={(e) => setCustomInput(e.target.value)}
               placeholder={isZh ? '或输入你的自定义决定…' : 'Or type a custom decision…'}
-              className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 text-[11.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+              className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 text-ui-11-5px text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
             />
             <IconButton
               type="submit"

@@ -117,7 +117,7 @@ export function InlineRename({ session, label }: {
           if (decision === 'activate') commit('explicit');
         } else if (event.key === 'Escape' && consumeOwnedEscape(event)) session.control.cancel();
       }}
-      className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)] aria-invalid:ring-red-500"
+      className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-ui-12px text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)] aria-invalid:ring-red-500"
     />
     {saving && <span role="status" className="inline-flex shrink-0 items-center">
       <span aria-hidden="true" className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />

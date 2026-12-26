@@ -101,13 +101,13 @@ export function EdgePopover({ canvasSize, canvasTop = 0, viewportFrame, navigati
       className={`orkeva-dialog-in ${fit.mode === 'viewport' ? 'fixed z-[35]' : 'absolute z-30'} flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]`}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+        <div className="flex min-w-0 items-center gap-1.5 text-ui-12px font-medium text-[var(--text-primary)]">
           <span className="truncate">{src?.title ?? edge.source}</span>
           <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
           <span className="truncate">{dst?.title ?? edge.target}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span aria-hidden="true" className="whitespace-nowrap text-[10.5px] text-[var(--text-secondary)]">
+          <span aria-hidden="true" className="whitespace-nowrap text-ui-10-5px text-[var(--text-secondary)]">
             {t(enabled ? 'inspector.edgeEnabled' : 'inspector.edgeDisabled')}
           </span>
           <span id={enableLabelId} className="sr-only">{t('inspector.edgeEnableSwitch')}</span>
@@ -128,14 +128,14 @@ export function EdgePopover({ canvasSize, canvasTop = 0, viewportFrame, navigati
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
         <EdgeKindChoices edgeId={edge.id} kind={edge.edgeKind ?? 'context'} />
 
-        {reservedOrder && <p className="text-[11px] text-[var(--text-muted)]">
+        {reservedOrder && <p className="text-ui-11px text-[var(--text-muted)]">
           {isZh ? '以下是底层连线的配置，不是本次等待会传递的材料。更改配置会使计划需要重新确认。'
             : 'These settings describe the underlying edge, not input from the wait. Changing them requires fresh approval.'}
         </p>}
         <EdgePayloadModeChoices edgeId={edge.id} mode={edge.payloadMode} />
 
         {contextNotice && (
-          <p id={contextNoticeId} className="text-[11px] text-[var(--text-muted)]">{contextNotice}</p>
+          <p id={contextNoticeId} className="text-ui-11px text-[var(--text-muted)]">{contextNotice}</p>
         )}
 
         {src && dst && <EdgeBindingPreview key={JSON.stringify([activeTaskId, edge.id, src.id, dst.id])} source={src} target={dst} isZh={isZh} />}
@@ -145,25 +145,25 @@ export function EdgePopover({ canvasSize, canvasTop = 0, viewportFrame, navigati
             graph={graph} edgeId={edge.id} isZh={isZh} />
         )}
 
-        {reviewDocument && <p className="text-[11px] text-[var(--text-secondary)]">
+        {reviewDocument && <p className="text-ui-11px text-[var(--text-secondary)]">
           {reviewDocumentEdgeLabels(reviewDocument, isZh).notice}
         </p>}
 
-        {reservedOrder && <p className="text-[11px] text-[var(--text-secondary)]">
+        {reservedOrder && <p className="text-ui-11px text-[var(--text-secondary)]">
           {isZh ? '已设为仅等本批验证成功，不传内容；运行前核对连线。' : 'Configured to wait for Verify success in this batch without content. The link is checked before running.'}
         </p>}
-        {reservedProof && <p className="text-[11px] text-[var(--text-secondary)]">
+        {reservedProof && <p className="text-ui-11px text-[var(--text-secondary)]">
           {isZh ? '本批验证结果 → 审查：运行时按已确认计划绑定。此处不预览上次结果。'
             : 'Verify result → Review: bound in the approved batch. No past result is previewed here.'}
         </p>}
         {extracted && (
           <div>
-            <div className="mb-1 flex justify-between text-[11px] text-[var(--text-muted)]">
+            <div className="mb-1 flex justify-between text-ui-11px text-[var(--text-muted)]">
               <span>{t('inspector.edgePayload')}</span>
               <span className="tabular-nums font-mono">{formatTokens(extracted.tokens)}</span>
             </div>
             <ScrollableReadingRegion label={t('inspector.edgePayload')} resetKey={JSON.stringify([graph.id, graph.createdAt, edge.id, edge.payloadMode])}
-              className="max-h-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+              className="max-h-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 font-mono text-ui-10-5px text-[var(--text-secondary)]">
               <pre className="whitespace-pre-wrap">{extracted.content}</pre>
             </ScrollableReadingRegion>
           </div>

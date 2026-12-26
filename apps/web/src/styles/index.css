@@ -3,3 +3,29 @@
 @import "@xyflow/react/dist/style.css";
 @import "./tokens.css";
 @import "./animations.css";
+
+/* Workbench typography: the suffix is its default 14px-root reference
+ * size, not a fixed pixel size. All glyphs follow the existing root
+ * preference (13 / 14 / 15.5px); spacing, icons, handles and borders keep
+ * their own geometry. Static tokens are also consumed in semantic canvas
+ * and TitleBar CSS, not just generated text utilities. */
+@theme static {
+  --text-ui-9px: calc(9rem / 14);
+  --text-ui-9-5px: calc(9.5rem / 14);
+  --text-ui-10px: calc(10rem / 14);
+  --text-ui-10-5px: calc(10.5rem / 14);
+  --text-ui-11px: calc(11rem / 14);
+  --text-ui-11-5px: calc(11.5rem / 14);
+  --text-ui-12px: calc(12rem / 14);
+  --text-ui-12-5px: calc(12.5rem / 14);
+  --text-ui-13px: calc(13rem / 14);
+  --text-ui-13-5px: calc(13.5rem / 14);
+  --text-ui-14px: calc(14rem / 14);
+  --text-ui-14-5px: calc(14.5rem / 14);
+  --text-ui-15px: calc(15rem / 14);
+  --text-ui-20px: calc(20rem / 14);
+  --text-ui-24px: calc(24rem / 14);
+  --text-ui-26px: calc(26rem / 14);
+  --text-ui-36px: calc(36rem / 14);
+  --text-ui-42px: calc(42rem / 14);
+}

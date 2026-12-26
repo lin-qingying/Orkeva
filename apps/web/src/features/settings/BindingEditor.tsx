@@ -270,7 +270,7 @@ export function BindingEditor({
               change(index, key);
               setSpecial(null);
             }}
-            className="cursor-pointer rounded px-2 py-1 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+            className="cursor-pointer rounded px-2 py-1 text-left text-ui-12px text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
             {key === 'Escape' ? 'Esc' : key}
           </Button>)}
         </div>}
@@ -282,7 +282,7 @@ export function BindingEditor({
     <Dialog open onClose={dismiss} onEscape={close} ariaLabel={title} closeLabel={t('common.close')}
       nested dismissDisabled={saving} returnFocus={opener.current} title={title} maxWidthClass="max-w-[460px]">
       <div className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto px-5 py-3.5">
-        <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-[12px] outline-none">
+        <p tabIndex={-1} data-dialog-initial-focus className="mb-3 flex min-w-0 flex-wrap items-baseline gap-x-1 text-ui-12px outline-none">
           <span className={'font-medium text-[var(--text-primary)]' +
             (macroBindingId(initial) !== undefined ? ' min-w-0 [overflow-wrap:anywhere]' : '')}>
             {commandLabel && commandLabel !== initial.commandId ? commandLabel : nameFor(initial)}
@@ -293,7 +293,7 @@ export function BindingEditor({
         <div className="space-y-2">
           {renderStroke(0, firstLabel)}
           <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-3">
-            <label className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap text-[12px] text-[var(--text-primary)] has-[:disabled]:opacity-50">
+            <label className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap text-ui-12px text-[var(--text-primary)] has-[:disabled]:opacity-50">
               <input type="checkbox" className="accent-[var(--accent)]"
                 title={zh ? '两段分别录制；同一段内快速重复按键会成为连击。' : 'Record two separate strokes; rapid repeats in a single-stroke shortcut form a tap gesture.'}
                 checked={secondEnabled} disabled={saving || (!secondEnabled && !canEnableSecond)}
@@ -303,11 +303,11 @@ export function BindingEditor({
             {renderStroke(1, secondLabel, secondEnabled)}
           </div>
         </div>
-        {reserved && <div role="status" className="mt-3 flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/6 px-2.5 py-2 text-[12px] text-amber-700 dark:text-amber-300">
+        {reserved && <div role="status" className="mt-3 flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/6 px-2.5 py-2 text-ui-12px text-amber-700 dark:text-amber-300">
           <AlertTriangle size={14} aria-hidden />{zh ? '系统保留此组合键。' : 'This shortcut is reserved by the system.'}
         </div>}
         {overlaps.length > 0 && <section aria-live="polite" className="mt-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)]/35 px-2.5 py-2">
-          <h3 className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+          <h3 className="flex items-center gap-1.5 text-ui-12px font-medium text-[var(--text-primary)]">
             <AlertTriangle size={13} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
             {hasAssignedShortcut ? (zh ? '已分配给：' : 'Already assigned to:') : (zh ? '可能冲突：' : 'Potential conflicts:')}
           </h3>
@@ -320,7 +320,7 @@ export function BindingEditor({
                 (zh ? '可能的布局冲突' : 'Possible layout conflict') :
                 t(hit.type === 'prefix' ? 'kb.conflictPrefix' : hit.type === 'order' ? 'kb.conflictOrder' :
                   hit.type === 'phase' ? 'kb.conflictPhase' : hit.type === 'release' ? 'kb.conflictRelease' : 'kb.conflictConditional');
-              return <li key={hit.id} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[11.5px] leading-4.5">
+              return <li key={hit.id} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-ui-11-5px leading-4.5">
                 <span className="text-[var(--text-primary)]">{nameFor(binding)}</span>
                 <span className="text-[var(--text-muted)]">{group}</span>
                 {relation && <span className="text-[var(--text-muted)]">· {relation}</span>}
@@ -328,13 +328,13 @@ export function BindingEditor({
             })}
           </ul>
         </section>}
-        {(error || failed) && <p role="alert" className="mt-3 text-[12px] text-rose-500">{error || t('kb.saveFailed')}</p>}
+        {(error || failed) && <p role="alert" className="mt-3 text-ui-12px text-rose-500">{error || t('kb.saveFailed')}</p>}
         <div className="mt-3 border-t border-[var(--border-subtle)] pt-2">
           <ActionButton label={zh ? '高级' : 'Advanced'} icon={<ChevronRight size={13} aria-hidden className={showAdvanced ? 'rotate-90' : ''} />} variant="plain" type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(open => !open)}
-            className="inline-flex items-center gap-1.5 rounded text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
+            className="inline-flex items-center gap-1.5 rounded text-ui-11-5px text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]">
             {zh ? '高级' : 'Advanced'}{!showAdvanced && visibleSteps.length > 2 && <span className="text-[var(--text-muted)]">· +{visibleSteps.length - 2}</span>}
           </ActionButton>
-          {showAdvanced && <div className="mt-3 space-y-3 text-[12px]">
+          {showAdvanced && <div className="mt-3 space-y-3 text-ui-12px">
             <div className="space-y-2">
               {visibleSteps.slice(2).map((_step, index) => (
                 <div key={index + 2} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
@@ -351,7 +351,7 @@ export function BindingEditor({
               <input className={compactFieldClassName('font-mono')} value={displayExpression} maxLength={256} title={t('kb.grammar')}
                 onChange={e => { setRaw(e.target.value); setFailed(false); }} placeholder="Hold:500:Space" />
             </label>
-            <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
+            <div className="flex flex-wrap gap-x-4 gap-y-2 text-ui-11-5px">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={physical} onChange={e => setPhysical(e.target.checked)} />{zh ? '物理键位' : 'Physical key codes'}</label>
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
@@ -366,7 +366,7 @@ export function BindingEditor({
             <label className="grid gap-1">{zh ? '参数（JSON）' : 'Arguments (JSON)'}
               <textarea className={compactFieldClassName('min-h-14 font-mono')} maxLength={8192} value={args} onChange={e => setArgs(e.target.value)} />
             </label>
-            <div className="flex flex-wrap gap-x-4 gap-y-2 text-[11.5px]">
+            <div className="flex flex-wrap gap-x-4 gap-y-2 text-ui-11-5px">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={typing} onChange={e => setTyping(e.target.checked)} />{zh ? '编辑文本时允许' : 'Allow while typing'}</label>
               {!pickerCommand && <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={modal} onChange={e => setModal(e.target.checked)} />{zh ? '对话框中允许' : 'Allow in dialogs'}</label>}
             </div>

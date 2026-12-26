@@ -319,12 +319,12 @@ export function Dialog({
           <div className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5">
             <div className="min-w-0">
               {title && (
-                <h2 id={id + '-title'} className="truncate text-[14.5px] font-semibold text-[var(--text-primary)]">
+                <h2 id={id + '-title'} className="truncate text-ui-14-5px font-semibold text-[var(--text-primary)]">
                   {title}
                 </h2>
               )}
               {description && (
-                <p id={id + '-description'} className="mt-0.5 truncate text-[12px] text-[var(--text-muted)]">
+                <p id={id + '-description'} className="mt-0.5 truncate text-ui-12px text-[var(--text-muted)]">
                   {description}
                 </p>
               )}

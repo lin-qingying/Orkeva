@@ -63,7 +63,7 @@ function NetworkDraftInput({ id, label, field, placeholder, min, max }: {
       ? <Input {...props} value={field.text} onChange={event => field.change(event.currentTarget.value)} />
       : <NumberInput {...props} min={min} max={max} draft={{ text: field.text, badInput: field.badInput }}
           onDraftChange={next => field.change(next.text, next.badInput)} />}
-    {field.failed && <div id={failureId} role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
+    {field.failed && <div id={failureId} role="alert" className="mt-1 text-ui-11px text-rose-600 dark:text-rose-300">
       {t('settings.network.fieldSaveFailed', { field: label })}
     </div>}
   </>;
@@ -223,7 +223,7 @@ export function NetworkSection() {
           />
           {probeResult && (
             <div role={probeResult.ok ? 'status' : 'alert'}
-              className={`rounded-lg border px-3 py-2 text-[11.5px] ${
+              className={`rounded-lg border px-3 py-2 text-ui-11-5px ${
                 probeResult.ok
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
                   : 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-300'
@@ -240,14 +240,14 @@ export function NetworkSection() {
                     ? probeResult.httpStatus !== undefined ? `HTTP ${probeResult.httpStatus}` : t('settings.network.probeReachable')
                     : t('settings.network.probeFailed')}</span>
                 </div>
-                {probeResult.latencyMs !== undefined && <span className="tabular-nums shrink-0 font-mono text-[10.5px]">
+                {probeResult.latencyMs !== undefined && <span className="tabular-nums shrink-0 font-mono text-ui-10-5px">
                   {probeResult.latencyMs}ms
                 </span>}
               </div>
-              {probeResult.origin && <div className="mt-1 break-all font-mono text-[10.5px] opacity-80">
+              {probeResult.origin && <div className="mt-1 break-all font-mono text-ui-10-5px opacity-80">
                 {t('settings.network.probeResultTarget', { target: probeResult.origin })}
               </div>}
-              {probeResult.proxyOrigin !== undefined && <div className="mt-1 break-all font-mono text-[10.5px] opacity-80">
+              {probeResult.proxyOrigin !== undefined && <div className="mt-1 break-all font-mono text-ui-10-5px opacity-80">
                 {probeResult.proxyOrigin === null
                   ? t('settings.network.directConn')
                   : t('settings.network.viaProxy', { proxy: probeResult.proxyOrigin })}

@@ -135,7 +135,8 @@
   --card-pad: 0.72rem;
 }
 
-/* Scale root rem smoothly instead of non-standard `body { zoom }` which corrupts canvas/portal coordinates */
+/* Keep the existing root rem scale; shared workbench typography tokens are
+ * calibrated to this 14px default. Avoid body zoom, which breaks coordinates. */
 :root[data-font-scale='sm'] {
   font-size: 13px;
 }

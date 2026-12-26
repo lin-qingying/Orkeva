@@ -10,7 +10,7 @@ export function ReviewDocumentEdgeBadge({ presentation, isZh }: Props) {
   const Icon = unavailable ? AlertTriangle : LockKeyhole;
   return (
     <span aria-hidden="true" data-review-document-edge-badge={presentation.status}
-      className={`pointer-events-none flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] font-medium tabular-nums ${unavailable
+      className={`pointer-events-none flex shrink-0 items-center gap-1 whitespace-nowrap text-ui-10px font-medium tabular-nums ${unavailable
         ? 'text-amber-700 dark:text-amber-300'
         : 'text-[var(--text-secondary)]'}`}>
       <Icon aria-hidden="true" className="h-2.5 w-2.5" />

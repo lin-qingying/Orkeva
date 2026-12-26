@@ -530,7 +530,7 @@ function WorkspacePathPickerSession({
         <div className="grid size-8 shrink-0 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--accent-soft)] text-[var(--accent)]">
           <TitleIcon size={17} aria-hidden />
         </div>
-        <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold tracking-tight">{title}</h2>
+        <h2 className="min-w-0 flex-1 truncate text-ui-15px font-semibold tracking-tight">{title}</h2>
         <IconButton commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} shortcutDisabled={escapeRestoresAddress}
           hintPlacement="before" hintConstraint="picker" hintVariant="compact" label={t('common.close')} icon={<X size={17} />} onClick={close} />
       </header>
@@ -582,7 +582,7 @@ function WorkspacePathPickerSession({
                     setSingleSelection(null);
                     setChooseError(undefined);
                   }}
-                  className="w-full bg-transparent px-1.5 font-mono text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+                  className="w-full bg-transparent px-1.5 font-mono text-ui-12px outline-none placeholder:text-[var(--text-muted)]" />
                 {hint}
               </>}
             </ShortcutAffordance>
@@ -598,7 +598,7 @@ function WorkspacePathPickerSession({
       <div className="mx-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] @min-[620px]:mx-5 @min-[620px]:flex-row">
         {listing?.locations.length ? <nav aria-label={t('workspacePicker.places')}
           className="flex shrink-0 gap-1 overflow-auto border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-1.5 @min-[620px]:w-[150px] @min-[620px]:flex-col @min-[620px]:border-r @min-[620px]:border-b-0 @min-[620px]:p-2.5">
-          <span aria-hidden className="hidden px-2 pt-1 pb-1.5 text-[10.5px] font-semibold text-[var(--text-muted)] @min-[620px]:block">{t('workspacePicker.places')}</span>
+          <span aria-hidden className="hidden px-2 pt-1 pb-1.5 text-ui-10-5px font-semibold text-[var(--text-muted)] @min-[620px]:block">{t('workspacePicker.places')}</span>
           {listing.locations.map(location => {
             const Icon = placeIcon(location.kind);
             const selected = !navigationLoading && location.path === listing.path;
@@ -606,7 +606,7 @@ function WorkspacePathPickerSession({
             return <ActionButton key={location.kind + ':' + location.path} type="button" variant="plain" label={label}
               tooltipDetail={location.path} icon={<Icon size={14} className={'shrink-0 ' + (selected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')} />}
               touchTarget="comfortable" onClick={() => navigate(location.path, true)} disabled={choosing} aria-current={selected ? 'location' : undefined}
-              className={'flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[12px] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-40 ' +
+              className={'flex h-8 min-w-0 shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-ui-12px enabled:hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-40 ' +
                 (selected ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}>
               <span className="max-w-32 truncate">{label}</span>
             </ActionButton>;
@@ -625,7 +625,7 @@ function WorkspacePathPickerSession({
                     <input ref={filterInput} aria-label={filterLabel} {...triggerProps} placeholder={filterLabel} type="text"
                       value={request.query} maxLength={256} onChange={event => browseCurrent({ query: event.target.value, delay: 160 })}
                       disabled={!searchAvailable || choosing} autoComplete="off"
-                      className="w-full bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]" />
+                      className="w-full bg-transparent text-ui-12px outline-none placeholder:text-[var(--text-muted)]" />
                     {hint}
                   </>}
                 </ShortcutAffordance>
@@ -638,7 +638,7 @@ function WorkspacePathPickerSession({
               onClick={() => browseCurrent({ showHidden: !request.showHidden })} />
           </div>
 
-          {notice && <div id={id + '-location-error'} role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-500/20 bg-rose-500/8 px-3 py-2 text-[12px] text-rose-600 dark:text-rose-200">
+          {notice && <div id={id + '-location-error'} role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-500/20 bg-rose-500/8 px-3 py-2 text-ui-12px text-rose-600 dark:text-rose-200">
             <span className="min-w-0 flex-1">{notice}</span>
             {error && !chooseError && !selectionError && <Button size="xs" variant="ghost" onClick={() => run({ ...request, delay: undefined, refresh: false, restored: false }, Boolean(request.initial || request.updateAddress || request.offset))}>
               {t('workspacePicker.tryAgain')}
@@ -646,7 +646,7 @@ function WorkspacePathPickerSession({
           </div>}
 
           {previousListing && listing && <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5">
-            <span className="min-w-0 flex-1 truncate text-[11.5px] text-[var(--text-muted)]" title={listing.path}>
+            <span className="min-w-0 flex-1 truncate text-ui-11-5px text-[var(--text-muted)]" title={listing.path}>
               {t('workspacePicker.previousFolder', { name: basename(listing.path) })}
             </span>
             <ActionButton size="xs" variant="ghost" className="relative" commandId="filePicker.cancel" scope={FILE_PICKER_SCOPE} label={t('workspacePicker.returnToFolder')}
@@ -655,7 +655,7 @@ function WorkspacePathPickerSession({
             </ActionButton>
           </div>}
           <div ref={scroller} className="min-h-0 flex-1 overflow-auto overscroll-contain">
-            <div data-picker-table-header className="sticky top-0 z-10 grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-muted)] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px]">
+            <div data-picker-table-header className="sticky top-0 z-10 grid h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-ui-11px font-medium text-[var(--text-muted)] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px]">
               <ActionButton type="button" variant="plain" label={t(request.sort === 'name-asc' ? 'workspacePicker.nameAsc' : 'workspacePicker.nameDesc')}
                 onClick={() => browseCurrent({ sort: request.sort === 'name-asc' ? 'name-desc' : 'name-asc' })}
                 disabled={!searchAvailable || choosing} icon={<SortIcon size={11} />} iconPosition="after"
@@ -697,7 +697,7 @@ function WorkspacePathPickerSession({
                     onDoubleClick={() => {
                       if (!multiple && entry.kind === 'file') activate(entry);
                     }}
-                    className={'relative grid min-h-[34px] min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_14px] items-center gap-2 rounded-md px-1.5 text-[12.5px] @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px] ' +
+                    className={'relative grid min-h-[34px] min-w-0 cursor-pointer select-none grid-cols-[minmax(0,1fr)_14px] items-center gap-2 rounded-md px-1.5 text-ui-12-5px @min-[515px]:grid-cols-[minmax(0,1fr)_80px_14px] ' +
                       (selected ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]' : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]') +
                       (keyboardActive ? ' ring-1 ring-inset ring-transparent group-focus-visible/list:ring-[var(--accent)]' : '') +
                       (!canConfirm ? ' cursor-default opacity-55' : '')}>
@@ -714,7 +714,7 @@ function WorkspacePathPickerSession({
                       <Icon size={16} aria-hidden className={'shrink-0 ' + color + (entry.hidden ? ' opacity-65' : '')} />
                       <span className={'min-w-0 truncate ' + (selected ? 'font-medium' : '')}>{entry.name}</span>
                     </span>
-                    <span aria-hidden className="hidden min-w-0 truncate text-[11px] text-[var(--text-muted)] @min-[515px]:block">{kind}</span>
+                    <span aria-hidden className="hidden min-w-0 truncate text-ui-11px text-[var(--text-muted)] @min-[515px]:block">{kind}</span>
                     <span aria-hidden className="text-[var(--text-muted)]">
                       {entry.kind === 'directory' && <ChevronRight size={13} />}
                     </span>
@@ -725,18 +725,18 @@ function WorkspacePathPickerSession({
               </div>}
             </ShortcutAffordance>
             {status && <div role="status" aria-live="polite" title={navigationLoading ? request.path : undefined}
-              className={'flex items-center gap-2 px-3 text-[12px] text-[var(--text-muted)] ' +
+              className={'flex items-center gap-2 px-3 text-ui-12px text-[var(--text-muted)] ' +
                 (navigationLoading ? 'min-h-24 justify-center' : 'pb-4')}>
               <LoaderCircle size={14} aria-hidden className="shrink-0 animate-spin text-[var(--accent)]" /><span className="truncate">{status}</span>
             </div>}
-            {empty && <div className="grid place-items-center gap-2 px-4 py-6 text-center text-[12px] text-[var(--text-muted)]" role="status">
+            {empty && <div className="grid place-items-center gap-2 px-4 py-6 text-center text-ui-12px text-[var(--text-muted)]" role="status">
               {request.query.trim() ? <Search size={21} aria-hidden /> : <FolderOpen size={21} aria-hidden />}
               {t(request.query.trim() ? 'workspacePicker.noMatches' : 'workspacePicker.empty')}
             </div>}
           </div>
 
           {listing && !navigationLoading && !previousListing && (listing.nextOffset !== null || partial) && (
-            <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3 text-[11px] text-[var(--text-muted)]">
+            <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3 text-ui-11px text-[var(--text-muted)]">
               <span>{partial ? t('workspacePicker.partial') : ''}</span>
               {listing.nextOffset !== null && <Button size="xs" variant="ghost" disabled={choosing || busy}
                 onClick={() => run({ path: listing.path, query: request.query, showHidden: request.showHidden, sort: request.sort, offset: listing.nextOffset! }, true)}>
@@ -749,11 +749,11 @@ function WorkspacePathPickerSession({
 
       <footer className="flex min-h-[60px] shrink-0 items-center justify-end gap-2 px-3 @min-[620px]:px-5">
         <div className="mr-auto flex min-w-0 items-center gap-2">
-          {detail ? <span id={id + '-selection'} title={target} className="flex min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px]">
+          {detail ? <span id={id + '-selection'} title={target} className="flex min-w-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-ui-11px">
             {multiple ? <Check size={13} aria-hidden className="shrink-0 text-[var(--accent)]" /> :
               <TitleIcon size={13} aria-hidden className="shrink-0 text-[var(--accent)]" />}
             <span className="truncate">{detail}</span>
-          </span> : <span className="truncate text-[11.5px] text-[var(--text-muted)]">
+          </span> : <span className="truncate text-ui-11-5px text-[var(--text-muted)]">
             {navigationLoading ? '' : addressUnresolved || view.error ? t('workspacePicker.addressUnresolved') : t('workspacePicker.itemCount', { count: entries.length })}
           </span>}
           {multiple && many.length > 0 && <IconButton label={t('workspacePicker.clearSelection')} icon={<X size={13} />}

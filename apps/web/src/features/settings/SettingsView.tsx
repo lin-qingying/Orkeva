@@ -65,12 +65,12 @@ export function SettingsView() {
         className="h-[680px] max-h-[86vh] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] outline-none">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3 sm:px-6">
-            <h2 ref={heading} tabIndex={-1} className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+            <h2 ref={heading} tabIndex={-1} className="text-ui-14-5px font-semibold text-[var(--text-primary)]">
               {activeNav.label}
             </h2>
 
             <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+              <div className="flex items-center gap-1.5 text-ui-11-5px text-[var(--text-muted)]">
                 {syncStatus === 'saving' && (
                   <>
                     <Loader2 className="h-3 w-3 animate-spin" />

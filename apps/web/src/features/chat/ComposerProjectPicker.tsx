@@ -128,7 +128,7 @@ export function ComposerProjectPicker({
           role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}
           aria-activedescendant={active && optionId(active.project.id)}
           autoComplete="off" spellCheck={false}
-          className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]"
+          className="min-w-0 flex-1 bg-transparent text-ui-12px outline-none placeholder:text-[var(--text-muted)]"
           value={query} onChange={event => { setQuery(event.target.value); setActiveId(null); }}
           {...composition.bindings}
           onKeyDown={handleSearchKeys}
@@ -144,24 +144,24 @@ export function ComposerProjectPicker({
               <button key={project.id} id={optionId(project.id)} type="button" role="option" aria-selected={selected} tabIndex={-1}
                 title={title} onMouseDown={event => event.preventDefault()} onClick={() => onSelect(project.id)}
                 onPointerMove={event => { if (event.pointerType === 'mouse') setActiveId(project.id); }}
-                className={'flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-[12px] transition-colors ' +
+                className={'flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-ui-12px transition-colors ' +
                   (highlighted ? 'bg-[var(--bg-active)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]')}>
                 <Folder size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
                 <span className={'min-w-0 flex-1 truncate ' + (selected ? 'font-medium text-[var(--text-primary)]' : '')}>{project.name}</span>
-                {pathLabel && <span className="max-w-[47%] min-w-0 truncate text-[10.5px] text-[var(--text-muted)]">{pathLabel}</span>}
+                {pathLabel && <span className="max-w-[47%] min-w-0 truncate text-ui-10-5px text-[var(--text-muted)]">{pathLabel}</span>}
                 {selected && <Check size={13} aria-hidden className="shrink-0 text-[var(--text-primary)]" />}
               </button>
             );
           })}
         </div>
         <ProjectListFeedback retryRef={retry} focusAfterRetry={() => search.current?.focus({ preventScroll: true })} />
-        {loadStatus === 'ready' && !options.length && <div role="status" className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+        {loadStatus === 'ready' && !options.length && <div role="status" className="px-2 py-1.5 text-ui-11px text-[var(--text-muted)]">
           {projects.length ? (zh ? '未找到项目' : 'No matching projects') : (zh ? '暂无项目' : 'No projects yet')}
         </div>}
       </div>
       <div className="shrink-0 border-t border-[var(--border-subtle)] p-1">
         <ActionButton label={zh ? '新建项目' : 'New project'} variant="plain" icon={<Plus size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />} ref={create} type="button" onClick={onCreate}
-          className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]" />
+          className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md px-2 text-left text-ui-12px text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)]" />
       </div>
     </div>
   );

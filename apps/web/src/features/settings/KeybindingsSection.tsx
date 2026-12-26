@@ -448,11 +448,11 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       <ActionButton variant="plain" label={t('kb.schemeLabel', { name: schemeAccessible })} aria-label={t('kb.schemeLabel', { name: schemeAccessible })}
         aria-haspopup="menu" aria-expanded={menu?.type === 'profile'} aria-controls={menu?.type === 'profile' ? menuId : undefined}
         onClick={e => openMenu('profile', menuAnchor(e.currentTarget, false, e.nativeEvent))}
-        className="flex h-8 min-w-0 max-w-[58%] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]">
+        className="flex h-8 min-w-0 max-w-[58%] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2 text-ui-12px hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-[var(--accent)]">
         <Layers size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
         <span className="truncate">{schemeLabel}</span>
       </ActionButton>
-      {activeProfile && <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-muted)]" title={t('kb.basedOn', { preset: inheritedScheme })}>
+      {activeProfile && <span className="min-w-0 flex-1 truncate text-ui-11px text-[var(--text-muted)]" title={t('kb.basedOn', { preset: inheritedScheme })}>
         {t('kb.basedOn', { preset: inheritedScheme })}
       </span>}
       <IconButton label={t('kb.more')} icon={<Ellipsis size={18} />} className="ml-auto" aria-haspopup="menu" aria-expanded={menu?.type === 'tools'}
@@ -464,7 +464,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       <IconButton label={t('kb.collapseCategories')} icon={<ChevronsUp size={15} />} disabled={!visible.length} onClick={() => tree.current?.expandAll(false)} />
       <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] pl-2.5 pr-0.5 focus-within:border-[var(--accent)]">
         <Search size={14} aria-hidden className="shrink-0 text-[var(--text-muted)]" />
-        <input ref={search} className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[var(--text-muted)]"
+        <input ref={search} className="min-w-0 flex-1 bg-transparent text-ui-12px outline-none placeholder:text-[var(--text-muted)]"
           type="text" aria-label={t('kb.search')} placeholder={t('settings.keybindings.searchPlaceholder')} value={query}
           onChange={e => setSearch(e.target.value)}
           {...searchComposition.bindings}
@@ -476,7 +476,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         <BindingCaptureButton compact interval={interval} onCapture={findGesture} label={t('kb.recordSearch')} />
       </div>
     </div>
-    {(shownLayer || filter !== 'all') && <div className="flex shrink-0 items-center justify-end gap-2 px-1 text-[11px] text-[var(--text-muted)]">
+    {(shownLayer || filter !== 'all') && <div className="flex shrink-0 items-center justify-end gap-2 px-1 text-ui-11px text-[var(--text-muted)]">
       {shownLayer && <span className="truncate">{t('kb.editIn', { layer: layer === 'workspace' && workspaceName ? workspaceName : t(layerKeys[layer]) })}</span>}
       {filter !== 'all' && <ActionButton type="button" variant="plain" label={t('kb.clearFilter')}
         aria-label={t('kb.clearFilter') + ': ' + t(filter === 'modified' ? 'kb.filterModified' : 'kb.filterUnbound')}
@@ -487,10 +487,10 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     </div>}
     <KeybindingTree ref={tree} groups={visible} filterKey={filterKey} emphasizeMatches={Boolean(gestureQuery)} menuId={menuId}
       openMenu={menu?.type && typeof menu.type === 'object' ? menu.type : undefined} onMenu={openMenu} onEdit={openEditor} />
-    {message && <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
+    {message && <div role="status" className="flex shrink-0 items-center justify-between gap-2 rounded-md px-2 text-ui-11px text-[var(--text-muted)]">
       <span>{message}</span><IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setMessage('')} />
     </div>}
-    {failed.map(entry => <div key={entry.id} role="status" className="flex shrink-0 items-center gap-2 rounded-md px-2 text-[11px] text-[var(--text-muted)]">
+    {failed.map(entry => <div key={entry.id} role="status" className="flex shrink-0 items-center gap-2 rounded-md px-2 text-ui-11px text-[var(--text-muted)]">
       <span className="flex-1">{entry.label}: {t('kb.saveFailed')}</span>
       <Button variant="ghost" size="xs" aria-label={t('kb.retrySaveFor', { action: entry.label })} disabled={entry.pending} onClick={() => void retry(entry)}>{t('kb.retrySave')}</Button>
       <IconButton label={t('common.close')} icon={<X size={12} />} onClick={() => setFailed(previous => previous.filter(item => item.id !== entry.id))} />
@@ -528,9 +528,9 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         {details.map(row => <div className="space-y-2 py-4" key={row.binding.id}>
           {(row.binding.combo || row.maskedCombo) && <div className="flex items-center gap-2">
             <ShortcutGesturePreview value={row.binding.combo || row.maskedCombo!} className={row.binding.combo ? '' : 'opacity-60'} />
-            {!row.binding.combo && <span className="text-[11px] text-[var(--text-muted)]">{t('settings.keybindings.unbound')}</span>}
+            {!row.binding.combo && <span className="text-ui-11px text-[var(--text-muted)]">{t('settings.keybindings.unbound')}</span>}
           </div>}
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[12px]">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-ui-12px">
             {[[t('kb.commandId'), row.binding.commandId], [t('kb.contextColumn'), scopeLabel(row.binding.scope)], [t('kb.when'), row.binding.when],
               [t('kb.source'), sourceLabel(row.source)], [t('kb.combo'), row.binding.combo]].map(([label, value]) => <div className="contents" key={label}>
               <dt className="text-[var(--text-muted)]">{label}</dt><dd className="break-all">{value || '—'}</dd>
@@ -547,7 +547,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     {sheet === 'reset' && <Dialog open nested ariaLabel={t('kb.layerReset')} closeLabel={t('common.close')}
       onClose={closeSheet} title={t('kb.layerReset')} maxWidthClass="max-w-[400px]">
       <div className="space-y-4 p-5">
-        <p className="text-[12px] text-[var(--text-secondary)]">{t('kb.layerResetConfirm')}</p>
+        <p className="text-ui-12px text-[var(--text-secondary)]">{t('kb.layerResetConfirm')}</p>
         {resetFailed && <p role="alert">{t('kb.saveFailed')}</p>}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={closeSheet} data-dialog-initial-focus>{t('common.cancel')}</Button>

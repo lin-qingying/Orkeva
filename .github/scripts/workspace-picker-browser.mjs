@@ -120,6 +120,7 @@ import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs
 import { exerciseChangesNodeNavigation } from './changes-node-navigation-browser.mjs';
 import { exercisePaneSizing } from './pane-sizing-browser.mjs';
 import { exerciseDocumentLocale } from './document-locale-browser.mjs';
+import { exerciseFontScale } from './font-scale-browser.mjs';
 import { exerciseSettingsSegmentedAccessibility } from './settings-segmented-accessibility-browser.mjs';
 import { exerciseSelectionComponents } from './selection-components-browser.mjs';
 import { exerciseTitleBarHitTargets } from './titlebar-hit-targets-browser.mjs';
@@ -527,6 +528,7 @@ try {
     await exerciseNodeDeleteOwnership(browser, { url, projectRoot: latest });
     await exerciseNativeButtonActivation(browser, { url, projectRoot: latest });
     await exerciseSettingsSegmentedAccessibility(browser, { url });
+    await exerciseFontScale(browser, { url });
     for (const locale of ['en-US', 'zh-CN']) await exerciseSelectionComponents(browser, { url, projectRoot: latest }, { locale });
     for (const locale of ['en-US', 'zh-CN']) await exerciseDocumentLocale(browser, { url }, locale);
     await exerciseSettingsCloseScope(browser, { url });

@@ -277,7 +277,7 @@ export function SearchEverywhere() {
             onKeyDown={handleInputKeyDown}
             {...composition.bindings}
             placeholder={t('cmd.placeholder')}
-            className="w-full min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
+            className="w-full min-w-0 bg-transparent text-ui-13px text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
           />
         </div>
 
@@ -307,7 +307,7 @@ export function SearchEverywhere() {
                   variant="plain"
                   hintMode="always"
                   tooltip={false}
-                  trailing={<span id={group} className="text-[10.5px] text-[var(--text-muted)]">{item.group}</span>}
+                  trailing={<span id={group} className="text-ui-10-5px text-[var(--text-muted)]">{item.group}</span>}
                   trailingClassName="flex shrink-0 items-center gap-2"
                   type="button"
                   onPointerMove={(event) => {
@@ -326,11 +326,11 @@ export function SearchEverywhere() {
                       }`}
                     />
                     <div className="min-w-0">
-                      <div className={(item.macroIdentity ? 'break-words' : 'truncate') + ' text-[12.5px] text-[var(--text-primary)]'}>
+                      <div className={(item.macroIdentity ? 'break-words' : 'truncate') + ' text-ui-12-5px text-[var(--text-primary)]'}>
                         {item.macroIdentity?.name ?? item.label}
                       </div>
                       {item.sublabel && (
-                        <div id={details} className={(item.macroIdentity ? 'break-all whitespace-normal' : 'truncate') + ' text-[11px] text-[var(--text-muted)]'}>
+                        <div id={details} className={(item.macroIdentity ? 'break-all whitespace-normal' : 'truncate') + ' text-ui-11px text-[var(--text-muted)]'}>
                           {item.sublabel}
                         </div>
                       )}
@@ -341,7 +341,7 @@ export function SearchEverywhere() {
             })}
           </div>
           {!filtered.length && hasCompleteSearchCollections(projectListStatus, taskListStatus) && (
-            <div role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div role="status" className="py-10 text-center text-ui-12-5px text-[var(--text-muted)]">
               {t('cmd.noResults')}
             </div>
           )}

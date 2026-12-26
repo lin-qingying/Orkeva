@@ -56,8 +56,8 @@ export function ShortcutKeycap({ combo, className, variant, matched, layout = 'g
         </Fragment>;
       })}
     </Fragment>)}
-    {gesture.phaseBadge && <span className={['ml-1 text-[10px]', individual && 'max-w-full whitespace-normal [overflow-wrap:anywhere] text-[var(--text-secondary)]'].filter(Boolean).join(' ')}>{gesture.phaseBadge}</span>}
-    {qualification && <span className={individual ? "ml-1 text-[10px] text-[var(--text-secondary)]" : "ml-1 text-[10px]"}>{qualification}</span>}
+    {gesture.phaseBadge && <span className={['ml-1 text-ui-10px', individual && 'max-w-full whitespace-normal [overflow-wrap:anywhere] text-[var(--text-secondary)]'].filter(Boolean).join(' ')}>{gesture.phaseBadge}</span>}
+    {qualification && <span className={individual ? "ml-1 text-ui-10px text-[var(--text-secondary)]" : "ml-1 text-ui-10px"}>{qualification}</span>}
   </>;
   return individual
     ? <span className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5 whitespace-nowrap ${className ?? ''}`} title={gesture.label}>{content}</span>

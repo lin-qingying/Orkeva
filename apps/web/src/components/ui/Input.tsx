@@ -10,7 +10,7 @@ import { useEditorComposition } from './editor-composition';
  * kept as inputs, textareas or selects (including advanced settings).
  */
 export function compactFieldClassName(className = '') {
-  return 'min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] ' +
+  return 'min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui-12px text-[var(--text-primary)] ' +
     'outline-none focus:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)]' +
     (className ? ' ' + className : '');
 }
@@ -39,8 +39,8 @@ export function Input({
     <div className="relative flex w-full items-center">
       <input
         type={isPassword && revealed ? 'text' : type}
-        className={`h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-[12.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition-all duration-120 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] ${
-          mono ? 'font-mono text-[12px]' : ''
+        className={`h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 text-ui-12-5px text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition-all duration-120 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] ${
+          mono ? 'font-mono text-ui-12px' : ''
         } ${isPassword ? 'pr-8 [@media(any-pointer:coarse)]:pr-[max(2rem,32px)]' : ''} ${className}`}
         {...props}
         onCompositionStart={onCommit ? event => {
@@ -86,8 +86,8 @@ export function Textarea({ mono = false, className = '', ...props }: TextareaPro
   const field = useFieldControlLabels();
   return (
     <textarea
-      className={`w-full resize-none rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] p-2.5 text-[12.5px] leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition-all duration-120 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] ${
-        mono ? 'font-mono text-[12px]' : ''
+      className={`w-full resize-none rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] p-2.5 text-ui-12-5px leading-relaxed text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition-all duration-120 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft)] ${
+        mono ? 'font-mono text-ui-12px' : ''
       } ${className}`}
       {...props}
       aria-labelledby={props['aria-labelledby'] ?? (props['aria-label'] ? undefined : field.labelledBy)}

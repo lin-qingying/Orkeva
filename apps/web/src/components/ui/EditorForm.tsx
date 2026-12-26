@@ -32,7 +32,7 @@ export function useEditorSubmission() {
 /** Keep the live status outside the aria-busy form so it can be announced. */
 export function EditorCreationStatus({ pending, dismissible = false }: { pending: boolean; dismissible?: boolean }) {
   const { t } = useI18n();
-  return pending ? <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-[12px] text-[var(--text-secondary)]">
+  return pending ? <div role="status" className="border-b border-[var(--border-subtle)] px-5 py-2 text-ui-12px text-[var(--text-secondary)]">
     {t(dismissible ? 'common.creatingContinues' : 'common.creating')}
   </div> : null;
 }

@@ -63,11 +63,11 @@ export function ProviderRow({ provider: p, targetName, onEdit, collectionHeading
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left aria-disabled:cursor-wait aria-disabled:opacity-60 sm:gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className={`min-w-0 text-[13.5px] font-medium text-[var(--text-primary)] ${targetName !== p.name ? 'break-all' : 'truncate'}`}>{targetName}</span>
-            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">{p.primaryProtocol}</span>
-            {p.lastError && <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-[10px] text-rose-500">{t('settings.providers.connError')}</span>}
+            <span className={`min-w-0 text-ui-13-5px font-medium text-[var(--text-primary)] ${targetName !== p.name ? 'break-all' : 'truncate'}`}>{targetName}</span>
+            <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-ui-10px text-[var(--text-muted)]">{p.primaryProtocol}</span>
+            {p.lastError && <span className="rounded bg-rose-500/12 px-1.5 py-0.5 text-ui-10px text-rose-500">{t('settings.providers.connError')}</span>}
           </div>
-          <div className="tabular-nums mt-1 flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-[var(--text-muted)]">
+          <div className="tabular-nums mt-1 flex flex-wrap items-center gap-2.5 font-mono text-ui-11px text-[var(--text-muted)]">
             {endpointPreview && <span className="max-w-[260px] truncate">{endpointPreview}</span>}
             <span className="inline-flex items-center gap-1"><KeyRound aria-hidden="true" className="h-3 w-3" />{t('settings.providers.keysCount', { active: activeKeys, total: p.keys.length })}</span>
             <span>{t('settings.providers.modelsCount', { picked: pickedCount, total: p.models.length })}</span>
@@ -84,7 +84,7 @@ export function ProviderRow({ provider: p, targetName, onEdit, collectionHeading
     </div>
     {change && <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
       <p id={feedback} role={failed ? 'alert' : 'status'}
-        className={`min-w-0 flex-1 break-words text-[11px] ${failed ? 'text-rose-600 dark:text-rose-300' : 'text-[var(--text-muted)]'}`}>
+        className={`min-w-0 flex-1 break-words text-ui-11px ${failed ? 'text-rose-600 dark:text-rose-300' : 'text-[var(--text-muted)]'}`}>
         {(failed ? (zh ? '无法删除供应商：' : 'Could not delete provider: ') : (zh ? '正在删除供应商：' : 'Deleting provider: ')) + targetName}
       </p>
       {retryVisible && <ActionButton label={retryName} aria-label={retryName} tooltip={false} variant="secondary" size="xs"

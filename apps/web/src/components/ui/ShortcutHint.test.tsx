@@ -60,7 +60,7 @@ describe('shared shortcut titles and hints', () => {
     expect(html).toContain('aria-hidden="true" data-shortcut-command="filePicker.confirm"');
     expect(html).toContain('data-shortcut-scope="file-picker" data-shortcut-visible="false"');
     expect(html).toContain('opacity-0 absolute');
-    expect(html).toContain('text-[9px]');
+    expect(html).toContain('text-ui-9px');
     expect(html).not.toContain('F7');
   });
 

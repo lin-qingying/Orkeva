@@ -895,10 +895,10 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
       >
         {graph?.planningError && (
           <div className="orkeva-dialog-in mb-2 max-w-[480px] rounded-2xl border border-rose-500/35 bg-[var(--bg-panel)] p-4 text-left shadow-[var(--shadow-popover)]">
-            <div className="text-[12.5px] font-semibold text-rose-500">
+            <div className="text-ui-12-5px font-semibold text-rose-500">
               {isZh ? '规划执行图失败' : 'Graph planning failed'}
             </div>
-            <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+            <p className="mt-1 text-ui-12px leading-relaxed text-[var(--text-secondary)]">
               {graph.planningError}
             </p>
             <div className="mt-3 flex items-center gap-2">
@@ -916,16 +916,16 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
         {isPlanning ? (
           <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] px-5 py-3.5 shadow-[var(--shadow-popover)]">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
-            <span className="text-[13px] font-medium text-[var(--text-primary)]">
+            <span className="text-ui-13px font-medium text-[var(--text-primary)]">
               {t('canvas.planning')}
             </span>
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3">
-            <div className="text-[14px] font-medium text-[var(--text-primary)]">
+            <div className="text-ui-14px font-medium text-[var(--text-primary)]">
               {t('canvas.emptyTitle')}
             </div>
-            <p className="max-w-[340px] text-[12px] leading-relaxed text-[var(--text-muted)]">
+            <p className="max-w-[340px] text-ui-12px leading-relaxed text-[var(--text-muted)]">
               {isZh
                 ? '你可以直接新建代码节点、内容实体卡、活体终端/浏览器工具，拖入图片/文件，或让右侧总控助手为你规划编排。'
                 : 'Add a node, drop files/images directly onto the canvas, or open Chat to orchestrate.'}
@@ -1228,7 +1228,7 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
         <div className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2">
           <div className="orkeva-dialog-in flex items-center gap-2.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2 shadow-[var(--shadow-popover)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-            <span className="text-[12px] font-medium text-[var(--text-primary)]">
+            <span className="text-ui-12px font-medium text-[var(--text-primary)]">
               {t('canvas.planning')}
             </span>
           </div>
@@ -1260,10 +1260,10 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
                 <AlertTriangle className="h-4 w-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                <div className="text-ui-13px font-semibold text-[var(--text-primary)]">
                   {t('canvas.planningFailed')}
                 </div>
-                <p className="mt-1 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                <p className="mt-1 text-ui-12px leading-relaxed text-[var(--text-secondary)]">
                   {graph.planningError}
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1293,7 +1293,7 @@ function InnerLiveCanvas({ floatingAssistant, onNavigationOverlap, revealedNavig
       )}
 
       {hasMoveSelection && (
-        <div role="status" className="pointer-events-none absolute bottom-16 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)]">
+        <div role="status" className="pointer-events-none absolute bottom-16 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-ui-12px text-[var(--text-primary)]">
           {t('canvas.boxMoveCount', { count: moveNodeIds.size })}
         </div>
       )}

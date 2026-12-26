@@ -187,7 +187,7 @@ export function MenuSurface({
           aria-labelledby={item.description ? labelId : undefined}
           aria-describedby={item.description ? descriptionId : undefined}
           onClick={() => { if (dismiss(true)) item.onSelect(); }}
-          className={'flex w-full cursor-pointer gap-2 rounded-lg px-2.5 text-left text-[12px] outline-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-45 ' +
+          className={'flex w-full cursor-pointer gap-2 rounded-lg px-2.5 text-left text-ui-12px outline-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-active)] focus-visible:outline focus-visible:-outline-offset-1 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-45 ' +
             (item.description ? 'items-start py-2 ' : 'items-center py-1.5 ') +
             (item.danger ? 'text-rose-500 dark:text-rose-300' : 'text-[var(--text-primary)]')}>
           {(reserveIconSpace || item.checked !== undefined || item.icon) &&
@@ -197,7 +197,7 @@ export function MenuSurface({
             </span>}
           <span className="min-w-0 flex-1 break-words">
             <span id={item.description ? labelId : undefined} className={item.description ? 'block font-medium' : undefined}>{item.label}</span>
-            {item.description && <span id={descriptionId} className="mt-0.5 block text-[11px] leading-snug text-[var(--text-muted)]">{item.description}</span>}
+            {item.description && <span id={descriptionId} className="mt-0.5 block text-ui-11px leading-snug text-[var(--text-muted)]">{item.description}</span>}
           </span>
           {item.description && item.icon && item.checked && <Check aria-hidden="true" size={13} className="mt-0.5 shrink-0 text-[var(--accent)]" />}
         </button>
@@ -239,7 +239,7 @@ export function MenuSurface({
         const groupLabelId = id + '-group-' + index;
         return <div key={group.id} role="group" aria-labelledby={groupLabelId}
           className={index ? 'mt-1 border-t border-[var(--border-subtle)] pt-1' : undefined}>
-          <div id={groupLabelId} className="px-2.5 pt-1 pb-0.5 text-[11px] font-medium text-[var(--text-muted)]">{group.label}</div>
+          <div id={groupLabelId} className="px-2.5 pt-1 pb-0.5 text-ui-11px font-medium text-[var(--text-muted)]">{group.label}</div>
           {group.items.map((item, itemIndex) => renderItem(item, index + '-' + itemIndex))}
         </div>;
       }) : items?.map((item, index) => renderItem(item, String(index)))}

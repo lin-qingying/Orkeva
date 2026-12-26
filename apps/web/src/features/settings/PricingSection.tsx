@@ -345,10 +345,10 @@ export function PricingSection() {
             <DollarSign aria-hidden className="h-4.5 w-4.5" />
           </span>
           <div>
-            <div ref={catalogHeading} tabIndex={-1} className="text-[13px] font-semibold text-[var(--text-primary)]">
+            <div ref={catalogHeading} tabIndex={-1} className="text-ui-13px font-semibold text-[var(--text-primary)]">
               {isZh ? '自动模型目录与定价源 (models.dev)' : 'Automatic Model & Pricing Catalog (models.dev)'}
             </div>
-            <div className="tabular-nums mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+            <div className="tabular-nums mt-0.5 text-ui-11-5px text-[var(--text-muted)]">
               {!catalogRead.confirmed ? (isZh ? '目录状态尚未确认' : 'Catalog status not confirmed') : catalogStatus?.syncedAt
                 ? isZh
                   ? `已索引 ${catalogStatus.modelCount} 个模型 · 上次同步 ${formatDateTime(catalogStatus.syncedAt)}`
@@ -366,7 +366,7 @@ export function PricingSection() {
         <ProviderResourceFeedback resource="catalog" focusAfterRetry={() => catalogHeading.current?.focus({ preventScroll: true })} />
       </div>
       {providers.length === 0 && !providerRead.confirmed ? null : providers.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] py-12 text-center text-[12.5px] text-[var(--text-muted)]">
+        <div className="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] py-12 text-center text-ui-12-5px text-[var(--text-muted)]">
           {isZh
             ? '请先在「供应商与模型」中添加供应商并拉取模型，此处将自动匹配并展示每个模型的单价。'
             : 'Add a provider and fetch models first. Official pricing will populate automatically here.'}
@@ -380,15 +380,15 @@ export function PricingSection() {
             <ProviderPriceRate id={rateId} providerId={provider.id} confirmedRate={provider.priceRate} />
           }>
             {provider.models.length === 0 ? (
-              <div className="px-4 py-5 text-[12px] text-[var(--text-muted)]">
+              <div className="px-4 py-5 text-ui-12px text-[var(--text-muted)]">
                 {isZh ? '该供应商下暂无模型。' : 'No models under this provider yet.'}
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table aria-label={isZh ? `模型定价：${target.provider}` : `Model pricing: ${target.provider}`}
-                  className="w-full text-left text-[12px]">
+                  className="w-full text-left text-ui-12px">
                   <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-input)] text-[10.5px] text-[var(--text-muted)]">
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-input)] text-ui-10-5px text-[var(--text-muted)]">
                       <th scope="col" className="px-4 py-2 font-medium">{isZh ? '模型' : 'Model'}</th>
                       {editablePriceFields.map(field => <th key={field} id={`${tableId}-${field}`} scope="col"
                         className="px-3 py-2 font-medium">{fieldTitles[field]}</th>)}
@@ -418,10 +418,10 @@ export function PricingSection() {
                       );
                       return (
                         <tr key={model.id} data-pricing-row={key} className="hover:bg-[var(--bg-hover)]">
-                          <th scope="row" id={headingId} className="px-4 py-2.5 font-mono text-[11.5px] font-normal text-[var(--text-primary)]">
+                          <th scope="row" id={headingId} className="px-4 py-2.5 font-mono text-ui-11-5px font-normal text-[var(--text-primary)]">
                             <div>{model.displayName || model.id}</div>
                             {model.displayName && model.displayName !== model.id && (
-                              <div className="text-[10px] text-[var(--text-muted)]">{model.id}</div>
+                              <div className="text-ui-10px text-[var(--text-muted)]">{model.id}</div>
                             )}
                           </th>
                           {editablePriceFields.map((field, index) => draft ? (
@@ -435,11 +435,11 @@ export function PricingSection() {
                               />
                             </td>
                           ) : (
-                            <td key={field} className={`tabular-nums px-3 py-2.5 font-mono text-[11.5px] ${index < 2 ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'}`}>
+                            <td key={field} className={`tabular-nums px-3 py-2.5 font-mono text-ui-11-5px ${index < 2 ? 'text-[var(--text-secondary)]' : 'text-[var(--text-muted)]'}`}>
                               {fmt(p?.[field])}
                             </td>
                           ))}
-                          <td className="px-3 py-2 text-[10.5px] text-[var(--text-muted)]">
+                          <td className="px-3 py-2 text-ui-10-5px text-[var(--text-muted)]">
                             {draft?.error
                               ? <span role="alert" className="block min-w-[7.5rem] text-rose-500 dark:text-rose-300">{draft.error.message}</span>
                               : draft && !restored ? (isZh ? '编辑中' : 'Editing')

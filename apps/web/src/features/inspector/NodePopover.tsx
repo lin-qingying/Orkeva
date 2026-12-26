@@ -353,7 +353,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
       {/* Header */}
       <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="min-w-0">
-          <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-ui-10px text-[var(--text-muted)]">
             <span style={{ color: meta.accentHex }}>
               <NodeRoleIcon type={node.type} className="h-3 w-3" />
             </span>
@@ -364,7 +364,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             {node.tokensUsed > 0 && <span>· {formatTokens(node.tokensUsed)}</span>}
             {nodeCostLabel && <span className="text-[var(--text-secondary)]">· {nodeCostLabel}</span>}
           </div>
-          <h3 className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+          <h3 className="truncate text-ui-13-5px font-semibold text-[var(--text-primary)]">
             {node.title}
           </h3>
         </div>
@@ -469,7 +469,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
               event.stopPropagation();
               openAppendMenu(event.currentTarget, event.nativeEvent, event.key === 'ArrowUp' ? 'last' : 'first');
             }}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-ui-11px font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
           >
             <Plus aria-hidden="true" className="h-3 w-3" />
             <span>{t('canvas.append')}</span>
@@ -531,27 +531,27 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {activeTab === 'primary' && (
           <div className="space-y-3">
             {node.type === 'verify' && (
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-ui-11px text-[var(--text-muted)]">
                 <h4 className="font-medium">{isZh ? '当前节点产物' : 'Current node artifact'}</h4>
                 <p>{isZh ? '这里显示画布上保存的产物，不随「上下文」的历史执行选择切换。'
                   : 'This is the artifact on the canvas. Choosing a historical run in Context does not change it.'}</p>
               </div>
             )}
             {!node.artifact ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-[12px] text-[var(--text-muted)]">
+              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-ui-12px text-[var(--text-muted)]">
                 {t('inspector.noArtifact')}
               </div>
             ) : (
               <>
                 {node.artifact.testResult && (
                   <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-                    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[11px]">
+                    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-ui-11px">
                       <span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--text-primary)]">
                         <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                         <span className="truncate">{node.artifact.testResult.command}</span>
                       </span>
                       <span
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-ui-10px font-semibold ${
                           node.artifact.testResult.exitCode === 0
                             ? 'bg-emerald-500/15 text-emerald-500'
                             : 'bg-rose-500/15 text-rose-500'
@@ -562,7 +562,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     </div>
                     <ScrollableReadingRegion label={isZh ? '测试命令输出' : 'Test command output'}
                       resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, node.latestRunId])}
-                      className="max-h-56 p-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                      className="max-h-56 p-3 font-mono text-ui-10-5px leading-relaxed text-[var(--text-secondary)]">
                       <pre>{node.artifact.testResult.output}</pre>
                     </ScrollableReadingRegion>
                   </div>
@@ -571,16 +571,16 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 {node.meta?.worktreePath && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3 py-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-primary)]">
+                      <div className="flex items-center gap-1.5 text-ui-11-5px font-medium text-[var(--text-primary)]">
                         <GitBranch className="h-3.5 w-3.5 text-indigo-400" />
                         <span>{t('canvas.isolatedWorktree')}</span>
                         {node.meta.branchLabel && (
-                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                          <span className="font-mono text-ui-10px text-[var(--text-muted)]">
                             ({node.meta.branchLabel})
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                      <div className="truncate font-mono text-ui-10px text-[var(--text-muted)]">
                         {node.meta.worktreePath}
                       </div>
                     </div>
@@ -596,7 +596,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
 
                 {node.artifact.gitCheckpoint && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                    <div className="flex min-w-0 items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    <div className="flex min-w-0 items-center gap-1.5 font-mono text-ui-10-5px text-[var(--text-muted)]">
                       <History className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{node.artifact.gitCheckpoint}</span>
                     </div>
@@ -607,15 +607,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 {node.artifact.diff && <DiffViewer diff={node.artifact.diff} />}
 
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  <div className="mb-1.5 text-ui-10-5px font-medium text-[var(--text-muted)]">
                     {t('inspector.summary')}
                   </div>
                   <MarkdownView
                     content={node.artifact.summary}
-                    className="text-[12px] leading-relaxed text-[var(--text-primary)]"
+                    className="text-ui-12px leading-relaxed text-[var(--text-primary)]"
                   />
                   {node.artifact.decisions.length > 0 && (
-                    <ul className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] text-[var(--text-secondary)]">
+                    <ul className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2 text-ui-11-5px text-[var(--text-secondary)]">
                       {node.artifact.decisions.map((d, i) => (
                         <li key={i}>· {d}</li>
                       ))}
@@ -630,16 +630,16 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         key={f.path}
                         className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                       >
-                        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-[11px]">
+                        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-ui-11px">
                           <span className="truncate text-[var(--text-primary)]">{f.path}</span>
                           {f.lineRange && (
-                            <span className="text-[10px] text-[var(--text-muted)]">L{f.lineRange}</span>
+                            <span className="text-ui-10px text-[var(--text-muted)]">L{f.lineRange}</span>
                           )}
                         </div>
                         {f.snippet && (
                           <ScrollableReadingRegion label={isZh ? `文件片段：${f.path}` : `File snippet: ${f.path}`}
                             resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, node.latestRunId, f.path])}
-                            className="max-h-36 p-2.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                            className="max-h-36 p-2.5 font-mono text-ui-10-5px text-[var(--text-secondary)]">
                             <pre>{f.snippet}</pre>
                           </ScrollableReadingRegion>
                         )}
@@ -665,7 +665,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             <ReviewDocumentStartNotice node={node} isZh={isZh} />
             <ReviewProofFailureHistory graph={graph} node={node} runs={runs} isZh={isZh} />
             {contextPreview?.fixedIssue && (
-              <p className="rounded-xl border border-[var(--border-subtle)] p-3 text-[11.5px] text-[var(--text-secondary)]">
+              <p className="rounded-xl border border-[var(--border-subtle)] p-3 text-ui-11-5px text-[var(--text-secondary)]">
                 {labelReviewDocumentIssue(contextPreview.fixedIssue, isZh)}
               </p>
             )}
@@ -673,7 +673,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
                 : (isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview')} className="space-y-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-              <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
+              <div className="mb-1.5 flex items-center justify-between text-ui-11-5px">
                 <span className="font-medium text-[var(--text-primary)]">
                   {node.reviewDocumentInput
                 ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
@@ -681,7 +681,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 </span>
                 <ActionButton label="XML" icon={<Code className="h-2.5 w-2.5" />} variant="plain" size="auto" tooltip={false}
                   aria-pressed={showRawXml} onClick={() => setShowRawXml((v) => !v)}
-                  className="flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)]"
+                  className="flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-ui-10px text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)]"
                 >
                   <span>XML</span>
                 </ActionButton>
@@ -702,7 +702,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             {showRawXml ? (
               <ScrollableReadingRegion label={isZh ? '下次输入的 XML 预览' : 'Next input XML preview'}
                 resetKey={JSON.stringify([graph.id, graph.createdAt, node.id])}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-ui-10-5px text-[var(--text-secondary)]">
                 <pre>{formatCompiledContextXml(compiledContext)}</pre>
               </ScrollableReadingRegion>
             ) : (
@@ -724,7 +724,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: EDGE_MODE_META[edge.payloadMode].stroke }}
                             />
-                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                            <span className="truncate text-ui-12px font-medium text-[var(--text-primary)]">
                               {src?.title ?? edge.source}
                             </span>
                           </ActionButton>
@@ -758,7 +758,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         {expanded && slice && (
                           <ScrollableReadingRegion label={(isZh ? '上下文预览：' : 'Context preview: ') + incomingActionTargets[index]}
                             resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, edge.id])}
-                            className="max-h-36 border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                            className="max-h-36 border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-ui-10-5px text-[var(--text-secondary)]">
                             <pre className="whitespace-pre-wrap">{slice.content}</pre>
                           </ScrollableReadingRegion>
                         )}
@@ -774,13 +774,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* EXECUTION TAB */}
         {activeTab === 'execution' && (
           <section className="space-y-2" aria-label={isZh ? '最新执行' : 'Latest run'}>
-            <p className="break-all text-[11px] text-[var(--text-muted)]">
+            <p className="break-all text-ui-11px text-[var(--text-muted)]">
               {isZh ? '最新执行' : 'Latest run'}
               {latestExecution && <> · <code>{latestExecution.id}</code></>}
               {latestRun && !latestExecution && (isZh ? ' · 输入预览不是执行记录' : ' · Input preview is not a run record')}
             </p>
             {!latestExecution || latestExecution.steps.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-[12px] text-[var(--text-muted)]">
+              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-ui-12px text-[var(--text-muted)]">
                 {t('inspector.noSteps')}
               </div>
             ) : (
@@ -793,7 +793,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     >
                       <MarkdownView
                         content={step.content}
-                        className="text-[12px] leading-relaxed text-[var(--text-primary)]"
+                        className="text-ui-12px leading-relaxed text-[var(--text-primary)]"
                       />
                     </div>
                   );
@@ -803,15 +803,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                   <Disclosure key={step.id} expanded={open} onExpandedChange={expanded => setExpandedTools(p => ({ ...p, [step.id]: expanded }))}
                     className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                     headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left" triggerClassName="hover:bg-[var(--bg-hover)]"
-                    panelClassName="border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                    panelClassName="border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-ui-10-5px text-[var(--text-secondary)]"
                     panel={step.preview?.trim() ? step.preview : null}
                     header={<>
-                      <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px]">
+                      <span className="flex min-w-0 items-center gap-1.5 font-mono text-ui-11px">
                         <span aria-hidden="true"><ToolVectorIcon tool={step.tool} className="h-3 w-3 shrink-0 text-[var(--text-muted)]" /></span>
                         <span className="font-medium text-[var(--text-primary)]">{step.tool}</span>
                         <span className="truncate text-[var(--text-muted)]">{step.argsSummary}</span>
                       </span>
-                      <span className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
+                      <span className="flex shrink-0 items-center gap-1 font-mono text-ui-10px">
                         {step.durationMs != null && <span className="text-[var(--text-muted)]">{step.durationMs}ms</span>}
                         <ToolStepStatus status={step.status} size="regular"
                           live={node.status === 'running' && latestExecution.status === 'running' && latestExecution.endedAt == null} />

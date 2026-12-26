@@ -199,7 +199,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
 
           {/* Floating Minimal Top Pills */}
           <div className="pointer-events-none absolute top-2 right-2 left-2 flex items-center justify-between gap-2">
-            <span className="truncate rounded-full bg-black/55 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-md">
+            <span className="truncate rounded-full bg-black/55 px-2.5 py-0.5 text-ui-11px font-medium text-white backdrop-blur-md">
               {node.title}
             </span>
             <ArtifactRevisionControls node={node} navigation={revisionNavigation} variant="image" />
@@ -209,7 +209,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
         <div onClick={(e) => e.stopPropagation()}
           className="nodrag nopan nokey flex items-center justify-between gap-1 px-2.5 py-1 text-[var(--text-secondary)]"
         >
-            <span className="flex min-w-0 items-center gap-1 truncate font-mono text-[10px] text-[var(--text-secondary)]">
+            <span className="flex min-w-0 items-center gap-1 truncate font-mono text-ui-10px text-[var(--text-secondary)]">
               <Sparkles className="h-3 w-3 shrink-0 text-pink-300" />
               <span className="truncate">
                 {entity?.provenance?.modelUsed?.split('/').pop() || 'image'}
@@ -246,7 +246,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
             />
           </div>
           <div className="flex items-center justify-between px-3 py-2">
-            <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+            <span className="flex min-w-0 items-center gap-1.5 text-ui-12px font-medium text-[var(--text-primary)]">
               <Film className="h-3.5 w-3.5 shrink-0 text-rose-500" />
               <span className="truncate">{node.title}</span>
             </span>
@@ -269,7 +269,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
       >
         <OmniHandles />
         <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+          <span className="flex min-w-0 items-center gap-1.5 text-ui-12px font-medium text-[var(--text-primary)]">
             <Music className="h-3.5 w-3.5 shrink-0 text-amber-500" />
             <span className="truncate">{node.title}</span>
           </span>
@@ -314,7 +314,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
           ) : (
             <FileText className="h-3.5 w-3.5 shrink-0 text-sky-500" />
           )}
-          <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+          <span className="truncate text-ui-12-5px font-semibold text-[var(--text-primary)]">
             {node.title}
           </span>
         </div>
@@ -372,7 +372,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
             <MarkdownView
               artifactTarget={artifactTarget}
               content={bodyText || (isZh ? '双击直接编辑内容…' : 'Double-click to edit…')}
-              className="text-[11.5px] leading-[1.6] text-[var(--text-secondary)]"
+              className="text-ui-11-5px leading-[1.6] text-[var(--text-secondary)]"
             />
           </div>
         )}
@@ -380,7 +380,7 @@ function ArtifactCard({ node: canvasNode, highlightState, isShaking }: Props) {
 
       {/* Provenance & Hover Footer */}
       <div className="flex items-center justify-between rounded-b-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5">
-        <span className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+        <span className="truncate font-mono text-ui-10px text-[var(--text-muted)]">
           {activeRev?.editedBy === 'user'
             ? isZh
               ? `人工编辑 · v${activeVersion}`

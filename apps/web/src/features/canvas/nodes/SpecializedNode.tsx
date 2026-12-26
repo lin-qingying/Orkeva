@@ -48,10 +48,10 @@ export function SpecializedNode({ node, highlightState, isShaking }: Props) {
             <NodeRoleIcon type={node.type} className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+            <div className="truncate text-ui-12-5px font-semibold text-[var(--text-primary)]">
               {node.title}
             </div>
-            <div className="font-mono text-[10px] text-[var(--text-muted)]">{meta.label}</div>
+            <div className="font-mono text-ui-10px text-[var(--text-muted)]">{meta.label}</div>
           </div>
         </div>
         <NodeStatusIndicator node={node} />
@@ -60,19 +60,19 @@ export function SpecializedNode({ node, highlightState, isShaking }: Props) {
       {/* Body */}
       <div className="space-y-2 px-3.5 pb-2.5">
         {node.type === 'fix' && node.meta?.triggerErrorFrom && (
-          <div className="flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.07] px-2 py-1 font-mono text-[10px] text-rose-600 dark:text-rose-300">
+          <div className="flex items-center gap-1.5 rounded-md border border-rose-500/25 bg-rose-500/[0.07] px-2 py-1 font-mono text-ui-10px text-rose-600 dark:text-rose-300">
             <AlertCircle className="h-3 w-3 shrink-0" />
             <span className="truncate">auto-heal from {node.meta.triggerErrorFrom}</span>
           </div>
         )}
 
         {node.status === 'running' ? (
-          <p className="line-clamp-2 min-h-[30px] text-[11.5px] text-[var(--text-primary)]">
+          <p className="line-clamp-2 min-h-[30px] text-ui-11-5px text-[var(--text-primary)]">
             {node.streamPreview || '…'}
             <span className="ml-0.5 inline-block h-3 w-1 animate-pulse bg-[var(--accent)] align-middle" />
           </p>
         ) : (
-          <p className="line-clamp-2 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+          <p className="line-clamp-2 text-ui-11-5px leading-relaxed text-[var(--text-secondary)]">
             {node.artifact?.summary || node.prompt}
           </p>
         )}
@@ -82,11 +82,11 @@ export function SpecializedNode({ node, highlightState, isShaking }: Props) {
             {files.slice(0, 2).map((f) => (
               <div
                 key={f.path}
-                className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-[10.5px]"
+                className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-ui-10-5px"
               >
                 <span className="truncate text-[var(--text-primary)]">{f.path}</span>
                 {(f.additions != null || f.deletions != null) && (
-                  <span className="tabular-nums shrink-0 text-[10px]">
+                  <span className="tabular-nums shrink-0 text-ui-10px">
                     {f.additions ? <span className="text-emerald-500">+{f.additions}</span> : null}
                     {f.deletions ? <span className="ml-1 text-rose-500">-{f.deletions}</span> : null}
                   </span>
@@ -101,7 +101,7 @@ export function SpecializedNode({ node, highlightState, isShaking }: Props) {
 
       {/* Footer */}
       <div className="flex items-center justify-between rounded-b-xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5">
-        <div className="tabular-nums flex items-center gap-2 font-mono text-[10px] text-[var(--text-muted)]">
+        <div className="tabular-nums flex items-center gap-2 font-mono text-ui-10px text-[var(--text-muted)]">
           {node.tokensUsed > 0 && <span>{formatTokens(node.tokensUsed)}</span>}
           {(node.artifact?.filesChanged ?? 0) > 0 && node.artifact && (
             <span>

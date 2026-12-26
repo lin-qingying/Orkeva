@@ -232,7 +232,7 @@ function CodeBlock({ lang, content, number, replyNumber, artifactTarget }: {
   return (
     <div className="my-1.5 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)]">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-        <span className="font-mono text-[10px] text-[var(--text-muted)]">{lang || (isZh ? '代码' : 'code')}</span>
+        <span className="font-mono text-ui-10px text-[var(--text-muted)]">{lang || (isZh ? '代码' : 'code')}</span>
         <ActionButton variant="ghost" size="xs" label={label} aria-label={label + target}
           onClick={handleCopy}>
           {copied ? (
@@ -244,7 +244,7 @@ function CodeBlock({ lang, content, number, replyNumber, artifactTarget }: {
         </ActionButton>
       </div>
       <ScrollableReadingRegion label={(isZh ? '阅读' : 'Read') + target} resetKey={target}>
-        <pre className="p-2.5 font-mono text-[11px] leading-[1.55] text-[var(--text-secondary)]">
+        <pre className="p-2.5 font-mono text-ui-11px leading-[1.55] text-[var(--text-secondary)]">
           <code>{content}</code>
         </pre>
       </ScrollableReadingRegion>
@@ -256,7 +256,7 @@ export function MarkdownView({
   content,
   replyNumber,
   artifactTarget,
-  className = 'text-[12.5px] leading-[1.65] text-[var(--text-primary)]',
+  className = 'text-ui-12-5px leading-[1.65] text-[var(--text-primary)]',
 }: {
   content: string;
   /** Visible reply ordinal for code-copy actions in a conversation. */
@@ -285,7 +285,7 @@ export function MarkdownView({
               <Heading
                 key={idx}
                 className={`font-semibold text-[var(--text-primary)] ${
-                  block.level <= 2 ? 'text-[13.5px] pt-1' : 'text-[12.5px] pt-0.5'
+                  block.level <= 2 ? 'text-ui-13-5px pt-1' : 'text-ui-12-5px pt-0.5'
                 }`}
               >
                 {renderInline(block.text)}
@@ -302,8 +302,8 @@ export function MarkdownView({
               <ScrollableReadingRegion key={idx} label={label} resetKey={label}
                 className="my-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
               >
-                <table className="w-full text-left text-[12px]">
-                  <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)]">
+                <table className="w-full text-left text-ui-12px">
+                  <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-ui-11px font-medium text-[var(--text-secondary)]">
                     <tr>
                       {block.headers.map((h, hi) => (
                         <th key={hi} className="px-3 py-2">

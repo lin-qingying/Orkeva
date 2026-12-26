@@ -57,7 +57,7 @@ export function ProviderPriceRate({ id, providerId, confirmedRate }: {
   }
 
   return (
-    <div className="flex min-w-0 flex-col items-end gap-1 text-[11.5px] text-[var(--text-secondary)]">
+    <div className="flex min-w-0 flex-col items-end gap-1 text-ui-11-5px text-[var(--text-secondary)]">
       <div className="flex items-center gap-2">
         <label htmlFor={id}>{isZh ? '供应商费率倍率' : 'Price rate'}</label>
         <div className="w-20">
@@ -73,10 +73,10 @@ export function ProviderPriceRate({ id, providerId, confirmedRate }: {
             onCommit={event => void commit('enter', event.currentTarget.validity.badInput)}
           />
         </div>
-        <span aria-hidden className="font-mono text-[11px] text-[var(--text-muted)]">×</span>
+        <span aria-hidden className="font-mono text-ui-11px text-[var(--text-muted)]">×</span>
       </div>
       {message && (
-        <div className="flex max-w-[16rem] flex-wrap items-center justify-end gap-x-2 text-right text-[11px]">
+        <div className="flex max-w-[16rem] flex-wrap items-center justify-end gap-x-2 text-right text-ui-11px">
           <span id={`${id}-status`} role={feedback ? 'alert' : 'status'}>{message}</span>
           {canRetry && (
             <Button variant="secondary" size="xs" onClick={event => {

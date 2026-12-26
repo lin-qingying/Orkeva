@@ -161,17 +161,17 @@ export function ModelPickerPanel({
           {...composition.bindings}
           onKeyDown={handleKeyDown}
           placeholder={isZh ? '搜索模型...' : 'Search models...'}
-          className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
+          className="w-full bg-transparent text-ui-13px text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
         />
       </div>
 
-      {unavailable && <p role="status" className="break-all px-3.5 py-2 text-[11.5px] text-[var(--text-muted)]">
+      {unavailable && <p role="status" className="break-all px-3.5 py-2 text-ui-11-5px text-[var(--text-muted)]">
         {providerRead.confirmed ? t('common.modelUnavailable', { reference: value }) :
           (isZh ? '模型尚未确认：' + value : 'Model not verified: ' + value)}
       </p>}
       {options.length === 0 && !providerRead.confirmed ? (
         <div className="px-3 py-5 text-center">
-          <p role={providerRead.phase === 'error' ? 'alert' : 'status'} className="text-[12px] text-[var(--text-muted)]">
+          <p role={providerRead.phase === 'error' ? 'alert' : 'status'} className="text-ui-12px text-[var(--text-muted)]">
             {providerRead.phase === 'error' ? resourceLabels.error : resourceLabels.loading}
           </p>
           {providerRead.phase === 'error' && <EmptyChoiceAction ref={configureRef} label={resourceLabels.retry}
@@ -179,12 +179,12 @@ export function ModelPickerPanel({
         </div>
       ) : options.length === 0 ? (
         <div className="px-3 py-5 text-center">
-          <p role="status" className="text-[12px] text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
+          <p role="status" className="text-ui-12px text-[var(--text-muted)]">{t('composer.noModelConfigured')}</p>
           <EmptyChoiceAction ref={configureRef} label={t('composer.configureModel')}
             onClick={() => { onConfigureClick?.(); openSettings('providers'); }} />
         </div>
       ) : flatValues.length === 0 && (
-        <div role="status" className="px-3 py-5 text-center text-[12px] text-[var(--text-muted)]">
+        <div role="status" className="px-3 py-5 text-center text-ui-12px text-[var(--text-muted)]">
           {isZh ? '未找到匹配模型' : 'No matching models'}
         </div>
       )}
@@ -211,7 +211,7 @@ export function ModelPickerPanel({
                     onMouseDown={event => event.preventDefault()}
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => onSelect('')}
-                    className={`mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] transition ${
+                    className={`mb-1 flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-ui-12-5px transition ${
                       selected
                         ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                         : active
@@ -229,7 +229,7 @@ export function ModelPickerPanel({
             {filteredGroups.map((group, groupIdx) => (
               <div key={group.providerId} role="group" aria-labelledby={listId + '-provider-' + groupIdx}
                 className={groupIdx === 0 ? 'pt-0.5' : 'pt-2.5'}>
-                <div id={listId + '-provider-' + groupIdx} className="px-2.5 pb-1 text-[11px] font-semibold tracking-wide text-[var(--text-muted)]">
+                <div id={listId + '-provider-' + groupIdx} className="px-2.5 pb-1 text-ui-11px font-semibold tracking-wide text-[var(--text-muted)]">
                   {group.providerName}
                 </div>
                 <div role="none" className="space-y-0.5">
@@ -251,7 +251,7 @@ export function ModelPickerPanel({
                         onMouseDown={event => event.preventDefault()}
                         onMouseEnter={() => setActiveIdx(idx)}
                         onClick={() => onSelect(item.value)}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[13px] transition ${
+                        className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-ui-13px transition ${
                           selected
                             ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                             : active
@@ -397,7 +397,7 @@ export function ModelSelect({
         }}
         className={
           isGhost
-            ? `inline-flex h-8 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12.5px] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+            ? `inline-flex h-8 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-ui-12-5px transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
                 open
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                   : current
@@ -408,7 +408,7 @@ export function ModelSelect({
                 open
                   ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft)]'
                   : 'border-[var(--border-default)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]'
-              } ${size === 'xs' ? 'h-7 px-2.5 text-[11.5px]' : 'h-8 px-2.5 text-[12px]'}`
+              } ${size === 'xs' ? 'h-7 px-2.5 text-ui-11-5px' : 'h-8 px-2.5 text-ui-12px'}`
         }
       >
         <span id={valueId} className={`truncate ${current ? '' : 'text-[var(--text-muted)]'}`}>

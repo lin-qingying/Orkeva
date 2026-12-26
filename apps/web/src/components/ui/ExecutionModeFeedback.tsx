@@ -17,7 +17,7 @@ export function ExecutionModeFeedback() {
         ? (zh ? '正在确认执行模式…' : 'Confirming execution mode…')
         : (zh ? '正在读取执行模式…' : 'Loading execution mode…');
   const retry = zh ? '重试执行模式' : 'Retry execution mode';
-  return <div className="flex min-w-0 flex-wrap items-center gap-1 text-[11px]">
+  return <div className="flex min-w-0 flex-wrap items-center gap-1 text-ui-11px">
     <span role={error ? 'alert' : 'status'} className={error ? 'text-rose-600 dark:text-rose-300' : 'text-[var(--text-muted)]'}>{message}</span>
     {error && <ActionButton label={retry} variant="ghost" size="xs" touchTarget="comfortable"
       onClick={() => {

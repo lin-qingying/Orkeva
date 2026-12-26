@@ -489,14 +489,14 @@ export function ProviderEditor({
 
         {preset && preset.regions.length > 0 && (
           <div>
-            <label className="mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <label className="mb-1.5 block text-ui-11-5px font-medium text-[var(--text-secondary)]">
               {t('provider.editor.region')}
             </label>
             <div className="flex flex-wrap gap-1.5">
               {preset.regions.map((r) => (
                 <ActionButton key={r.id} label={r.name} variant="plain" size="auto" tooltip={false}
                   onClick={() => handleApplyRegion(r.id)}
-                  className="cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1 text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]" />
+                  className="cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--bg-input)] px-2.5 py-1 text-ui-11-5px text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]" />
               ))}
             </div>
           </div>
@@ -516,7 +516,7 @@ export function ProviderEditor({
           <ActionButton label={t('provider.editor.moreEndpoints')} variant="plain" aria-expanded={moreEndpointsOpen} icon={moreEndpointsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             type="button"
             onClick={() => setMoreEndpointsOpen((v) => !v)}
-            className="flex cursor-pointer items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
+            className="flex cursor-pointer items-center gap-1 text-ui-11-5px text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
 
           {moreEndpointsOpen && (
             <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -539,7 +539,7 @@ export function ProviderEditor({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <KeyRound className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
+            <span className="text-ui-12-5px font-medium text-[var(--text-primary)]">
               {t('provider.editor.keyPool')}
             </span>
           </div>
@@ -566,11 +566,11 @@ export function ProviderEditor({
         </div>
 
         {draft.keys.length > 1 && draft.keyRoutingStrategy === 'weighted' && (
-          <p className="text-[11px] text-[var(--text-muted)]">{t('provider.editor.routingWeightedHint')}</p>
+          <p className="text-ui-11px text-[var(--text-muted)]">{t('provider.editor.routingWeightedHint')}</p>
         )}
 
         {draft.keys.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-default)] py-4 text-center text-[11.5px] text-[var(--text-muted)]">
+          <div className="rounded-lg border border-dashed border-[var(--border-default)] py-4 text-center text-ui-11-5px text-[var(--text-muted)]">
             {preset?.noKeyRequired ? t('provider.editor.noKeyLocal') : t('provider.editor.noKeyEmpty')}
           </div>
         ) : (
@@ -599,7 +599,7 @@ export function ProviderEditor({
                   />
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <label htmlFor={`${fieldGroup}-weight-${index}`} className="text-[10.5px] text-[var(--text-muted)]">
+                  <label htmlFor={`${fieldGroup}-weight-${index}`} className="text-ui-10-5px text-[var(--text-muted)]">
                     {t('provider.editor.keyWeight')}
                   </label>
                   <div className="w-14">
@@ -645,12 +645,12 @@ export function ProviderEditor({
       <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+            <div className="text-ui-12-5px font-medium text-[var(--text-primary)]">
               {isZh
                 ? `已添加的模型（${draft.models.filter((m) => m.picked).length} 启用 / 共 ${draft.models.length}）`
                 : `Added Models (${draft.models.filter((m) => m.picked).length} enabled / ${draft.models.length})`}
             </div>
-            <div className="text-[11px] text-[var(--text-muted)]">
+            <div className="text-ui-11px text-[var(--text-muted)]">
               {isZh
                 ? '仅展示你已添加的模型；点击右侧按钮可在数百个上游模型中搜索、筛选并精确勾选。'
                 : 'Only models you add appear here. Browse upstream models to search and pick exactly what you need.'}
@@ -700,7 +700,7 @@ export function ProviderEditor({
         )}
 
         {draft.models.length === 0 && (
-          <div className="rounded-lg border border-dashed border-[var(--border-default)] px-4 py-5 text-center text-[11.5px] text-[var(--text-muted)]">
+          <div className="rounded-lg border border-dashed border-[var(--border-default)] px-4 py-5 text-center text-ui-11-5px text-[var(--text-muted)]">
             {isZh
               ? '尚未添加模型。点击右上角「拉取并选择上游模型」检索挑选，或在下方直接手动输入模型 ID。'
               : 'No models added yet. Click "Fetch & pick models" above or add a model ID manually below.'}
@@ -712,7 +712,7 @@ export function ProviderEditor({
             {groupedModels.map(([maker, models]) => (
               <div key={maker}>
                 {groupedModels.length > 1 && (
-                  <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  <div className="mb-1.5 text-ui-10-5px font-medium text-[var(--text-muted)]">
                     {maker}
                   </div>
                 )}
@@ -739,7 +739,7 @@ export function ProviderEditor({
                         key={m.id}
                         role="group"
                         aria-label={primaryLabel}
-                        className={`inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border py-0.5 pr-1 pl-2 font-mono text-[11px] transition ${
+                        className={`inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-lg border py-0.5 pr-1 pl-2 font-mono text-ui-11px transition ${
                           m.picked
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-default)]'
@@ -781,7 +781,7 @@ export function ProviderEditor({
 
                           {ctxBadge && (
                             <Tooltip content={ctxTooltip}>
-                              <span className="rounded bg-[var(--bg-elevated)] px-1 text-[9.5px] text-[var(--text-secondary)]">
+                              <span className="rounded bg-[var(--bg-elevated)] px-1 text-ui-9-5px text-[var(--text-secondary)]">
                                 {ctxBadge}
                               </span>
                             </Tooltip>
@@ -833,7 +833,7 @@ export function ProviderEditor({
           )} iconPosition="after"
           type="button"
           onClick={() => setAdvancedOpen((v) => !v)}
-          className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-[12.5px] font-medium text-[var(--text-primary)]" />
+          className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-ui-12-5px font-medium text-[var(--text-primary)]" />
 
         {advancedOpen && (
           <div className="space-y-3.5 border-t border-[var(--border-subtle)] p-4">
@@ -909,14 +909,14 @@ export function ProviderEditor({
             } />
 
             <div role="group" aria-labelledby={`${fieldGroup}-headers`}>
-              <div id={`${fieldGroup}-headers`} className="mb-1.5 text-[11px] text-[var(--text-muted)]">
+              <div id={`${fieldGroup}-headers`} className="mb-1.5 text-ui-11px text-[var(--text-muted)]">
                 {t('provider.editor.customHeaders')}
               </div>
               <div className="space-y-1.5">
                 {Object.entries(draft.customHeaders).map(([hk, hv]) => (
                   <div
                     key={hk}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-[11px]"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-ui-11px"
                   >
                     <span className="truncate text-[var(--text-primary)]">
                       {hk}: {hv}
@@ -982,12 +982,12 @@ export function ProviderEditor({
             onClick={requestBack}
             className="rounded-lg p-1.5" />
           <div className="min-w-0">
-            <h3 className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
+            <h3 className="truncate text-ui-14px font-semibold text-[var(--text-primary)]">
               {creating ? t('provider.editor.newTitle') : draft.name}
             </h3>
-            {!creating && targetName && targetName !== provider.name && <p className="break-all text-[11px] text-[var(--text-muted)]">{targetName}</p>}
+            {!creating && targetName && targetName !== provider.name && <p className="break-all text-ui-11px text-[var(--text-muted)]">{targetName}</p>}
             {presetNote && (
-              <p className="truncate text-[11.5px] text-[var(--text-muted)]">{presetNote}</p>
+              <p className="truncate text-ui-11-5px text-[var(--text-muted)]">{presetNote}</p>
             )}
           </div>
         </div>

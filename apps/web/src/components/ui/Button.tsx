@@ -27,9 +27,9 @@ const VARIANT_CLASS: Record<Exclude<NonNullable<ButtonProps['variant']>, 'plain'
 
 const SIZE_CLASS: Record<NonNullable<ButtonProps['size']>, string> = {
   auto: '',
-  xs: 'h-6 px-2 text-[11px] rounded-md gap-1',
-  sm: 'h-7 px-2.5 text-[12px] rounded-lg gap-1.5',
-  md: 'h-8 px-3.5 text-[12.5px] rounded-lg gap-1.5',
+  xs: 'h-6 px-2 text-ui-11px rounded-md gap-1',
+  sm: 'h-7 px-2.5 text-ui-12px rounded-lg gap-1.5',
+  md: 'h-8 px-3.5 text-ui-12-5px rounded-lg gap-1.5',
 };
 
 export function Button({

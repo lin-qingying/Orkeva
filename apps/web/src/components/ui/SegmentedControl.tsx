@@ -44,7 +44,7 @@ export function SegmentedControl<T extends string>({
       className={appearance === 'field'
         ? 'inline-flex items-center gap-0.5 rounded-[10px] border border-[var(--border-subtle)] p-[3px]' + (wrap ? ' min-w-0 max-w-full flex-wrap' : '')
         : appearance === 'compact'
-          ? 'flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 text-[11px]' + (wrap ? ' min-w-0 max-w-full flex-wrap' : '')
+          ? 'flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 text-ui-11px' + (wrap ? ' min-w-0 max-w-full flex-wrap' : '')
           : 'flex min-w-0 max-w-full flex-wrap items-center gap-1'}
     >
       {options.map((opt) => {
@@ -63,10 +63,10 @@ export function SegmentedControl<T extends string>({
                 : undefined
             }
             className={(wrap ? 'min-w-0 max-w-full [overflow-wrap:anywhere] ' : '') + (appearance === 'field'
-              ? `cursor-pointer rounded-[7px] px-2.5 py-1 text-[11.5px] font-medium transition-all duration-140 ${
+              ? `cursor-pointer rounded-[7px] px-2.5 py-1 text-ui-11-5px font-medium transition-all duration-140 ${
                 active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               }`
-              : `min-w-0 cursor-pointer rounded-md px-2 text-[11px] transition focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              : `min-w-0 cursor-pointer rounded-md px-2 text-ui-11px transition focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ${
                 appearance === 'compact' ? 'py-1' : 'tabular-nums break-words py-0.5'
               } ${active ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'}`)}

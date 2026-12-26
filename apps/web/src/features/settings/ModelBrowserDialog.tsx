@@ -181,7 +181,7 @@ export function ModelBrowserDialog({
                     key={cap}
                     type="button"
                     onClick={() => toggleCap(cap)}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition ${
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-ui-11px transition ${
                       active
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -204,14 +204,14 @@ export function ModelBrowserDialog({
           </div>
 
           {probeResult && !probeResult.ok && (
-            <div role="alert" className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-500 dark:text-rose-300">
+            <div role="alert" className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-ui-11-5px text-rose-500 dark:text-rose-300">
               <XCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 break-words">{probeResult.message}</span>
             </div>
           )}
 
           {probeResult && probeResult.ok && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-ui-11px text-[var(--text-muted)]">
               <span role="status" className="inline-flex min-w-0 items-center gap-1 text-emerald-600 dark:text-emerald-400">
                 <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0" />
                 <span>
@@ -233,11 +233,11 @@ export function ModelBrowserDialog({
         {/* Clean Card-Separated Model Rows */}
         <div className="min-w-0 shrink-0 space-y-1.5 p-3 [@media(min-width:640px)_and_(min-height:640px)]:min-h-32 [@media(min-width:640px)_and_(min-height:640px)]:flex-1 [@media(min-width:640px)_and_(min-height:640px)]:overflow-y-auto">
           {fetching && catalogModels.length === 0 ? (
-            <div role="status" className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div role="status" className="py-16 text-center text-ui-12-5px text-[var(--text-muted)]">
               {isZh ? '正在从上游接口拉取可用模型列表…' : 'Fetching upstream models…'}
             </div>
           ) : visibleSlice.length === 0 ? (
-            <div className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div className="py-16 text-center text-ui-12-5px text-[var(--text-muted)]">
               {catalogModels.length === 0
                 ? isZh
                   ? '暂未获取到模型列表，请检查端点与密钥后点击「重新拉取」。'
@@ -277,17 +277,17 @@ export function ModelBrowserDialog({
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                          <span className="truncate font-mono text-ui-12px font-medium text-[var(--text-primary)]">
                             {m.id}
                           </span>
                           {m.displayName && m.displayName !== m.id && (
-                            <span className="truncate text-[11px] text-[var(--text-muted)]">
+                            <span className="truncate text-ui-11px text-[var(--text-muted)]">
                               {m.displayName}
                             </span>
                           )}
                         </div>
 
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-ui-10-5px text-[var(--text-muted)]">
                           {m.maker && (
                             <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.2">
                               {m.maker}
@@ -315,7 +315,7 @@ export function ModelBrowserDialog({
                     </div>
 
                     {isAdded && (
-                      <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                      <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-ui-10-5px font-medium text-[var(--accent)]">
                         {isZh ? '已选' : 'Selected'}
                       </span>
                     )}
@@ -324,7 +324,7 @@ export function ModelBrowserDialog({
               })}
 
               {filtered.length > visibleSlice.length && (
-                <div className="px-5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
+                <div className="px-5 py-3 text-center text-ui-11-5px text-[var(--text-muted)]">
                   {isZh
                     ? `当前仅展示前 ${visibleSlice.length} 条（共匹配 ${filtered.length} 个模型），请输入更精确的关键字缩小范围。`
                     : `Showing first ${visibleSlice.length} of ${filtered.length} matching models. Refine your search to narrow down.`}
@@ -337,7 +337,7 @@ export function ModelBrowserDialog({
 
         {/* Footer */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
-          <span className="tabular-nums text-[12px] text-[var(--text-secondary)]">
+          <span className="tabular-nums text-ui-12px text-[var(--text-secondary)]">
             {isZh ? `当前已添加 ${addedModelIds.size} 个模型` : `${addedModelIds.size} models added`}
           </span>
           <ActionButton label={isZh ? '完成' : 'Done'} variant="primary" size="sm" touchTarget="comfortable" tooltip={false} onClick={onClose} />

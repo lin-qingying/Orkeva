@@ -129,7 +129,7 @@ describe('shared command-menu surface', () => {
     const relations = [...markup.matchAll(/aria-labelledby="([^"]+)" aria-describedby="([^"]+)"/g)];
     expect(relations).toHaveLength(2);
     expect(markup).toContain('id="' + relations[0]![1] + '" class="block font-medium">Autopilot');
-    expect(markup).toContain('id="' + relations[1]![2] + '" class="mt-0.5 block text-[11px] leading-snug text-[var(--text-muted)]">Wait for your approval');
+    expect(markup).toContain('id="' + relations[1]![2] + '" class="mt-0.5 block text-ui-11px leading-snug text-[var(--text-muted)]">Wait for your approval');
   });
 
   it('keeps typed context actions in accessible ordered groups without adding tab stops', () => {

@@ -4,7 +4,7 @@ import type { PreviewCondition } from './edge-binding-preview';
 import { createVerifyReviewShadow, shadowDocuments } from './verify-review-shadow';
 import { ShadowCompatibilityCheck } from './ShadowCompatibilityCheck';
 
-const selectClass = 'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1 text-[11px] text-[var(--text-primary)]';
+const selectClass = 'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1 text-ui-11px text-[var(--text-primary)]';
 const conditionText: Record<PreviewCondition, [string, string]> = {
   success: ['成功结束后', 'After success'],
   failure: ['失败结束后', 'After failure'],
@@ -22,7 +22,7 @@ export function VerifyReviewShadow({ graph, edgeId, isZh }: { graph: Graph; edge
   // This view is still safe if an async update replaces the selected object.
   if (result.state === 'unsupported-pair') return null;
   return (
-    <details data-canvas-read-only-preview className="nokey space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
+    <details data-canvas-read-only-preview className="nokey space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-ui-11px text-[var(--text-secondary)]">
       <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
         {text('验证与审查 · 影子配方（只读）', 'Verify and review · Shadow recipe (read-only)')}
       </summary>

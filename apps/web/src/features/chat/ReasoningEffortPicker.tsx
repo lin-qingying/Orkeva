@@ -185,7 +185,7 @@ export function ReasoningEffortPicker({
           if ((event.key !== 'Enter' && event.key !== ' ') || event.shiftKey || !plainPopoverKey(event.nativeEvent)) return;
           if (!consumeRepeatedNativeActivation(event)) event.stopPropagation();
         }}
-        className={`inline-flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-[12px] transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+        className={`inline-flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full px-2.5 text-ui-12px transition focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
           open
             ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -306,7 +306,7 @@ export function ReasoningEffortPicker({
                               ? '100%'
                               : `calc(8px + (100% - 16px) * ${stopRatio})`,
                       }}
-                      className={`absolute top-0 cursor-pointer whitespace-nowrap text-[11px] leading-4 transition ${alignClass} ${
+                      className={`absolute top-0 cursor-pointer whitespace-nowrap text-ui-11px leading-4 transition ${alignClass} ${
                         isCurrent
                           ? 'font-medium text-[var(--text-primary)]'
                           : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'

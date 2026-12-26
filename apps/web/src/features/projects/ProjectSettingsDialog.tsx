@@ -110,13 +110,13 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
     >
       <div className="flex max-h-[72vh] flex-col">
         <div ref={panelBody} className="min-h-0 space-y-4 overflow-y-auto p-5">
-          <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-2 text-ui-12px text-[var(--text-secondary)]">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)]">
               <FolderGit2 className="h-3.5 w-3.5" />
             </span>
             <span className="font-medium text-[var(--text-primary)]">{project.name}</span>
             {project.gitStatus?.isGitRepo && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10.5px]">
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-ui-10-5px">
                 <GitBranch className="h-3 w-3 text-emerald-500" />
                 {project.gitStatus.branch}
                 {project.gitStatus.dirtyCount > 0 && (
@@ -133,7 +133,7 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+              <label htmlFor={fieldId + '-name'} className="mb-1.5 block text-ui-12px text-[var(--text-secondary)]">
                 {t('project.nameLabel')}
               </label>
               <Input
@@ -145,7 +145,7 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
               />
             </div>
             <div>
-              <label htmlFor={fieldId + '-description'} className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+              <label htmlFor={fieldId + '-description'} className="mb-1.5 block text-ui-12px text-[var(--text-secondary)]">
                 {t('project.descLabel')}
               </label>
               <Input
@@ -158,7 +158,7 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
           </div>
 
           <div>
-            <label htmlFor={fieldId + '-instructions'} className="mb-1.5 block text-[12px] text-[var(--text-secondary)]">
+            <label htmlFor={fieldId + '-instructions'} className="mb-1.5 block text-ui-12px text-[var(--text-secondary)]">
               {t('project.instructions')}
             </label>
             <Textarea
@@ -171,7 +171,7 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
           </div>
 
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
-            <span className="text-[12px] text-[var(--text-secondary)]">
+            <span className="text-ui-12px text-[var(--text-secondary)]">
               {t('project.defaultModel')}
             </span>
             <ModelSelect
@@ -186,11 +186,11 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
           </div>
 
           <div className="border-t border-[var(--border-subtle)] pt-3">
-            <div className="mb-2 text-[12px] text-[var(--text-secondary)]">
+            <div className="mb-2 text-ui-12px text-[var(--text-secondary)]">
               {t('project.detectedDocs')}
             </div>
             {project.detectedDocs.length === 0 ? (
-              <p className="text-[12px] text-[var(--text-muted)]">{t('project.noDocs')}</p>
+              <p className="text-ui-12px text-[var(--text-muted)]">{t('project.noDocs')}</p>
             ) : (
               <div className="space-y-1.5">
                 {project.detectedDocs.map((doc) => (
@@ -198,7 +198,7 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
                     key={doc}
                     type="button"
                     onClick={() => setFilePreview({ projectId: project.id, path: doc })}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-[11.5px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-ui-11-5px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
                 ))}
               </div>
             )}
@@ -206,7 +206,7 @@ function OpenProjectSettings({ project, generation }: { project: Project; genera
 
         </div>
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
-          <div className="min-w-0 text-[11.5px] text-[var(--text-secondary)]">
+          <div className="min-w-0 text-ui-11-5px text-[var(--text-secondary)]">
             {pending ? <p className="sr-only" role="status">
               {t(ownSaving ? 'project.savingSettings' : 'project.earlierSettingsSave')}
             </p> : feedback === 'failed' ? <p role="alert" className="break-words text-rose-500">

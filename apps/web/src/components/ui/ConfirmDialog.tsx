@@ -28,7 +28,7 @@ export function ConfirmDialog({
   return (
     <Dialog open={open} onClose={onClose} returnFocus={returnFocus} title={title} descriptionId={descriptionId} maxWidthClass="max-w-[400px]">
       <div className="p-5">
-        <p id={descriptionId} className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
+        <p id={descriptionId} className="text-ui-12-5px leading-relaxed text-[var(--text-secondary)]">{description}</p>
         <div className="mt-5 flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} data-dialog-initial-focus>
             {cancelLabel}

@@ -39,7 +39,7 @@ function RoleModelField({ role, label, value }: { role: keyof RoleModelMapping; 
         unsetLabel={t(role === 'defaultModel' ? 'settings.providers.roleDefaultUnset' : 'common.inherit')}
         value={value} onChange={next => void select(next)} className="w-full"
         ariaDescribedBy={phase === 'failed' ? feedbackId : undefined} ariaBusy={phase === 'pending'} />
-      {phase === 'failed' && <p id={feedbackId} role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">
+      {phase === 'failed' && <p id={feedbackId} role="alert" className="mt-1 text-ui-11px text-rose-600 dark:text-rose-300">
         {t('settings.providers.roleSaveFailed')}
       </p>}
     </>
@@ -135,10 +135,10 @@ export function ProvidersSection() {
     <div className="min-h-0 min-w-0 flex-1 space-y-6 overflow-y-auto px-3 py-5 sm:px-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h3 ref={collectionHeading} tabIndex={-1} className="text-[14px] font-semibold text-[var(--text-primary)]">
+          <h3 ref={collectionHeading} tabIndex={-1} className="text-ui-14px font-semibold text-[var(--text-primary)]">
             {providerRead.confirmed ? t('settings.providers.configured', { count: providers.length }) : t('settings.providers')}
           </h3>
-          <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
+          <p className="mt-0.5 text-ui-12px text-[var(--text-muted)]">
             {t('settings.providers.subtitle')}
           </p>
         </div>
@@ -153,10 +153,10 @@ export function ProvidersSection() {
       {providers.length === 0 && !providerRead.confirmed ? null : providers.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-6 py-12 text-center">
           <Server className="mx-auto mb-2.5 h-6 w-6 text-[var(--text-muted)]" strokeWidth={1.5} />
-          <div className="text-[13px] font-medium text-[var(--text-primary)]">
+          <div className="text-ui-13px font-medium text-[var(--text-primary)]">
             {t('settings.providers.emptyTitle')}
           </div>
-          <p className="mx-auto mt-1 max-w-[380px] text-[12px] text-[var(--text-muted)]">
+          <p className="mx-auto mt-1 max-w-[380px] text-ui-12px text-[var(--text-muted)]">
             {t('settings.providers.emptyDesc')}
           </p>
           <ActionButton label={t('settings.providers.addFirst')} icon={<Plus className="h-3.5 w-3.5" />}
@@ -179,7 +179,7 @@ export function ProvidersSection() {
         <SectionCard title={t('settings.providers.roleModelsTitle')}>
           <div className="p-4">
             {providerRead.confirmed && catalogModels.length === 0 && (
-              <p className="mb-3 text-[12px] text-[var(--text-muted)]">
+              <p className="mb-3 text-ui-12px text-[var(--text-muted)]">
                 {t('settings.providers.roleModelsEmpty')}
               </p>
             )}
@@ -257,7 +257,7 @@ export function ProvidersSection() {
 
               {settings.assistantRouting.modelPoolScope === 'custom' && (
                 <div className="space-y-2 px-4 py-3">
-                  <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                  <div className="flex items-center gap-1.5 text-ui-11-5px text-[var(--text-secondary)]">
                     <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                     <span>
                       {locale === 'zh-CN'
@@ -266,7 +266,7 @@ export function ProvidersSection() {
                     </span>
                   </div>
                   {catalogModels.length === 0 ? (
-                    <div className="text-[11.5px] text-[var(--text-muted)]">
+                    <div className="text-ui-11-5px text-[var(--text-muted)]">
                       {providerRead.confirmed ? t('settings.providers.roleModelsEmpty') :
                         (locale === 'zh-CN' ? '模型可用性尚未确认。' : 'Model availability has not been confirmed.')}
                     </div>
@@ -285,7 +285,7 @@ export function ProvidersSection() {
                             type="button"
                             onClick={() => void saveRouting(key, label,
                               () => patchSettingsIntent(assistantModelMembershipIntent(opt.value, !selected)))}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-ui-11px transition ${
                               selected
                                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -293,7 +293,7 @@ export function ProvidersSection() {
                           >
 
                             <span>{opt.label}</span>
-                            <span className="text-[9.5px] opacity-65">{opt.providerName}</span>
+                            <span className="text-ui-9-5px opacity-65">{opt.providerName}</span>
                           </ActionButton>
                         );
                       })}
@@ -306,7 +306,7 @@ export function ProvidersSection() {
           {Object.entries(routingReceipts).some(([, receipt]) => receipt.phase === 'failed') && (
             <div className="space-y-1 px-4 pb-3">
               {Object.entries(routingReceipts).filter(([, receipt]) => receipt.phase === 'failed').map(([key, receipt]) => (
-                <p key={key} id={routingFeedbackId(key)} role="alert" className="break-words text-[11px] text-rose-600 dark:text-rose-300">
+                <p key={key} id={routingFeedbackId(key)} role="alert" className="break-words text-ui-11px text-rose-600 dark:text-rose-300">
                   {locale === 'zh-CN' ? `无法保存智能选模设置：${receipt.label}。请重试。` : `Could not save model routing change: ${receipt.label}. Try again.`}
                 </p>
               ))}
@@ -335,14 +335,14 @@ export function ProvidersSection() {
               className="flex cursor-pointer flex-col items-start rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3 text-left transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-elevated)]"
             >
               <div className="flex w-full items-center justify-between gap-2">
-                <span className="text-[13px] font-medium text-[var(--text-primary)]">
+                <span className="text-ui-13px font-medium text-[var(--text-primary)]">
                   {preset.name}
                 </span>
-                <span className="rounded bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="rounded bg-[var(--bg-input)] px-1.5 py-0.5 font-mono text-ui-10px text-[var(--text-muted)]">
                   {preset.primaryProtocol}
                 </span>
               </div>
-              <span className="mt-1 text-[11.5px] text-[var(--text-muted)]">
+              <span className="mt-1 text-ui-11-5px text-[var(--text-muted)]">
                 {locale === 'zh-CN' ? preset.noteZh || preset.note : preset.note}
               </span>
             </ActionButton>

@@ -22,7 +22,7 @@ export function NumberInput({ min, max, optional, draft, onDraftChange, ...input
       aria-describedby={description || undefined}
       onInput={event => onDraftChange({ text: event.currentTarget.value, badInput: event.currentTarget.validity.badInput })}
     />
-    {invalid && <div id={errorId} role="alert" className="mt-1 break-words text-[11px] text-rose-600 dark:text-rose-300">
+    {invalid && <div id={errorId} role="alert" className="mt-1 break-words text-ui-11px text-rose-600 dark:text-rose-300">
       {t(optional ? 'common.optionalIntegerRange' : 'common.integerRange', { min, max })}
     </div>}
   </div>;

@@ -69,9 +69,9 @@ function ThinkingDisclosure({
   return (
     <Disclosure className="mb-2"
       expanded={open} onExpandedChange={setOpen}
-      headerClassName="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] transition"
+      headerClassName="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-ui-11-5px font-medium text-[var(--text-muted)] transition"
       triggerClassName="hover:bg-[var(--bg-hover)] hover:text-[var(--text-secondary)]"
-      panelClassName="mt-1.5 ml-2 border-l-2 border-[var(--border-default)] pl-3 text-[12px] leading-[1.65] whitespace-pre-wrap text-[var(--text-muted)]"
+      panelClassName="mt-1.5 ml-2 border-l-2 border-[var(--border-default)] pl-3 text-ui-12px leading-[1.65] whitespace-pre-wrap text-[var(--text-muted)]"
       panel={hasDetails ? content : null}
       header={
         <>
@@ -113,22 +113,22 @@ function ToolStepsTrace({ steps, live = false }: { steps: ChatToolStep[]; live?:
           className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80"
           expanded={expanded[s.callId] ?? false}
           onExpandedChange={open => setExpanded(previous => ({ ...previous, [s.callId]: open }))}
-          headerClassName="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[11.5px] transition"
+          headerClassName="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-ui-11-5px transition"
           triggerClassName="hover:bg-[var(--bg-hover)]"
-          panelClassName="border-t border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+          panelClassName="border-t border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 font-mono text-ui-10-5px text-[var(--text-secondary)]"
           panel={s.preview?.trim() ? s.preview : null}
           header={
             <>
               <span className="flex min-w-0 items-center gap-2">
                 <Wrench aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                <span className="font-mono text-[11px] font-medium text-[var(--text-primary)]">
+                <span className="font-mono text-ui-11px font-medium text-[var(--text-primary)]">
                   {s.tool}
                 </span>
                 <span className="truncate text-[var(--text-muted)]">{s.argsSummary}</span>
                 <ToolStepStatus status={s.status} live={live} className="order-first" />
               </span>
               {s.durationMs != null && (
-                <span className="tabular-nums shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+                <span className="tabular-nums shrink-0 font-mono text-ui-10px text-[var(--text-muted)]">
                   {s.durationMs}ms
                 </span>
               )}
@@ -451,7 +451,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
   const renderEditor = (message?: ChatMessage) => (
     <div className="w-full max-w-[88%] space-y-2 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-composer)] p-3 shadow-xs">
       {(!message || staleDraft) && (
-        <p role="status" className="text-[12px] text-[var(--text-muted)]">
+        <p role="status" className="text-ui-12px text-[var(--text-muted)]">
           {isZh ? '聊天记录已更新。草稿仍在，可以复制后重新编辑。'
             : 'The conversation changed. Your draft is still here to copy before editing again.'}
         </p>
@@ -465,7 +465,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
         onChange={(e) => saveEditSelection(e.currentTarget)}
         onSelect={(e) => saveEditSelection(e.currentTarget)}
         onBlur={(e) => saveEditSelection(e.currentTarget)}
-        className="w-full resize-none bg-transparent text-[13.5px] leading-[1.6] text-[var(--text-primary)] outline-none"
+        className="w-full resize-none bg-transparent text-ui-13-5px leading-[1.6] text-[var(--text-primary)] outline-none"
       />
       <div className="flex justify-end gap-1.5">
         <ActionButton label={t('common.cancel')} icon={<X className="h-3 w-3" />} variant="ghost" size="xs" disabled={sendingMessage || historyBusy} onClick={() => { if (editing) historyEditDrafts.clear(historyKey, editing); }} />
@@ -502,7 +502,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       >
         <div className={standalone ? 'mx-auto w-full max-w-[740px]' : 'w-full'}>
           {messages.length === 0 && streamingEntries.length === 0 ? (
-            <div className="py-16 text-center text-[13px] leading-relaxed text-[var(--text-muted)]">
+            <div className="py-16 text-center text-ui-13px leading-relaxed text-[var(--text-muted)]">
               {t('assistant.empty')}
             </div>
           ) : (
@@ -520,8 +520,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                           <div
                             className={`max-w-[82%] rounded-[20px] rounded-br-[6px] border border-[var(--border-subtle)] bg-[var(--bg-user-bubble)] px-4 py-2.5 text-[var(--text-primary)] shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
                               standalone
-                                ? 'text-[14.5px] leading-[1.65]'
-                                : 'text-[13px] leading-[1.6]'
+                                ? 'text-ui-14-5px leading-[1.65]'
+                                : 'text-ui-13px leading-[1.6]'
                             }`}
                           >
                             {msg.attachments.length > 0 && (
@@ -551,7 +551,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                           }
                                         }
                                       }}
-                                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-ui-11px text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
                                   ),
                                 )}
                               </div>
@@ -591,7 +591,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                     <Disclosure key={msg.id}
                       className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                       expanded={isOpen} onExpandedChange={open => setExpandedOrch(previous => ({ ...previous, [msg.id]: open }))}
-                      headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12px] text-[var(--text-secondary)]"
+                      headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-ui-12px text-[var(--text-secondary)]"
                       triggerClassName="hover:bg-[var(--bg-hover)]"
                       panelClassName="space-y-2 border-t border-[var(--border-subtle)] px-3.5 py-2.5"
                       header={
@@ -613,7 +613,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         <>
                           <ToolStepsTrace steps={steps} />
                           <MarkdownView content={msg.content}
-                            className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]" />
+                            className="text-ui-12-5px leading-relaxed text-[var(--text-secondary)]" />
                         </>
                       ) : null}
                     />
@@ -630,12 +630,12 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                   <ContextActionGroup key={msg.id} className="space-y-2">
                     <div className="flex items-center gap-2">
                       <OrkevaMark size={18} className="shrink-0" />
-                      <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
+                      <span className="text-ui-12px font-semibold tracking-tight text-[var(--text-primary)]">
                         Orkeva
                       </span>
-                      {msg.completion === 'cancelled' && <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-[10.5px] text-[var(--text-muted)]">{isZh ? '生成已取消 · 部分回复' : 'Cancelled · Partial reply'}</span>}
+                      {msg.completion === 'cancelled' && <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 text-ui-10-5px text-[var(--text-muted)]">{isZh ? '生成已取消 · 部分回复' : 'Cancelled · Partial reply'}</span>}
                       {shortModel && (
-                        <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                        <span className="rounded-full bg-[var(--bg-hover)] px-2 py-0.5 font-mono text-ui-10-5px text-[var(--text-muted)]">
                           {shortModel}
                         </span>
                       )}
@@ -656,8 +656,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                       content={msg.content}
                       className={
                         standalone
-                          ? 'text-[14.5px] leading-[1.75] text-[var(--text-primary)]'
-                          : 'text-[13px] leading-[1.65] text-[var(--text-primary)]'
+                          ? 'text-ui-14-5px leading-[1.75] text-[var(--text-primary)]'
+                          : 'text-ui-13px leading-[1.65] text-[var(--text-primary)]'
                       }
                     />
 
@@ -679,10 +679,10 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                 )}
                               </span>
                               <div className="min-w-0">
-                                <div className="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                                <div className="truncate text-ui-12-5px font-medium text-[var(--text-primary)]">
                                   {card.title}
                                 </div>
-                                <div className="truncate text-[11px] text-[var(--text-muted)]">
+                                <div className="truncate text-ui-11px text-[var(--text-muted)]">
                                   {card.detail}
                                 </div>
                               </div>
@@ -708,7 +708,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                           onClick={event => handleRegenerate(msg, event.currentTarget)} />
                       </div>
 
-                      <div className="tabular-nums flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                      <div className="tabular-nums flex items-center gap-1.5 font-mono text-ui-10-5px text-[var(--text-muted)]">
                         {msg.durationMs != null && msg.durationMs > 0 && (
                           <span>{formatDuration(msg.durationMs)}</span>
                         )}
@@ -727,10 +727,10 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 <div key={msgId} className="space-y-2">
                   <div className="flex items-center gap-2">
                     <OrkevaMark size={18} className="shrink-0" />
-                    <span className="text-[12px] font-semibold tracking-tight text-[var(--text-primary)]">
+                    <span className="text-ui-12px font-semibold tracking-tight text-[var(--text-primary)]">
                       Orkeva
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-ui-10-5px font-medium text-[var(--accent)]">
                       <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--accent)]" />
                       {isZh ? '生成中' : 'Responding'}
                     </span>
@@ -746,8 +746,8 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                         content={draft.text}
                         className={
                           standalone
-                            ? 'text-[14.5px] leading-[1.75] text-[var(--text-primary)]'
-                            : 'text-[13px] leading-[1.65] text-[var(--text-primary)]'
+                            ? 'text-ui-14-5px leading-[1.75] text-[var(--text-primary)]'
+                            : 'text-ui-13px leading-[1.65] text-[var(--text-primary)]'
                         }
                       />
                       <span className="mt-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[var(--accent)]" />
@@ -758,7 +758,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
               {/* Subtle Pre-First-Token Waiting Pulse */}
               {sendingMessage && streamingEntries.length === 0 && (
-                <div className="flex items-center gap-2 py-1 text-[12.5px] text-[var(--text-muted)]">
+                <div className="flex items-center gap-2 py-1 text-ui-12-5px text-[var(--text-muted)]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                   <span>{isZh ? '正在思考…' : 'Thinking…'}</span>
                 </div>
@@ -786,7 +786,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
               setAtBottom(true);
               bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
             }}
-            className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11.5px] font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
+            className="pointer-events-auto flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-ui-11-5px font-medium text-[var(--text-secondary)] shadow-[var(--shadow-popover)] transition hover:text-[var(--text-primary)]" />
         </div>
       )}
 

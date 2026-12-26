@@ -164,12 +164,12 @@ export function ArtifactRevisionControls({ node, navigation, variant = 'document
       className="nodrag nopan nokey pointer-events-auto relative shrink-0" onClick={event => event.stopPropagation()}
       onDoubleClick={event => event.stopPropagation()}>
       <div className={image
-        ? 'flex items-center gap-0.5 rounded-full bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-white backdrop-blur-md'
-        : 'flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]'}>
+        ? 'flex items-center gap-0.5 rounded-full bg-black/60 px-1.5 py-0.5 font-mono text-ui-10px text-white backdrop-blur-md'
+        : 'flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-ui-10px text-[var(--text-secondary)]'}>
         {renderAction('previous')}<span>v{activeVersion}</span>{renderAction('next')}
       </div>
       {outcome && <span role="alert"
-        className="absolute top-full right-0 z-20 mt-0.5 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] shadow-sm">
+        className="absolute top-full right-0 z-20 mt-0.5 whitespace-nowrap rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-ui-10px text-[var(--text-primary)] shadow-sm">
         {outcome}
       </span>}
     </div>
