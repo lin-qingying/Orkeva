@@ -1,3 +1,4 @@
+import { captureChatReadingAnchor, type ChatReadingAnchor } from './chat-reading-anchor';
 import { hasOpenDialogs, hasOpenPopovers } from '../../components/ui/dialog-layer';
 import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
 import { useGraphStore } from '../../stores/graphStore';
@@ -27,6 +28,15 @@ type Handoff = {
 
 let pending: Handoff | undefined;
 
+type ReadingOwner = AssistantFocusOwner & { createdAt: number };
+type ReadingHandoff = {
+  source: HTMLElement;
+  owner: ReadingOwner;
+  after: AssistantPlacement;
+  anchor: ChatReadingAnchor;
+};
+let pendingReading: ReadingHandoff | undefined;
+
 function placement(): AssistantPlacement {
   const { assistantOpen, assistantDocked } = useLayoutStore.getState();
   return { open: assistantOpen, docked: assistantDocked };
@@ -44,6 +54,19 @@ export function assistantHandoffMatches(owner: AssistantFocusOwner, after: Assis
   current: AssistantFocusOwner | undefined, actual: AssistantPlacement): boolean {
   return current?.taskId === owner.taskId && current.visit === owner.visit &&
     actual.open === after.open && actual.docked === after.docked;
+}
+
+
+function canvasReadingOwner(): ReadingOwner | undefined {
+  const owner = canvasOwner();
+  const { activeTask, taskReadStatus } = useGraphStore.getState();
+  if (!owner || taskReadStatus !== 'ready' || activeTask?.id !== owner.taskId) return undefined;
+  return { ...owner, createdAt: activeTask.createdAt };
+}
+
+export function assistantReadingHandoffMatches(owner: ReadingOwner, after: AssistantPlacement,
+  current: ReadingOwner | undefined, actual: AssistantPlacement): boolean {
+  return current?.createdAt === owner.createdAt && assistantHandoffMatches(owner, after, current, actual);
 }
 
 function foregroundOwnsFocus(doc: Document): boolean {
@@ -79,6 +102,7 @@ export function claimAssistantActionFocus(source: HTMLElement) {
 export function setAssistantViewOpen(open: boolean) {
   const before = placement();
   if (before.open === open) return;
+  pendingReading = undefined;
   prepareHandoff(before, { ...before, open });
   useLayoutStore.getState().setAssistantOpen(open);
 }
@@ -89,11 +113,32 @@ export function toggleAssistantView(): boolean {
   return before;
 }
 
-export function setAssistantViewDocked(docked: boolean) {
+export function setAssistantViewDocked(docked: boolean, control?: HTMLElement) {
   const before = placement();
   if (before.docked === docked) return;
-  prepareHandoff(before, { ...before, docked });
+  const after = { ...before, docked };
+  pendingReading = undefined;
+  // Capture only an explicit placement change of the current open drawer;
+  // closing/reopening, a task visit or an incidental unmount is not a transfer.
+  const source = control?.closest('[data-assistant-drawer]')?.querySelector<HTMLElement>('[data-chat-scrollport]');
+  const owner = canvasReadingOwner();
+  if (before.open && owner && source?.isConnected && source.clientHeight > 0) {
+    pendingReading = { source, owner, after, anchor: captureChatReadingAnchor(source) };
+  }
+  prepareHandoff(before, after);
   useLayoutStore.getState().setAssistantDocked(docked);
+}
+
+/** The destination feed claims the snapshot in its layout phase, before its
+ * ordinary message-follow effect. Never wait for a later async callback or
+ * install content from an earlier task/visit/placement. */
+export function takeAssistantReadingHandoff(container: HTMLElement): ChatReadingAnchor | undefined {
+  const handoff = pendingReading;
+  if (!handoff || handoff.source === container || !container.closest('[data-assistant-drawer]')) return undefined;
+  pendingReading = undefined;
+  if (handoff.source.ownerDocument !== container.ownerDocument || !container.isConnected ||
+      !assistantReadingHandoffMatches(handoff.owner, handoff.after, canvasReadingOwner(), placement())) return undefined;
+  return handoff.anchor;
 }
 
 /** Consume exactly once, after React has committed the new placement, never
@@ -121,4 +166,7 @@ export function settleAssistantFocus(main: HTMLElement | null) {
   }
 }
 
-export function clearAssistantFocusHandoff() { pending = undefined; }
+export function clearAssistantViewHandoffs() {
+  pending = undefined;
+  pendingReading = undefined;
+}

@@ -122,6 +122,7 @@ import { exerciseModelCurrency } from './model-currency-browser.mjs';
 import { exerciseDialogTabVisibility } from './dialog-tab-visibility-browser.mjs';
 import { exercisePlanningRecovery, exerciseWorkingTreeReadiness } from './canvas-readiness-browser.mjs';
 import { exerciseGraphlessWorkbenchActions, exerciseSettingsCloseScope } from './workbench-shortcut-scopes-browser.mjs';
+import { exerciseAssistantReadingPlacement } from './assistant-reading-placement-browser.mjs';
 import { exerciseAssistantDrawerFocus } from './assistant-drawer-focus-browser.mjs';
 import { exerciseChangesDrawerLayout } from './changes-drawer-layout-browser.mjs';
 import { exerciseChangesNodeNavigation } from './changes-node-navigation-browser.mjs';
@@ -548,6 +549,7 @@ try {
     for (const locale of ['en-US', 'zh-CN']) await exercisePaneSizing(browser, { url, projectRoot: latest }, locale);
     await exerciseGraphlessWorkbenchActions(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) {
+      await exerciseAssistantReadingPlacement(browser, { url }, locale);
       for (const scenario of ['dock', 'close', 'open', 'macro', 'isolation']) {
         await exerciseAssistantDrawerFocus(browser, { url }, { locale, scenario });
       }

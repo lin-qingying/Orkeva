@@ -1,7 +1,9 @@
 import { useMotionAwareScrollToEnd } from '../../subsystems/motion/use-motion-aware-scroll';
+import { takeAssistantReadingHandoff } from './assistant-view';
+import { restoreChatReadingAnchor } from './chat-reading-anchor';
 import { useScrollportEndFollow } from './use-scrollport-end-follow';
 import { AssetImage } from '../../components/ui/AssetImage';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import type { ChatActionCard, ChatMessage, ChatToolStep, ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowDown,
@@ -187,7 +189,6 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     nearEnd.current = value;
     setAtBottom(value);
   }, []);
-  const handleScroll = useScrollportEndFollow(scrollRef, scrollOwner, updateAtBottom);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [historyConfirmation, setHistoryConfirmation] = useState<HistoryIntent | null>(null);
   const pendingHistory = useRef<HistoryIntent | null>(null);
@@ -218,11 +219,33 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
     .map(([id, d]) => `${id}:${d.text.length}:${d.thinking.length}:${d.toolSteps.length}`)
     .join('|');
 
+  const followSignature = JSON.stringify([scrollOwner, messages.length, streamSignature]);
+  const initializedReader = useRef<string | undefined>(undefined);
+  const restoredReading = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const owner = JSON.stringify([scrollOwner, standalone]);
+    if (initializedReader.current === owner) return;
+    initializedReader.current = owner;
+    restoredReading.current = undefined;
+    const container = scrollRef.current;
+    const anchor = !standalone && container ? takeAssistantReadingHandoff(container) : undefined;
+    if (anchor && container) {
+      restoreChatReadingAnchor(container, anchor);
+      updateAtBottom(container.scrollHeight - container.clientHeight - container.scrollTop < 80);
+      if (anchor.kind === 'reading') restoredReading.current = followSignature;
+    } else updateAtBottom(true);
+  }, [scrollOwner, standalone, updateAtBottom, followSignature]);
+
+  // Initialize the resize follower AFTER restoring the same reader's anchor
+  // so the newly mounted composer can grow without incorrectly pinning history.
+  const handleScroll = useScrollportEndFollow(scrollRef, scrollOwner, updateAtBottom);
   useEffect(() => {
+    if (restoredReading.current === followSignature) return;
+    restoredReading.current = undefined;
     if (nearEnd.current) {
       scrollToBottom(streamingEntries.length === 0);
     }
-  }, [messages.length, streamSignature, streamingEntries.length, scrollToBottom]);
+  }, [followSignature, streamingEntries.length, scrollToBottom]);
 
   const handleCopy = (id: string, text: string) => {
     void platformBridge.copyText(text).then((ok) => {
@@ -500,6 +523,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
       {/* Scrollable Message Reading Stream */}
       <div
         ref={scrollRef}
+        data-chat-scrollport=""
         onScroll={handleScroll}
         className={`min-h-0 flex-1 overflow-y-auto ${standalone ? 'px-6 pt-8 pb-4' : 'px-3.5 pt-4 pb-6'}`}
       >
@@ -517,7 +541,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 if (isUser) {
                   const number = ++userMessageNumber;
                   return (
-                    <ContextActionGroup key={msg.id} className="flex flex-col items-end">
+                    <ContextActionGroup key={msg.id} data-chat-reading-anchor={msg.id} className="flex flex-col items-end">
                       {isEditing ? renderEditor(msg) : (
                         <>
                           <div
@@ -591,7 +615,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                   const steps = msg.toolSteps ?? [];
                   const hasDetails = Boolean(msg.content.trim() || steps.length);
                   return (
-                    <Disclosure key={msg.id}
+                    <div key={msg.id} data-chat-reading-anchor={msg.id}><Disclosure
                       className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                       expanded={isOpen} onExpandedChange={open => setExpandedOrch(previous => ({ ...previous, [msg.id]: open }))}
                       headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-ui-12px text-[var(--text-secondary)]"
@@ -619,7 +643,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                             className="text-ui-12-5px leading-relaxed text-[var(--text-secondary)]" />
                         </>
                       ) : null}
-                    />
+                    /></div>
                   );
                 }
 
@@ -630,7 +654,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                 const costStr = formatCostUsd(msg.usage?.costUsd);
 
                 return (
-                  <ContextActionGroup key={msg.id} className="space-y-2">
+                  <ContextActionGroup key={msg.id} data-chat-reading-anchor={msg.id} className="space-y-2">
                     <div className="flex items-center gap-2">
                       <OrkevaMark size={18} className="shrink-0" />
                       <span className="text-ui-12px font-semibold tracking-tight text-[var(--text-primary)]">
@@ -727,7 +751,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
 
               {/* Live Streaming Assistant Turn (Thinking + Live Tool Steps + Live Text) */}
               {streamingEntries.map(([msgId, draft], index) => (
-                <div key={msgId} className="space-y-2">
+                <div key={msgId} data-chat-reading-anchor={msgId} className="space-y-2">
                   <div className="flex items-center gap-2">
                     <OrkevaMark size={18} className="shrink-0" />
                     <span className="text-ui-12px font-semibold tracking-tight text-[var(--text-primary)]">

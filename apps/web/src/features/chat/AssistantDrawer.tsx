@@ -24,7 +24,7 @@ export function AssistantDrawer() {
         <div className="flex shrink-0 items-center gap-1">
           <IconButton data-assistant-dock-toggle="" size="xs" label={assistantDocked ? t('assistant.float') : t('assistant.dock')}
             icon={assistantDocked ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-            onClick={event => { claimAssistantActionFocus(event.currentTarget); setAssistantViewDocked(!assistantDocked); }} />
+            onClick={event => { claimAssistantActionFocus(event.currentTarget); setAssistantViewDocked(!assistantDocked, event.currentTarget); }} />
           <IconButton size="xs" commandId="toggleAssistant" hintPlacement="before" label={t('common.close')} icon={<X className="h-3.5 w-3.5" />}
             onClick={event => {
               if (!useLayoutStore.getState().assistantOpen) return;
