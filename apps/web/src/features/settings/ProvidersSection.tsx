@@ -15,6 +15,7 @@ import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { ProviderRow } from './ProviderRow';
 import { providerTargetNames } from './provider-target-name';
 import { ProviderEditor } from './ProviderEditor';
+import { assistantModelMembershipIntent, assistantModelPoolScopeIntent } from './assistant-routing-intent';
 
 /** Role assignments remain editable even with no currently executable models.
  * Keep each receipt attached to its own role instead of treating the latest
@@ -57,7 +58,29 @@ export function ProvidersSection() {
 
   const settings = useSettingsStore((s) => s.settings);
   const patchSettings = useSettingsStore((s) => s.patchSettings);
+  const patchSettingsIntent = useSettingsStore((s) => s.patchSettingsIntent);
   const { options: catalogModels } = useModelCatalog();
+  const routingReceiptId = useId();
+  const routingRequest = useRef(0);
+  const [routingReceipts, setRoutingReceipts] = useState<Record<string, {
+    request: number; label: string; phase: 'pending' | 'failed';
+  }>>({});
+  // Each independent intent owns its own acknowledgement. A successful save
+  // elsewhere in the card must not erase a rejected model's error.
+  const saveRouting = async (key: string, label: string, write: () => Promise<boolean>) => {
+    const request = ++routingRequest.current;
+    setRoutingReceipts(current => ({ ...current, [key]: { request, label, phase: 'pending' } }));
+    let accepted = false;
+    try { accepted = await write(); } catch { /* Report the scoped failure below. */ }
+    setRoutingReceipts(current => {
+      if (current[key]?.request !== request) return current;
+      if (!accepted) return { ...current, [key]: { request, label, phase: 'failed' } };
+      const next = { ...current }; delete next[key]; return next;
+    });
+  };
+  const routingFeedbackId = (key: string) => `${routingReceiptId}-${encodeURIComponent(key)}`;
+  const routingAllowLabel = locale === 'zh-CN' ? '允许助手为节点自动选择模型与思考强度' : 'Allow assistant to pick model & reasoning effort per node';
+  const routingScopeLabel = locale === 'zh-CN' ? '候选模型池范围' : 'Allowed model pool';
 
   const [presetDialogOpen, setPresetDialogOpen] = useState(false);
   const [editing, setEditing] = useState<{
@@ -185,11 +208,7 @@ export function ProvidersSection() {
           }
         >
           <FieldRow
-            label={
-              locale === 'zh-CN'
-                ? '允许助手为节点自动选择模型与思考强度'
-                : 'Allow assistant to pick model & reasoning effort per node'
-            }
+            label={routingAllowLabel}
             description={
               locale === 'zh-CN'
                 ? '开启后，总控助手会根据节点复杂度和模态（代码、推理、视觉、生图）从允许的候选池中自动分配最优模型与思考档位'
@@ -198,11 +217,8 @@ export function ProvidersSection() {
             control={
               <Switch
                 checked={Boolean(settings.assistantRouting?.allowAutoModelSelection)}
-                onChange={(allowAutoModelSelection) =>
-                  void patchSettings({
-                    assistantRouting: { allowAutoModelSelection },
-                  })
-                }
+                onChange={(allowAutoModelSelection) => void saveRouting('allow', routingAllowLabel,
+                  () => patchSettings({ assistantRouting: { allowAutoModelSelection } }))}
               />
             }
           />
@@ -210,7 +226,7 @@ export function ProvidersSection() {
           {settings.assistantRouting?.allowAutoModelSelection && (
             <>
               <FieldRow
-                label={locale === 'zh-CN' ? '候选模型池范围' : 'Allowed model pool'}
+                label={routingScopeLabel}
                 description={
                   locale === 'zh-CN'
                     ? '限制助手可以从哪些模型中自动挑选（始终受白名单强校验保护）'
@@ -219,11 +235,8 @@ export function ProvidersSection() {
                 control={
                   <SegmentedControl<AssistantModelPoolScope>
                     value={settings.assistantRouting.modelPoolScope ?? 'all_enabled_providers'}
-                    onChange={(modelPoolScope) =>
-                      void patchSettings({
-                        assistantRouting: { modelPoolScope },
-                      })
-                    }
+                    onChange={(modelPoolScope) => void saveRouting('scope', routingScopeLabel,
+                      () => patchSettingsIntent(assistantModelPoolScopeIntent(modelPoolScope)))}
                     options={[
                       {
                         value: 'defaults_only',
@@ -261,19 +274,17 @@ export function ProvidersSection() {
                     <div className="flex flex-wrap gap-1.5">
                       {catalogModels.map((opt) => {
                         const selected = settings.assistantRouting.customModelPool.includes(opt.value);
+                        const key = 'model:' + opt.value;
+                        const label = opt.label + ' · ' + opt.providerName;
+                        const receipt = routingReceipts[key];
                         return (
-                          <ActionButton label={opt.label + ' · ' + opt.providerName} variant="plain" aria-pressed={selected} icon={selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                          <ActionButton label={label} variant="plain" aria-pressed={selected} icon={selected && <Check className="h-3 w-3 text-[var(--accent)]" />}
+                            aria-busy={receipt?.phase === 'pending' || undefined}
+                            aria-describedby={receipt?.phase === 'failed' ? routingFeedbackId(key) : undefined}
                             key={opt.value}
                             type="button"
-                            onClick={() => {
-                              const cur = settings.assistantRouting.customModelPool;
-                              const next = selected
-                                ? cur.filter((x) => x !== opt.value)
-                                : [...cur, opt.value];
-                              void patchSettings({
-                                assistantRouting: { customModelPool: next },
-                              });
-                            }}
+                            onClick={() => void saveRouting(key, label,
+                              () => patchSettingsIntent(assistantModelMembershipIntent(opt.value, !selected)))}
                             className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
                               selected
                                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
@@ -291,6 +302,15 @@ export function ProvidersSection() {
                 </div>
               )}
             </>
+          )}
+          {Object.entries(routingReceipts).some(([, receipt]) => receipt.phase === 'failed') && (
+            <div className="space-y-1 px-4 pb-3">
+              {Object.entries(routingReceipts).filter(([, receipt]) => receipt.phase === 'failed').map(([key, receipt]) => (
+                <p key={key} id={routingFeedbackId(key)} role="alert" className="break-words text-[11px] text-rose-600 dark:text-rose-300">
+                  {locale === 'zh-CN' ? `无法保存智能选模设置：${receipt.label}。请重试。` : `Could not save model routing change: ${receipt.label}. Try again.`}
+                </p>
+              ))}
+            </div>
           )}
         </SectionCard>
       )}

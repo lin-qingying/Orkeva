@@ -94,6 +94,7 @@ import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sideba
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
 import { exerciseRoleModelRecovery } from './role-model-recovery-browser.mjs';
+import { exerciseAssistantRoutingIntents } from './assistant-routing-intents-browser.mjs';
 import { exerciseDetachedProviderRate, exerciseProviderGeneralPricingIsolation, exerciseProviderRate } from './provider-rate-browser.mjs';
 import { exerciseProviderEditorDraft, exerciseProviderEditorLabels, exerciseProviderEditorNestedDraft, exerciseProviderEditorRawValidation, exerciseProviderEditorLifetime, exerciseProviderPasswordTargets } from './provider-editor-save-browser.mjs';
 import { exerciseModelPricing, exerciseModelPricingRecovery, exerciseModelPricingResetTargets, exerciseModelPricingTouch } from './model-pricing-browser.mjs';
@@ -569,6 +570,7 @@ try {
     await exerciseSelectAnchor(browser, { url });
     await exerciseModelSelectAnchor(browser, { url });
     await exerciseRoleModelRecovery(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseAssistantRoutingIntents(browser, { url }, locale);
     await exerciseKeybindingNativeActivation(browser, { url });
     await exercisePassiveModifiers(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) {
