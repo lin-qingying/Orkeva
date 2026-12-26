@@ -38,6 +38,7 @@ import { exerciseInspectorNavigationSwitch } from './inspector-navigation-switch
 import { exerciseToolWorkbenchReading } from './tool-workbench-reading-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseWorkbenchControlSemantics } from './workbench-control-semantics-browser.mjs';
+import { exerciseDatabaseObservation } from './database-observation-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
 import { exerciseToolWorkbenchStdinOwnership, exerciseToolWorkbenchFixOwnership } from './tool-workbench-ownership-browser.mjs';
 import { exerciseNetworkFieldOwnership } from './network-field-ownership-browser.mjs';
@@ -484,6 +485,7 @@ try {
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseToolWorkbenchReading(browser, { url, projectRoot: latest }, locale);
     await exerciseWorkbenchControlSemantics(browser, { url, projectRoot: latest });
+    await exerciseDatabaseObservation(browser, { url, projectRoot: latest });
     await exerciseCanvasPortOwnership(browser, { url, projectRoot: latest });
     await exerciseNetworkFieldOwnership(browser, { url });
     await exerciseSettingsNumeric(browser, { url });

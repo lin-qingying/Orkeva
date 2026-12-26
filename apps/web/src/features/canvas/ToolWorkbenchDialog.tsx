@@ -1,8 +1,9 @@
 import { confirmedPortBrowser, portBrowserRequest } from './nodes/canvas-terminal-port';
 import { tablePreviewQuery } from './tool-workbench-session';
+import { useDatabaseFingerprints } from './use-database-observation';
 import { localToolExample } from '../../services/tool-example';
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { BROWSER_VIEWPORT_PRESETS, capturedBrowserFix, ownedBrowserObservation, type BrowserViewport, type GraphNode, type ToolNodeConfig } from '@orkeva/shared';
+import { BROWSER_VIEWPORT_PRESETS, capturedBrowserFix, ownedBrowserObservation, databaseObservationState, databaseTargetFingerprint, databaseQueryFingerprint, ownedDatabaseObservation, type DatabaseExecutionExpectation, type BrowserViewport, type GraphNode, type ToolNodeConfig } from '@orkeva/shared';
 import {
   AlertCircle,
   Database,
@@ -200,6 +201,18 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const [reqBody, setReqBody] = useState(() => cfg.body ?? '');
   const [dbPath, setDbPath] = useState(() => cfg.dbPath ?? '');
   const [sql, setSql] = useState(() => cfg.sql ?? "SELECT name FROM sqlite_master WHERE type='table';");
+  const databaseDraft = useRef({ path: dbPath, sql });
+  const updateDatabasePath = (path: string) => {
+    databaseDraft.current = { ...databaseDraft.current, path };
+    setDbPath(path);
+  };
+  const updateDatabaseQuery = (query: string) => {
+    databaseDraft.current = { ...databaseDraft.current, sql: query };
+    setSql(query);
+  };
+  const databaseRepoPath = useGraphStore(s => s.graph?.repoPath ?? '');
+  const databaseFingerprints = useDatabaseFingerprints(dbPath, sql, databaseRepoPath, node.meta?.worktreePath, node.meta?.forkRootId, cfg.toolKind === 'database');
+  const [databaseUnconfirmed, setDatabaseUnconfirmed] = useState<{ snapshotId: string | undefined }>();
   const [previewFormat, setPreviewFormat] = useState<'html' | 'svg' | 'mermaid'>(() => cfg.previewFormat ?? 'html');
   const [previewCode, setPreviewCode] = useState(() => cfg.previewCode ??
     '<!doctype html><html><body style="font-family:sans-serif;padding:24px;"><h2>Live Preview</h2></body></html>');
@@ -213,6 +226,9 @@ function OpenToolWorkbench({ opening, node, cfg }: {
   const runtimeSessionId = cfg.toolKind === 'terminal' ? snap?.sessionId : undefined;
   const ownsRuntime = () => sameWorkbenchRuntime(opening, liveNode(), runtimeSessionId);
   const observationOwner = { ...opening.visit, nodeId: opening.nodeId };
+  const databaseState = databaseObservationState(snap, observationOwner, databaseFingerprints.target, databaseFingerprints.query);
+  const databasePreviousUnconfirmed = !!databaseUnconfirmed && databaseState.observation?.id === databaseUnconfirmed.snapshotId;
+  const canPreviewDatabaseTable = databaseState.canPreviewTable && !databasePreviousUnconfirmed && !running;
   const capture = cfg.toolKind === 'browser' ? capturedBrowserFix(snap, observationOwner) : undefined;
   const browserObservation = cfg.toolKind === 'browser' ? ownedBrowserObservation(snap, observationOwner) : undefined;
   const fixOwnerId = cfg.toolKind === 'browser' ? capture?.observation.id : runtimeSessionId;
@@ -266,6 +282,85 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       await apiClient.runToolNode(activeTaskId, target.id, patch);
     } catch {
       reportFailure();
+    } finally {
+      release();
+    }
+  };
+
+  // SQLite execution is based on the submitted editor revision. A table
+  // shortcut additionally requires the exact observation that supplied its
+  // identifier, rather than borrowing a mutable path from the editor.
+  const runDatabase = async (table?: string, observationId?: string) => {
+    const target = liveNode();
+    if (!target?.toolConfig || target.toolConfig.toolKind !== 'database') return;
+    if (table !== undefined) {
+      if (!canPreviewDatabaseTable || !observationId ||
+          ownedDatabaseObservation(target.toolSnapshot, observationOwner)?.id !== observationId ||
+          target.toolSnapshot?.status !== 'ok' || !target.toolSnapshot.tables?.some(t => t.name === table) ||
+          databaseDraft.current.path !== dbPath) return;
+    }
+    const release = workbenchLeases.begin(runLeaseKey);
+    if (!release) return;
+    if (table !== undefined) updateDatabaseQuery(tablePreviewQuery(table));
+    const submitted = databaseDraft.current;
+    const before = ownedDatabaseObservation(target.toolSnapshot, observationOwner)?.id;
+    const initial = target.toolConfig;
+    const priorConfig = { dbPath: initial.dbPath, sql: initial.sql };
+    const workspace = { repo: useGraphStore.getState().graph?.repoPath ?? '', worktree: target.meta?.worktreePath, fork: target.meta?.forkRootId };
+    const patch = { dbPath: submitted.path, sql: submitted.sql };
+    setRunFeedback(undefined);
+    setDatabaseUnconfirmed({ snapshotId: before });
+    const current = () => {
+      const n = liveNode(), graph = useGraphStore.getState().graph;
+      return n && graph?.repoPath === workspace.repo && n.meta?.worktreePath === workspace.worktree &&
+        n.meta?.forkRootId === workspace.fork && databaseDraft.current === submitted ? n : undefined;
+    };
+    const report = (changed = false) => {
+      if (ownsRuntime()) setRunFeedback({ sessionId: undefined, kind: 'error',
+        message: changed ? label('SQL or database changed; run again', 'SQL 或数据库已更改，请重新执行')
+          : label('Execution failed', '执行失败') });
+    };
+    const sameConfig = (config: ToolNodeConfig | undefined, values: { dbPath?: string; sql?: string }) =>
+      config?.toolKind === 'database' && config.dbPath === values.dbPath && config.sql === values.sql;
+    try {
+      const [targetHash, queryHash] = await Promise.all([
+        databaseTargetFingerprint(submitted.path, workspace.repo, workspace.worktree, workspace.fork),
+        databaseQueryFingerprint(submitted.sql),
+      ]);
+      const expectedDatabase: DatabaseExecutionExpectation = {
+        graphId: opening.visit.graphId, graphCreatedAt: opening.visit.graphCreatedAt, target: targetHash,
+        ...(observationId ? { observationId } : {}),
+      };
+      const live = current();
+      if (!live || !sameConfig(live.toolConfig, priorConfig) ||
+          (observationId && (ownedDatabaseObservation(live.toolSnapshot, observationOwner)?.target !== targetHash ||
+            ownedDatabaseObservation(live.toolSnapshot, observationOwner)?.id !== observationId || live.toolSnapshot?.status !== 'ok'))) {
+        report(true); return;
+      }
+      const ack = await apiClient.updateNode(activeTaskId, target.id, {
+        toolConfig: { ...target.toolConfig, ...patch }, expectedDatabase,
+      });
+      const after = current();
+      if (!after) { report(true); return; }
+      if (ack?.node?.id !== target.id || !sameConfig(ack.node.toolConfig, patch) ||
+          (!sameConfig(after.toolConfig, priorConfig) && !sameConfig(after.toolConfig, patch)) ||
+          (observationId && ownedDatabaseObservation(after.toolSnapshot, observationOwner)?.id !== observationId)) {
+        report(); return;
+      }
+      const response = await apiClient.runToolNode(activeTaskId, target.id, { ...patch, expectedDatabase });
+      if (!ownsRuntime()) return;
+      const observed = ownedDatabaseObservation(response?.snapshot, observationOwner);
+      if (!observed || observed.id === before || observed.target !== targetHash || observed.query !== queryHash ||
+          response.snapshot.status !== 'ok') { report(); return; }
+      // A confirmed receipt is not allowed to overwrite a newer WS capture.
+      // Refresh through the store's authoritative detail reconciliation only
+      // when the live graph hasn't received the result yet.
+      if (ownedDatabaseObservation(liveNode()?.toolSnapshot, observationOwner)?.id === before) {
+        await useGraphStore.getState().syncActiveTaskSilently();
+        if (ownsRuntime() && ownedDatabaseObservation(liveNode()?.toolSnapshot, observationOwner)?.id === before) report();
+      }
+    } catch {
+      report();
     } finally {
       release();
     }
@@ -633,7 +728,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
           <Input
             mono
             value={dbPath}
-            onChange={(e) => setDbPath(e.target.value)}
+            onChange={(e) => updateDatabasePath(e.target.value)}
             placeholder={isZh ? 'SQLite 文件路径（留空默认打开当前工作台库）' : 'SQLite path (empty = workspace db)'}
           />
         } />
@@ -643,7 +738,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
           label={runSqlLabel}
           fixedShortcut={queryConfirmation.shortcut} hintPlacement="below-end" className="relative"
           disabled={running}
-          onClick={() => void persistAndRun({ dbPath, sql })}
+          onClick={() => void runDatabase()}
         >
           <Play aria-hidden="true" className="h-3.5 w-3.5" />
           <span>{runSqlLabel}</span>
@@ -653,18 +748,22 @@ function OpenToolWorkbench({ opening, node, cfg }: {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside className="w-[min(210px,30%)] shrink-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3">
           <div className="mb-2 text-ui-11px font-semibold text-[var(--text-muted)]">
-            {isZh ? `数据表 (${snap?.tables?.length ?? 0})` : `Tables (${snap?.tables?.length ?? 0})`}
+            {databaseState.canPreviewTable && !databasePreviousUnconfirmed
+              ? (isZh ? `数据表 (${snap?.tables?.length ?? 0})` : `Tables (${snap?.tables?.length ?? 0})`)
+              : (isZh ? '数据表' : 'Tables')}
           </div>
+          {!canPreviewDatabaseTable && <p role="status" className="mb-2 break-words text-ui-11px text-[var(--text-muted)]">
+            {running ? (isZh ? '正在确认数据库…' : 'Confirming database…')
+              : !databaseState.observation || databasePreviousUnconfirmed || !databaseState.sameTarget
+                ? (isZh ? '运行 SQL 以确认当前数据库的表' : 'Run SQL to confirm tables for this database')
+                : snap?.status === 'error' ? (isZh ? '查询失败，表未确认' : 'Query failed; tables unconfirmed')
+                : (isZh ? '尚未确认表结构' : 'Schema not yet confirmed')}
+          </p>}
           <div className="space-y-1">
             {(snap?.tables ?? []).map((tb) => (
-              <ActionButton key={tb.name} label={tb.name} variant="plain" size="auto" tooltip={false} disabled={running} aria-busy={running || undefined}
-                onClick={() => {
-                  if (running || workbenchLeases.busy(runLeaseKey)) return;
-                  const nextSql = tablePreviewQuery(tb.name);
-                  setSql(nextSql);
-                  void persistAndRun({ dbPath, sql: nextSql });
-                }}
-                className="flex w-full cursor-pointer flex-col rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)]"
+              <ActionButton key={tb.name} label={tb.name} variant="plain" size="auto" tooltip={false} disabled={!canPreviewDatabaseTable} aria-busy={running || undefined}
+                onClick={() => void runDatabase(tb.name, databaseState.observation?.id)}
+                className="flex w-full cursor-pointer flex-col rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <span className="truncate font-mono text-ui-11-5px font-medium text-[var(--text-primary)]">
                   {tb.name}
@@ -683,11 +782,17 @@ function OpenToolWorkbench({ opening, node, cfg }: {
               mono
               rows={4}
               value={sql}
-              onChange={(e) => setSql(e.target.value)}
-              {...queryConfirmation.bind(() => void persistAndRun({ dbPath, sql }))}
+              onChange={(e) => updateDatabaseQuery(e.target.value)}
+              {...queryConfirmation.bind(() => void runDatabase())}
             />
           } />
 
+          {(snap?.columns || snap?.tables || snap?.error) && (!databaseState.sameQuery || running || databasePreviousUnconfirmed) &&
+            <p role="status" className="mt-2 break-words text-ui-11px text-[var(--text-muted)]">
+              {running ? (isZh ? '正在运行；以下为先前结果' : 'Running; previous results below')
+                : !databaseState.observation ? (isZh ? '以下为未确认来源的先前结果' : 'Previous results with unverified source')
+                : (isZh ? '以下为先前结果，并非当前数据库或查询的已确认结果' : 'Previous results, not confirmed for the current database or query')}
+            </p>}
           <ScrollableReadingRegion label={isZh ? '数据库查询结果' : 'Database query results'}
             className="mt-3 min-h-0 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
             {snap?.error ? (
@@ -722,7 +827,9 @@ function OpenToolWorkbench({ opening, node, cfg }: {
               </table>
             ) : (
               <div className="py-12 text-center text-ui-12px text-[var(--text-muted)]">
-                {isZh ? '点击「执行 SQL」或左侧表名查看结果' : 'Run SQL or click a table on the left'}
+                {databaseState.sameQuery && snap?.status === 'ok' && snap.tables
+                  ? (isZh ? '已确认表结构，暂无查询行' : 'Schema confirmed; no query rows')
+                  : (isZh ? '点击「执行 SQL」或左侧表名查看结果' : 'Run SQL or click a table on the left')}
               </div>
             )}
           </ScrollableReadingRegion>
@@ -798,7 +905,7 @@ function OpenToolWorkbench({ opening, node, cfg }: {
             : cfg.toolKind === 'http_client'
               ? `${cfg.method ?? 'GET'} ${cfg.url ?? ''}`
               : cfg.toolKind === 'database'
-                ? cfg.dbPath || 'SQLite Workbench'
+                ? 'SQLite Workbench'
                 : 'Live Preview Sandbox'
       }
       maxWidthClass="max-w-[960px]"

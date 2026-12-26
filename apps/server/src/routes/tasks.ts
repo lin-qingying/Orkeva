@@ -8,6 +8,13 @@ import {
   CreateTaskRequestSchema,
   EditArtifactContentRequestSchema,
   type GraphNode,
+  type Graph,
+  type ToolNodeConfig,
+  type DatabaseExecutionExpectation,
+  DatabaseExecutionExpectationSchema,
+  databaseTargetFingerprint,
+  databaseQueryFingerprint,
+  ownedDatabaseObservation,
   GuardResponseRequestSchema,
   LockedReviewEdgeUndoRequestSchema,
   ResolveDecisionRequestSchema,
@@ -57,6 +64,18 @@ export function createTaskRoutes(
 ) {
   const router = new Hono();
   const latestBrowserProbe = new WeakMap<GraphNode, symbol>();
+  const latestDatabaseRun = new WeakMap<GraphNode, symbol>();
+  const databaseTarget = (graph: Graph, node: GraphNode, cfg: ToolNodeConfig) =>
+    databaseTargetFingerprint(cfg.dbPath, graph.repoPath, node.meta?.worktreePath, node.meta?.forkRootId);
+  const currentDatabase = (graph: Graph, node: GraphNode) =>
+    graphService.getGraph(graph.taskId) === graph && graph.nodes.find(n => n.id === node.id) === node &&
+    node.toolConfig?.toolKind === 'database';
+  const matchesDatabaseExpectation = (graph: Graph, node: GraphNode, expected: DatabaseExecutionExpectation, target: string) => {
+    if (!currentDatabase(graph, node) || graph.id !== expected.graphId || graph.createdAt !== expected.graphCreatedAt || target !== expected.target) return false;
+    if (!expected.observationId) return true;
+    const observed = ownedDatabaseObservation(node.toolSnapshot, { taskId: graph.taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: node.id });
+    return observed?.id === expected.observationId && observed.target === target && node.toolSnapshot?.status === 'ok';
+  };
   router.onError((err, c) => {
     if (err instanceof BrowserObservationChanged) return c.json({ error: 'Browser capture changed. Review the current diagnostics.' }, 409);
     if (err instanceof ReviewDocumentInputError) {
@@ -289,7 +308,21 @@ export function createTaskRoutes(
     if (!parsed.success) {
       return c.json({ error: 'Invalid node update', issues: parsed.error.issues }, 400);
     }
-    const { model, modelLockedByUser } = parsed.data;
+    const { model, modelLockedByUser, expectedDatabase } = parsed.data;
+    if (expectedDatabase) {
+      const graph = graphService.getGraph(c.req.param('taskId'));
+      const node = graph?.nodes.find(n => n.id === c.req.param('nodeId'));
+      const cfg = parsed.data.toolConfig, previous = node?.toolConfig;
+      if (!graph || !node || previous?.toolKind !== 'database' || cfg?.toolKind !== 'database') {
+        return c.json({ error: 'Database target changed' }, 409);
+      }
+      const workspace = [graph.repoPath, node.meta?.worktreePath, node.meta?.forkRootId];
+      const target = await databaseTarget(graph, node, cfg);
+      if (node.toolConfig !== previous || workspace[0] !== graph.repoPath || workspace[1] !== node.meta?.worktreePath ||
+          workspace[2] !== node.meta?.forkRootId || !matchesDatabaseExpectation(graph, node, expectedDatabase, target)) {
+        return c.json({ error: 'Database target changed' }, 409);
+      }
+    }
     const node = graphService.updateNode(c.req.param('taskId'), c.req.param('nodeId'), {
       ...parsed.data,
       modelLockedByUser: model === undefined ? modelLockedByUser : Boolean(model.trim()),
@@ -434,9 +467,16 @@ export function createTaskRoutes(
       return c.json({ error: 'Tool node not found' }, 404);
     }
 
-    let cfg = node.toolConfig;
+    const initialConfig = node.toolConfig;
+    let cfg = initialConfig;
     const rawBody = await c.req.json().catch(() => ({}));
     graphService.requireWorkspace(taskId);
+    let expectedDatabase: DatabaseExecutionExpectation | undefined;
+    if (rawBody && typeof rawBody === 'object' && 'expectedDatabase' in rawBody) {
+      const parsed = DatabaseExecutionExpectationSchema.safeParse(rawBody.expectedDatabase);
+      if (!parsed.success || cfg.toolKind !== 'database') return c.json({ error: 'Invalid database execution target' }, 400);
+      expectedDatabase = parsed.data;
+    }
     if (rawBody && typeof rawBody === 'object' && Object.keys(rawBody as object).length > 0) {
       const parsedCfg = ToolNodeConfigSchema.partial().safeParse(rawBody);
       if (!parsedCfg.success) {
@@ -450,8 +490,27 @@ export function createTaskRoutes(
       graph.taskId === taskId && graph.id === owner.graphId && graph.createdAt === owner.graphCreatedAt &&
       graph.nodes.find(n => n.id === nodeId) === node && node.toolConfig?.toolKind === 'browser';
     if (cfg.toolKind === 'browser') latestBrowserProbe.set(node, token);
+    const originalWorkspace = [graph.repoPath, node.meta?.worktreePath, node.meta?.forkRootId];
+    const ownsDatabase = () => latestDatabaseRun.get(node) === token && currentDatabase(graph, node) &&
+      graph.id === owner.graphId && graph.createdAt === owner.graphCreatedAt &&
+      node.toolConfig === initialConfig && graph.repoPath === originalWorkspace[0] &&
+      node.meta?.worktreePath === originalWorkspace[1] && node.meta?.forkRootId === originalWorkspace[2];
+    if (cfg.toolKind === 'database') latestDatabaseRun.set(node, token);
     const repoPath = await graphService.getNodeWorkspace(graph, node);
     if (cfg.toolKind === 'browser' && !ownsProbe()) return c.json({ error: 'Browser capture superseded' }, 409);
+    if (cfg.toolKind === 'database') {
+      // Web Crypto and workspace resolution can yield; the exact run owner
+      // must still be current immediately before synchronous SQLite execution.
+      const [target, query] = await Promise.all([databaseTarget(graph, node, cfg), databaseQueryFingerprint(cfg.sql)]);
+      if (!ownsDatabase() || (expectedDatabase && !matchesDatabaseExpectation(graph, node, expectedDatabase, target))) {
+        return c.json({ error: 'Database execution superseded' }, 409);
+      }
+      node.toolConfig = cfg;
+      const snap = { ...executeDatabaseToolNode(cfg, repoPath, deps.defaultDbPath),
+        databaseObservation: { ...owner, id: globalThis.crypto.randomUUID(), target, query } };
+      graphService.updateToolSnapshot(taskId, nodeId, snap);
+      return c.json({ snapshot: snap });
+    }
     node.toolConfig = cfg;
 
     if (cfg.toolKind === 'terminal') {
@@ -474,12 +533,6 @@ export function createTaskRoutes(
 
     if (cfg.toolKind === 'http_client') {
       const snap = await executeHttpClientToolNode(cfg, deps.settingsStore.getSettings().network);
-      graphService.updateToolSnapshot(taskId, nodeId, snap);
-      return c.json({ snapshot: snap });
-    }
-
-    if (cfg.toolKind === 'database') {
-      const snap = executeDatabaseToolNode(cfg, repoPath, deps.defaultDbPath);
       graphService.updateToolSnapshot(taskId, nodeId, snap);
       return c.json({ snapshot: snap });
     }

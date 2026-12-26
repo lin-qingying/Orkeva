@@ -1,3 +1,4 @@
+import type { DatabaseExecutionExpectation } from '@orkeva/shared';
 import { sessionFetch } from './local-session';
 import { readMcpCatalogSnapshot } from './mcp-tool-catalog';
 import { readStorageOverview, readStorageCleanup, readStorageFolderOpen, type DisposableStorageCategory } from './storage-snapshot';
@@ -340,6 +341,7 @@ export const apiClient = {
       inheritGoal?: boolean;
       collapsed?: boolean;
       toolConfig?: ToolNodeConfig;
+      expectedDatabase?: DatabaseExecutionExpectation;
       groupSize?: { width: number; height: number };
     },
   ) =>
@@ -366,7 +368,7 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/decision`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  runToolNode: (taskId: string, nodeId: string, toolConfigPatch?: Partial<ToolNodeConfig>) =>
+  runToolNode: (taskId: string, nodeId: string, toolConfigPatch?: Partial<ToolNodeConfig> & { expectedDatabase?: DatabaseExecutionExpectation }) =>
     request<{ snapshot: ToolNodeSnapshot }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/run`,
       { method: 'POST', body: JSON.stringify(toolConfigPatch ?? {}) },

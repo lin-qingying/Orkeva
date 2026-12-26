@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import { makeIsolatedPage } from './dialog-tab-visibility-browser.mjs';
 const btn=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const names={'en-US':{expand:'Expand sidebar',open:'Open workbench: ',success:'Created browser node for localhost:31871',failed:'Could not create browser node',sql:'SQL query'},'zh-CN':{expand:'展开侧边栏',open:'打开交互工作台：',success:'已创建 localhost:31871 浏览器节点',failed:'无法创建浏览器节点',sql:'SQL 查询'}};
@@ -10,6 +11,10 @@ for(const locale of ['en-US','zh-CN']){
  const terminal=tool('workbench-terminal','Workbench terminal',{toolKind:'terminal',command:'never execute'},{status:'running',sessionId:'synthetic',ports:[31871],logTail:[]},80);
  const db=tool('workbench-db','Workbench database',{toolKind:'database',dbPath:'synthetic.db',sql:'SELECT 1;'},{status:'ok',tables:[{name:'qa"odd',columns:['synthetic_column']}],rows:[],columns:[]},510);
  const graph={id:task.id+'-graph',taskId:task.id,title:task.title,rootGoal:'Synthetic',repoPath:projectRoot,status:'idle',createdAt:now,updatedAt:now,edges:[],nodes:[terminal,db]};
+ const hash=parts=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+ const capture=(cfg)=>({id:randomUUID(),taskId:task.id,graphId:graph.id,graphCreatedAt:graph.createdAt,nodeId:db.id,
+   target:hash(['sqlite-target-v1',cfg.dbPath?.trim()??'',projectRoot,'','']),query:hash(['sqlite-query-v1',cfg.sql?.trim()??''])});
+ db.toolSnapshot.databaseObservation=capture(db.toolConfig);
  const page=await makeIsolatedPage(browser,url,{locale,viewport:{width:locale==='zh-CN'?392:1280,height:820},...(locale==='zh-CN'?{hasTouch:true,isMobile:true}:{})});
  const {settings}=await (await page.request.get(url+'/api/settings')).json();
  const writes=[],held=[],denied=[],errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -21,7 +26,7 @@ for(const locale of ['en-US','zh-CN']){
   if(p==='/api/tasks')return route.fulfill({json:{tasks:[task]}});if(p==='/api/tasks/'+task.id)return route.fulfill({json:{task,project,graph,messages:[],runs:{},chatRevision:0}});return route.continue();}
   if(m==='POST'&&p.endsWith('/nodes/'+terminal.id+'/append')){writes.push({p,body:req.postDataJSON()});const h=Promise.withResolvers();held.push(h);return route.fulfill(await h.promise);}
   if(m==='PATCH'&&p.endsWith('/nodes/'+db.id)){const body=req.postDataJSON();writes.push({p,body});return route.fulfill({json:{node:{...db,toolConfig:body.toolConfig}}});}
-  if(m==='POST'&&p.endsWith('/nodes/'+db.id+'/tool/run')){writes.push({p,body:req.postDataJSON()});return route.fulfill({json:{snapshot:{status:'ok',tables:[],rows:[],columns:[]}}});}
+  if(m==='POST'&&p.endsWith('/nodes/'+db.id+'/tool/run')){writes.push({p,body:req.postDataJSON()});return route.fulfill({json:{snapshot:{status:'ok',tables:[],rows:[],columns:[],databaseObservation:capture(req.postDataJSON())}}});}
   if(m==='PATCH'&&p.endsWith('/graph/positions'))return route.fulfill({json:{ok:true}});
   denied.push([m,p]);return route.fulfill({status:409,json:{error:'No real operation allowed'}});
  });

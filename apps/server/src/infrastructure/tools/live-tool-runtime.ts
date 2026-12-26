@@ -386,7 +386,7 @@ export function executeDatabaseToolNode(
         logTail: [],
         consoleErrors: [],
         networkErrors: [],
-        error: `数据库文件不存在：${absDb}`,
+        error: 'SQLite file does not exist',
         updatedAt: Date.now(),
       };
     }

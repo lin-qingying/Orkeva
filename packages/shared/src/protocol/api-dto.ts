@@ -1,3 +1,4 @@
+import { DatabaseExecutionExpectationSchema } from '../domain/database-observation.js';
 import { z } from 'zod';
 import {
   AppSettingsPatchSchema,
@@ -219,6 +220,7 @@ export const UpdateNodeRequestSchema = z.object({
   collapsed: z.boolean().optional(),
   artifactEntity: ArtifactEntitySchema.optional(),
   toolConfig: ToolNodeConfigSchema.optional(),
+  expectedDatabase: DatabaseExecutionExpectationSchema.optional(),
   decisionState: DecisionStateSchema.optional(),
   groupSize: z.object({ width: z.number(), height: z.number() }).optional(),
 });

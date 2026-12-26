@@ -1,6 +1,7 @@
 import { useRef, useState, type MouseEvent } from 'react';
 import { localToolExample } from '../../../services/tool-example';
-import type { GraphNode, ToolNodeKind } from '@orkeva/shared';
+import { databaseObservationState, type GraphNode, type ToolNodeKind } from '@orkeva/shared';
+import { useDatabaseFingerprints } from '../use-database-observation';
 import {
   AlertCircle,
   Database,
@@ -72,6 +73,14 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const cfg = node.toolConfig;
   const snap = node.toolSnapshot;
   const kind: ToolNodeKind = cfg?.toolKind ?? 'terminal';
+  const dbGraphId = useGraphStore(s => kind === 'database' ? s.graph?.id : undefined);
+  const dbGraphCreatedAt = useGraphStore(s => kind === 'database' ? s.graph?.createdAt : undefined);
+  const dbRepo = useGraphStore(s => kind === 'database' ? s.graph?.repoPath ?? '' : '');
+  const dbHashes = useDatabaseFingerprints(cfg?.dbPath ?? '', cfg?.sql ?? '', dbRepo, node.meta?.worktreePath, node.meta?.forkRootId, kind === 'database');
+  const dbState = databaseObservationState(snap,
+    activeTaskId && dbGraphId && dbGraphCreatedAt !== undefined ? {
+      taskId: activeTaskId, graphId: dbGraphId, graphCreatedAt: dbGraphCreatedAt, nodeId: node.id,
+    } : undefined, dbHashes.target, dbHashes.query);
   const meta = TOOL_META[kind];
   const Icon = meta.icon;
   const stop = useCanvasNodeAction(node.id, 'stop', isZh);
@@ -250,10 +259,12 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           <div className="space-y-1.5">
             <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 font-mono text-ui-10-5px text-[var(--text-secondary)]">
               <span className="truncate">{cfg?.dbPath || 'orkeva.db'}</span>
-              {snap?.tables && (
-                <span className="shrink-0 text-[var(--text-muted)]">{snap.tables.length} tables</span>
+              {dbState.canPreviewTable && snap?.tables && (
+                <span className="shrink-0 text-[var(--text-muted)]">{isZh ? `${snap.tables.length} 张表` : `${snap.tables.length} tables`}</span>
               )}
             </div>
+            {(snap?.columns || snap?.tables || snap?.error) && !dbState.sameQuery &&
+              <div className="text-ui-10-5px text-[var(--text-muted)]">{isZh ? '先前结果，当前查询未确认' : 'Previous results, current query unconfirmed'}</div>}
             {snap?.columns && snap.rows ? (
               <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1.5 font-mono text-ui-9-5px text-[var(--text-secondary)]">
                 <div className="truncate font-semibold text-[var(--text-primary)]">

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { BrowserObservationSchema } from './browser-observation.js';
+import { DatabaseObservationSchema } from './database-observation.js';
 import { BrowserViewportSchema } from './browser-viewport.js';
 import { AutoFileReadOriginsSchema, NodeInputManifestSchema, VerifySuccessReceiptSchema } from './input-manifest.js';
 
@@ -283,6 +284,7 @@ export const ToolNodeSnapshotSchema = z.object({
   ports: z.array(z.number().int().positive()).default([]),
   logTail: z.array(z.string()).default([]),
   browserObservation: BrowserObservationSchema.optional(),
+  databaseObservation: DatabaseObservationSchema.optional(),
   screenshotUrl: z.string().optional(),
   pageTitle: z.string().optional(),
   consoleErrors: z.array(z.string()).default([]),
