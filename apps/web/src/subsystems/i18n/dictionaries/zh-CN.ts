@@ -56,6 +56,7 @@ export const zhCN = {
   'sidebar.deleteTaskDesc': '该任务的对话记录与执行图将被永久删除，不会影响本地代码仓库。',
   'sidebar.archive': '归档',
   'sidebar.archivedNotice': '已归档：{title}',
+  'titlebar.taskActionsTarget': '当前任务操作：{task}',
   'sidebar.taskActions': '任务操作',
   'sidebar.projectActions': '项目操作',
   'sidebar.archiveTaskTarget': '归档任务：{task} · {project}',

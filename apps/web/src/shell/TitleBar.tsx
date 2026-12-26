@@ -2,7 +2,7 @@ import { InlineRename, useInlineRename } from '../components/ui/InlineRename';
 import { restoreVisibleFocus } from '../components/ui/focus-visibility';
 import { isCurrentActiveProjectScope, useActiveProjectScope } from '../features/projects/active-project-scope';
 import { SidebarReveal } from './SidebarReveal';
-import { isWorkflowProcess } from '@orkeva/shared';
+import { isWorkflowProcess, type TaskSummary } from '@orkeva/shared';
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import {
   FileDiff,
@@ -20,9 +20,10 @@ import { useGraphExecutionControls } from '../features/canvas/graph-execution-ac
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useTaskStore } from '../stores/taskStore';
-import { sameTaskRecord, taskContainsUpdate, taskRecordKey } from '../stores/task-update-acknowledgement';
+import { sameTaskRecord, taskRecordKey } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
+import { beginOwnedTaskRename, TaskActionsButton, type TaskActionOrigin } from './TaskActions';
 import './title-bar.css';
 
 export function TitleBar() {
@@ -33,11 +34,11 @@ export function TitleBar() {
   const openProjectSettings = useLayoutStore((s) => s.openProjectSettings);
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
 
-  const updateTask = useTaskStore((s) => s.updateTask);
   const tasks = useTaskStore(s => s.tasks);
   const archivedTasks = useTaskStore(s => s.archivedTasks);
 
   const activeTask = useGraphStore((s) => s.activeTask);
+  const taskReadStatus = useGraphStore(s => s.taskReadStatus);
   const projectScope = useActiveProjectScope();
   const projectReadStatus = useGraphStore(state => state.activeProjectReadStatus);
   const projectVersion = useGraphStore(state => state.activeProjectVersion);
@@ -55,22 +56,13 @@ export function TitleBar() {
     rename.retain(new Set([...tasks, ...archivedTasks].map(taskRecordKey)));
   }, [tasks, archivedTasks]);
 
-  const beginTitleRename = () => {
-    if (!taskForTitle) return;
-    const owner = taskForTitle;
-    const read = () => {
-      const state = useTaskStore.getState();
-      const current = state.tasks.find(item => item.id === owner.id) ??
-        state.archivedTasks.find(item => item.id === owner.id);
-      return current && sameTaskRecord(current, owner) ? current.title : undefined;
-    };
-    rename.begin(taskRecordKey(owner), renameButton.current, read, async title => {
-      const receipt = await updateTask(owner.id, { title }, owner);
-      // updateTask may return a newer authoritative record whose title differs
-      // from a transport-successful but superseded rename. Only an exact
-      // current-record acknowledgement may retire the user's draft.
-      return sameTaskRecord(receipt, owner) && taskContainsUpdate(receipt, { title }) && read() === title;
-    });
+  const beginTitleRename = (owner: TaskSummary, opener: HTMLElement | null) => {
+    beginOwnedTaskRename(rename, taskRecordKey(owner), owner, opener);
+  };
+  const taskActionTarget = taskReadStatus === 'ready' && taskForTitle &&
+    tasks.find(task => !task.archived && sameTaskRecord(task, taskForTitle));
+  const taskOrigin: TaskActionOrigin = { surface: 'titlebar', rename: beginTitleRename,
+    fallbackFocus: () => renameButton.current,
   };
 
   const taskTelemetry = useMemo(() => {
@@ -149,10 +141,12 @@ export function TitleBar() {
                     hidden={!!renameSession} style={renameSession ? { display: 'none' } : undefined}
                     label={t('common.rename') + ': ' + taskForTitle.title}
                     aria-label={t('common.rename') + ': ' + taskForTitle.title}
-                    onClick={beginTitleRename} touchTarget="comfortable">
+                    onClick={() => beginTitleRename(taskForTitle, renameButton.current)} touchTarget="comfortable">
                     <span className="truncate font-medium text-[var(--text-primary)]">{taskForTitle.title}</span>
                   </ActionButton>
                 </div>
+                {taskActionTarget && <TaskActionsButton key={taskRecordKey(taskActionTarget)} task={taskActionTarget} origin={taskOrigin}
+                  ariaLabel={t('titlebar.taskActionsTarget', { task: taskActionTarget.title || t('sidebar.untitledTaskTarget', { number: 1 }) })} />}
               </>
             )}
           </div>

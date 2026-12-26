@@ -11,7 +11,6 @@ import {
   CircleAlert,
   CirclePause,
   Folder,
-  FolderInput,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -22,8 +21,6 @@ import {
   PanelLeftClose,
   PanelRight,
   Pencil,
-  Pin,
-  PinOff,
   Plus,
   Search,
   Settings,
@@ -40,7 +37,6 @@ import {
   type ContextMenuItem,
   type ContextMenuOpening,
 } from '../components/ui/ContextMenu';
-import { Dialog } from '../components/ui/Dialog';
 import { restoreVisibleFocus } from '../components/ui/focus-visibility';
 import { ActionButton, ContextActionGroup, IconButton } from '../components/ui/ActionButton';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
@@ -48,13 +44,13 @@ import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
-import { confirmTaskMove, useTaskStore } from '../stores/taskStore';
-import { sameTaskRecord, taskRecordKey } from '../stores/task-update-acknowledgement';
+import { useTaskStore } from '../stores/taskStore';
+import { taskRecordKey } from '../stores/task-update-acknowledgement';
 import { sameProjectRecord } from '../stores/project-update-acknowledgement';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
-import { MoveDestinationAction } from './MoveDestinationAction';
+import { beginOwnedTaskRename, isSidebarTaskActionsFocus, leaveOwnedTask, TaskActionsButton, useTaskActions, type TaskActionOrigin } from './TaskActions';
 import { sidebarTargetNames } from './sidebar-target-names';
 
 const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
@@ -86,7 +82,7 @@ function formatTaskTime(timestamp: number): string {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-type MenuOwner = { kind: 'task'; task: TaskSummary } | { kind: 'project'; project: Project };
+type MenuOwner = { kind: 'project'; project: Project };
 type MenuState = MenuOwner & { opening: ContextMenuOpening | AnchoredContextMenuOpening };
 
 export function Sidebar({ visible = true, detailsNavigation }: { visible?: boolean; detailsNavigation?: { revealed: boolean; onToggle: () => void } } = {}) {
@@ -100,9 +96,18 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
   const navigationAreaRef = useRef<HTMLDivElement>(null);
   const navigationToggleRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (visible && navigationSuppressed && navigationAreaRef.current?.contains(document.activeElement)) {
-      navigationToggleRef.current?.focus({ preventScroll: true });
-    }
+    const nav = navigationAreaRef.current, doc = nav?.ownerDocument;
+    if (!visible || !navigationSuppressed || !doc ||
+        !(nav.contains(doc.activeElement) || isSidebarTaskActionsFocus(doc.activeElement))) return;
+    if (restoreVisibleFocus(navigationToggleRef.current)) return;
+    // A Sidebar-owned confirmation may still be the top modal until the
+    // provider observes this view transition. Recover only its lost focus,
+    // after the modal releases isolation, not a later user-chosen target.
+    const win = doc.defaultView;
+    const frame = win?.requestAnimationFrame(() => {
+      if (doc.hasFocus() && doc.activeElement === doc.body) restoreVisibleFocus(navigationToggleRef.current);
+    });
+    return () => { if (frame !== undefined) win?.cancelAnimationFrame(frame); };
   }, [navigationSuppressed, visible]);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
@@ -117,21 +122,22 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
 
   const tasks = useTaskStore((s) => s.tasks);
   const taskListStatus = useTaskStore(s => s.loadStatus);
-  const updateTask = useTaskStore((s) => s.updateTask);
-  const moveTask = useTaskStore(s => s.moveTask);
-  const deleteTask = useTaskStore((s) => s.deleteTask);
   const loadTasks = useTaskStore((s) => s.loadTasks);
 
   const activateTask = useGraphStore((s) => s.activateTask);
-  const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
-  const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
   const wsConnected = useGraphStore((s) => s.wsConnected);
 
   const projectsHeading = useRef<HTMLButtonElement>(null);
   const [projectsExpanded, setProjectsExpanded] = useState(true);
   const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(new Set());
   const [menuState, setMenuState] = useState<MenuState | null>(null);
-  useLayoutEffect(() => { if (navigationUnavailable) setMenuState(null); }, [navigationUnavailable]);
+  const taskActions = useTaskActions();
+  useLayoutEffect(() => {
+    if (navigationUnavailable) {
+      setMenuState(null);
+      taskActions.dismissFrom('sidebar');
+    }
+  }, [navigationUnavailable, taskActions.dismissFrom]);
   const rowMenuId = useId();
   const rowMenuFallback = useRef<HTMLButtonElement>(null);
   const rename = useInlineRename(() => rowMenuFallback.current);
@@ -143,41 +149,18 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
     setExpandedProjects(current => [...current].some(key => !projectKeys.has(key))
       ? new Set([...current].filter(key => projectKeys.has(key))) : current);
   }, [tasks, projects]);
-  const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
-  const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
-  // Portals do not inherit the frame's inert/hidden state. Retire unsubmitted
-  // menus/confirmations on collapse; already authorized writes keep their
-  // owning refs and settle normally.
+  // Task confirmations and leases belong to the shared provider. The
+  // project confirmation is still Sidebar-owned and must not outlive a hide.
   useLayoutEffect(() => {
-    if (!visible) {
-      setMovingTask(null);
-      setPendingDeleteTask(null);
-      setPendingDeleteProject(null);
-    }
+    if (!visible) setPendingDeleteProject(null);
   }, [visible]);
 
-  const pendingTaskActions = useRef(new Set<string>());
   const pendingProjectActions = useRef(new Set<string>());
   const [destructiveActions, setDestructiveActions] = useState<ReadonlySet<string>>(new Set());
-  const taskActionPending = (task: TaskSummary) => destructiveActions.has(taskRecordKey(task));
   const projectActionKey = (project: Project) => JSON.stringify([project.id, project.createdAt, project.repoPath]);
   const projectActionPending = (project: Project) => destructiveActions.has(projectActionKey(project));
 
-  const ownTaskAfterReceipt = (task: TaskSummary) => {
-    const liveRoute = useLayoutStore.getState().route;
-    const active = useGraphStore.getState().activeTask;
-    const tasks = useTaskStore.getState();
-    const live = tasks.tasks.find(current => current.id === task.id) ??
-      tasks.archivedTasks.find(current => current.id === task.id);
-    return liveRoute.kind === 'task' && liveRoute.taskId === task.id &&
-      (!active || sameTaskRecord(active, task)) && (!live || sameTaskRecord(live, task));
-  };
-  const leaveTask = (task: TaskSummary, projectId: string | null) => {
-    if (!ownTaskAfterReceipt(task)) return;
-    clearActiveTask();
-    setRoute({ kind: 'new_task', projectId });
-  };
   const beginAction = (key: string, pending: Set<string>) => {
     if (pending.has(key)) return false;
     pending.add(key);
@@ -198,73 +181,19 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
     void activateTask(task);
   };
 
-  const handleArchive = async (task: TaskSummary) => {
-    const key = taskRecordKey(task);
-    const current = useTaskStore.getState().tasks.find(candidate => sameTaskRecord(candidate, task));
-    if (!current || !beginAction(key, pendingTaskActions.current)) return;
-    try {
-      const archived = await updateTask(task.id, { archived: true }, task);
-      if (!sameTaskRecord(archived, task) || !archived.archived) return;
-      notify(t('sidebar.archivedNotice', { title: task.title }), { kind: 'info' });
-      leaveTask(task, archived.projectId);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Archive failed', { kind: 'error' });
-    } finally { finishAction(key, pendingTaskActions.current); }
+  const taskOrigin: TaskActionOrigin = { surface: 'sidebar',
+    available: () => Boolean(navigationAreaRef.current && !navigationAreaRef.current.inert),
+    rename: (task, opener) => beginOwnedTaskRename(rename, taskRenameKey(task), task, opener),
+    fallbackFocus: () => navigationSuppressed ? navigationToggleRef.current : rowMenuFallback.current,
+  };
+
+  const openTaskMenu = (task: TaskSummary, opening: ContextMenuOpening) => {
+    setMenuState(null);
+    taskActions.openMenu(task, opening, taskOrigin);
   };
 
   const menuItems: ContextMenuItem[] = !menuState
-    ? []
-    : menuState.kind === 'task'
-      ? (() => {
-          const task = menuState.task;
-          return [
-            {
-              id: 'pin',
-              label: task.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
-              icon: task.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />,
-              onSelect: () =>
-                void updateTask(task.id, { pinned: !task.pinned }, task).catch((err) =>
-                  notify(err instanceof Error ? err.message : 'Update failed', { kind: 'error' }),
-                ),
-            },
-            {
-              id: 'rename',
-              label: t('common.rename'),
-              icon: <Pencil className="h-3.5 w-3.5" />,
-              onSelect: () => {
-                const read = () => useTaskStore.getState().tasks.find(item => sameTaskRecord(item, task))?.title;
-                rename.begin(taskRenameKey(task), menuState.opening.returnFocus ?? null, read, async title => {
-                  const receipt = await updateTask(task.id, { title }, task);
-                  return sameTaskRecord(receipt, task) && receipt.title === title;
-                });
-              },
-            },
-            {
-              id: 'move',
-              disabled: taskActionPending(task),
-              label: t('sidebar.moveToProject'),
-              icon: <FolderInput className="h-3.5 w-3.5" />,
-              onSelect: () => setMovingTask(task),
-            },
-            {
-              id: 'archive',
-              label: t('sidebar.archive'),
-              disabled: taskActionPending(task),
-              icon: <Archive className="h-3.5 w-3.5" />,
-              onSelect: () => void handleArchive(task),
-            },
-            {
-              id: 'delete',
-              label: t('common.delete'),
-              disabled: taskActionPending(task),
-              icon: <Trash2 className="h-3.5 w-3.5" />,
-              danger: true,
-              dividerAbove: true,
-              onSelect: () => setPendingDeleteTask(task),
-            },
-          ];
-        })()
-      : (() => {
+    ? [] : (() => {
           const project = menuState.project;
           return [
             {
@@ -311,6 +240,7 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
         })();
 
   const toggleRowMenu = (owner: MenuOwner, anchor: HTMLButtonElement, event: Event) => {
+    taskActions.dismissFrom('sidebar');
     // A second tap may leave focus in the portal on browsers that do not focus clicked buttons.
     if (menuState?.opening.anchor === anchor) restoreVisibleFocus(anchor);
     const opening = anchoredContextMenuOpening(event, anchor);
@@ -319,7 +249,6 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
 
   const renderTaskRow = (task: TaskSummary, taskTarget: string, projectTarget: string): ReactNode => {
     const active = route.kind === 'task' && route.taskId === task.id;
-    const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'task' && menuState.task.id === task.id);
     const editing = rename.get(taskRenameKey(task));
     const isRenaming = Boolean(editing);
     const status = STATUS_META[task.status];
@@ -335,7 +264,7 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
         onContextMenu={(e) => {
           if (isRenaming) return;
           e.preventDefault();
-          setMenuState({ opening: contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'task', task });
+          openTaskMenu(task, contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')));
         }}
         className={`orkeva-sidebar-task-row group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -350,7 +279,7 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
             if (!isContextMenuKey(event.nativeEvent)) return;
             event.preventDefault();
             event.stopPropagation();
-            setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'task', task });
+            openTaskMenu(task, contextMenuOpening(event.nativeEvent, event.currentTarget));
           }}
           className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
         >
@@ -383,51 +312,18 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
           )}
           <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
             aria-label={t('sidebar.archiveTaskTarget', { task: taskTarget, project: projectTarget })}
-            aria-disabled={taskActionPending(task) || undefined} aria-busy={taskActionPending(task) || undefined}
+            aria-disabled={taskActions.pending(task) || undefined} aria-busy={taskActions.pending(task) || undefined}
             onClick={(e) => {
               e.stopPropagation();
-              void handleArchive(task);
+              void taskActions.archive(task);
             }}
           />
-          <IconButton size="xs" visibility="contextual" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-            aria-label={t('sidebar.taskActionsTarget', { task: taskTarget, project: projectTarget })}
-            aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleRowMenu({ kind: 'task', task }, e.currentTarget, e.nativeEvent);
-            }}
-          />
+          <TaskActionsButton task={task} origin={taskOrigin} contextual
+            ariaLabel={t('sidebar.taskActionsTarget', { task: taskTarget, project: projectTarget })} />
         </span>
       </ContextActionGroup>
     );
   };
-
-  const moveTaskToDestination = async (destination: Project | null) => {
-    if (!movingTask) return;
-    const target = movingTask;
-    const key = taskRecordKey(target);
-    if (!beginAction(key, pendingTaskActions.current)) return;
-    setMovingTask(null);
-    try {
-      const result = confirmTaskMove(await moveTask(target, destination), target, destination);
-      if (result.kind === 'failed') {
-        notify(t('sidebar.moveFailed'), { kind: 'error', announce: true });
-      } else if (result.kind === 'superseded') {
-        notify(t(result.reason === 'destination-unavailable' ? 'sidebar.moveDestinationUnavailable'
-          : result.reason === 'task-unavailable' ? 'sidebar.moveTaskUnavailable' : 'sidebar.moveSuperseded'),
-        { kind: 'warning', announce: true });
-      } else {
-        const name = result.destination?.name ?? t('sidebar.unassigned');
-        notify(t(result.kind === 'accepted' ? 'sidebar.movedToProject' : 'sidebar.alreadyInProject', { name }),
-          { kind: result.kind === 'accepted' && destination !== null ? 'success' : 'info', announce: true });
-        const active = useGraphStore.getState().activeTask;
-        const liveRoute = useLayoutStore.getState().route;
-        if (result.kind === 'accepted' && active && sameTaskRecord(active, result.task) &&
-          liveRoute.kind === 'task' && liveRoute.taskId === result.task.id) void syncActiveTaskSilently();
-      }
-    } finally { finishAction(key, pendingTaskActions.current); }
-  };
-  const currentMoveTask = movingTask && tasks.find(task => sameTaskRecord(task, movingTask));
 
   const isNewTaskRoute = route.kind === 'new_task';
   const projectTargets = useMemo(() => sidebarTargetNames(projects.map(project => project.name), 'project', t), [projects, t]);
@@ -561,6 +457,7 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
                       onContextMenu={(e) => {
                         if (isRenamingProject) return;
                         e.preventDefault();
+                        taskActions.dismissFrom('sidebar');
                         setMenuState({ opening: contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'project', project: proj });
                       }}
                       className="orkeva-sidebar-project-row group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -584,6 +481,7 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
                           if (!isContextMenuKey(event.nativeEvent)) return;
                           event.preventDefault();
                           event.stopPropagation();
+                          taskActions.dismissFrom('sidebar');
                           setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
                         }}
                         className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
@@ -670,54 +568,12 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
           id={rowMenuId}
           returnFocusFallback={navigationSuppressed ? navigationToggleRef.current : rowMenuFallback.current}
           dismissOnScroll
-          label={menuState.kind === 'task' ? `${t('sidebar.taskActions')}: ${menuState.task.title}` : `${t('sidebar.projectActions')}: ${menuState.project.name}`}
+          label={`${t('sidebar.projectActions')}: ${menuState.project.name}`}
           items={menuItems}
           onClose={() => setMenuState((current) => dismissContextMenu(current, menuState))}
         />
       )}
 
-      <Dialog
-        open={visible && Boolean(movingTask)}
-        onClose={() => setMovingTask(null)}
-        title={t('sidebar.moveToProject')}
-        maxWidthClass="max-w-[380px]"
-      >
-        <div tabIndex={-1} data-dialog-initial-focus className="space-y-1.5 p-4 outline-none">
-          {currentMoveTask ? <>
-            {projects.map(proj => (
-              <MoveDestinationAction key={projectActionKey(proj)} projectId={proj.id} currentProjectId={currentMoveTask.projectId}
-                label={proj.name} onSelect={() => void moveTaskToDestination(proj)} />
-            ))}
-            <MoveDestinationAction projectId={null} currentProjectId={currentMoveTask.projectId}
-              label={t('sidebar.unassigned')} onSelect={() => void moveTaskToDestination(null)} />
-          </> : <p role="alert" className="text-ui-12px text-[var(--text-muted)]">{t('sidebar.moveTaskUnavailable')}</p>}
-        </div>
-      </Dialog>
-
-      <ConfirmDialog
-        open={visible && Boolean(pendingDeleteTask)}
-        title={t('sidebar.deleteTaskTitle')}
-        description={t('sidebar.deleteTaskDesc')}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setPendingDeleteTask(null)}
-        onConfirm={() => {
-          if (!pendingDeleteTask) return;
-          const task = pendingDeleteTask;
-          const key = taskRecordKey(task);
-          if (!beginAction(key, pendingTaskActions.current)) return;
-          setPendingDeleteTask(null);
-          void deleteTask(task.id, task)
-            .then(() => {
-              leaveTask(task, null);
-              notify(t('common.delete'), { kind: 'info' });
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Delete failed', { kind: 'error' }),
-            ).finally(() => finishAction(key, pendingTaskActions.current));
-        }}
-      />
 
       <ConfirmDialog
         open={visible && Boolean(pendingDeleteProject)}
@@ -743,7 +599,7 @@ export function Sidebar({ visible = true, detailsNavigation }: { visible?: boole
               const currentTask = liveRoute.kind === 'task' && graph.activeTaskId === liveRoute.taskId
                 ? graph.activeTask : null;
               if (currentTask?.projectId === project.id && !useProjectStore.getState().projects.some(p => p.id === project.id)) {
-                leaveTask(currentTask, null);
+                leaveOwnedTask(currentTask, null);
               }
               void loadTasks();
               notify(t('common.remove'), { kind: 'info' });

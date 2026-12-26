@@ -36,6 +36,7 @@ import { useWorkbenchShortcuts } from './workbench-shortcuts';
 import { useShortcutPending } from '../subsystems/keybindings/browser-host';
 import { ShortcutKeycap } from '../components/ui/ShortcutHint';
 import { TitleBar } from './TitleBar';
+import { isSidebarTaskActionsFocus, TaskActionsProvider } from './TaskActions';
 import { dockedChatPercent, sidebarSize } from '../stores/layout-sizing';
 import './workbench-width.css';
 
@@ -63,7 +64,7 @@ export function DesktopShell() {
     const active = frame?.ownerDocument.activeElement;
     const affected = active instanceof HTMLElement && (state.sidebarOpen
       ? active.hasAttribute('data-sidebar-reveal')
-      : frame?.contains(active) || lastSidebarFocus.current === active);
+      : frame?.contains(active) || lastSidebarFocus.current === active || isSidebarTaskActionsFocus(active));
     sidebarFocusHandoff.current = affected ? { open: state.sidebarOpen, from: active } : null;
   }), []);
   useLayoutEffect(() => {
@@ -261,6 +262,7 @@ export function DesktopShell() {
   useLayoutEffect(() => clearAssistantViewHandoffs, []);
 
   return (
+    <TaskActionsProvider>
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       <div id="workbench-sidebar" ref={sidebarFrameRef} hidden={!sidebarOpen} inert={!sidebarOpen || undefined}
         aria-hidden={!sidebarOpen || undefined} className="orkeva-sidebar-frame shrink-0"
@@ -361,6 +363,7 @@ export function DesktopShell() {
         }}
       />
     </div>
+    </TaskActionsProvider>
   );
 }
 

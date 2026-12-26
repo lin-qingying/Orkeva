@@ -58,6 +58,7 @@ export const enUS: Record<TranslationKey, string> = {
   'sidebar.deleteTaskDesc': 'Conversation history and execution graph will be removed. Local files remain untouched.',
   'sidebar.archive': 'Archive',
   'sidebar.archivedNotice': 'Archived: {title}',
+  'titlebar.taskActionsTarget': 'Active task actions: {task}',
   'sidebar.taskActions': 'Task actions',
   'sidebar.projectActions': 'Project actions',
   'sidebar.archiveTaskTarget': 'Archive task: {task} · {project}',
