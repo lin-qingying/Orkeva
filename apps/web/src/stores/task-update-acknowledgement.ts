@@ -1,6 +1,8 @@
 import { TaskSummarySchema, type TaskSummary, type UpdateTaskRequest } from '@orkeva/shared';
 
-export function sameTaskRecord(a: TaskSummary, b: TaskSummary): boolean {
+export type TaskIdentity = Pick<TaskSummary, 'id' | 'createdAt'>;
+
+export function sameTaskRecord(a: TaskIdentity, b: TaskIdentity): boolean {
   return a.id === b.id && a.createdAt === b.createdAt;
 }
 export const taskRecordKey = (task: TaskSummary) => JSON.stringify([task.id, task.createdAt]);

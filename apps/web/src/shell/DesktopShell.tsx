@@ -23,6 +23,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useProviderStore } from '../stores/providerStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
+import { lastVisitedTask, rememberTaskVisit } from '../stores/last-task-visit';
 import { sameTaskRecord } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { NotificationCenter } from '../subsystems/notifications/NotificationCenter';
@@ -56,7 +57,6 @@ export function DesktopShell() {
   const setAssistantDockedPercent = useLayoutStore((s) => s.setAssistantDockedPercent);
   const setSidebarWidth = useLayoutStore((s) => s.setSidebarWidth);
   const chatPercent = Math.round(assistantDockedRatio * 1000) / 10;
-  const setRoute = useLayoutStore((s) => s.setRoute);
 
   const loadProjects = useProjectStore((s) => s.loadProjects);
   const loadTasks = useTaskStore((s) => s.loadTasks);
@@ -65,7 +65,7 @@ export function DesktopShell() {
   const loadProviders = useProviderStore((s) => s.loadProviders);
 
   const applyEvent = useGraphStore((s) => s.applyEvent);
-  const activateTask = useGraphStore((s) => s.activateTask);
+  const resumeTask = useGraphStore((s) => s.resumeTask);
   const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
   const setWsConnected = useGraphStore((s) => s.setWsConnected);
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
@@ -78,6 +78,15 @@ export function DesktopShell() {
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
   const liveDelete = useGraphStore(s => pendingDeleteNode && canConfirmNodeDelete(route, s, pendingDeleteNode) ? pendingDeleteNode : null);
   useEffect(() => { if (pendingDeleteNode && !liveDelete) setPendingDeleteNode(null); }, [pendingDeleteNode, liveDelete]);
+
+  const viewedId = activeTask?.id, viewedCreatedAt = activeTask?.createdAt;
+  // All selection paths meet here, but loading, failed and off-route details
+  // are not visits. A rename, project move or background refresh isn't one either.
+  useLayoutEffect(() => {
+    if (route.kind === 'task' && route.taskId === viewedId && viewedCreatedAt !== undefined && taskReadStatus === 'ready') {
+      rememberTaskVisit({ id: viewedId, createdAt: viewedCreatedAt });
+    }
+  }, [route, viewedId, viewedCreatedAt, taskReadStatus]);
 
   // WS is scoped to the active task; periodic reads refresh the other summaries.
   useEffect(() => {
@@ -121,7 +130,7 @@ export function DesktopShell() {
     // The model catalog must not delay selecting the startup project or task.
     void loadProviders();
     void (async () => {
-      const [, tasks] = await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
+      await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
 
       if (cancelled) return;
       const settings = useSettingsStore.getState().settings;
@@ -131,10 +140,11 @@ export function DesktopShell() {
 
       // Do not replace navigation the user made while these reads were pending.
       if (useLayoutStore.getState().route === startupRoute && startupRoute.kind === 'new_task') {
-        const initial = settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
-        if (initial) {
-          setRoute({ kind: 'task', taskId: initial.id });
-          void activateTask(initial);
+        const list = useTaskStore.getState();
+        if (settings?.appearance.startupBehavior === 'last_task' && useSettingsStore.getState().readStatus === 'loaded' &&
+            list.loadStatus === 'ready') {
+          const initial = lastVisitedTask(list.tasks);
+          if (initial) void resumeTask(initial);
         }
       }
       // Only mount an editable new-task draft after any automatic navigation.
@@ -177,9 +187,8 @@ export function DesktopShell() {
     loadProviders,
     loadSettings,
     loadTasks,
-    activateTask,
+    resumeTask,
     setFollowActive,
-    setRoute,
     setWsConnected,
     syncActiveTaskSilently,
     upsertTaskFromEvent,

@@ -28,8 +28,10 @@ import { reconcileDecisionGraphNode } from '../features/canvas/nodes/canvas-deci
 import { exactReviewForInspection, type ReviewInputInspection } from '../features/inspector/review-input-inspection-scope';
 import { apiClient, CanvasEdgeGraphChanged, LockedReviewEdgeConflict } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
+import { useTaskStore } from './taskStore';
 import { useSettingsStore } from './settingsStore';
-import { useLayoutStore } from './layoutStore';
+import { sameTaskRecord, type TaskIdentity } from './task-update-acknowledgement';
+import { useLayoutStore, type MainRoute } from './layoutStore';
 import { isChatTaskInstanceConflicted } from '../features/chat/chat-task-instance-conflict';
 
 export type InspectorTab = 'context' | 'stream' | 'artifact';
@@ -127,7 +129,9 @@ interface GraphWorkspaceState {
   setWsConnected: (connected: boolean) => void;
   openTask: (taskId: string, createdAt?: TaskSummary['createdAt']) => Promise<void>;
   /** Selection is idempotent for this exact task visit; openTask explicitly reloads. */
-  activateTask: (task: Pick<TaskSummary, 'id' | 'createdAt'>) => Promise<void>;
+  activateTask: (task: TaskIdentity) => Promise<void>;
+  /** Automatic startup is authorized for one exact saved record, never its replacement. */
+  resumeTask: (task: TaskSummary) => Promise<void>;
   syncActiveTaskSilently: () => Promise<Graph | null | undefined>;
   retryTaskRead: (taskId: string, visit: number) => void;
   clearActiveTask: () => void;
@@ -190,6 +194,18 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   let coldDetailVisit = -1;
   let refreshRead = 0;
   let openingCreatedAt: TaskSummary['createdAt'] | undefined;
+  let resumeOwner: { route: Extract<MainRoute, { kind: 'task' }>; task: TaskIdentity } | null = null;
+  // Unlike deliberate navigation, an automatic open cannot adopt a replacement
+  // between the list and detail reads, including a WS or reconnect receipt.
+  const rejectChangedResume = (record: TaskSummary) => {
+    const owner = resumeOwner;
+    if (!owner) return false;
+    if (!record.archived && sameTaskRecord(owner.task, record) &&
+        useTaskStore.getState().tasks.some(task => !task.archived && sameTaskRecord(task, owner.task))) return false;
+    get().clearActiveTask();
+    useLayoutStore.getState().setRoute({ kind: 'new_task', projectId: null });
+    return true;
+  };
   // The same API ID may be observed with a later creation identity. Once
   // superseded, pre-incarnation socket payloads are never new-task events.
   const replacementFloors = new Map<string, number>();
@@ -378,6 +394,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
   // actual departure; selecting the same current task is not a departure.
   useLayoutStore.subscribe((state, previous) => {
     if (state.route === previous.route) return;
+    if (state.route !== resumeOwner?.route) resumeOwner = null;
     const operation = get().explicitAutoLayout;
     const fit = get().explicitAutoLayoutFit;
     const origin = operation?.origin ?? fit?.origin;
@@ -483,6 +500,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
     redoCanvas: () => moveCanvasHistory('redo'),
 
     clearActiveTask: () => {
+      resumeOwner = null;
       taskVisit++;
       openingCreatedAt = undefined;
       replacementLoadingVisit = undefined;
@@ -528,6 +546,14 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         undoStack: [],
         redoStack: [],
       });
+    },
+
+    resumeTask: async (task) => {
+      if (task.archived || useLayoutStore.getState().route.kind !== 'new_task') return;
+      const route = { kind: 'task', taskId: task.id } as const;
+      resumeOwner = { route, task };
+      useLayoutStore.getState().setRoute(route);
+      if (useLayoutStore.getState().route === route) await get().openTask(task.id, task.createdAt);
     },
 
     activateTask: async (task) => {
@@ -595,6 +621,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         const detail = await apiClient.getTaskDetail(taskId);
         // A task ID can be selected again before its old request settles.
         if (taskVisit !== visit || get().activeTaskId !== taskId) return;
+        if (rejectChangedResume(detail.task)) return;
         if (detail.task.id !== taskId || (detail.graph !== null && detail.graph.taskId !== taskId) ||
             (openingCreatedAt !== undefined && detail.task.createdAt < openingCreatedAt) ||
             (replacementFloors.get(taskId) ?? -Infinity) > detail.task.createdAt) {
@@ -615,6 +642,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         }
 
         loadedVisit = visit;
+        resumeOwner = null;
         set({
           activeTask: detail.task,
           activeProject: detail.project,
@@ -653,7 +681,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
           // A real, current reconnect receipt may have already hydrated the
           // cold visit. Otherwise a failed read is not an empty workspace.
           const confirmed = coldDetailVisit === visit && get().activeTask !== null;
-          if (confirmed) loadedVisit = visit;
+          if (confirmed) { loadedVisit = visit; resumeOwner = null; }
           set({ loadingTask: false, taskReadStatus: confirmed ? 'ready' : 'error' });
         }
       }
@@ -692,6 +720,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
         const detail = await apiClient.getTaskDetail(taskId);
         const state = get();
         if (taskVisit !== visit || state.activeTaskId !== taskId) return;
+        if (rejectChangedResume(detail.task)) return;
         if (detail.task.id !== taskId) throw new Error('Task identity was not confirmed');
         const known = state.activeTask?.createdAt ?? openingCreatedAt;
         if (known !== undefined && detail.task.createdAt !== known) {
@@ -986,6 +1015,7 @@ export const useGraphStore = create<GraphWorkspaceState>((set, get, store) => {
       if (event.type === 'task.updated') {
         const current = get();
         if (current.activeTaskId !== event.task.id) return;
+        if (resumeOwner && event.task.createdAt >= resumeOwner.task.createdAt && rejectChangedResume(event.task)) return;
         const known = current.activeTask?.createdAt ?? openingCreatedAt;
         if (known !== undefined && event.task.createdAt > known) {
           // A summary cannot hydrate a new task's graph/history. Synchronously
