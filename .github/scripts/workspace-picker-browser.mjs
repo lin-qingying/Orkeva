@@ -59,6 +59,7 @@ import { exerciseSearchProjectReadRecovery } from './search-project-read-browser
 import { exerciseNewCanvasOwnership } from './new-canvas-ownership-browser.mjs';
 import { exerciseDirectToolReturnSurface } from './direct-tool-return-surface-browser.mjs';
 import { exerciseWelcomeToolOwnership } from './welcome-tool-ownership-browser.mjs';
+import { exerciseEditorUri } from './editor-uri-browser.mjs';
 import { exerciseProjectSettingsOwnership } from './project-settings-ownership-browser.mjs';
 import { exerciseFilePreviewReading } from './file-preview-reading-browser.mjs';
 import { exerciseFilePreviewRetry } from './file-preview-retry-browser.mjs';
@@ -484,6 +485,7 @@ try {
     await exerciseNetworkProbeOwnership(browser, { url });
     await exerciseNetworkProbeOwnership(browser, { url }, { locale: 'zh-CN', touch: true });
     await exerciseProjectSettingsOwnership(browser, { url, projectRoot: latest });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseEditorUri(browser, { url }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseFilePreviewReading(browser, { url, projectRoot: latest }, locale);
     await exerciseFilePreviewRetry(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseLastTaskStartup(browser, { url }, locale);
