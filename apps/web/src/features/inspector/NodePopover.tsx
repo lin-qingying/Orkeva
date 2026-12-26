@@ -50,7 +50,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { invokeShortcutCommand } from '../../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
-import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
+import { fitAnchoredInspector, keepInspectorEditorFocus, viewportInspectorStyle, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
 import { EdgeCutButton } from '../canvas/EdgeCutButton';
 import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
 import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
@@ -76,6 +76,8 @@ interface NodePopoverProps {
   focusTargetRef?: Ref<HTMLDivElement>;
   modelRepairDraftReader?: RefObject<ReadInspectorDraft | null>;
   placement?: InspectorPlacement;
+  viewportDock?: boolean;
+  canvasTop?: number;
   onTogglePlacement?: () => void;
   onBeforeKeyboardClose?: (button: HTMLButtonElement) => void;
 }
@@ -111,8 +113,8 @@ function computeSmartPlacement(
   const gap = 12;
   const safeLeft = pad;
   const safeTop = pad;
-  const safeRight = Math.max(safeLeft + popW, canvasSize.width - rightReserved - pad);
-  const safeBottom = Math.max(safeTop + popH, canvasSize.height - 62);
+  const safeRight = canvasSize.width - rightReserved - pad;
+  const safeBottom = canvasSize.height - 62;
 
   const spaceRight = safeRight - (nodeScreen.x + nodeScreen.w + gap);
   const spaceLeft = nodeScreen.x - gap - safeLeft;
@@ -146,7 +148,7 @@ function computeSmartPlacement(
 }
 
 export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader,
-  placement: inspectorPlacement = 'anchored', onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
+  placement: inspectorPlacement = 'anchored', viewportDock = false, canvasTop = 0, onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -277,10 +279,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     h: measuredH * viewport.zoom,
   };
 
-  const popW = 392;
-  const popH = node.type === 'goal' ? 320 : 448;
+  const preferred = { width: 392, height: node.type === 'goal' ? 320 : 448 };
   const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
-  const placement = computeSmartPlacement(nodeScreen, canvasSize, popW, popH, rightReserved);
+  const fit = fitAnchoredInspector(canvasSize, preferred, rightReserved);
+  const viewportPanel = viewportDock || (inspectorPlacement === 'anchored' && fit.mode === 'viewport');
+  const placement = computeSmartPlacement(nodeScreen, canvasSize, fit.width, fit.height, rightReserved);
 
   const latestRun = node.latestRunId ? runs[node.latestRunId] : undefined;
   const latestExecution = latestRun?.id.startsWith('run_preview_') ? undefined : latestRun;
@@ -344,9 +347,9 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   };
 
   const renderContent = (inFocusModal = false) => (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="min-w-0">
           <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
             <span style={{ color: meta.accentHex }}>
@@ -367,7 +370,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         <div className="flex shrink-0 items-center gap-1">
           {!inFocusModal && onTogglePlacement && (
             <IconButton
-              size="auto"
+              size="auto" touchTarget="comfortable"
               label={inspectorPlacement === 'docked'
                 ? (isZh ? '移回节点旁' : 'Return to floating node details')
                 : (isZh ? '固定详情窗格' : 'Dock node details')}
@@ -387,7 +390,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             />
           )}
           {!inFocusModal && (
-            <IconButton size="auto"
+            <IconButton size="auto" touchTarget="comfortable"
               label={isZh ? '放大查看完整内容' : 'Expand focus view'}
               icon={<Maximize2 className="h-3.5 w-3.5" />}
               ref={expandedInspector.expandButtonRef}
@@ -398,7 +401,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             />
           )}
           <IconButton
-            size="auto"
+            size="auto" touchTarget="comfortable"
             label={inFocusModal
               ? (isZh ? '关闭放大视图' : 'Close focus view')
               : (isZh ? '关闭节点详情' : 'Close node details')}
@@ -420,8 +423,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
       </div>
 
       {/* Quick Action Bar */}
-      <div className="relative flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
-        <div className="flex items-center gap-1.5">
+      <div className="relative flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {!isGoal && (
             <>
               <ActionButton label={node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')} icon={configDrafts.busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
@@ -877,9 +880,10 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           tabIndex={focusTargetRef ? -1 : undefined}
           data-node-inspector-region={node.id}
           aria-description={focusTargetRef ? canvasNodeTargetName(graph.nodes, node, isZh) : undefined}
-          style={inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: popW, height: popH } : undefined}
+          style={viewportPanel ? { ...viewportInspectorStyle(preferred, viewportDock, canvasTop), height: preferred.height }
+            : inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: fit.width, height: fit.height } : undefined}
           onClick={(e) => e.stopPropagation()}
-          className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${inspectorPlacement === 'anchored'
+          className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${viewportPanel ? 'fixed z-[35] rounded-2xl shadow-[var(--shadow-popover)]' : inspectorPlacement === 'anchored'
             ? 'absolute z-30 rounded-2xl shadow-[var(--shadow-popover)]'
             : 'relative h-full w-full rounded-xl'}`}
         >

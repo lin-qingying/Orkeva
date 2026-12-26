@@ -62,7 +62,7 @@ import { AutoLayoutAction } from './AutoLayoutAction';
 import { useExplicitAutoLayoutFit } from './use-explicit-auto-layout-fit';
 import { CANVAS_ZOOM, clampCanvasZoom } from './canvas-zoom';
 import { isCanvasNodeControlTarget, protectCanvasNodeControlKey } from './canvas-node-interaction';
-import { didInspectorVisitChange, inspectorPlacementScope, type InspectorPlacement } from './canvas-inspector-placement';
+import { didInspectorVisitChange, inspectorPlacementScope, needsViewportInspectorDock, type InspectorPlacement } from './canvas-inspector-placement';
 import { NodePopover } from '../inspector/NodePopover';
 import { canvasFileDropPolicy, carriesCanvasFiles, containsDroppedDirectory, prepareCanvasDrop, canvasDropErrorMessage } from './canvas-file-drop';
 import { ContextEdge, type ContextFlowEdge, type ContextFlowEdgeData } from './ContextEdge';
@@ -158,6 +158,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
     returningFocus: boolean;
   } | null>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 1000, height: 700 });
+  const [workspaceSize, setWorkspaceSize] = useState(canvasSize);
+  const [canvasTop, setCanvasTop] = useState(0);
   const restoredViewportTaskRef = useRef<string | null>(null);
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
@@ -264,6 +266,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const [dockedScope, setDockedScope] = useState<string | null>(null);
   const inspectorDocked = placementScope !== null && dockedScope === placementScope;
   const inspectorPlacement = inspectorDocked ? 'docked' : 'anchored';
+  const viewportDock = inspectorDocked && needsViewportInspectorDock(workspaceSize);
 
   useLayoutEffect(() => {
     const request = keyboardInspection.current;
@@ -378,13 +381,19 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
 
   // Measure live canvas bounds for 4-direction smart popover placement (works across empty -> non-empty transition)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const update = () => setCanvasSize({ width: el.clientWidth, height: el.clientHeight });
+    const workspace = el.closest<HTMLElement>('.orkeva-canvas-workspace');
+    const update = () => {
+      setCanvasSize({ width: el.clientWidth, height: el.clientHeight });
+      setCanvasTop(el.getBoundingClientRect().top);
+      if (workspace) setWorkspaceSize({ width: workspace.clientWidth, height: workspace.clientHeight });
+    };
     update();
     const obs = new ResizeObserver(update);
     obs.observe(el);
+    if (workspace) obs.observe(workspace);
     return () => obs.disconnect();
   }, [hasNodes]);
 
@@ -986,6 +995,8 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         onBeforeKeyboardClose={scheduleInspectionFocusReturn}
         modelRepairDraftReader={modelRepairDraftReader}
         placement={inspectorPlacement}
+        viewportDock={viewportDock}
+        canvasTop={canvasTop}
         onTogglePlacement={placementScope ? () => setDockedScope((current) =>
           current === placementScope ? null : placementScope) : undefined}
       />
@@ -1303,7 +1314,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
         <CanvasZoomActions />
       </div>
 
-      <EdgePopover canvasSize={canvasSize} focusTargetRef={edgeInspectionRef} onBeforeKeyboardClose={prepareEdgeFocusReturn}
+      <EdgePopover canvasSize={canvasSize} canvasTop={canvasTop} focusTargetRef={edgeInspectionRef} onBeforeKeyboardClose={prepareEdgeFocusReturn}
         onEscapeKey={event => {
           if (event.key === 'Escape' && !event.repeat && !event.defaultPrevented && !isProtectedEditorKey(event.nativeEvent) &&
               !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) prepareEdgeFocusReturn(event.target);
@@ -1328,7 +1339,7 @@ function InnerLiveCanvas({ floatingAssistant }: LiveCanvasProps) {
   );
 
   return (
-    <CanvasWorkspace floatingAssistant={floatingAssistant} inspector={inspector} placement={inspectorPlacement}>
+    <CanvasWorkspace floatingAssistant={floatingAssistant} inspector={inspector} placement={inspectorPlacement} viewportDock={viewportDock}>
       {canvas}
     </CanvasWorkspace>
   );

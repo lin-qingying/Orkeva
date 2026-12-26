@@ -30,6 +30,7 @@ import { exerciseCanvasDropContract } from './canvas-drop-contract-browser.mjs';
 import { exerciseCheckpointRestoreOwnership } from './checkpoint-restore-ownership-browser.mjs';
 import { exerciseCanvasNodeKeyboardBoundary, exerciseCanvasToolRunActivation } from './canvas-node-keyboard-boundary-browser.mjs';
 import { exerciseEdgeKeyboardInspection } from './edge-keyboard-inspection-browser.mjs';
+import { exerciseInspectorViewportFit } from './inspector-viewport-fit-browser.mjs';
 import { exerciseToolWorkbenchRunOwnership } from './tool-workbench-run-ownership-browser.mjs';
 import { exerciseWorkbenchControlSemantics } from './workbench-control-semantics-browser.mjs';
 import { exerciseCanvasPortOwnership } from './canvas-port-ownership-browser.mjs';
@@ -450,6 +451,7 @@ try {
     await exerciseDecisionVisitIsolation(browser, { url, projectRoot: latest });
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseEdgeKeyboardInspection(browser, { url, projectRoot: latest });
+    await exerciseInspectorViewportFit(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasNodeNames(browser, { url, projectRoot: latest }, locale);
     for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasDropContract(browser, { url, projectRoot: latest }, locale);

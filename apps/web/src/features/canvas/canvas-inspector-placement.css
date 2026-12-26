@@ -66,3 +66,15 @@
     gap: 6px;
   }
 }
+
+/* A cramped dock remains a bottom panel; no impossible grid tracks or extra
+   ancestor scrolling. The slot and inspector identity are unchanged. */
+.orkeva-canvas-workspace-grid[data-inspector-viewport-dock="true"] {
+  grid-template: "canvas" minmax(0, 1fr) / minmax(0, 1fr);
+  gap: 0;
+}
+.orkeva-canvas-workspace-grid[data-inspector-viewport-dock="true"] > .orkeva-canvas-inspector-slot {
+  position: absolute;
+  inset: 0;
+  grid-area: auto;
+}

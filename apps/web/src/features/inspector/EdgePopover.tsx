@@ -1,6 +1,7 @@
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from '../canvas/review-document-edge-presentation';
 import { EdgeCutButton } from '../canvas/EdgeCutButton';
+import { fitAnchoredInspector, viewportInspectorStyle } from '../canvas/canvas-inspector-placement';
 import { useId, useMemo, type Ref, type KeyboardEvent } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
@@ -20,8 +21,9 @@ import {
   NODE_TYPE_META,
 } from '../canvas/theme';
 
-export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose, onEscapeKey }: {
+export function EdgePopover({ canvasSize, canvasTop = 0, focusTargetRef, onBeforeKeyboardClose, onEscapeKey }: {
   canvasSize: { width: number; height: number };
+  canvasTop?: number;
   focusTargetRef?: Ref<HTMLDivElement>;
   onBeforeKeyboardClose?: (target: EventTarget | null) => void;
   onEscapeKey?: (event: KeyboardEvent<HTMLDivElement>) => void;
@@ -76,9 +78,10 @@ export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose,
   const midX = ((srcCx + dstCx) / 2) * viewport.zoom + viewport.x;
   const midY = ((srcCy + dstCy) / 2) * viewport.zoom + viewport.y;
 
-  const popW = 364;
-  const popH = 348;
+  const preferred = { width: 364, height: 348 };
   const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
+  const fit = fitAnchoredInspector(canvasSize, preferred, rightReserved);
+  const popW = fit.width, popH = fit.height;
   const left = Math.max(12, Math.min(midX - popW / 2, canvasSize.width - rightReserved - popW - 12));
   // Smart vertical flip: open above the edge midpoint when near the bottom canvas toolbar
   const openBelow = midY + 14 + popH <= canvasSize.height - 62;
@@ -89,11 +92,12 @@ export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose,
     <div
       role="region" tabIndex={-1} ref={focusTargetRef}
       aria-label={t('inspector.edgeDetails')} onKeyDown={onEscapeKey}
-      style={{ left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
+      style={fit.mode === 'viewport' ? viewportInspectorStyle(preferred, false, canvasTop)
+        : { left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
       onClick={(e) => e.stopPropagation()}
-      className="orkeva-dialog-in absolute z-30 flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]"
+      className={`orkeva-dialog-in ${fit.mode === 'viewport' ? 'fixed z-[35]' : 'absolute z-30'} flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]`}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
           <span className="truncate">{src?.title ?? edge.source}</span>
           <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
@@ -109,7 +113,7 @@ export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose,
             aria-labelledby={enableLabelId}
             aria-describedby={contextNotice ? contextNoticeId : undefined}
           />
-          <IconButton size="auto" label={t('inspector.closeEdgeDetails')} icon={<X className="h-3.5 w-3.5" />}
+          <IconButton size="auto" touchTarget="comfortable" label={t('inspector.closeEdgeDetails')} icon={<X className="h-3.5 w-3.5" />}
             onClick={event => {
               if (event.detail === 0 && document.activeElement === event.currentTarget) onBeforeKeyboardClose?.(event.currentTarget);
               selectEdge(null);
@@ -118,7 +122,7 @@ export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose,
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
         <EdgeKindChoices edgeId={edge.id} kind={edge.edgeKind ?? 'context'} />
 
         {reservedOrder && <p className="text-[11px] text-[var(--text-muted)]">
@@ -163,7 +167,7 @@ export function EdgePopover({ canvasSize, focusTargetRef, onBeforeKeyboardClose,
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
         <EdgeEndpointNavigation
           sourceId={src?.id}
           targetId={dst?.id}

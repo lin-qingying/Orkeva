@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CanvasWorkspace } from './CanvasWorkspace';
 import {
-  didInspectorVisitChange, followInspectorFileDrop, inspectorPlacementScope, keepInspectorEditorFocus,
+  didInspectorVisitChange, fitAnchoredInspector, followInspectorFileDrop, inspectorPlacementScope, keepInspectorEditorFocus, needsViewportInspectorDock, viewportInspectorStyle,
 } from './canvas-inspector-placement';
 
 describe('view-only inspector placement', () => {
@@ -65,5 +65,30 @@ describe('view-only inspector placement', () => {
     expect(markup.match(/data-node-inspector-region=/g)).toHaveLength(1);
     expect(markup).toMatch(/<div data-canvas-workspace-surface="true">canvas content<\/div><div class="orkeva-canvas-inspector-slot">/);
     expect(markup).toMatch(/<\/section><\/div><div class="orkeva-canvas-floating-assistant"/);
+  });
+});
+
+describe('reachable constrained inspectors', () => {
+  const preferred = { width: 392, height: 448 };
+  it('preserves desktop anchoring but never invents canvas room', () => {
+    expect(fitAnchoredInspector({ width: 1000, height: 700 }, preferred)).toEqual({ mode: 'anchored', ...preferred });
+    expect(fitAnchoredInspector({ width: 380, height: 400 }, preferred)).toEqual({ mode: 'anchored', width: 356, height: 326 });
+    expect(fitAnchoredInspector({ width: 212, height: 700 }, preferred).mode).toBe('viewport');
+    expect(fitAnchoredInspector({ width: 688, height: 700 }, preferred, 376).mode).toBe('viewport');
+    expect(fitAnchoredInspector({ width: 1000, height: 250 }, preferred).mode).toBe('viewport');
+  });
+  it('applies the same viewport limits to either panel, with a bottom dock only when necessary', () => {
+    expect(needsViewportInspectorDock({ width: 212, height: 700 })).toBe(true);
+    expect(needsViewportInspectorDock({ width: 392, height: 325 })).toBe(true);
+    expect(needsViewportInspectorDock({ width: 392, height: 700 })).toBe(false);
+    expect(needsViewportInspectorDock({ width: 900, height: 290 })).toBe(false);
+    expect(viewportInspectorStyle(preferred)).toMatchObject({ width: 'min(392px, calc(100dvw - 24px))', left: '50%' });
+    expect(viewportInspectorStyle(preferred, true, 118)).toMatchObject({ bottom: 'clamp(12px, calc(100dvh - 232px), 62px)' });
+    expect(viewportInspectorStyle(preferred, false, 118).maxHeight).toContain('130px');
+    const markup = renderToStaticMarkup(createElement(CanvasWorkspace, {
+      placement: 'docked', viewportDock: true, children: 'canvas', inspector: 'inspector',
+    }));
+    expect(markup).toContain('data-inspector-viewport-dock="true"');
+    expect(markup.match(/orkeva-canvas-inspector-slot/g)).toHaveLength(1);
   });
 });
