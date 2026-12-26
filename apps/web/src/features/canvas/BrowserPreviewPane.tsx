@@ -18,7 +18,7 @@ const sameAvailability = (a: typeof initial, b: typeof initial) =>
   a.left === b.left && a.right === b.right && a.up === b.up && a.down === b.down;
 
 /** Keep the full-size browsing surface in a scrollable, positive-coordinate
- * box. Native parent keys and explicit pan controls work even for a
+ * box. Synchronous parent reading keys and explicit pan controls work even for a
  * cross-origin frame that owns its own page gestures. */
 export function BrowserPreviewPane({ active, label, caption, resetKey, children }: {
   active: boolean;
@@ -50,9 +50,9 @@ export function BrowserPreviewPane({ active, label, caption, resetKey, children 
     const el = scroller.current;
     if (!active || !el) return;
     const dx = Math.max(32, Math.floor(el.clientWidth * 0.75)), dy = Math.max(32, Math.floor(el.clientHeight * 0.75));
-    // Read the fresh position, not the last asynchronous scroll observation.
-    // An explicit instant destination also finishes any previous smooth
-    // native keyboard scroll instead of targeting an obsolete offset.
+    // Read fresh geometry, not the last asynchronous scroll observation.
+    // The pane's opt-in reading keys and explicit pan commands both
+    // apply one immediate destination; neither queues a later correction.
     const left = el.scrollLeft + (direction === 'left' ? -dx : direction === 'right' ? dx : 0);
     const top = el.scrollTop + (direction === 'up' ? -dy : direction === 'down' ? dy : 0);
     el.scrollTo({ left: Math.max(0, Math.min(el.scrollWidth - el.clientWidth, left)),
@@ -83,7 +83,7 @@ export function BrowserPreviewPane({ active, label, caption, resetKey, children 
           onClick={event => pan(direction, event.currentTarget)} />)}
       </div>
     </div>
-    <ScrollableReadingRegion label={label} id={viewportId} enabled={active} viewportRef={scroller} resetKey={resetKey}
+    <ScrollableReadingRegion label={label} id={viewportId} enabled={active} viewportRef={scroller} resetKey={resetKey} keyboardScroll="instant"
       className="min-h-0 min-w-0 flex-1 bg-[var(--bg-canvas)]">
       {/* max-content plus min-width:100% centres a fitting frame, never a
           wider one. Both horizontal edges remain in the positive scroll range. */}

@@ -7,6 +7,7 @@ import { exerciseModelBrowserLayout } from './model-browser-layout-browser.mjs';
 import { exerciseWelcomeProjectWorkspace } from './welcome-project-workspace-browser.mjs';
 import { exerciseBrowserCaptureFix } from './browser-capture-fix.mjs';
 import { exerciseBrowserWorkbenchViewport } from './browser-workbench-viewport-browser.mjs';
+import { exerciseBrowserPreviewRapidPan } from './browser-preview-rapid-pan-browser.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -470,6 +471,7 @@ try {
     await exerciseToolWorkbenchFixOwnership(browser, { url, projectRoot: latest });
     for (const [locale, width] of [['en-US', 1280], ['zh-CN', 392]]) await exerciseBrowserCaptureFix(browser, { url, projectRoot: latest }, { locale, width });
     await exerciseBrowserWorkbenchViewport(browser, { url, projectRoot: latest });
+    await exerciseBrowserPreviewRapidPan(browser, { url, projectRoot: latest });
     await exerciseToolWorkbenchRunOwnership(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseToolWorkbenchReading(browser, { url, projectRoot: latest }, locale);
     await exerciseWorkbenchControlSemantics(browser, { url, projectRoot: latest });

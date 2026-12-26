@@ -1,15 +1,20 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { measureReadingScrollAxes, shouldFollowReadingEnd, type ReadingScrollAxes } from '../../subsystems/keybindings/native-reading-scroll';
 import { invalidateShortcutPresentation } from '../../subsystems/keybindings/runtime';
+import { immediateReadingScrollDestination } from './immediate-reading-scroll';
 
-/** A passive preview gets one native keyboard scroll target, and only while
- * its content actually overflows. Interactive forms/lists use their own controls. */
-export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey, followEnd = false, viewportRef, id }: {
+/** A reading viewport gets one keyboard scroll target, and only while
+ * its content actually overflows. By default its native scrolling is kept;
+ * explicit pan viewports may opt into synchronous keyboard intents so a
+ * browser's earlier key animation cannot undo a later pan command. */
+export function ScrollableReadingRegion({ label, children, className = '', enabled = true, resetKey, followEnd = false, viewportRef, id, keyboardScroll = 'native' }: {
   label: string;
   children: ReactNode;
   /** Optional public viewport handle for a caller's explicit panning controls. */
   viewportRef?: Ref<HTMLDivElement>;
   id?: string;
+  /** Opt in only for a viewport with immediate manual panning semantics. */
+  keyboardScroll?: 'native' | 'instant';
   className?: string;
   enabled?: boolean;
   /** New document/opening; never inherit a previously read document's offset. */
@@ -69,6 +74,20 @@ export function ScrollableReadingRegion({ label, children, className = '', enabl
   return <div ref={viewport} id={id} role={enabled ? 'region' : undefined} aria-label={enabled ? label : undefined}
     data-reading-scroll-region={enabled ? '' : undefined}
     tabIndex={enabled && axes ? 0 : -1}
+    onKeyDown={enabled && keyboardScroll === 'instant' ? event => {
+      const node = event.currentTarget;
+      const ownsFocus = event.target === node && node.ownerDocument.activeElement === node;
+      if (!ownsFocus || event.defaultPrevented) return;
+      const direction = node.ownerDocument.defaultView?.getComputedStyle(node).direction === 'rtl' ? 'rtl' : 'ltr';
+      const destination = immediateReadingScrollDestination(event.nativeEvent, ownsFocus,
+        measureReadingScrollAxes(node), node, direction);
+      if (!destination) return;
+      // Stop the native compositor trajectory at its sole source: this
+      // applicable key press. Wheel/touch, descendants and other readers
+      // keep their original browser behavior and no scroll event is vetoed.
+      event.preventDefault();
+      node.scrollTo({ ...destination, behavior: 'instant' });
+    } : undefined}
     className={'min-w-0 overflow-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] ' + className}>
     <div ref={content} className="min-w-0">{children}</div>
   </div>;
