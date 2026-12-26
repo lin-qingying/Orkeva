@@ -5,14 +5,14 @@ export function MoveDestinationAction({ projectId, currentProjectId, label, onSe
   projectId: string | null;
   currentProjectId: string | null | undefined;
   label: string;
-  onSelect: (projectId: string | null, label: string) => void;
+  onSelect: () => void;
 }) {
   const selected = currentProjectId === projectId;
   return (
     <ActionButton label={label} variant="plain" aria-pressed={selected} touchTarget="comfortable"
       icon={projectId === null ? undefined : <FolderOpen className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
       trailing={selected ? <Check aria-hidden="true" className="ml-auto h-3.5 w-3.5 shrink-0 text-[var(--accent)]" /> : undefined}
-      onClick={() => onSelect(projectId, label)}
+      onClick={onSelect}
       className={`flex w-full cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-left text-[12.5px] transition ${
         selected
           ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'

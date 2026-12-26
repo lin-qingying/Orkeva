@@ -1,3 +1,4 @@
+import { exerciseTaskMoveReceipts } from './task-move-receipt-browser.mjs';
 import { exerciseShortcutContrast } from './shortcut-contrast-browser.mjs';
 import { exerciseModelBrowserLayout } from './model-browser-layout-browser.mjs';
 import { exerciseWelcomeProjectWorkspace } from './welcome-project-workspace-browser.mjs';
@@ -483,6 +484,7 @@ try {
       await exerciseDraftAttachmentActions(browser, config, locale);
       await exerciseComposerFileSearch(browser, config, locale);
       await exerciseMoveDestinationActions(browser, config, locale);
+      await exerciseTaskMoveReceipts(browser, config, { locale });
       await exerciseModelEmptyActions(browser, config, locale, 'retry');
       await exerciseModelEmptyActions(browser, config, locale, 'configure');
     }

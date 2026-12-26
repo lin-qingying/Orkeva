@@ -1,6 +1,8 @@
-import { create } from 'zustand';
-import { TaskSummarySchema, type CreateTaskRequest, type TaskSummary, type UpdateTaskRequest } from '@orkeva/shared';
+import { create, type StoreApi } from 'zustand';
+import { TaskSummarySchema, type CreateTaskRequest, type Project, type TaskSummary, type UpdateTaskRequest } from '@orkeva/shared';
 import { apiClient } from '../services/api-client';
+import { useProjectStore } from './projectStore';
+import { sameProjectRecord } from './project-update-acknowledgement';
 import { readTaskUpdateAcknowledgement, sameTaskRecord, taskContainsUpdate, taskRecordKey } from './task-update-acknowledgement';
 
 interface TaskState {
@@ -13,6 +15,7 @@ interface TaskState {
   loadArchivedTasks: () => Promise<TaskSummary[]>;
   createTask: (input: CreateTaskRequest) => Promise<TaskSummary>;
   updateTask: (taskId: string, patch: UpdateTaskRequest, expected?: TaskSummary) => Promise<TaskSummary>;
+  moveTask: (task: TaskSummary, destination: Project | null) => Promise<TaskMoveResult>;
   deleteTask: (taskId: string, expected?: TaskSummary) => Promise<void>;
   upsertTaskFromEvent: (task: TaskSummary) => TaskSummary | null;
 }
@@ -56,6 +59,70 @@ function reconcileRead(before: Map<string, TaskSummary>, live: TaskSummary[], in
   }
   for (const removed of before.values()) byId.delete(removed.id);
   return [...byId.values()].sort(taskOrder);
+}
+
+type TaskUpdateReceipt = { disposition: 'accepted' | 'unchanged' | 'superseded'; task: TaskSummary };
+
+/** Distinguish a mutation receipt from the later authoritative task; preserve
+ * existing generic update callers and their submission ordering. */
+function updateOwnedTask(
+  get: () => TaskState, set: StoreApi<TaskState>['setState'],
+  taskId: string, patch: UpdateTaskRequest, expected?: TaskSummary, beforeWrite?: () => boolean,
+): Promise<TaskUpdateReceipt> {
+  const opening = findTask(get(), taskId);
+  if (!opening || expected && !sameTaskRecord(opening, expected)) return Promise.reject(new Error('Task is no longer available.'));
+  return orderedTaskWrite(taskId, async () => {
+    const current = findTask(get(), taskId);
+    if (!current || !sameTaskRecord(opening, current) || beforeWrite && !beforeWrite()) throw new Error('Task is no longer available.');
+    if (taskContainsUpdate(current, patch)) return { disposition: 'unchanged', task: current };
+    const response = await apiClient.updateTask(taskId, patch);
+    const received = readTaskUpdateAcknowledgement(response, current, patch);
+    if (!received) throw new Error('Task update was not confirmed.');
+    let result: TaskUpdateReceipt | undefined;
+    set(state => {
+      const live = findTask(state, taskId);
+      if (!live || !sameTaskRecord(live, opening)) return state;
+      if (live.updatedAt > received.updatedAt) { result = { disposition: 'superseded', task: live }; return state; }
+      acknowledged.add(received);
+      result = { disposition: 'accepted', task: received };
+      return withRecord(state, received);
+    });
+    if (!result) throw new Error('Task is no longer available.');
+    return result;
+  });
+}
+
+type RetiredMove = { kind: 'superseded'; reason: 'task-unavailable' | 'destination-unavailable' | 'different-project' };
+export type TaskMoveResult =
+  | { kind: 'accepted' | 'unchanged'; task: TaskSummary; destination: Project | null }
+  | RetiredMove | { kind: 'failed' };
+type LiveMove = { kind: 'live'; task: TaskSummary; destination: Project | null };
+
+function inspectMoveTarget(state: TaskState, expected: TaskSummary, destination: Project | null): LiveMove | RetiredMove {
+  const current = state.tasks.find(task => sameTaskRecord(task, expected) && !task.archived);
+  if (!current) return { kind: 'superseded', reason: 'task-unavailable' };
+  const project = destination ? useProjectStore.getState().projects.find(item => sameProjectRecord(item, destination)) : null;
+  if (destination && !project) return { kind: 'superseded', reason: 'destination-unavailable' };
+  return { kind: 'live', task: current, destination: project ?? null };
+}
+
+function confirmMoveReceipt(state: TaskState, expected: TaskSummary, destination: Project | null, receipt: TaskUpdateReceipt): TaskMoveResult {
+  const live = inspectMoveTarget(state, expected, destination);
+  if (live.kind !== 'live') return live;
+  if (!sameTaskRecord(receipt.task, live.task) || live.task.projectId !== (destination?.id ?? null)) {
+    return { kind: 'superseded', reason: 'different-project' };
+  }
+  // A newer authority may already have the requested destination. It is not
+  // a newly acknowledged move by this command, even if our HTTP reply arrived.
+  return { kind: receipt.disposition === 'accepted' ? 'accepted' : 'unchanged', task: live.task, destination: live.destination };
+}
+
+/** Recheck at the presentation boundary (including project renames) instead
+ * of trusting a captured row label or a previous asynchronous receipt. */
+export function confirmTaskMove(result: TaskMoveResult, expected: TaskSummary, destination: Project | null): TaskMoveResult {
+  if (result.kind !== 'accepted' && result.kind !== 'unchanged') return result;
+  return confirmMoveReceipt(useTaskStore.getState(), expected, destination,
+    { disposition: result.kind, task: result.task });
 }
 
 let listRequest = 0;
@@ -116,28 +183,22 @@ export const useTaskStore = create<TaskState>((set, get) => ({
     return current;
   },
 
-  updateTask: (taskId, patch, expected) => {
-    const opening = findTask(get(), taskId);
-    if (!opening || expected && !sameTaskRecord(opening, expected)) return Promise.reject(new Error('Task is no longer available.'));
-    return orderedTaskWrite(taskId, async () => {
-      const current = findTask(get(), taskId);
-      if (!current || !sameTaskRecord(opening, current)) throw new Error('Task is no longer available.');
-      if (taskContainsUpdate(current, patch)) return current;
-      const response = await apiClient.updateTask(taskId, patch);
-      const received = readTaskUpdateAcknowledgement(response, current, patch);
-      if (!received) throw new Error('Task update was not confirmed.');
-      let authoritative: TaskSummary | undefined;
-      set(state => {
-        const live = findTask(state, taskId);
-        if (!live || !sameTaskRecord(live, opening)) return state;
-        if (live.updatedAt > received.updatedAt) { authoritative = live; return state; }
-        acknowledged.add(received);
-        authoritative = received;
-        return withRecord(state, received);
-      });
-      if (!authoritative) throw new Error('Task is no longer available.');
-      return authoritative;
-    });
+  updateTask: async (taskId, patch, expected) =>
+    (await updateOwnedTask(get, set, taskId, patch, expected)).task,
+
+  moveTask: async (expected, destination) => {
+    const guard = () => inspectMoveTarget(get(), expected, destination);
+    const initial = guard();
+    if (initial.kind === 'superseded') return initial;
+    try {
+      const receipt = await updateOwnedTask(get, set, expected.id, { projectId: destination?.id ?? null }, expected,
+        () => guard().kind !== 'superseded');
+      return confirmMoveReceipt(get(), expected, destination, receipt);
+    } catch {
+      // The failed request may itself have been retired while in flight.
+      const live = guard();
+      return live.kind === 'superseded' ? live : { kind: 'failed' };
+    }
   },
 
   deleteTask: (taskId, expected) => {

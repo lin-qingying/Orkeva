@@ -45,7 +45,7 @@ import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
-import { useTaskStore } from '../stores/taskStore';
+import { confirmTaskMove, useTaskStore } from '../stores/taskStore';
 import { sameTaskRecord, taskRecordKey } from '../stores/task-update-acknowledgement';
 import { sameProjectRecord } from '../stores/project-update-acknowledgement';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
@@ -103,6 +103,7 @@ export function Sidebar() {
   const tasks = useTaskStore((s) => s.tasks);
   const taskListStatus = useTaskStore(s => s.loadStatus);
   const updateTask = useTaskStore((s) => s.updateTask);
+  const moveTask = useTaskStore(s => s.moveTask);
   const deleteTask = useTaskStore((s) => s.deleteTask);
   const loadTasks = useTaskStore((s) => s.loadTasks);
 
@@ -216,6 +217,7 @@ export function Sidebar() {
             },
             {
               id: 'move',
+              disabled: taskActionPending(task),
               label: t('sidebar.moveToProject'),
               icon: <FolderInput className="h-3.5 w-3.5" />,
               onSelect: () => setMovingTask(task),
@@ -376,20 +378,32 @@ export function Sidebar() {
     );
   };
 
-  const moveTaskToDestination = (projectId: string | null, name: string) => {
+  const moveTaskToDestination = async (destination: Project | null) => {
     if (!movingTask) return;
     const target = movingTask;
+    const key = taskRecordKey(target);
+    if (!beginAction(key, pendingTaskActions.current)) return;
     setMovingTask(null);
-    void updateTask(target.id, { projectId }, target)
-      .then(() => {
-        if (useGraphStore.getState().activeTaskId === target.id) {
-          void syncActiveTaskSilently();
-        }
-        notify(t('sidebar.movedToProject', { name }), { kind: projectId === null ? 'info' : 'success' });
-      })
-      .catch(err => notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }));
+    try {
+      const result = confirmTaskMove(await moveTask(target, destination), target, destination);
+      if (result.kind === 'failed') {
+        notify(t('sidebar.moveFailed'), { kind: 'error', announce: true });
+      } else if (result.kind === 'superseded') {
+        notify(t(result.reason === 'destination-unavailable' ? 'sidebar.moveDestinationUnavailable'
+          : result.reason === 'task-unavailable' ? 'sidebar.moveTaskUnavailable' : 'sidebar.moveSuperseded'),
+        { kind: 'warning', announce: true });
+      } else {
+        const name = result.destination?.name ?? t('sidebar.unassigned');
+        notify(t(result.kind === 'accepted' ? 'sidebar.movedToProject' : 'sidebar.alreadyInProject', { name }),
+          { kind: result.kind === 'accepted' && destination !== null ? 'success' : 'info', announce: true });
+        const active = useGraphStore.getState().activeTask;
+        const liveRoute = useLayoutStore.getState().route;
+        if (result.kind === 'accepted' && active && sameTaskRecord(active, result.task) &&
+          liveRoute.kind === 'task' && liveRoute.taskId === result.task.id) void syncActiveTaskSilently();
+      }
+    } finally { finishAction(key, pendingTaskActions.current); }
   };
-  const currentMoveTask = movingTask && (tasks.find(task => sameTaskRecord(task, movingTask)) ?? movingTask);
+  const currentMoveTask = movingTask && tasks.find(task => sameTaskRecord(task, movingTask));
 
   const isNewTaskRoute = route.kind === 'new_task';
   const projectTargets = useMemo(() => sidebarTargetNames(projects.map(project => project.name), 'project', t), [projects, t]);
@@ -606,12 +620,14 @@ export function Sidebar() {
         maxWidthClass="max-w-[380px]"
       >
         <div tabIndex={-1} data-dialog-initial-focus className="space-y-1.5 p-4 outline-none">
-          {projects.map(proj => (
-            <MoveDestinationAction key={proj.id} projectId={proj.id} currentProjectId={currentMoveTask?.projectId}
-              label={proj.name} onSelect={moveTaskToDestination} />
-          ))}
-          <MoveDestinationAction projectId={null} currentProjectId={currentMoveTask?.projectId}
-            label={t('sidebar.unassigned')} onSelect={moveTaskToDestination} />
+          {currentMoveTask ? <>
+            {projects.map(proj => (
+              <MoveDestinationAction key={projectActionKey(proj)} projectId={proj.id} currentProjectId={currentMoveTask.projectId}
+                label={proj.name} onSelect={() => void moveTaskToDestination(proj)} />
+            ))}
+            <MoveDestinationAction projectId={null} currentProjectId={currentMoveTask.projectId}
+              label={t('sidebar.unassigned')} onSelect={() => void moveTaskToDestination(null)} />
+          </> : <p role="alert" className="text-[12px] text-[var(--text-muted)]">{t('sidebar.moveTaskUnavailable')}</p>}
         </div>
       </Dialog>
 
