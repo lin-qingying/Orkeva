@@ -404,14 +404,19 @@ export async function exerciseProviderGeneralPricingIsolation(browser, { url, le
     const rateSaved = responseFor(pricing, 'a', 2, legacy);
     await pricing.keyboard.press('Tab');
     assert((await rateSaved).ok());
-    const row = book.getByRole('row').filter({ has: pricing.getByText('QA rate arithmetic A', { exact: true }) });
+    const modelName = 'QA rate arithmetic A';
+    const priceRow = (drawer, providerName) => (legacy ? drawer : drawer.getByRole('table', {
+      name: 'Model pricing: ' + providerName, exact: true,
+    })).getByRole('row').filter({ has: pricing.getByText(modelName, { exact: true }) });
+    const priceAction = (row, providerName, action) => button(row, legacy ? action : action + ': ' + providerName + ' · ' + modelName);
+    const row = priceRow(book, title('a'));
     await row.getByRole('cell', { name: '$2.00', exact: true }).waitFor();
-    await button(row, 'Edit').click();
+    await priceAction(row, title('a'), 'Edit').click();
     const input = row.getByRole('spinbutton', { name: /^Input \/ 1M QA rate arithmetic A/ });
     await input.fill('77');
     const [modelSaved] = await Promise.all([
       pricing.waitForResponse(response => new URL(response.url()).pathname === modelEndpoint && response.request().method() === 'PATCH'),
-      button(row, 'Save').click(),
+      priceAction(row, title('a'), 'Save').click(),
     ]);
     assert(modelSaved.ok());
     await row.getByRole('cell', { name: '$154.00', exact: true }).waitFor();
@@ -448,12 +453,12 @@ export async function exerciseProviderGeneralPricingIsolation(browser, { url, le
       await picked.click();
       assert.equal(await picked.getAttribute('aria-pressed'), 'false');
 
-      const activeRow = reopened.getByRole('row').filter({ has: pricing.getByText('QA rate arithmetic A', { exact: true }) });
-      await button(activeRow, 'Edit').click();
+      const activeRow = priceRow(reopened, renamed);
+      await priceAction(activeRow, renamed, 'Edit').click();
       await activeRow.getByRole('spinbutton', { name: /^Input \/ 1M QA rate arithmetic A/ }).fill('13');
       const [nextPrice] = await Promise.all([
         pricing.waitForResponse(response => new URL(response.url()).pathname === modelEndpoint && response.request().method() === 'PATCH'),
-        button(activeRow, 'Save').click(),
+        priceAction(activeRow, renamed, 'Save').click(),
       ]);
       assert(nextPrice.ok());
       await activeRow.getByRole('cell', { name: '$26.00', exact: true }).waitFor();
