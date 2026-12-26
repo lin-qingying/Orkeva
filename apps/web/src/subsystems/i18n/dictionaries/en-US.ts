@@ -147,6 +147,11 @@ export const enUS: Record<TranslationKey, string> = {
   'node.status.stale': 'Stale',
   'node.status.waiting_guard': 'Needs approval',
 
+  'toolStep.running': 'Running',
+  'toolStep.recordedRunning': 'Last recorded as running',
+  'toolStep.succeeded': 'Succeeded',
+  'toolStep.failed': 'Failed',
+
   'edge.mode.summary': 'Summary',
   'edge.mode.diff': 'Git diff',
   'edge.mode.files': 'File slices',

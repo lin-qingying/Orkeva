@@ -15,7 +15,8 @@ for(const [locale,narrow] of cases){
  graph.nodes[1].latestRunId='edge-control-run';
  const run={id:'edge-control-run',nodeId:edge.target,status:'completed',compiledContext:{nodeId:edge.target,rootGoal:'Synthetic',slices:[],totalTokens:0,budgetTokens:16000,compiledAt:now},steps:[
   {id:'tool-preview',kind:'tool',callId:'qa-preview',tool:'read_file',argsSummary:'Synthetic preview',status:'ok',preview:'Fixture tool detail',timestamp:now},
-  {id:'tool-no-preview',kind:'tool',callId:'qa-no-preview',tool:'list_dir',argsSummary:'No detail',status:'ok',timestamp:now}
+  {id:'tool-no-preview',kind:'tool',callId:'qa-no-preview',tool:'list_dir',argsSummary:'No detail',status:'ok',timestamp:now},
+  {id:'tool-last-recorded',kind:'tool',callId:'qa-last-recorded',tool:'read_index',argsSummary:'Last entry',status:'running',timestamp:now}
  ],output:'',usage:{promptTokens:0,completionTokens:0,totalTokens:0},startedAt:now};
  const page=await makeIsolatedPage(browser,url,{locale,viewport:{width:narrow?392:1280,height:820},...(narrow?{hasTouch:true,isMobile:true}:{})});
  const {settings}=await (await page.request.get(url+'/api/settings')).json();
@@ -52,10 +53,14 @@ for(const [locale,narrow] of cases){
  await diff.click();await wait(1);assert(await diff.isDisabled());assert.equal(await diff.getAttribute('aria-pressed'),'false');held[0].resolve({status:200,json:{edge}});await page.getByText(l.error,{exact:true}).waitFor();assert.equal(await choices.getAttribute('aria-pressed'),'true');
  await diff.click();await wait(2);held[1].resolve({status:200,json:{edge:{...edge,payloadMode:'diff'}}});await page.waitForFunction(el=>el.getAttribute('aria-pressed')==='true',await diff.elementHandle());assert.deepEqual(writes,[{payloadMode:'diff'},{payloadMode:'diff'}]);
  await inspector.getByText(locale==='zh-CN'?'执行':'Execution',{exact:true}).click();
- const disclosure=inspector.getByRole('button',{name:/read_file.*Synthetic preview/});
+ const disclosure=btn(inspector,'read_file Synthetic preview '+(locale==='zh-CN'?'成功':'Succeeded'));
  await disclosure.waitFor();assert.equal(await disclosure.getAttribute('aria-expanded'),'false');await disclosure.click();
  await inspector.getByText('Fixture tool detail',{exact:true}).waitFor();assert.equal(await disclosure.getAttribute('aria-expanded'),'true');
+ assert(await disclosure.isVisible(),'expanded trace retains the same single status in its accessible name');
  assert.equal(await inspector.getByRole('button',{name:/list_dir.*No detail/}).count(),0);
+ const recorded=inspector.getByText('read_index',{exact:true}).locator('../..');
+ assert((await recorded.ariaSnapshot()).includes(locale==='zh-CN'?'最后记录时仍在运行':'Last recorded as running'));
+ assert.equal(await recorded.locator('svg.animate-spin').count(),0,'a recorded step must not claim live execution');
  await inspector.getByText(l.config,{exact:true}).click();const reasoning=inspector.getByRole('group',{name:locale==='zh-CN'?'思考强度覆盖':'Reasoning effort'});
  const defaultEffort=btn(reasoning,locale==='zh-CN'?'默认':'auto');await defaultEffort.waitFor();assert.equal(await defaultEffort.getAttribute('aria-pressed'),'true');await defaultEffort.click();assert.equal(writes.length,2);
  await inspector.getByText(l.context,{exact:true}).click();await btn(inspector,'Control source').click();await inspector.getByRole('heading',{name:'Control source',exact:true}).waitFor();

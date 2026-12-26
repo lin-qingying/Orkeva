@@ -10,7 +10,6 @@ import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
 import type { GraphNode, NodeType } from '@orkeva/shared';
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code,
@@ -25,9 +24,9 @@ import {
   Terminal,
   Trash2,
   X,
-  XCircle,
 } from 'lucide-react';
 import { Disclosure } from '../../components/ui/Disclosure';
+import { ToolStepStatus } from '../../components/ui/ToolStepStatus';
 import { EdgeEnabledSwitch, EdgePayloadModeChoices } from '../canvas/EdgeControls';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { disambiguateActionTargets } from '../../components/ui/action-target-names';
@@ -807,9 +806,8 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                       </span>
                       <span className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
                         {step.durationMs != null && <span className="text-[var(--text-muted)]">{step.durationMs}ms</span>}
-                        {step.status === 'ok' && <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5 text-emerald-500" />}
-                        {step.status === 'error' && <XCircle aria-hidden="true" className="h-3.5 w-3.5 text-rose-500" />}
-                        <span className="sr-only">{step.status === 'ok' ? (isZh ? '成功' : 'Succeeded') : step.status === 'error' ? (isZh ? '失败' : 'Failed') : (isZh ? '运行中' : 'Running')}</span>
+                        <ToolStepStatus status={step.status} size="regular"
+                          live={node.status === 'running' && latestExecution.status === 'running' && latestExecution.endedAt == null} />
                       </span>
                     </>} />
                 );

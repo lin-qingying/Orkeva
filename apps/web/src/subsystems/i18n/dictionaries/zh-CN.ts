@@ -145,6 +145,11 @@ export const zhCN = {
   'node.status.stale': '已过时',
   'node.status.waiting_guard': '待确认',
 
+  'toolStep.running': '运行中',
+  'toolStep.recordedRunning': '最后记录时仍在运行',
+  'toolStep.succeeded': '成功',
+  'toolStep.failed': '失败',
+
   'edge.mode.summary': '结论摘要',
   'edge.mode.diff': '代码变更',
   'edge.mode.files': '文件切片',

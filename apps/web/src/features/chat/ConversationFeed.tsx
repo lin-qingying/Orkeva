@@ -6,7 +6,6 @@ import {
   ArrowUpRight,
   Brain,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -19,12 +18,12 @@ import {
   Sparkles,
   Wrench,
   X,
-  XCircle,
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { createActionLeases } from '../../components/ui/action-leases';
 import { Button } from '../../components/ui/Button';
 import { Disclosure } from '../../components/ui/Disclosure';
+import { ToolStepStatus } from '../../components/ui/ToolStepStatus';
 import { MarkdownView } from '../../components/ui/MarkdownView';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
 import { ActionButton, ContextActionGroup, IconButton } from '../../components/ui/ActionButton';
@@ -99,7 +98,7 @@ function ThinkingDisclosure({
   );
 }
 
-function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
+function ToolStepsTrace({ steps, live = false }: { steps: ChatToolStep[]; live?: boolean }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   if (steps.length === 0) return null;
 
@@ -117,18 +116,12 @@ function ToolStepsTrace({ steps }: { steps: ChatToolStep[] }) {
           header={
             <>
               <span className="flex min-w-0 items-center gap-2">
-                {s.status === 'running' ? (
-                  <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin text-[var(--accent)]" />
-                ) : s.status === 'ok' ? (
-                  <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0 text-emerald-500" />
-                ) : (
-                  <XCircle aria-hidden="true" className="h-3 w-3 shrink-0 text-rose-500" />
-                )}
                 <Wrench aria-hidden="true" className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                 <span className="font-mono text-[11px] font-medium text-[var(--text-primary)]">
                   {s.tool}
                 </span>
                 <span className="truncate text-[var(--text-muted)]">{s.argsSummary}</span>
+                <ToolStepStatus status={s.status} live={live} className="order-first" />
               </span>
               {s.durationMs != null && (
                 <span className="tabular-nums shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
@@ -722,7 +715,7 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                   {draft.thinking && (
                     <ThinkingDisclosure content={draft.thinking} streaming isZh={isZh} />
                   )}
-                  <ToolStepsTrace steps={draft.toolSteps} />
+                  <ToolStepsTrace steps={draft.toolSteps} live />
                   {draft.text && (
                     <div>
                       <MarkdownView
