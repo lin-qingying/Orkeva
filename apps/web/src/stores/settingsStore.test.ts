@@ -35,14 +35,15 @@ describe('settings store acceptance', () => {
     expect(useSettingsStore.getState().confirmedGuardrails).toEqual(accepted.guardrails);
   });
 
-  it('refreshes the last confirmed guardrail values on an explicit settings reset', async () => {
+  it('preserves guardrail authority on a real preferences reset', async () => {
     const patch = { guardrails: { maxAutoFixRounds: 6 } };
     client.updateSettings.mockResolvedValueOnce({ settings: applySettingsPatch(original, patch) });
     await expect(useSettingsStore.getState().patchSettings(patch)).resolves.toBe(true);
     expect(useSettingsStore.getState().confirmedGuardrails?.maxAutoFixRounds).toBe(6);
-    client.resetSettings.mockResolvedValueOnce({ settings: original });
+    const resetAuthority = { ...applySettingsPatch(original, patch), keybindings: {} };
+    client.resetSettings.mockResolvedValueOnce({ settings: resetAuthority });
     await useSettingsStore.getState().resetSettings();
-    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(original.guardrails);
+    expect(useSettingsStore.getState().confirmedGuardrails).toEqual(resetAuthority.guardrails);
   });
 
   it('never promotes a partial guardrail response to confirmed authority and separates optimistic writes', async () => {
@@ -156,11 +157,89 @@ describe('settings store acceptance', () => {
     client.updateSettings.mockResolvedValueOnce({ settings: applySettingsPatch(original, patch) });
     const selected = useSettingsStore.getState().patchSettings(patch);
     await Promise.resolve();
-    finish({ settings: original });
+    finish({ settings: { ...original, keybindings: {} } });
     await reset;
     expect(useSettingsStore.getState().executionMode).not.toEqual({ phase: 'ready', value: 'autopilot' });
     await expect(selected).resolves.toBe(true);
     expect(useSettingsStore.getState().executionMode).toEqual({ phase: 'ready', value: 'plan_first' });
+  });
+
+  it('rebases independent queued collection intentions after a rejection, including the visible optimistic projection', async () => {
+    let reject!: (error: Error) => void;
+    let accept!: (value: unknown) => void;
+    client.updateSettings.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }))
+      .mockImplementationOnce(() => new Promise(done => { accept = done; }));
+    const append = (model: string) => useSettingsStore.getState().patchSettingsIntent(base => ({
+      assistantRouting: { customModelPool: [...base.assistantRouting.customModelPool, model] },
+    }));
+    const a = append('fixture/a'), b = append('fixture/b');
+    expect(useSettingsStore.getState().settings?.assistantRouting.customModelPool).toEqual(['fixture/a','fixture/b']);
+    await Promise.resolve(); reject(Error('503'));
+    expect(await a).toBe(false);
+    await vi.waitFor(() => expect(client.updateSettings).toHaveBeenCalledTimes(2));
+    expect(client.updateSettings.mock.calls[1]?.[0]).toEqual({assistantRouting:{customModelPool:['fixture/b']}});
+    expect(useSettingsStore.getState()).toMatchObject({syncStatus:'saving',settings:{assistantRouting:{customModelPool:['fixture/b']}}});
+    accept({settings:applySettingsPatch(original,{assistantRouting:{customModelPool:['fixture/b']}})});
+    expect(await b).toBe(true);
+    expect(useSettingsStore.getState().settings?.assistantRouting.customModelPool).toEqual(['fixture/b']);
+  });
+
+  it('uses valid differing authority to rebase, but never lets missing/defaulted receipt data contaminate confirmation', async () => {
+    const a = {assistantRouting:{customModelPool:['fixture/a']}};
+    const actual = applySettingsPatch(original,{assistantRouting:{customModelPool:['fixture/server']}});
+    client.updateSettings.mockResolvedValueOnce({settings:actual});
+    expect(await useSettingsStore.getState().patchSettings(a)).toBe(false);
+    expect(useSettingsStore.getState().settings).toEqual(actual);
+    // Omitting the requested array would otherwise default it to [].
+    const weak = {...actual,assistantRouting:{allowAutoModelSelection:false,modelPoolScope:'all_enabled_providers'}};
+    client.updateSettings.mockResolvedValueOnce({settings:weak});
+    const cleared = useSettingsStore.getState().patchSettingsIntent(()=>({assistantRouting:{customModelPool:[]}}));
+    const later = useSettingsStore.getState().patchSettingsIntent(base=>({assistantRouting:{customModelPool:[...base.assistantRouting.customModelPool,'fixture/b']}}));
+    const expected = applySettingsPatch(actual,{assistantRouting:{customModelPool:['fixture/server','fixture/b']}});
+    client.updateSettings.mockResolvedValueOnce({settings:expected});
+    expect(await cleared).toBe(false);expect(await later).toBe(true);
+    expect(client.updateSettings.mock.calls.at(-1)?.[0]).toEqual({assistantRouting:{customModelPool:['fixture/server','fixture/b']}});
+    expect(useSettingsStore.getState().settings).toEqual(expected);
+  });
+
+  it('rejects an intent for an optimistic target that never became confirmed without dispatching it', async () => {
+    let reject!: (error: Error)=>void;
+    client.updateSettings.mockImplementationOnce(()=>new Promise((_,fail)=>{reject=fail;}));
+    const create = useSettingsStore.getState().patchSettingsIntent(base=>({keymap:{...base.keymap,profiles:[...base.keymap.profiles,{id:'new',name:'New',patches:[]}]}}));
+    const edit = useSettingsStore.getState().patchSettingsIntent(base=>{
+      if (!base.keymap.profiles.some(profile=>profile.id==='new')) return null;
+      return {keymap:{...base.keymap,profiles:base.keymap.profiles.map(profile=>profile.id==='new'?{...profile,name:'Renamed'}:profile)}};
+    });
+    await Promise.resolve();reject(Error('503'));expect(await create).toBe(false);expect(await edit).toBe(false);
+    expect(client.updateSettings).toHaveBeenCalledTimes(1);
+    expect(useSettingsStore.getState().settings?.keymap.profiles).toEqual([]);
+  });
+
+  it('does not issue a duplicate replacement for a rebased, already confirmed no-op', async () => {
+    const server = {id:'synthetic',name:'Synthetic',command:'never-execute',args:[],env:{TOKEN:'fixture'},enabled:true};
+    const patch = {mcpServers:[server]};
+    const accepted=applySettingsPatch(original,patch);
+    client.updateSettings.mockResolvedValueOnce({settings:accepted});
+    expect(await useSettingsStore.getState().patchSettingsIntent(()=>patch)).toBe(true);
+    expect(await useSettingsStore.getState().patchSettingsIntent(()=>patch)).toBe(true);
+    expect(client.updateSettings).toHaveBeenCalledTimes(1);
+    // A missing env property is not an acknowledgement of the default {}.
+    const requested={mcpServers:[{...server,env:{}}]};
+    client.updateSettings.mockResolvedValueOnce({settings:{...accepted,mcpServers:[{id:server.id,name:server.name,command:server.command,args:[],enabled:true}]}});
+    expect(await useSettingsStore.getState().patchSettingsIntent(()=>requested)).toBe(false);
+    expect(useSettingsStore.getState().settings).toEqual(accepted);
+  });
+
+  it('does not replace a confirmed mutation base with defaults synthesized from an incomplete GET', async () => {
+    client.getSettings.mockResolvedValueOnce({settings:{locale:'zh-CN'}});
+    await useSettingsStore.getState().loadSettings();
+    expect(useSettingsStore.getState()).toMatchObject({settings:original,readStatus:'error'});
+    const expected=applySettingsPatch(original,{keybindings:{...original.keybindings,openSettings:'F9'}});
+    client.updateSettings.mockResolvedValueOnce({settings:expected});
+    expect(await useSettingsStore.getState().patchSettingsIntent(base=>({
+      keybindings:{...base.keybindings,openSettings:'F9'},
+    }))).toBe(true);
+    expect(useSettingsStore.getState().settings?.keybindings).toEqual({newTask:'F8',openSettings:'F9'});
   });
 
 });
