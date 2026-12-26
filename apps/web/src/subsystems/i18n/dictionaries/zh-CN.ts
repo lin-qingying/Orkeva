@@ -582,6 +582,7 @@ export const zhCN = {
   "kb.invalidFile": "导入数据无效。原有绑定未被替换。",
   "kb.retrySaveFor": "重试保存：{action}",
   "kb.retrySave": "重试保存",
+  "kb.earlierSaved": "此前修改已保存，当前较新的草稿尚未保存。",
   "kb.saveFailed": "保存未成功。请检查连接后重试。",
   "kb.layerReset": "清除此层的覆盖",
   "kb.layerResetConfirm": "确定清除此层的覆盖吗？其他层不受影响。",

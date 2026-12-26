@@ -4,6 +4,7 @@ import { RUN_KEYMAP_MACRO_COMMAND_ID, type AppSettings, type KeymapBinding, type
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
+import { createOpeningOwner, type OpeningVisit } from '../../components/ui/opening-visit';
 import { restoreVisibleFocus } from '../../components/ui/focus-visibility';
 import { useEditorComposition } from '../../components/ui/editor-composition';
 import { settingsDataEqual, type SettingsIntent } from '../../stores/settings-transaction';
@@ -105,10 +106,19 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [menu, setMenu] = useState<Menu | null>(null);
   const menuId = useId();
-  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [sheetOwner] = useState(createOpeningOwner<Sheet>);
+  const [sheetVisit, setSheetVisit] = useState<OpeningVisit<Sheet> | null>(null);
+  const sheet = sheetVisit?.value ?? null;
+  const surfaceRevision = useRef(0);
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; sheetOwner.clear(); surfaceRevision.current++; };
+  }, [sheetOwner]);
   const [editor, setEditor] = useState<KeymapBinding | null>(null);
   const editorOwner = useRef<{ scope: KeymapEditScope; layerRevision: number; original: ReturnType<typeof resolveKeymapDefinitions>[number] | undefined } | null>(null);
   const resetOwner = useRef<KeymapEditScope | null>(null);
+  const pendingResets = useRef(new Set<OpeningVisit<Sheet>>());
   const [failed, setFailed] = useState<{ id: number; intent: SettingsIntent; pending: boolean; label: string }[]>([]);
   const failureSequence = useRef(0);
   const retrying = useRef(new Set<number>());
@@ -220,6 +230,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       pluginPatches: keymapInput.pluginPatches, temporaryPatches: keymapInput.temporaryPatches },
   });
   const showFailedIntent = (intent: SettingsIntent, label: string) => {
+    if (!live.current) return;
     const id = ++failureSequence.current;
     setFailed(previous => [...previous, { id, intent, pending: false, label }]);
   };
@@ -230,17 +241,24 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     if (reportFailure) showFailedIntent(intent, reportFailure);
     return false;
   };
+  const persistSheet = async (visit: OpeningVisit<Sheet>, intent: SettingsIntent, label: string) => {
+    if (!sheetOwner.owns(visit)) return false;
+    const accepted = await persist(intent, false);
+    if (!accepted && !sheetOwner.owns(visit)) showFailedIntent(intent, label);
+    return accepted;
+  };
   const retry = async (entry: typeof failed[number]) => {
     if (retrying.current.has(entry.id)) return;
     retrying.current.add(entry.id);
     const trigger = document.activeElement;
+    const surface = surfaceRevision.current;
     setFailed(previous => previous.map(item => item.id === entry.id ? { ...item, pending: true } : item));
     const accepted = await persist(entry.intent, false);
     retrying.current.delete(entry.id);
     setFailed(previous => accepted ? previous.filter(item => item.id !== entry.id) :
       previous.map(item => item.id === entry.id ? { ...item, pending: false } : item));
     requestAnimationFrame(() => {
-      if (trigger instanceof HTMLElement && document.activeElement === document.body) {
+      if (live.current && surfaceRevision.current === surface && trigger instanceof HTMLElement && document.activeElement === document.body) {
         restoreVisibleFocus(accepted ? null : trigger, search.current);
       }
     });
@@ -278,34 +296,34 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   };
   const selectProfile = async (id: string) => {
     if (id === (activeProfile?.id ?? '')) return;
-    const revision = layerRevision.current;
+    const revision = layerRevision.current, surface = surfaceRevision.current;
     const saved = await persist(base => !id || base.keymap.profiles.some(p => p.id === id)
       ? { keymap: { ...base.keymap, activeProfileId: id || undefined } } : null,
       t('kb.schemeLabel', { name: map.profiles.find(p => p.id === id)?.name ?? presetName(defaultPreset) }));
-    if (saved && layerRevision.current === revision && currentMap().activeProfileId === (id || undefined)) setLayer(id ? 'profile' : 'user');
+    if (saved && live.current && surfaceRevision.current === surface && layerRevision.current === revision && currentMap().activeProfileId === (id || undefined)) setLayer(id ? 'profile' : 'user');
   };
-  const createProfile = async (title: string): Promise<boolean> => {
+  const createProfile = async (visit: OpeningVisit<Sheet>, title: string): Promise<boolean> => {
     if (!title) return false;
     const id = 'profile.' + crypto.randomUUID();
     const revision = layerRevision.current;
-    const saved = await persist(base => base.keymap.profiles.some(p => p.name === title || p.id === id) ? null :
-      { keymap: { ...base.keymap, activeProfileId: id, profiles: [...base.keymap.profiles, { id, name: title, patches: [] }] } }, false);
-    if (saved && layerRevision.current === revision && currentMap().activeProfileId === id) setLayer('profile');
+    const saved = await persistSheet(visit, base => base.keymap.profiles.some(p => p.name === title || p.id === id) ? null :
+      { keymap: { ...base.keymap, activeProfileId: id, profiles: [...base.keymap.profiles, { id, name: title, patches: [] }] } }, t('kb.newProfile') + ': ' + title);
+    if (saved && sheetOwner.owns(visit) && layerRevision.current === revision && currentMap().activeProfileId === id) setLayer('profile');
     return saved;
   };
-  const choosePreset = (id: KeymapPresetId | undefined) => {
+  const choosePreset = (visit: OpeningVisit<Sheet>, id: KeymapPresetId | undefined) => {
     const profileId = activeProfile?.id;
-    return persist(base => {
+    return persistSheet(visit, base => {
       const current = base.keymap;
       if (current.activeProfileId !== profileId || (profileId && !current.profiles.some(p => p.id === profileId))) return null;
       return { keymap: profileId ? { ...current, profiles: current.profiles.map(p => p.id === profileId ? { ...p, presetId: id } : p) }
         : { ...current, presetId: id } };
-    }, false);
+    }, t('kb.preset') + ': ' + (activeProfile?.name ?? presetName(defaultPreset)));
   };
   const pickImport = async (returnFocus: HTMLElement | null) => {
     if (pendingImport.current) return;
     const request = new AbortController();
-    const revision = layerRevision.current;
+    const revision = layerRevision.current, surface = surfaceRevision.current;
     pendingImport.current = request;
     try {
       const result = await chooseKeymapImport(returnFocus, request.signal);
@@ -315,7 +333,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         return;
       }
       if (await persist(() => result.patch, t('settings.keybindings.import')) && !request.signal.aborted) {
-        if (layerRevision.current === revision) setLayer('user');
+        if (surfaceRevision.current === surface && layerRevision.current === revision) setLayer('user');
         setMessage(t('settings.keybindings.importSuccess'));
       }
     } catch {
@@ -341,12 +359,25 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     launcher.current = null;
     restoreVisibleFocus(trigger, search.current);
   };
-  const closeEditor = () => { editorOwner.current = null; setEditor(null); restoreLauncher(); };
-  const closeSheet = () => { setSheet(null); restoreLauncher(); };
-  const openSheet = (value: Sheet) => { rememberLauncher(); if (value === 'reset') { resetOwner.current = captureScope(); setResetFailed(false); } setSheet(value); };
+  const closeEditor = (owner: typeof editorOwner.current) => {
+    if (!owner || editorOwner.current !== owner || !live.current) return;
+    editorOwner.current = null; setEditor(null); restoreLauncher();
+  };
+  const closeSheet = (visit: OpeningVisit<Sheet> | null) => {
+    if (!live.current || !sheetOwner.retire(visit)) return;
+    setSheetVisit(null); restoreLauncher();
+  };
+  const dismissSheet = () => closeSheet(sheetVisit);
+  const openSheet = (value: Sheet) => {
+    surfaceRevision.current++;
+    rememberLauncher();
+    if (value === 'reset') { resetOwner.current = captureScope(); setResetFailed(false); setResetting(false); }
+    setSheetVisit(sheetOwner.open(value));
+  };
   const openEditor = (row: Row, alternative = false, fromDetails = false) => {
     if (!row.editable) return;
-    if (fromDetails) setSheet(null); else rememberLauncher();
+    surfaceRevision.current++;
+    if (fromDetails) { sheetOwner.retire(sheetVisit); setSheetVisit(null); } else rememberLauncher();
     // The row shows an effective platform gesture; the editor needs the persisted fallback.
     const definition = definitions.find(binding => binding.id === row.binding.id);
     editorOwner.current = { scope: captureScope(), layerRevision: layerRevision.current, original: alternative ? undefined : definition };
@@ -363,6 +394,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
       dismissMenu(true);
       return;
     }
+    surfaceRevision.current++;
     setMenu({ type, anchor });
   };
   const unbindRule = (id: string) => {
@@ -443,6 +475,7 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
   };
   const bindingGroup = (binding: KeymapBinding) => categoryLabel(keybindingProductCategory(binding.commandId, rows.get(binding.id)?.category ?? catalogById.get(binding.commandId)?.category ?? binding.scope));
 
+  const renderedEditorOwner = editorOwner.current;
   return <div className="@container flex h-full min-h-0 flex-col gap-2 text-[var(--text-primary)]">
     <div className="flex shrink-0 items-center gap-2">
       <ActionButton variant="plain" label={t('kb.schemeLabel', { name: schemeAccessible })} aria-label={t('kb.schemeLabel', { name: schemeAccessible })}
@@ -498,16 +531,18 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
     {menu && <ShortcutSettingsMenu key={menuIdentity(menu.type)} id={menuId} anchor={menu.anchor} fallbackFocus={search.current}
       label={t(menu.type === 'profile' ? 'kb.profile' : menu.type === 'tools' ? 'kb.more' : 'kb.actions')} items={menuItems()} onDismiss={dismissMenu} />}
     {editor && <BindingEditor key={editor.id} initial={editor} siblings={effective} interval={interval} onSave={saveRule}
-      onClose={closeEditor} commandLabel={bindingLabel(editor)} commandGroup={bindingGroup(editor)}
+      onClose={() => closeEditor(renderedEditorOwner)} commandLabel={bindingLabel(editor)} commandGroup={bindingGroup(editor)}
       bindingLabel={bindingLabel} bindingGroup={bindingGroup} canReplace={canReplace} />}
-    {(sheet === 'profile' || sheet === 'options') && <KeybindingPreferencesDialog view={sheet} close={closeSheet}
-      activeProfile={activeProfile} defaultPreset={defaultPreset} profiles={map.profiles} onCreateProfile={createProfile}
-      onChoosePreset={choosePreset} interval={interval} onSaveInterval={value => persist(() => ({ keybindingTapIntervalMs: value }), false)} />}
-    {sheet === 'macro' && <Dialog open nested ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.macro')}>
+    {sheetVisit && (sheet === 'profile' || sheet === 'options') && <KeybindingPreferencesDialog key={sheetVisit.id} view={sheet} close={dismissSheet}
+      activeProfile={activeProfile} defaultPreset={defaultPreset} profiles={map.profiles} onCreateProfile={name => createProfile(sheetVisit, name)}
+      onChoosePreset={value => choosePreset(sheetVisit, value)} interval={interval} onSaveInterval={value => persistSheet(sheetVisit, () => ({ keybindingTapIntervalMs: value }), t('settings.keybindings.tapInterval'))} />}
+    {sheet === 'macro' && <Dialog key={sheetVisit?.id} open nested ariaLabel={t('kb.macro')} closeLabel={t('common.close')} onClose={dismissSheet} title={t('kb.macro')}>
       <div className="max-h-[70dvh] overflow-auto p-4">
         <CommandMacroPanel embedded macros={map.macros ?? []} bind={binding => {
+          if (!sheetOwner.retire(sheetVisit)) return;
+          surfaceRevision.current++;
           editorOwner.current = { scope: captureScope(), layerRevision: layerRevision.current, original: definitions.find(rule => rule.id === binding.id) };
-          setSheet(null); setEditor(binding);
+          setSheetVisit(null); setEditor(binding);
         }} save={async (macro, recordingBaseline) => {
           const baseline = recordingBaseline !== undefined ? recordingBaseline : macroFingerprint(currentMap().macros?.find(m => m.id === macro.id));
           const accepted = await persist(base => {
@@ -520,10 +555,10 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         }} />
       </div>
     </Dialog>}
-    {sheet === 'diagnostics' && <Dialog open nested ariaLabel={t('kb.trace')} closeLabel={t('common.close')} onClose={closeSheet} title={t('kb.trace')}>
+    {sheet === 'diagnostics' && <Dialog key={sheetVisit?.id} open nested ariaLabel={t('kb.trace')} closeLabel={t('common.close')} onClose={dismissSheet} title={t('kb.trace')}>
       <div className="max-h-[70dvh] overflow-auto p-4"><ShortcutDiagnostics embedded /></div>
     </Dialog>}
-    {detailTitle && <Dialog open nested ariaLabel={detailTitle} closeLabel={t('common.close')} onClose={closeSheet} title={detailTitle} maxWidthClass="max-w-[500px]">
+    {detailTitle && <Dialog key={sheetVisit?.id} open nested ariaLabel={detailTitle} closeLabel={t('common.close')} onClose={dismissSheet} title={detailTitle} maxWidthClass="max-w-[500px]">
       <div className="max-h-[70dvh] divide-y divide-[var(--border-subtle)] overflow-auto px-5">
         {details.map(row => <div className="space-y-2 py-4" key={row.binding.id}>
           {(row.binding.combo || row.maskedCombo) && <div className="flex items-center gap-2">
@@ -544,19 +579,23 @@ function KeybindingPreferences({ settings }: { settings: AppSettings }) {
         </div>)}
       </div>
     </Dialog>}
-    {sheet === 'reset' && <Dialog open nested ariaLabel={t('kb.layerReset')} closeLabel={t('common.close')}
-      onClose={closeSheet} title={t('kb.layerReset')} maxWidthClass="max-w-[400px]">
+    {sheet === 'reset' && <Dialog key={sheetVisit?.id} open nested ariaLabel={t('kb.layerReset')} closeLabel={t('common.close')}
+      onClose={dismissSheet} title={t('kb.layerReset')} maxWidthClass="max-w-[400px]">
       <div className="space-y-4 p-5">
         <p className="text-ui-12px text-[var(--text-secondary)]">{t('kb.layerResetConfirm')}</p>
         {resetFailed && <p role="alert">{t('kb.saveFailed')}</p>}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={closeSheet} data-dialog-initial-focus>{t('common.cancel')}</Button>
+          <Button variant="ghost" onClick={dismissSheet} data-dialog-initial-focus>{t('common.cancel')}</Button>
           <Button variant="danger" disabled={resetting} onClick={() => {
+            const visit = sheetVisit, owner = resetOwner.current;
+            if (!visit || !sheetOwner.owns(visit) || !owner || pendingResets.current.has(visit)) return;
+            pendingResets.current.add(visit);
             setResetting(true); setResetFailed(false);
-            const owner = resetOwner.current;
-            if (!owner) { setResetting(false); return; }
-            void persist(keymapLayerIntent(owner, () => [], 'all'), false)
-              .then(saved => { if (saved) closeSheet(); else setResetFailed(true); }).finally(() => setResetting(false));
+            void persistSheet(visit, keymapLayerIntent(owner, () => [], 'all'), t('kb.layerReset'))
+              .then(saved => {
+                if (!sheetOwner.owns(visit)) return;
+                if (saved) closeSheet(visit); else setResetFailed(true);
+              }).finally(() => { pendingResets.current.delete(visit); if (sheetOwner.owns(visit)) setResetting(false); });
           }}>{t('common.reset')}</Button>
         </div>
       </div>

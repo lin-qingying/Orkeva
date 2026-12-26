@@ -1,5 +1,5 @@
 import { EditorForm } from '../../components/ui/EditorForm';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { type KeymapPresetId, type KeymapSettings } from '@orkeva/shared';
 import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
@@ -36,16 +36,29 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
   const [delay, setDelay] = useState(String(interval));
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const pendingRef = useRef(false);
+  const revision = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const edited = () => { revision.current++; setError(''); setNotice(''); };
   const save = async (action: () => Promise<boolean>, closeOnSuccess = false) => {
-    if (pending) return;
-    setPending(true); setError('');
+    if (pendingRef.current) return;
+    const submitted = revision.current;
+    pendingRef.current = true;
+    setPending(true); setError(''); setNotice('');
     try {
-      if (await action()) { if (closeOnSuccess) close(); }
-      else setError(t('kb.saveFailed'));
+      const accepted = await action();
+      if (!mounted.current) return;
+      if (accepted) {
+        if (closeOnSuccess && revision.current === submitted) close();
+        else if (revision.current !== submitted) setNotice(t('kb.earlierSaved'));
+      } else setError(t('kb.saveFailed'));
     } catch {
-      setError(t('kb.saveFailed'));
+      if (mounted.current) setError(t('kb.saveFailed'));
     } finally {
-      setPending(false);
+      pendingRef.current = false;
+      if (mounted.current) setPending(false);
     }
   };
   return <div className="max-h-[76dvh] space-y-3 overflow-auto p-5">
@@ -60,13 +73,14 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
         </label>
         <EditorForm className="space-y-3" onSubmit={e => {
           e.preventDefault();
+          if (pendingRef.current) return;
           const title = profileName.trim();
           if (!title || profiles.some(profile => profile.name === title)) { setError(t('kb.enterName')); return; }
           void save(() => onCreateProfile(title), true);
         }}>
           <label className="grid gap-1.5 text-ui-12px text-[var(--text-secondary)]">
             {t('kb.newProfile')}
-            <input className={control} maxLength={120} value={profileName} onChange={e => setProfileName(e.target.value)} />
+            <input className={control} maxLength={120} value={profileName} onChange={e => { edited(); setProfileName(e.target.value); }} />
           </label>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={close}>{t('common.close')}</Button>
@@ -74,7 +88,7 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
           </div>
         </EditorForm>
       </> : <EditorForm className="space-y-3" onSubmit={e => {
-        e.preventDefault(); const n = Number(delay);
+        e.preventDefault(); if (pendingRef.current) return; const n = Number(delay);
         if (!delay || !Number.isInteger(n) || n < 150 || n > 1500) return;
         if (n === interval) { close(); return; }
         void save(() => onSaveInterval(n), true);
@@ -82,13 +96,14 @@ function PreferencesContent({ view, close, activeProfile, defaultPreset, profile
         <label className="grid gap-1.5 text-ui-12px text-[var(--text-secondary)]">
           {t('settings.keybindings.tapInterval')}
           <input className={control + ' w-28'} data-dialog-initial-focus required type="number" min={150} max={1500} step={1}
-            value={delay} onChange={e => setDelay(e.target.value)} />
+            value={delay} onChange={e => { edited(); setDelay(e.target.value); }} />
         </label>
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={close}>{t('common.cancel')}</Button>
           <Button type="submit" variant="primary" disabled={pending}>{t('common.save')}</Button>
         </div>
       </EditorForm>}
+      {notice && <p role="status" className="text-ui-11px text-[var(--text-muted)]">{notice}</p>}
       {error && <p role="alert" className="text-ui-11px text-rose-500 dark:text-rose-300">{error}</p>}
   </div>;
 }

@@ -95,6 +95,7 @@ import { exerciseKeybindingNativeActivation, exerciseSharedSwitchActivation } fr
 import { exercisePassiveModifiers } from './passive-modifier-browser.mjs';
 import { exerciseEditorNativeKeys } from './editor-native-keys-browser.mjs';
 import { exerciseKeybindingCaptureSave } from './keybinding-capture-save-browser.mjs';
+import { exerciseKeymapSheetOwner } from './keymap-sheet-owner-browser.mjs';
 import { exerciseKeymapSettingsIntent } from './keymap-settings-intent-browser.mjs';
 import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-browser.mjs';
 import { exerciseShortcutChordRoundtrip } from './shortcut-chord-roundtrip-browser.mjs';
@@ -603,6 +604,7 @@ try {
     }
     await exerciseKeymapPlatformRoundtrip(browser, { url });
     await exerciseKeymapSettingsIntent(browser, { url });
+    await exerciseKeymapSheetOwner(browser, { url });
     await exerciseShortcutChordRoundtrip(browser, { url });
     await exerciseShortcutEscapeContinuation(browser, { url });
     await exerciseShortcutConflictTruthfulness(browser, { url });
