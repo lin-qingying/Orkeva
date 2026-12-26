@@ -200,8 +200,10 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const promptSavingError = configDrafts.drafts.prompt?.phase === 'failed';
   const draftErrorLabel = isZh ? '未能保存节点配置，请重试。' : 'Could not save node configuration. Retry.';
   const requiredTitle = !!configDrafts.drafts.title && !titleDraft.trim();
-  const configBlocked = titleSavingError || promptSavingError || requiredTitle;
-  const configBlockReason = requiredTitle ? (isZh ? '请输入节点标题。' : 'Node title is required.') : draftErrorLabel;
+  const executionBlocked = !configFields || configFields.isBlockedForRun();
+  const configBlocked = titleSavingError || promptSavingError || requiredTitle || executionBlocked;
+  const configBlockReason = requiredTitle ? (isZh ? '请输入节点标题。' : 'Node title is required.')
+    : executionBlocked ? (isZh ? '请先修正或重试未确认的执行配置。' : 'Correct or retry unconfirmed execution settings first.') : draftErrorLabel;
   const titleEditorId = useId(), promptEditorId = useId();
   const composition = useRef(new Set<'title' | 'prompt'>());
   const provisionalBlur = useRef(false);
@@ -331,12 +333,12 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   };
 
   const handleRerunWithFlush = () => {
-    if (composition.current.size || provisionalBlur.current || configBlocked) return;
+    if (composition.current.size || provisionalBlur.current || configBlocked || !configFields || configFields.isBlockedForRun()) return;
     return nodeConfig?.run(async (_visit, ownsFeedback) => {
       const current = useGraphStore.getState();
       const scope = captureReviewStartAttempt(activeTaskId, current.graph);
       return rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh, ownsFeedback);
-    });
+    }, configFields.prepareExecutionConfig);
   };
 
   const renderContent = (inFocusModal = false) => (

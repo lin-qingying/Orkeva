@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GraphSchema, NodeSchema, TaskSummarySchema } from '@orkeva/shared';
+import { captureCanvasTaskVisit } from '../canvas/canvas-task-visit';
+import { createNodeConfigFields } from './node-config-fields';
 import { nodeConfigOwnerFor } from './node-config-drafts';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
@@ -11,6 +13,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 let next = 1;
+// Isolated title/prompt tests explicitly model already-confirmed execution configuration.
+const confirmedExecution = async () => () => true;
 function fixture() {
   const token = next++;
   const node = NodeSchema.parse({ id: 'node', type: 'code', title: 'Original', prompt: 'Prompt', position: {x:0,y:0} });
@@ -32,7 +36,7 @@ describe('node configuration field receipts and explicit dependent runs',()=>{
     const launch=vi.fn().mockResolvedValue(true);
     f.owner.setField('title','New title');
     const blur=f.owner.controllers.title.commit('blur');
-    const first=f.owner.run(launch), repeated=f.owner.run(launch);
+    const first=f.owner.run(launch, confirmedExecution), repeated=f.owner.run(launch, confirmedExecution);
     expect(api).toHaveBeenCalledTimes(1);expect(f.owner.getSnapshot().busy).toBe(true);
     f.publish({tokensUsed:64});
     patch.resolve({node:{...f.node,title:'New title'}});
@@ -54,7 +58,7 @@ describe('node configuration field receipts and explicit dependent runs',()=>{
   it('does not re-run after editing or selecting another node and returning while a save was pending',async()=>{
     const f=fixture(), patch=deferred<{node:typeof f.node}>();
     vi.spyOn(apiClient,'updateNode').mockReturnValueOnce(patch.promise);
-    const launch=vi.fn(); f.owner.setField('title','Mine'); const run=f.owner.run(launch);
+    const launch=vi.fn(); f.owner.setField('title','Mine'); const run=f.owner.run(launch, confirmedExecution);
     f.owner.setField('prompt','Later prompt');
     useGraphStore.setState({selectedNodeId:f.other.id});
     useGraphStore.setState({selectedNodeId:f.node.id});
@@ -66,7 +70,7 @@ describe('node configuration field receipts and explicit dependent runs',()=>{
     const f=fixture(), launch=vi.fn();
     const api=vi.spyOn(apiClient,'updateNode').mockRejectedValueOnce(Error('503')).mockResolvedValueOnce({node:{...f.node,title:'Mine'}});
     f.owner.setField('title','Mine'); await f.owner.controllers.title.commit();
-    await f.owner.run(launch); await f.owner.controllers.title.commit('blur');
+    await f.owner.run(launch, confirmedExecution); await f.owner.controllers.title.commit('blur');
     expect(api).toHaveBeenCalledTimes(1);expect(launch).not.toHaveBeenCalled();
     await f.owner.controllers.title.commit('explicit'); expect(f.current().title).toBe('Mine');
     expect(api).toHaveBeenCalledTimes(2);
@@ -110,6 +114,59 @@ describe('node configuration field receipts and explicit dependent runs',()=>{
     const fresh=nodeConfigOwnerFor(f.node)!; expect(fresh).not.toBe(f.owner);
     patch.resolve({node:{...f.node,title:'Retired graph'}}); expect(await run).toBe(false);
     expect(f.current().title).toBe(f.node.title);
+  });
+
+  it('joins the execution fields owner in the same start lease, including exactly one dirty budget write', async () => {
+    const f = fixture(), execution = createNodeConfigFields(captureCanvasTaskVisit(useGraphStore.getState())!, f.node);
+    const receipt = deferred<{node:typeof f.node}>();
+    const api = vi.spyOn(apiClient, 'updateNode').mockReturnValueOnce(receipt.promise);
+    const launch = vi.fn().mockResolvedValue(false);
+    execution.budgetTokens.change('26000');
+    const first = f.owner.run(launch, execution.prepareExecutionConfig);
+    const repeat = f.owner.run(launch, execution.prepareExecutionConfig);
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1));
+    expect(launch).not.toHaveBeenCalled();
+    expect(api.mock.calls[0]?.[2]).toEqual({budgetTokens:26000});
+    receipt.resolve({node:{...f.node,config:{...f.node.config,budgetTokens:26000}}});
+    await Promise.all([first,repeat]); expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid or superseded execution configuration before any actual run', async () => {
+    const f = fixture(), execution = createNodeConfigFields(captureCanvasTaskVisit(useGraphStore.getState())!, f.node);
+    const receipt = deferred<{node:typeof f.node}>();
+    const api = vi.spyOn(apiClient, 'updateNode').mockReturnValueOnce(receipt.promise);
+    const launch = vi.fn();
+    execution.budgetTokens.change('',true);
+    await f.owner.run(launch, execution.prepareExecutionConfig);
+    expect(api).not.toHaveBeenCalled();expect(launch).not.toHaveBeenCalled();
+    execution.budgetTokens.change('26000');
+    const start = f.owner.run(launch, execution.prepareExecutionConfig);
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(1));
+    execution.budgetTokens.change('27000');
+    receipt.resolve({node:{...f.node,config:{...f.node.config,budgetTokens:26000}}});
+    await start;
+    expect(execution.budgetTokens.getDraft()).toMatchObject({phase:'editing',text:'27000'});
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the other confirmed snapshot after independent title settlement', async () => {
+    const f = fixture(), execution = createNodeConfigFields(captureCanvasTaskVisit(useGraphStore.getState())!, f.node);
+    const receipt = deferred<{node:typeof f.node}>();
+    vi.spyOn(apiClient, 'updateNode').mockReturnValueOnce(receipt.promise);
+    const launch = vi.fn();
+    f.owner.setField('title','New title');
+    let prepared = false;
+    const start = f.owner.run(launch, async () => {
+      const guard = await execution.prepareExecutionConfig();
+      prepared = true;
+      return guard;
+    });
+    await vi.waitFor(() => expect(prepared).toBe(true));
+    f.publish({ config: { ...f.node.config, reasoningEffort:'high' } });
+    receipt.resolve({node:{...f.node,title:'New title'}});
+    await start;
+    expect(launch).not.toHaveBeenCalled();
+    expect(f.current()).toMatchObject({title:'New title',config:{reasoningEffort:'high'}});
   });
 
 });

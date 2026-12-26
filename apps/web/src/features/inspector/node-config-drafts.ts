@@ -118,7 +118,8 @@ function createOwner(identity: RecordIdentity, opening: GraphNode) {
     editRevisions[field]++;
     controllers[field].change(text);
   };
-  async function run(launch: (visit: CanvasTaskVisit, owns: () => boolean) => Promise<boolean>) {
+  async function run(launch: (visit: CanvasTaskVisit, owns: () => boolean) => Promise<boolean>,
+    prepareExecutionConfig: () => Promise<(() => boolean) | null>) {
     const node = read(), visit = captureCanvasTaskVisit(useGraphStore.getState());
     if (!node || !visit || !routeOwns(visit) || !selected || snapshot.busy ||
       fields.some(field => snapshot.drafts[field]?.phase === 'failed')) return;
@@ -130,9 +131,15 @@ function createOwner(identity: RecordIdentity, opening: GraphNode) {
     try {
       // Joining the already-started blur receipt is essential: no duplicate
       // PATCH and no execution until both exact values are acknowledged.
-      const accepted = await Promise.all(fields.map(field => controllers[field].commitAndWait('explicit')));
+      // The execution-settings owner participates in this same start lease.
+      // Prepare both independent domains concurrently, then recheck both
+      // exact snapshots immediately before sending the sole rerun request.
+      const [accepted, executionGuard] = await Promise.all([
+        Promise.all(fields.map(field => controllers[field].commitAndWait('explicit'))),
+        prepareExecutionConfig().catch(() => null),
+      ]);
       const current = read();
-      if (!accepted.every(Boolean) || !current || !routeOwns(visit) || !selected || selectionEpoch !== epoch ||
+      if (!accepted.every(Boolean) || !executionGuard?.() || !current || !routeOwns(visit) || !selected || selectionEpoch !== epoch ||
         fields.some(field => revisions[field] !== editRevisions[field] || !!snapshot.drafts[field] ||
           current[field] !== expected[field])) return;
       await launch(visit, () => selected && selectionEpoch === epoch && routeOwns(visit) && !!read());
