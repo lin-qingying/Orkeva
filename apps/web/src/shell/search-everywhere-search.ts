@@ -1,7 +1,18 @@
 import type { GraphNode, NodeType } from '@orkeva/shared';
+import type { useProjectStore } from '../stores/projectStore';
+import type { useTaskStore } from '../stores/taskStore';
 import { getNodeDisplayRole, type NodeDisplayShape } from '../features/canvas/node-display-role';
 import { NODE_TYPE_META } from '../features/canvas/theme';
 import { translate, type ResolvedLocale } from '../subsystems/i18n';
+
+/** Local command/graph matches and retained collection entries remain usable.
+ * Only a confirmed read of both indexed collections permits a global empty claim. */
+export function hasCompleteSearchCollections(
+  projects: ReturnType<typeof useProjectStore.getState>['loadStatus'],
+  tasks: ReturnType<typeof useTaskStore.getState>['loadStatus'],
+): boolean {
+  return projects === 'ready' && (tasks === 'ready' || tasks === 'refreshing');
+}
 
 export interface SearchableItem {
   label: string;

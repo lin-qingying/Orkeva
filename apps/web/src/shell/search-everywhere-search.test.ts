@@ -2,7 +2,7 @@ import type { GraphNode } from '@orkeva/shared';
 import { describe, expect, it } from 'vitest';
 import { translate } from '../subsystems/i18n';
 import { presentCommandMacro } from '../subsystems/keybindings/macro-presentation';
-import { filterSearchItems, nodeSearchText } from './search-everywhere-search';
+import { filterSearchItems, hasCompleteSearchCollections, nodeSearchText } from './search-everywhere-search';
 
 const bad = { type: 'code', status: 'failed', meta: { branchLabel: 'repair-west' } } as const;
 const good = { type: 'code', status: 'completed', meta: { branchLabel: 'release-east' } } as const;
@@ -105,4 +105,15 @@ describe('saved macro discovery', () => {
     expect(filterSearchItems(entries, ids[17]!)[0]?.id).toBe(ids[17]); // otherwise the prefix cap hides it
     expect(filterSearchItems(entries, 'Same macro qa.shared.16').map(item => item.id)).toEqual(['qa.shared.16']);
   });
+});
+
+
+describe('search collection completeness', () => {
+  it.each(['idle', 'loading', 'error', 'ready'] as const)(
+    'uses the project collection receipt (%s) as well as the task collection receipt', projectStatus => {
+      for (const taskStatus of ['idle', 'loading', 'retrying', 'error', 'ready', 'refreshing'] as const) {
+        expect(hasCompleteSearchCollections(projectStatus, taskStatus)).toBe(projectStatus === 'ready' &&
+          (taskStatus === 'ready' || taskStatus === 'refreshing'));
+      }
+    });
 });

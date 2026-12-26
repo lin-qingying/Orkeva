@@ -117,6 +117,26 @@ describe('selecting tasks and retrying the project list', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the last confirmed project list available through a read failure and retry', async () => {
+    const last = { id: 'confirmed', name: 'Confirmed project' } as Project;
+    const store = useProjectStore.getState;
+    const pending = deferred<{ projects: Project[] }>();
+    const get = vi.spyOn(apiClient, 'listProjects').mockResolvedValueOnce({ projects: [last] })
+      .mockRejectedValueOnce(new Error('503')).mockReturnValueOnce(pending.promise);
+    await store().loadProjects();
+    expect(store().projects).toEqual([last]);
+    await store().loadProjects();
+    expect(store().loadStatus).toBe('error');
+    expect(store().projects).toEqual([last]);
+    const retry = store().loadProjects();
+    expect(store().loadStatus).toBe('loading');
+    expect(store().projects).toEqual([last]);
+    pending.resolve({ projects: [last] }); await retry;
+    expect(store().loadStatus).toBe('ready');
+    expect(store().projects).toEqual([last]);
+    expect(get).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps confirmed local changes when a slower list returns', async () => {
     const old = { id: 'edited', name: 'Old' } as Project;
     const removed = { id: 'removed' } as Project;

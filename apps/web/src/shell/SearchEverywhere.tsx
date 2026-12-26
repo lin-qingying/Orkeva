@@ -1,4 +1,5 @@
 import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
+import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDiff,
@@ -16,7 +17,7 @@ import {
   Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { Dialog, type DialogLayer } from '../components/ui/Dialog';
-import { useEditorComposition } from '../components/ui/editor-composition';
+import { isProtectedEditorKey, useEditorComposition } from '../components/ui/editor-composition';
 import { consumeOwnedEscape } from '../components/ui/native-activation';
 import { useComboboxResults } from '../components/ui/combobox-results';
 import { ActionButton } from '../components/ui/ActionButton';
@@ -32,7 +33,7 @@ import {
   invokeShortcutCommand, useShortcutCommands, useUiCommandAvailability, type UiCommandRequest,
 } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
-import { filterSearchItems, nodeSearchText, type SearchableItem } from './search-everywhere-search';
+import { filterSearchItems, hasCompleteSearchCollections, nodeSearchText, type SearchableItem } from './search-everywhere-search';
 
 type SearchItem = SearchableItem & { id: string; icon: typeof Search; macroIdentity?: MacroPresentation } & (
   | { command: UiCommandRequest; action?: never }
@@ -51,6 +52,7 @@ export function SearchEverywhere() {
   const setRoute = useLayoutStore((s) => s.setRoute);
 
   const projects = useProjectStore((s) => s.projects);
+  const projectListStatus = useProjectStore(s => s.loadStatus);
   const tasks = useTaskStore((s) => s.tasks);
   const taskListStatus = useTaskStore(s => s.loadStatus);
 
@@ -168,6 +170,12 @@ export function SearchEverywhere() {
   const filtered = useMemo(() => filterSearchItems(actionable, query), [actionable, query]);
 
   const results = useComboboxResults(filtered, open, item => item.id);
+  // Pin the currently presented option even if it was the implicit first
+  // match. A later project/task receipt can insert a row ahead of it; Enter
+  // must not switch targets merely because another collection completed.
+  useLayoutEffect(() => {
+    if (open && results.active) results.highlight(results.active);
+  }, [open, query, results.activeOptionId]);
   const resultsScroll = useRef<HTMLDivElement>(null);
   const activeOptionId = useRef<string | undefined>(undefined);
   activeOptionId.current = results.activeOptionId;
@@ -214,13 +222,18 @@ export function SearchEverywhere() {
       item.action();
     }
   };
+  // Escape belongs to this open search surface, including its Tab-reachable
+  // read-retry controls. The input's composition owner still protects Escape
+  // used to dismiss an IME candidate rather than this dialog.
+  const handlePaletteKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape' || !layer.current?.isTopmost() || event.defaultPrevented ||
+        isProtectedEditorKey(event.nativeEvent, Boolean(input.current && composition.isActive(input.current))) ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (consumeOwnedEscape(event)) close();
+  };
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (!layer.current?.isTopmost() || event.defaultPrevented || composition.isProtected(event) ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (event.key === 'Escape') {
-      if (consumeOwnedEscape(event)) close();
-      return;
-    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.stopPropagation();
       if (results.move(event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault();
@@ -246,7 +259,7 @@ export function SearchEverywhere() {
       maxWidthClass="max-w-[520px]"
     >
       {/* Fit inside the centered Dialog's 1rem gutters and two 1px border edges. */}
-      <div className="flex min-h-0 max-h-[calc(100dvh-2rem-2px)] flex-col">
+      <div className="flex min-h-0 max-h-[calc(100dvh-2rem-2px)] flex-col" onKeyDown={handlePaletteKeyDown}>
         <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
           <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
           <input
@@ -268,7 +281,10 @@ export function SearchEverywhere() {
           />
         </div>
 
-        <TaskCollectionFeedback focusAfterRetry={() => input.current?.focus({ preventScroll: true })} />
+        <div className="shrink-0 empty:hidden">
+          <ProjectListFeedback focusAfterRetry={() => input.current?.focus({ preventScroll: true })} />
+          <TaskCollectionFeedback focusAfterRetry={() => input.current?.focus({ preventScroll: true })} />
+        </div>
         <div ref={resultsScroll} className="min-h-0 max-h-[360px] overflow-y-auto overscroll-contain p-1.5">
           <div ref={results.listRef} id={results.listId} role="listbox" aria-label={locale === 'zh-CN' ? '搜索结果' : 'Search results'}>
             {filtered.map((item) => {
@@ -324,7 +340,7 @@ export function SearchEverywhere() {
               );
             })}
           </div>
-          {!filtered.length && (taskListStatus === 'ready' || taskListStatus === 'refreshing') && (
+          {!filtered.length && hasCompleteSearchCollections(projectListStatus, taskListStatus) && (
             <div role="status" className="py-10 text-center text-[12.5px] text-[var(--text-muted)]">
               {t('cmd.noResults')}
             </div>
