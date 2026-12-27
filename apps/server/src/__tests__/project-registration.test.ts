@@ -96,6 +96,20 @@ describe('project directory registration', () => {
     expect(repo.list()).toHaveLength(1);
   });
 
+  it('confirms the recorded project and directory without changing its registration', async () => {
+    const { repo, service, post, dir, workspace } = setup();
+    const root = dir('attachment source');
+    const { project } = ProjectRegistrationResponseSchema.parse(await (await post(root, 'Source', '')).json());
+    const recorded = repo.getAttachmentRootIdentity(project)!;
+    expect(await service.requireAttachmentRoot(project.id, project.createdAt)).toBe(recorded.canonicalPath);
+    await expect(service.requireAttachmentRoot(project.id, project.createdAt + 1)).rejects.toThrow();
+    const refreshed = { ...recorded, canonicalPath: recorded.canonicalPath + '-changed' };
+    repo.indexDirectory(project, refreshed);
+    vi.spyOn(workspace, 'resolveDirectoryIdentity').mockResolvedValue(refreshed);
+    await expect(service.requireAttachmentRoot(project.id, project.createdAt)).rejects.toThrow();
+    expect(repo.getAttachmentRootIdentity(project)).toEqual(recorded);
+  });
+
   it('uses filesystem authority, not global case folding', async () => {
     const {repo,post,dir}=setup();
     const upper=dir('CaseName'), lower=path.join(path.dirname(upper),'casename');

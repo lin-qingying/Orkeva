@@ -18,6 +18,14 @@ export type MainRoute =
 
 const STORAGE_KEY = 'orkeva.desktop.layout.v3';
 
+export interface FilePreviewSelection {
+  projectId: string;
+  path: string;
+  content?: string;
+  projectCreatedAt?: number;
+  history?: { taskId: string; expectedTaskCreatedAt: number; messageId: string; index: number };
+}
+
 interface PersistedLayout {
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -78,7 +86,7 @@ interface LayoutState extends PersistedLayout {
   projectSettingsId: string | null;
   projectSettingsOpening: number;
   changesDrawerOpen: boolean;
-  filePreview: { projectId: string; path: string; content?: string } | null;
+  filePreview: FilePreviewSelection | null;
 
   setRoute: (route: MainRoute) => void;
   selectWelcomeProject: (projectId: string | null) => void;
@@ -103,7 +111,7 @@ interface LayoutState extends PersistedLayout {
   openProjectSettings: (projectId: string) => void;
   closeProjectSettings: () => void;
   setChangesDrawerOpen: (open: boolean) => void;
-  setFilePreview: (file: { projectId: string; path: string; content?: string } | null) => void;
+  setFilePreview: (file: FilePreviewSelection | null) => void;
 }
 
 const initial = loadLayout();

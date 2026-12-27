@@ -79,14 +79,23 @@ export class SqliteProjectRepository implements ProjectRegistrationRepository {
     return rows.map(row => this.mapRow(row));
   }
 
+  public getAttachmentRootIdentity(project: Project): WorkspaceDirectoryIdentity | null {
+    const row = this.db.prepare(
+      'SELECT attachment_root_path AS canonical_path, attachment_root_identity AS directory_identity FROM projects WHERE id = ? AND repo_path = ? AND created_at = ? AND attachment_root_path IS NOT NULL',
+    ).get(project.id, project.repoPath, project.createdAt) as { canonical_path: string; directory_identity: string | null } | undefined;
+    return row ? { canonicalPath: row.canonical_path, ...(row.directory_identity ? { fileIdentity: row.directory_identity } : {}) } : null;
+  }
+
   public hasDirectoryIdentity(project: Project): boolean {
     return Boolean(this.db.prepare('SELECT 1 FROM projects WHERE id = ? AND repo_path = ? AND created_at = ? AND canonical_path IS NOT NULL')
       .get(project.id, project.repoPath, project.createdAt));
   }
 
   public indexDirectory(project: Project, identity: WorkspaceDirectoryIdentity): void {
-    this.db.prepare('UPDATE projects SET canonical_path = ?, directory_identity = ? WHERE id = ? AND repo_path = ? AND created_at = ?')
-      .run(identity.canonicalPath, identity.fileIdentity ?? null, project.id, project.repoPath, project.createdAt);
+    this.db.prepare(`UPDATE projects SET canonical_path = ?, directory_identity = ?,
+      attachment_root_identity = CASE WHEN attachment_root_path IS NULL THEN ? ELSE attachment_root_identity END,
+      attachment_root_path = COALESCE(attachment_root_path, ?) WHERE id = ? AND repo_path = ? AND created_at = ?`)
+      .run(identity.canonicalPath, identity.fileIdentity ?? null, identity.fileIdentity ?? null, identity.canonicalPath, project.id, project.repoPath, project.createdAt);
   }
 
   public insertRegisteredProject(project: Project, identity: WorkspaceDirectoryIdentity): boolean {
@@ -95,13 +104,13 @@ export class SqliteProjectRepository implements ProjectRegistrationRepository {
     const result = this.db.prepare(
       `INSERT OR IGNORE INTO projects (
         id, name, repo_path, description, instructions, pinned_files_json,
-        default_model, detected_docs_json, created_at, updated_at, canonical_path, directory_identity
-      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        default_model, detected_docs_json, created_at, updated_at, canonical_path, directory_identity, attachment_root_path, attachment_root_identity
+      ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM projects WHERE canonical_path = ? OR directory_identity = ?)`,
     ).run(project.id, project.name, project.repoPath, project.description, project.instructions,
       JSON.stringify(project.pinnedFiles), project.defaultModel, JSON.stringify(project.detectedDocs),
       project.createdAt, project.updatedAt, identity.canonicalPath, identity.fileIdentity ?? null,
-      identity.canonicalPath, identity.fileIdentity ?? null);
+      identity.canonicalPath, identity.fileIdentity ?? null, identity.canonicalPath, identity.fileIdentity ?? null);
     return Number(result.changes) === 1;
   }
 

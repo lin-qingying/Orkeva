@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
+import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { WorkspaceDirectoryIdentity, WorkspaceFsPort } from '@orkeva/core';
@@ -7,6 +8,8 @@ import type { DirectoryEntry } from '@orkeva/shared';
 import { resolveWorkspacePath } from '../tools/path-guard.js';
 
 const execFileAsync = promisify(execFile);
+const SNIPPET_CHAR_CEILING = 65_536;
+const BINARY_SAMPLE_BYTES = 4096;
 
 const IGNORED_NAMES = new Set([
   'node_modules',
@@ -148,21 +151,55 @@ export class LocalWorkspaceFs implements WorkspaceFsPort {
     rootPath: string,
     relativePath: string,
     maxLines = 80,
+    maxChars?: number,
   ): Promise<string | null> {
-    const root = path.resolve(rootPath);
-    let target: string;
+    let handle: FileHandle | undefined;
     try {
-      // Strict containment check prevents sibling-prefix escape
-      target = resolveWorkspacePath(root, relativePath).absPath;
+      const target = resolveWorkspacePath(rootPath, relativePath).absPath;
+      const root = await fs.realpath(rootPath);
+      const file = await fs.realpath(target);
+      // Compare the OS's canonical components exactly, even on case-sensitive NTFS.
+      if (!file.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) return null;
+      const expected = await fs.stat(file, { bigint: true });
+      if (!expected.isFile()) return null;
+      handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile() || opened.dev !== expected.dev || opened.ino !== expected.ino) return null;
+      if (process.platform === 'linux') {
+        if (await fs.realpath('/proc/self/fd/' + handle.fd) !== file) return null;
+      } else if (opened.ino === 0n) return null; // No evidence of which file this handle pins.
+      if (await fs.realpath(target) !== file || await fs.realpath(rootPath) !== root) return null;
+
+      if (!Number.isSafeInteger(maxLines) || (maxChars !== undefined && !Number.isSafeInteger(maxChars))) return null;
+      const chars = maxChars === undefined ? undefined : Math.max(0, Math.min(SNIPPET_CHAR_CEILING, maxChars));
+      if (chars === 0 || maxLines <= 0) return '';
+      // Existing line-only previews retain their full lines. Only callers that
+      // request a character limit receive the bounded attachment preview.
+      // Three bytes cover one UTF-16 unit, including CRLF normalization and four-byte
+      // scalars (two units). Small previews still inspect the original binary sample.
+      const budget = chars === undefined ? Number(opened.size) : Math.min(Number(opened.size), Math.max(BINARY_SAMPLE_BYTES, 3 * chars + 4));
+      const chunks: Buffer[] = [];
+      let used = 0;
+      let lines = 0;
+      while (used < budget && (lines < maxLines || used < BINARY_SAMPLE_BYTES)) {
+        const chunk = Buffer.allocUnsafe(Math.min(budget - used, BINARY_SAMPLE_BYTES));
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+        if (!bytesRead) break;
+        const bytes = chunk.subarray(0, bytesRead);
+        if (used < BINARY_SAMPLE_BYTES && bytes.subarray(0, BINARY_SAMPLE_BYTES - used).includes(0)) return '[binary file omitted]';
+        for (const byte of bytes) if (byte === 10) lines++;
+        chunks.push(bytes);
+        used += bytesRead;
+      }
+      const text = Buffer.concat(chunks, used).toString('utf8').split(/\r?\n/, Math.min(maxLines, used + 1)).join('\n');
+      if (chars === undefined) return text;
+      const end = Math.min(chars, text.length);
+      const last = text.charCodeAt(end - 1);
+      return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
     } catch {
       return null;
-    }
-    try {
-      const buf = await fs.readFile(target);
-      if (buf.subarray(0, 4096).includes(0)) return '[binary file omitted]';
-      return buf.toString('utf8').split(/\r?\n/).slice(0, maxLines).join('\n');
-    } catch {
-      return null;
+    } finally {
+      await handle?.close();
     }
   }
 }

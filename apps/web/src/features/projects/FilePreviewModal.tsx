@@ -1,3 +1,6 @@
+import { useLayoutEffect } from 'react';
+import { useGraphStore } from '../../stores/graphStore';
+import { captureActiveProjectScope } from '../../stores/active-task-project';
 import { Dialog } from '../../components/ui/Dialog';
 import { ReadFeedback } from '../../components/ui/ReadFeedback';
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
@@ -8,16 +11,33 @@ import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 
 type FileSelection = NonNullable<ReturnType<typeof useLayoutStore.getState>['filePreview']>;
-const ownsSelection = (opening: FileSelection) => useLayoutStore.getState().filePreview === opening;
+function ownsVisibleMessage(opening: FileSelection, state: ReturnType<typeof useGraphStore.getState>) {
+  if (!opening.history) return true;
+  const ref = opening.history;
+  const scope = captureActiveProjectScope(state);
+  const att = state.messages.find(m => m.id === ref.messageId && m.role === 'user' && m.taskId === ref.taskId)?.attachments[ref.index];
+  return scope?.taskId === ref.taskId && scope.taskCreatedAt === ref.expectedTaskCreatedAt &&
+    scope.project.id === opening.projectId && scope.project.createdAt === opening.projectCreatedAt &&
+    att?.source?.kind === 'project-file' && att.source.projectId === scope.project.id &&
+    att.source.projectCreatedAt === scope.project.createdAt && att.value === opening.path;
+}
+const ownsSelection = (opening: FileSelection) => useLayoutStore.getState().filePreview === opening &&
+  ownsVisibleMessage(opening, useGraphStore.getState());
 const readContent = async (opening: FileSelection) =>
-  readProjectFileContent(await apiClient.getProjectFileContent(opening.projectId, opening.path), opening.path);
+  readProjectFileContent(opening.history ? await apiClient.getChatAttachmentPreview(opening.history)
+    : await apiClient.getProjectFileContent(opening.projectId, opening.path, opening.projectCreatedAt), opening.path);
 
 export function FilePreviewModal() {
   const { t } = useI18n();
   const filePreview = useLayoutStore((s) => s.filePreview);
-  const read = useScopedRead(filePreview?.content === undefined ? filePreview : null, readContent, ownsSelection);
+  const visible = useGraphStore(state => !filePreview || ownsVisibleMessage(filePreview, state));
+  useLayoutEffect(() => {
+    if (!visible && filePreview && useLayoutStore.getState().filePreview === filePreview)
+      useLayoutStore.getState().setFilePreview(null);
+  }, [filePreview, visible]);
+  const read = useScopedRead(visible && filePreview?.content === undefined ? filePreview : null, readContent, ownsSelection);
 
-  if (!filePreview) return null;
+  if (!filePreview || !visible) return null;
   // Inline attachments are already authoritative and do not make a GET.
   const content = filePreview.content ?? (read.phase === 'ready' ? read.value : undefined);
   const ready = content !== undefined;

@@ -134,6 +134,21 @@ export function createTaskRoutes(
     return history ? c.json(history) : c.json({ error: 'Task not found' }, 404);
   });
 
+  router.get('/:taskId/messages/:messageId/attachments/:index', async (c) => {
+    const index = c.req.param('index'), at = c.req.query('expectedTaskCreatedAt');
+    if (!/^(?:0|[1-9]\d*)$/.test(index) || !Number.isSafeInteger(Number(index)) ||
+        !at || !Number.isFinite(Number(at)) || String(Number(at)) !== at ||
+        Object.keys(c.req.query()).some(key => key !== 'expectedTaskCreatedAt'))
+      return c.json({ error: 'An attachment index and task identity are required.' }, 400);
+    try {
+      c.header('Cache-Control', 'no-store');
+      return c.json(await chatService.previewHistoryAttachment(c.req.param('taskId'), c.req.param('messageId'), Number(index), Number(at)));
+    } catch (err) {
+      if (err instanceof ChatHistoryChangeError || err instanceof WorkspaceBindingError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
+
   router.get('/:taskId/messages/activity', (c) => {
     const chatActivity = chatService.getChatActivity(c.req.param('taskId'));
     return chatActivity ? c.json({ chatActivity }) : c.json({ error: 'Task not found' }, 404);

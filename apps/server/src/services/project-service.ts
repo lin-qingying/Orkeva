@@ -51,6 +51,21 @@ export class ProjectService {
     return project;
   }
 
+  /** A read may confirm the registered directory, but must never rebind it. */
+  public async requireAttachmentRoot(projectId: string, projectCreatedAt: number): Promise<string> {
+    const project = this.requireRegisteredProject(projectId);
+    const unavailable = () => new WorkspaceBindingError('无法确认附件原项目目录。');
+    if (project.createdAt !== projectCreatedAt) throw unavailable();
+    const stored = this.projectRepo.getAttachmentRootIdentity(project);
+    if (!stored) throw unavailable();
+    const live = await this.fsPort.resolveDirectoryIdentity(project.repoPath);
+    const confirmed = this.projectRepo.getAttachmentRootIdentity(project);
+    if (!live || !confirmed || live.canonicalPath !== stored.canonicalPath ||
+        confirmed.canonicalPath !== stored.canonicalPath || confirmed.fileIdentity !== stored.fileIdentity ||
+        (stored.fileIdentity !== undefined && live.fileIdentity !== stored.fileIdentity)) throw unavailable();
+    return live.canonicalPath;
+  }
+
   public async getProject(id: string): Promise<Project | null> {
     const project = this.projectRepo.getById(id);
     if (!project) return null;

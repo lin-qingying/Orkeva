@@ -47,6 +47,7 @@ import { exerciseSettingsReadRecovery } from './settings-read-recovery-browser.m
 import { exerciseSettingsNumeric } from './settings-numeric-browser.mjs';
 import { exerciseCanvasGuardrailDrafts } from './canvas-guardrail-drafts-browser.mjs';
 import { exerciseComposerAttachmentCapacity } from './composer-attachment-capacity-browser.mjs';
+import { exerciseAttachmentProvenance } from './attachment-provenance-browser.mjs';
 import { exerciseWelcomeSubmitOwnership } from './welcome-submit-ownership-browser.mjs';
 import { exerciseComposerDraftOwner } from './composer-draft-owner-browser.mjs';
 import { exerciseChatStopVisit, exerciseChatStopReceipts } from './chat-stop-visit-browser.mjs';
@@ -515,6 +516,7 @@ try {
     await exerciseChatStopVisit(browser, { url });
     await exerciseWelcomeSubmitOwnership(browser, { url });
     await exerciseComposerAttachmentCapacity(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exerciseAttachmentProvenance(browser, { url }, locale);
     await exerciseComposerSendShortcut(browser, { url });
     for (const locale of ['en-US','zh-CN']) await exerciseOrdinarySendReceipt(browser, { url }, locale);
     await exerciseNewCanvasOwnership(browser, { url, projectRoot: latest });

@@ -1,3 +1,4 @@
+import { attachmentTextNotice, historyFilePreview } from './attachment-display';
 import { useMotionAwareScrollToEnd } from '../../subsystems/motion/use-motion-aware-scroll';
 import { takeAssistantReadingHandoff } from './assistant-view';
 import { restoreChatReadingAnchor } from './chat-reading-anchor';
@@ -553,8 +554,10 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                           >
                             {msg.attachments.length > 0 && (
                               <div className="mb-2 flex flex-wrap gap-1.5">
-                                {msg.attachments.map((att, i) =>
-                                  att.kind === 'image' && att.assetUrl ? (
+                                {msg.attachments.map((att, i) => {
+                                  const preview = historyFilePreview(att, activeProject, taskModel, msg, i);
+                                  const notice = attachmentTextNotice(att, isZh);
+                                  return att.kind === 'image' && att.assetUrl ? (
                                     <AssetImage
                                       key={i}
                                       src={att.assetUrl}
@@ -562,25 +565,17 @@ export function ConversationFeed({ standalone = false }: ConversationFeedProps) 
                                       className="h-16 w-16 rounded-xl border border-[var(--border-default)] object-cover"
                                     />
                                   ) : (
-                                    <ActionButton label={att.label} variant="plain" icon={<Paperclip className="h-2.5 w-2.5" />}
-                                      key={`${att.value}-${i}`}
-                                      type="button"
-                                      onClick={() => {
-                                        if (att.kind === 'file') {
-                                          if (att.content !== undefined) {
-                                            setFilePreview({
-                                              projectId: activeProject?.id ?? '',
-                                              path: att.label,
-                                              content: att.content,
-                                            });
-                                          } else if (activeProject && isCurrentActiveProjectScope(projectScope)) {
-                                            setFilePreview({ projectId: activeProject.id, path: att.value });
-                                          }
-                                        }
-                                      }}
-                                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-ui-11px text-[var(--text-secondary)] hover:text-[var(--text-primary)]" />
-                                  ),
-                                )}
+                                    <span key={i} className="inline-flex min-w-0 flex-wrap items-center gap-1 rounded-md bg-[var(--bg-panel)]/80 px-2 py-0.5 font-mono text-ui-11px text-[var(--text-secondary)]">
+                                      {preview ? <ActionButton label={att.label} variant="plain" icon={<Paperclip className="h-2.5 w-2.5" />}
+                                        aria-haspopup="dialog" onClick={() => {
+                                          if (!preview.history || isCurrentActiveProjectScope(projectScope)) setFilePreview(preview);
+                                        }} className="inline-flex min-w-0 items-center gap-1 break-all hover:text-[var(--text-primary)]">
+                                        {att.label}</ActionButton> : <span className="break-all">{att.label}{att.kind === 'file' && !notice &&
+                                          (isZh ? '（来源不可用）' : ' (Source unavailable)')}</span>}
+                                      {notice && <small>{notice}</small>}
+                                    </span>
+                                  );
+                                })}
                               </div>
                             )}
                             <div className="whitespace-pre-wrap">{msg.content}</div>

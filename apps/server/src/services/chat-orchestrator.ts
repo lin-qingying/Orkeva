@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { CHAT_TASK_INSTANCE_CHANGED, CHAT_TURN_CANCELLED, ordinaryChatMessageId, attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS } from '@orkeva/shared';
+import { CHAT_TASK_INSTANCE_CHANGED, CHAT_TURN_CANCELLED, ordinaryChatMessageId, attachmentSourceKey, boundedChatText, CHAT_FILE_CONTEXT_CHARS, CHAT_FILE_PREVIEW_CHARS, equalChatAttachments, isChatProjectPath, attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS } from '@orkeva/shared';
 import {
   compileNodeContext,
   isLiveToolNode,
@@ -285,6 +285,7 @@ export class ChatOrchestratorService {
     private readonly providerStore: LocalProviderStore,
     private readonly getSettings: () => AppSettings,
     private readonly assetStore?: LocalAssetStore,
+    private readonly requireAttachmentRoot?: (projectId: string, projectCreatedAt: number) => Promise<string>,
   ) {}
 
   public cleanupTask(taskId: string): void {
@@ -443,7 +444,7 @@ export class ChatOrchestratorService {
     const submissionFingerprint = submission ? crypto.createHash('sha256').update(JSON.stringify([
       taskId, task.createdAt, task.projectId, input.content.trim(), input.model?.trim() || '',
       input.reasoningEffort ?? null, input.executionMode ?? null, input.modeHint ?? null, input.selectedNodeId ?? null,
-      (input.attachments ?? []).map(item => [item.kind, item.label, item.value, item.assetUrl ?? null, item.mimeType ?? null, item.content ?? null]),
+      (input.attachments ?? []).map(item => [item.kind, item.label, item.value, item.assetUrl ?? null, item.mimeType ?? null, item.content ?? null, ...(item.source ? [attachmentSourceKey(item.source)] : [])]),
     ])).digest('hex') : undefined;
     if (submission) {
       const userId = ordinaryChatMessageId(submission, 'user');
@@ -478,6 +479,8 @@ export class ChatOrchestratorService {
       throw new ChatHistoryChangeError(409, '当前历史已变更，或选中的不是用户消息。');
     }
 
+    if ((input.attachments ?? []).some(item => item.source?.kind === 'project-file'))
+      await this.authorizeProjectFiles(input.attachments ?? [], taskId, task.createdAt, repoPath);
     this.requireCurrentChatOwner(isCurrent);
     accept();
     // Reset auto-wave safety budget whenever user sends a fresh message
@@ -531,7 +534,7 @@ export class ChatOrchestratorService {
         this.eventBus.emit({ type: 'task.updated', timestamp: now, task: updated });
       }
 
-      const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId, isCurrent);
+      const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId, task.createdAt, isCurrent);
       this.requireCurrentChatOwner(isCurrent);
       if (abortSignal.aborted) throw cancelled();
       const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments, isCurrent);
@@ -555,6 +558,7 @@ export class ChatOrchestratorService {
         projectName: project?.name,
         projectInstructions: project?.instructions,
         selectedNodeId: input.selectedNodeId,
+        recheckAttachmentScope: this.attachmentRecheck(userMessage.attachments, taskId, task.createdAt, repoPath),
         attachedFiles,
         attachedImages,
         abortSignal,
@@ -611,7 +615,7 @@ export class ChatOrchestratorService {
     const abortSignal = this.beginChatTurn(taskId, isCurrent, options.chatTurnId ?
       { taskCreatedAt: params.taskCreatedAt, chatTurnId: options.chatTurnId } : undefined);
     try {
-      const attachedFiles = await this.readAttachedFiles(repoPath, prompt.attachments, taskId, isCurrent);
+      const attachedFiles = await this.readAttachedFiles(repoPath, prompt.attachments, taskId, params.taskCreatedAt, isCurrent);
       this.requireCurrentChatOwner(isCurrent);
       if (abortSignal.aborted) throw cancel();
       const attachedImages = await this.readAttachedImages(taskId, prompt.attachments, isCurrent);
@@ -628,6 +632,7 @@ export class ChatOrchestratorService {
         executionModeOverride: options.executionMode,
         modeHint: options.modeHint,
         selectedNodeId: options.selectedNodeId ?? null,
+        recheckAttachmentScope: this.attachmentRecheck(prompt.attachments, taskId, params.taskCreatedAt, repoPath),
         attachedFiles,
         attachedImages,
         eventKind: 'message',
@@ -923,6 +928,7 @@ export class ChatOrchestratorService {
     selectedNodeId?: string | null;
     attachedFiles: Array<{ path: string; content: string }>;
     attachedImages?: LlmImagePart[];
+    recheckAttachmentScope?: () => Promise<void>;
     syntheticPrompt?: string;
     history?: readonly ChatMessage[];
     abortSignal?: ChatTurnAbort;
@@ -1154,6 +1160,13 @@ export class ChatOrchestratorService {
           }
         };
 
+        // Keep prepared project text bound through the last asynchronous boundary
+        // before each provider dispatch (including tool follow-up steps).
+        if (params.recheckAttachmentScope) {
+          await params.recheckAttachmentScope();
+          this.requireCurrentChatOwner(params.isCurrent);
+          if (abortSignal.aborted) break;
+        }
         const res = await this.llmClient.streamTurn({
           target,
           messages: llmMsgs,
@@ -1701,35 +1714,78 @@ export class ChatOrchestratorService {
     if (kind) throw new ChatHistoryChangeError(400, `At most ${CHAT_ATTACHMENT_LIMITS[kind]} ${kind} attachments per message.`);
   }
 
+  private async projectAttachmentRoot(att: ChatAttachment, taskId: string, createdAt: number, expectedRoot?: string) {
+    const source = att.source;
+    const unavailable = () => new ChatHistoryChangeError(409, 'Attachment source is no longer available.');
+    if (att.kind !== 'file' || source?.kind !== 'project-file' || !isChatProjectPath(att.value) || !this.requireAttachmentRoot)
+      throw unavailable();
+    const currentRoot = () => {
+      const task = this.taskRepo.getById(taskId);
+      if (!task || task.createdAt !== createdAt || task.projectId !== source.projectId) throw unavailable();
+      const { project, repoPath } = this.graphService.requireWorkspace(taskId, expectedRoot);
+      if (!project || project.id !== source.projectId || project.createdAt !== source.projectCreatedAt) throw unavailable();
+      return repoPath;
+    };
+    const root = currentRoot();
+    if (await this.requireAttachmentRoot(source.projectId, source.projectCreatedAt) !== root || currentRoot() !== root) throw unavailable();
+    return root;
+  }
+
+  private async authorizeProjectFiles(items: ChatAttachment[], taskId: string, createdAt: number, root: string) {
+    // A message may contain six references; validate every path, but fetch the
+    // physical project grant only once for an identical registration.
+    const first = items.find(item => item.source?.kind === 'project-file');
+    if (!first) return;
+    if (items.some(item => item.source?.kind === 'project-file' &&
+        (item.kind !== 'file' || !isChatProjectPath(item.value) || attachmentSourceKey(item.source) !== attachmentSourceKey(first.source))))
+      throw new ChatHistoryChangeError(409, 'Attachment sources differ from the task project.');
+    await this.projectAttachmentRoot(first, taskId, createdAt, root);
+  }
+
+  private attachmentRecheck(items: ChatAttachment[], taskId: string, createdAt: number, root: string) {
+    return items.some(item => item.source?.kind === 'project-file')
+      ? () => this.authorizeProjectFiles(items, taskId, createdAt, root) : undefined;
+  }
+
+  /** A historical read takes no caller-supplied path or project. Both are
+   * derived from the currently visible, persisted user message. */
+  public async previewHistoryAttachment(taskId: string, messageId: string, index: number, createdAt: number) {
+    const recorded = () => {
+      const task = this.taskRepo.getById(taskId);
+      if (!task) throw new ChatHistoryChangeError(404, 'Task not found.');
+      if (task.createdAt !== createdAt) throw this.instanceChanged();
+      const item = this.taskRepo.getCurrentUserAttachment?.(taskId, createdAt, messageId, index);
+      if (!item || item.kind !== 'file' || item.source?.kind !== 'project-file') throw new ChatHistoryChangeError(404, 'Attachment not available.');
+      return item;
+    };
+    const item = recorded();
+    const root = await this.projectAttachmentRoot(item, taskId, createdAt);
+    const content = await this.fsPort?.readFileSnippet(root, item.value, 300, CHAT_FILE_PREVIEW_CHARS);
+    await this.projectAttachmentRoot(item, taskId, createdAt, root);
+    if (!equalChatAttachments([item], [recorded()])) throw new ChatHistoryChangeError(409, 'Attachment changed.');
+    if (content == null) throw new ChatHistoryChangeError(404, 'Attachment not available.');
+    return { path: item.value, content: boundedChatText(content, CHAT_FILE_PREVIEW_CHARS) };
+  }
+
   private async readAttachedFiles(
-    repoPath: string,
-    attachments: ChatAttachment[],
-    taskId?: string,
-    isCurrent?: () => boolean,
+    repoPath: string, attachments: ChatAttachment[], taskId: string, createdAt: number, isCurrent?: () => boolean,
   ): Promise<Array<{ path: string; content: string }>> {
-    if (attachments.length === 0) return [];
     const out: Array<{ path: string; content: string }> = [];
-
-    // 1. Repository & uploaded local files
-    const fileAtts = attachments.filter((a) => a.kind === 'file');
-    for (const att of fileAtts) {
-      if (isCurrent?.() === false) return out;
-      if (att.content && att.content.trim().length > 0) {
-        out.push({ path: att.label || att.value, content: att.content.slice(0, 8000) });
-        continue;
+    for (const att of attachments) {
+      if (att.kind !== 'file') continue;
+      if (isCurrent?.() === false) return [];
+      if (att.source?.kind === 'project-file') {
+        const root = await this.projectAttachmentRoot(att, taskId, createdAt, repoPath);
+        const text = await this.fsPort?.readFileSnippet(root, att.value, 180, CHAT_FILE_CONTEXT_CHARS);
+        await this.projectAttachmentRoot(att, taskId, createdAt, root);
+        if (text == null) throw new ChatHistoryChangeError(409, 'Attachment file could not be read.');
+        out.push({ path: att.value, content: boundedChatText(text, CHAT_FILE_CONTEXT_CHARS) });
+      } else if (att.source?.kind !== 'browser-file' && att.content !== undefined) {
+        out.push({ path: att.label || att.value, content: boundedChatText(att.content, CHAT_FILE_CONTEXT_CHARS) });
       }
-      if (!this.fsPort) continue;
-      try {
-        const snippet = await this.fsPort.readFileSnippet(repoPath, att.value, 180);
-        if (snippet !== null) {
-          out.push({ path: att.value, content: snippet.slice(0, 8000) });
-        }
-      } catch {
-        // ignore unreadable file
-      }
+      // A legacy name without inline content is not permission to read any file.
     }
-
-    if (isCurrent?.() === false) return out;
+    if (isCurrent?.() === false) return [];
     // 2. Referenced graph node attachments
     const nodeAtts = attachments.filter((a) => a.kind === 'node');
     if (nodeAtts.length > 0 && taskId) {

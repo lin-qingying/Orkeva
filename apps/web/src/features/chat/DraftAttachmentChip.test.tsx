@@ -6,8 +6,8 @@ import { DraftAttachmentChip, draftAttachmentPreview } from './DraftAttachmentCh
 const file: DraftAttachment = { kind: 'file', value: 'notes/readme.txt', label: 'readme.txt' };
 describe('draft attachment actions', () => {
   it('previews only the current repository reference or already-granted text bytes, including empty text', () => {
-    const scoped = { ...file, draftProjectId: 'project-a' };
-    expect(draftAttachmentPreview(scoped, 'project-a')).toEqual({ projectId: 'project-a', path: file.value });
+    const scoped = { ...file, source: {kind:'project-file' as const, projectId:'project-a', projectCreatedAt: 6} };
+    expect(draftAttachmentPreview(scoped, 'project-a', 6)).toEqual({ projectId: 'project-a', projectCreatedAt: 6, path: file.value });
     expect(draftAttachmentPreview(scoped, 'project-b')).toBeNull();
     expect(draftAttachmentPreview(scoped, undefined)).toBeNull();
     expect(draftAttachmentPreview({ ...scoped, content: 'irrelevant' }, 'project-b')).toBeNull();

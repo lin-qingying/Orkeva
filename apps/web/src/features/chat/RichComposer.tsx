@@ -1,9 +1,10 @@
+import { readBrowserTextAttachment } from './browser-text-attachment';
 import { ChatStopButton, ChatStopFeedback } from './ChatStopAction';
 import { chatGenerationBusy, useChatGenerationControl } from './chat-turn-control';
 import { AssetImage } from '../../components/ui/AssetImage';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS, type ChatAttachment, type ChatAttachmentKind, type Project, type TaskSummary, type ToolNodeKind } from '@orkeva/shared';
+import { CHAT_FILE_MAX_BYTES, attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS, type ChatAttachment, type ChatAttachmentKind, type Project, type TaskSummary, type ToolNodeKind } from '@orkeva/shared';
 import {
   ArrowUp,
   AtSign,
@@ -222,7 +223,7 @@ export async function chooseComposerAttachments(imagesOnly: boolean, returnFocus
     accept: imagesOnly ? ['image/*'] : undefined,
     multiple: true,
     maxFiles,
-    maxFileBytes: 25 * 1024 * 1024, // Match the task asset endpoint's cap.
+    maxFileBytes: CHAT_FILE_MAX_BYTES, // Match the task asset endpoint's cap.
     returnFocus,
   }, { signal });
 }
@@ -230,9 +231,6 @@ export async function chooseComposerAttachments(imagesOnly: boolean, returnFocus
 export function chooseComposerProjectFile(projectId: string, returnFocus: HTMLElement | null, signal: AbortSignal, suggestedRelativePath?: string) {
   return chooseFile({ kind: 'project-file', projectId, returnFocus, suggestedRelativePath }, { signal });
 }
-
-const TEXT_LIKE_EXT =
-  /\.(txt|md|markdown|json|yaml|yml|toml|ini|env|xml|csv|tsv|ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|c|cc|cpp|h|hpp|cs|rb|php|sh|ps1|sql|html|css|scss|less|vue|svelte|cj)$/i;
 
 interface AnchorPos {
   left: number;
@@ -352,11 +350,11 @@ function OwnedRichComposer({
     ?? (taskProject?.id === contextProjectId ? taskProject : undefined);
   const [nodeReference, setNodeReference] = useComposerField(drafts, owner, 'nodeReference');
   useLayoutEffect(() => {
-    if (drafts.reconcileProject(owner, contextProjectId)) {
+    if (drafts.reconcileProject(owner, contextProjectId, activeProject?.createdAt)) {
       notify(isZh ? '项目已更改，已移除原项目的文件引用。' : 'Project changed; references to files in the former project were removed.',
         { kind: 'warning', announce: true });
     }
-  }, [owner, drafts, contextProjectId, isZh, notify]);
+  }, [owner, drafts, contextProjectId, activeProject?.createdAt, isZh, notify]);
   const nodeScope = { activeTaskId, graph, loadingTask, visit };
   const offered = size === 'compact' && taskModel?.id === activeTaskId
     ? captureChatNode(nodeScope, selectedNodeId) : null;
@@ -417,10 +415,10 @@ function OwnedRichComposer({
   useLayoutEffect(() => () => {
     chooser.current?.abort();
     chooser.current = null;
-  }, [activeTaskId, activeProject?.id, taskModel?.id]);
+  }, [activeTaskId, activeProject?.id, activeProject?.createdAt, taskModel?.id]);
   const [fileQuery, setFileQuery] = useState('');
   const searchProjectId = activeProject?.id;
-  const fileSearchScope = filePickerOpen && searchProjectId ? JSON.stringify([owner, visit, searchProjectId]) : null;
+  const fileSearchScope = filePickerOpen && searchProjectId ? JSON.stringify([owner, visit, searchProjectId, activeProject?.createdAt]) : null;
   const readProjectFiles = useCallback(async (query: string) => {
     if (!searchProjectId) throw new Error('No project for file search');
     return readProjectFileSearch(await apiClient.searchProjectFiles(searchProjectId, query));
@@ -594,30 +592,12 @@ function OwnedRichComposer({
         };
     }
 
-    let inlineContent: string | undefined;
-    if (
-      (mime.startsWith('text/') ||
-        mime.includes('json') ||
-        mime.includes('xml') ||
-        TEXT_LIKE_EXT.test(file.name)) &&
-      file.size <= 128 * 1024
-    ) {
-      const text = await file.text();
-      inlineContent = text.slice(0, 16000);
-    }
-
-    return {
-      kind: 'file',
-      label: file.name || 'attachment',
-      value: file.name || 'attachment',
-      mimeType: mime,
-      content: inlineContent,
-    };
+    return readBrowserTextAttachment(file);
   }, [taskModel?.id, taskModel?.createdAt]);
 
   const attachLocalFiles = useCallback(async (files: File[]) => {
     if (!files.length) return;
-    if (files.some(file => file.size > 25 * 1024 * 1024)) {
+    if (files.some(file => file.size > CHAT_FILE_MAX_BYTES)) {
       notify(isZh ? '文件超过 25 MiB，未添加此次选择的素材。' : 'File exceeds 25 MiB. No items were added.', { kind: 'error' });
       return;
     }
@@ -806,10 +786,12 @@ function OwnedRichComposer({
   };
 
   const handleAddRepoFile = (relPath: string) => {
-    if (!contextProjectId) return;
-    if (!drafts.get(owner).attachments.some(a => a.kind === 'file' && a.value === relPath && a.draftProjectId === contextProjectId)) {
+    if (!activeProject || !contextProjectId) return;
+    const source = { kind: 'project-file' as const, projectId: contextProjectId, projectCreatedAt: activeProject.createdAt };
+    if (!drafts.get(owner).attachments.some(a => a.value === relPath && a.source?.kind === 'project-file' &&
+      a.source.projectId === source.projectId && a.source.projectCreatedAt === source.projectCreatedAt)) {
       const reservation = attachmentCapacity.reserve(['file']);
-      if (reservation) reservation.finish([{ kind: 'file', label: relPath, value: relPath, draftProjectId: contextProjectId }]);
+      if (reservation) reservation.finish([{ kind: 'file', label: relPath, value: relPath, source }]);
       else reportAttachmentLimit();
     }
     setFileQuery('');
@@ -832,7 +814,7 @@ function OwnedRichComposer({
       setNodeReference(null);
       return;
     }
-    if (drafts.reconcileProject(owner, contextProjectId)) return;
+    if (drafts.reconcileProject(owner, contextProjectId, activeProject?.createdAt)) return;
     if (attachmentCapacity.pending() || attachmentLimitViolation(drafts.get(owner).attachments)) return;
     const submitted = drafts.begin(owner);
     if (!submitted) return;
@@ -1275,7 +1257,7 @@ function OwnedRichComposer({
                   </ContextActionGroup>
                 ) : (
                   <DraftAttachmentChip key={`${att.value}-${idx}`}
-                    attachment={att} projectId={activeProject?.id}
+                    attachment={att} projectId={activeProject?.id} projectCreatedAt={activeProject?.createdAt} isZh={isZh}
                     removeLabel={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
                     onPreview={setFilePreview}
                     onRemove={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />
@@ -1568,7 +1550,7 @@ function OwnedRichComposer({
         description={isZh ? '当前草稿会单独保留，不会发送任何消息。' : 'Your current draft will be retained separately. No message is sent.'}
         cancelLabel={t('common.cancel')} confirmLabel={isZh ? '切换草稿' : 'Switch draft'}
         returnFocus={textareaRef.current}
-        onConfirm={() => { if (drafts.restore(owner, restoreIntent.id)) drafts.reconcileProject(owner, contextProjectId); }}
+        onConfirm={() => { if (drafts.restore(owner, restoreIntent.id)) drafts.reconcileProject(owner, contextProjectId, activeProject?.createdAt); }}
         onClose={() => setRestoreIntent(null)} />}
       {starterIntent && <ConfirmDialog open
         title={isZh ? '替换当前草稿？' : 'Replace current draft?'}

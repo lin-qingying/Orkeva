@@ -44,8 +44,10 @@ function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>, taskGraph: Ret
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const repo = new SqliteTaskRepository(db);
+  const project = { id: 'fixture-project', createdAt: 2, repoPath: dir };
+  db.prepare('INSERT INTO projects (id,name,repo_path,created_at,updated_at) VALUES (?,?,?,?,?)').run(project.id, 'Test project', dir, 2, 2);
   const task = TaskSummarySchema.parse({
-    id: 'fixture', title: 'Fixture', projectId: null, model: 'fixture/m', status: 'idle', createdAt: 10, updatedAt: 100,
+    id: 'fixture', title: 'Fixture', projectId: project.id, model: 'fixture/m', status: 'idle', createdAt: 10, updatedAt: 100,
   });
   repo.save(task);
   for (const [id, role, content] of [
@@ -71,7 +73,7 @@ function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>, taskGraph: Ret
     streamTurn,
   };
   const graph = {
-    requireWorkspace: () => ({ repoPath: dir, project: null, graph: taskGraph }),
+    requireWorkspace: () => ({ repoPath: dir, project, graph: taskGraph }),
     getGraph: () => taskGraph,
     getRuns: () => ({}),
     cleanupTask: async () => {},
@@ -79,9 +81,9 @@ function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>, taskGraph: Ret
   const bus = { emit: vi.fn() };
   const chat = new ChatOrchestratorService(
     repo, graph, model as MultiProtocolLlmClient, bus, fsPort as WorkspaceFsPort | undefined, {} as never,
-    { listPublic: () => [] } as never, () => AppSettingsSchema.parse({}),
+    { listPublic: () => [] } as never, () => AppSettingsSchema.parse({}), undefined, async () => dir,
   );
-  const tasks = new TaskService(repo, new SqliteGraphRepository(db), {} as never, graph, bus);
+  const tasks = new TaskService(repo, new SqliteGraphRepository(db), { getProject: async () => project } as never, graph, bus);
   tasks.setBeforeDeleteHook((taskId) => chat.cleanupTask(taskId));
   const router = createTaskRoutes(tasks, chat, graph);
   const initiallySeen = repo.getChatHistory(task.id)!.revision;
@@ -155,7 +157,7 @@ describe('editing and regenerating retain chat history', () => {
     const pending = action === 'edit'
       ? f.post('', {
           content: 'New prompt', replaceFromMessageId: 'u1',
-          attachments: [{ kind: 'file', label: 'Note', value: 'note.txt' }],
+          attachments: [{ kind: 'file', label: 'Note', value: 'note.txt', source: { kind: 'project-file', projectId: 'fixture-project', projectCreatedAt: 2 } }],
         })
       : f.post('/a1/regenerate');
     if (action === 'edit') await reading.promise;
@@ -219,7 +221,7 @@ describe('editing and regenerating retain chat history', () => {
     const chatTurnId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     const pending = f.post('', {
       chatTurnId, expectedTaskCreatedAt: f.task.createdAt, content: 'Read a local note', replaceFromMessageId: 'u1',
-      attachments: [{ kind: 'file', label: 'Note', value: 'note.txt' }],
+      attachments: [{ kind: 'file', label: 'Note', value: 'note.txt', source: { kind: 'project-file', projectId: 'fixture-project', projectCreatedAt: 2 } }],
     });
     await reading.promise;
     expect(await (await f.post('/abort', { chatTurnId, expectedTaskCreatedAt: f.task.createdAt })).json()).toEqual({ ok: true, status: 'requested', taskId: f.task.id, taskCreatedAt: f.task.createdAt, chatTurnId });
@@ -453,4 +455,67 @@ it('persists only actual partial text with a machine-readable cancelled outcome 
   const {db: reopened}=openFixtureDatabase(f.dir);
   try { expect(new SqliteTaskRepository(reopened).listMessages(f.task.id).at(-1)).toMatchObject({content:'Exactly this streamed partial text',completion:'cancelled'}); }
   finally { reopened.close(); }
+});
+
+
+describe('source-bound chat files', () => {
+  const reference = {kind:'file' as const,label:'nested/readme.txt',value:'nested/readme.txt',
+    source:{kind:'project-file' as const,projectId:'fixture-project',projectCreatedAt:2}};
+  it('prepares bounded inline context without resolving missing, empty or browser-only data on disk', async () => {
+    const read = vi.fn(async () => 'not selected');
+    const f = setup({readFileSnippet:read});
+    const content = 'grant:' + 'x'.repeat(15994);
+    const pending = f.post('', {content:'Sources',attachments:[
+      {kind:'file',label:'note.txt',value:'note.txt',content,source:{kind:'browser-text',sizeBytes:150000,previewTruncated:true,contextTruncated:true}},
+      {kind:'file',label:'empty.txt',value:'empty.txt',content:''},
+      {kind:'file',label:'blank.txt',value:'blank.txt',content:'  '},
+      {kind:'file',label:'legacy-name-only',value:'do-not-read'},
+      {kind:'file',label:'metadata-only',value:'nontext.bin',source:{kind:'browser-file',sizeBytes:12}},
+    ]});
+    const prompt = (await f.started).messages.at(-1)!.content;
+    expect(prompt).toContain(content.slice(0,8000));
+    expect(prompt).not.toContain(content.slice(0,8001));
+    expect(prompt).toContain('--- empty.txt ---\n');
+    expect(prompt).toContain('--- blank.txt ---\n  ');
+    expect(prompt).not.toMatch(/legacy-name-only|metadata-only|do-not-read|nontext.bin/);
+    expect(read).not.toHaveBeenCalled();
+    f.model.resolve(response('Done')); expect((await pending).status).toBe(200);
+    const recorded = f.repo.listMessages(f.task.id).at(-2)!;
+    expect(recorded.attachments[0]?.content).toBe(content);
+    expect((await f.get('/messages/'+recorded.id+'/attachments/0?expectedTaskCreatedAt=10')).status).toBe(404);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('selects exactly the visible stored project file; after a move or obsolete task identity, no read occurs', async () => {
+    const read = vi.fn(async () => 'x'.repeat(18000));
+    const f = setup({readFileSnippet:read});
+    f.repo.appendMessage(ChatMessageSchema.parse({id:'with-source',taskId:f.task.id,role:'user',content:'Source',
+      attachments:[{kind:'file',label:'legacy',value:'unknown'},reference],createdAt:110}));
+    const url = '/messages/with-source/attachments/1?expectedTaskCreatedAt=10';
+    expect(await (await f.get(url)).json()).toEqual({path:reference.value,content:'x'.repeat(16000)});
+    expect(read).toHaveBeenCalledExactlyOnceWith(f.dir,reference.value,300,16000);
+    read.mockClear();
+    expect((await f.get(url.replace('=10','=11'))).status).toBe(409);
+    expect((await f.get(url.replace('/1?','/0?'))).status).toBe(404);
+    expect((await f.get(url + '&path=other')).status).toBe(400);
+    f.repo.save({...f.task,projectId:null});
+    expect((await f.get(url)).status).toBe(409);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('discards a pending preview when the message is retired or its task changes project', async () => {
+    for (const change of ['move','retire']) {
+      const reading = deferred<void>(), data = deferred<string>();
+      const f = setup({readFileSnippet:() => { reading.resolve(); return data.promise; }});
+      const id = 'old-user';
+      f.repo.appendMessage(ChatMessageSchema.parse({id,taskId:f.task.id,role:'user',content:'Source',attachments:[reference],createdAt:110}));
+      const pending = f.get('/messages/'+id+'/attachments/0?expectedTaskCreatedAt=10');
+      await reading.promise;
+      if (change === 'move') f.repo.save({...f.task,projectId:null});
+      else f.repo.replaceChatHistoryTail(f.task.id, f.repo.getChatHistory(f.task.id)!.revision, id, [
+        ChatMessageSchema.parse({id:'new-user',taskId:f.task.id,role:'user',content:'Edited',createdAt:111})]);
+      data.resolve('old synthetic body');
+      const res = await pending;
+      expect([404,409]).toContain(res.status);
+      expect(await res.text()).not.toContain('old synthetic body');
+    }
+  });
 });

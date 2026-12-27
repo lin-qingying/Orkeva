@@ -7,7 +7,7 @@ import type { OrdinaryRetry } from './ordinary-send';
 export type ComposerModeHint = 'explore' | 'image_gen' | 'write' | 'review';
 /** Only project-relative references have repository provenance. Browser-granted files
  * and task-owned uploaded assets do not silently become files in another repository. */
-export type DraftAttachment = ChatAttachment & { draftProjectId?: string };
+export type DraftAttachment = ChatAttachment;
 
 type Fields = {
   value: string;
@@ -147,9 +147,10 @@ export function createComposerDrafts() {
       return true;
     },
     // An exact current submission may not include a stale reference from a different repository.
-    reconcileProject(owner: string, projectId: string | null) {
+    reconcileProject(owner: string, projectId: string | null, projectCreatedAt?: number) {
       const current = get(owner);
-      const keep = (item: DraftAttachment) => item.draftProjectId === undefined || item.draftProjectId === projectId;
+      const keep = (item: DraftAttachment) => item.source?.kind !== 'project-file' ||
+        (item.source.projectId === projectId && (projectCreatedAt === undefined || item.source.projectCreatedAt === projectCreatedAt));
       const attachments = current.attachments.filter(keep);
       const retained = current.retained.map(item => {
         const attachments = item.attachments.filter(keep);
@@ -173,5 +174,5 @@ export function useComposerField<K extends keyof Fields>(store: ComposerDrafts, 
 }
 
 export function payloadAttachments(items: DraftAttachment[]): ChatAttachment[] {
-  return items.map(({draftProjectId: _, ...attachment}) => attachment);
+  return items.slice();
 }

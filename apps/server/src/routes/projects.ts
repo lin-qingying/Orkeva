@@ -1,3 +1,4 @@
+import { CHAT_FILE_PREVIEW_CHARS } from '@orkeva/shared';
 import { execFile } from 'node:child_process';
 import { Hono } from 'hono';
 import { CreateProjectRequestSchema, UpdateProjectRequestSchema } from '@orkeva/shared';
@@ -78,11 +79,18 @@ export function createProjectRoutes(
 
   // Read file content snippet for read-only workspace file preview
   router.get('/:id/file-content', async (c) => {
-    const project = await projectService.getProject(c.req.param('id'));
+    const id = c.req.param('id');
+    const expected = c.req.query('expectedProjectCreatedAt');
+    const project = expected === undefined ? await projectService.getProject(id) : projectService.requireRegisteredProject(id);
     if (!project) return c.json({ error: 'Project not found' }, 404);
+    if (expected !== undefined && String(project.createdAt) !== expected)
+      return c.json({ error: 'The selected project is no longer available.' }, 409);
     const relPath = c.req.query('path') ?? '';
     if (!relPath) return c.json({ error: 'Missing path parameter' }, 400);
-    const content = await fsPort.readFileSnippet(project.repoPath, relPath, 300);
+    const root = expected === undefined ? project.repoPath : await projectService.requireAttachmentRoot(id, project.createdAt);
+    const content = await fsPort.readFileSnippet(root, relPath, 300, expected === undefined ? undefined : CHAT_FILE_PREVIEW_CHARS);
+    if (expected !== undefined && await projectService.requireAttachmentRoot(id, project.createdAt) !== root)
+      return c.json({ error: 'The selected project is no longer available.' }, 409);
     if (content === null) return c.json({ error: 'File not found' }, 404);
     return c.json({ path: relPath, content });
   });

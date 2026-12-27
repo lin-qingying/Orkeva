@@ -27,12 +27,14 @@ type Action = typeof actions[number];
 
 function setup(options: { createdAt?: number; attachment?: boolean } = {}) {
   const taskId = 'same-uuid', oldAt = 10, revision = 2;
+  const project = {id: 'fixture-project', createdAt: 1};
+  const attachment = { kind: 'file', label: 'Fixture note', value: 'never-read-real.txt', source: {kind: 'project-file', projectId: project.id, projectCreatedAt: project.createdAt} };
   const makeTask = (createdAt: number): TaskSummary => TaskSummarySchema.parse({
-    id: taskId, projectId: null, title: 'Synthetic task', status: 'idle', model: 'fake/m', createdAt, updatedAt: createdAt,
+    id: taskId, projectId: project.id, title: 'Synthetic task', status: 'idle', model: 'fake/m', createdAt, updatedAt: createdAt,
   });
   const history = (tag: string) => [
     ChatMessageSchema.parse({ id: 'u1', taskId, role: 'user', content: `${tag} question`, createdAt: 100,
-      ...(options.attachment ? { attachments: [{ kind: 'file', label: 'Fixture note', value: 'never-read-real.txt' }] } : {}) }),
+      ...(options.attachment ? { attachments: [attachment] } : {}) }),
     ChatMessageSchema.parse({ id: 'a1', taskId, role: 'assistant', content: `${tag} answer`, createdAt: 101 }),
   ];
   let task = makeTask(options.createdAt ?? oldAt);
@@ -66,7 +68,7 @@ function setup(options: { createdAt?: number; attachment?: boolean } = {}) {
   });
   const provider = ProviderConfigSchema.parse({ id: 'fake', name: 'Fake', models: [{ id: 'm', capabilities: { toolCall: true } }] });
   const graph = {
-    requireWorkspace: vi.fn(() => ({ repoPath: '/never-access-workspace', project: null, graph: null })),
+    requireWorkspace: vi.fn(() => ({ repoPath: '/never-access-workspace', project, graph: null })),
     getGraph: vi.fn(() => null), getRuns: vi.fn(() => ({})),
     setPlanReview: vi.fn(), batchCreateNodes: vi.fn(), runPendingOrStale: vi.fn(), pause: vi.fn(),
   };
@@ -77,7 +79,7 @@ function setup(options: { createdAt?: number; attachment?: boolean } = {}) {
   const chat = new ChatOrchestratorService(repo, graph as unknown as GraphService,
     { resolveTarget: () => ({ provider, model: provider.models[0]!, protocol: 'chat', baseUrl: 'http://never.invalid', keys: [] }), streamTurn } as unknown as MultiProtocolLlmClient,
     bus, fsPort as unknown as WorkspaceFsPort, {} as never, { listPublic: () => [] } as never,
-    () => AppSettingsSchema.parse({}),
+    () => AppSettingsSchema.parse({}), undefined, async () => '/never-access-workspace',
   );
   const router = createTaskRoutes({} as TaskService, chat, graph as unknown as GraphService);
   const post = (action: Action, body: Record<string, unknown> = {}) => router.request(
@@ -85,7 +87,7 @@ function setup(options: { createdAt?: number; attachment?: boolean } = {}) {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         ...(action !== 'regenerate' ? { content: 'Synthetic requested question', attachments: options.attachment ?
-          [{ kind: 'file', label: 'Fixture note', value: 'never-read-real.txt' }] : [] } : {}),
+          [attachment] : [] } : {}),
         ...(action === 'edit' ? { replaceFromMessageId: 'u1' } : {}),
         ...(action !== 'send' ? { expectedChatRevision: revision } : {}),
         ...body,

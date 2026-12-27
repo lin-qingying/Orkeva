@@ -2,14 +2,15 @@ import { Paperclip, X } from 'lucide-react';
 import { ActionButton, IconButton } from '../../components/ui/ActionButton';
 import type { DraftAttachment } from './composer-draft';
 
-type Preview = { projectId: string; path: string; content?: string };
+import type { FilePreviewSelection as Preview } from '../../stores/layoutStore';
+import { attachmentTextNotice } from './attachment-display';
 
 /** Never reinterpret the name of a browser-granted file as a repository path. */
-export function draftAttachmentPreview(attachment: DraftAttachment, projectId: string | undefined): Preview | null {
+export function draftAttachmentPreview(attachment: DraftAttachment, projectId: string | undefined, projectCreatedAt?: number): Preview | null {
   if (attachment.kind !== 'file') return null;
-  if (attachment.draftProjectId !== undefined) {
-    return projectId && attachment.draftProjectId === projectId
-      ? { projectId, path: attachment.value }
+  if (attachment.source?.kind === 'project-file') {
+    return projectId && attachment.source.projectId === projectId && attachment.source.projectCreatedAt === projectCreatedAt
+      ? { projectId, projectCreatedAt, path: attachment.value }
       : null;
   }
   return attachment.content !== undefined
@@ -18,15 +19,18 @@ export function draftAttachmentPreview(attachment: DraftAttachment, projectId: s
 }
 
 export function DraftAttachmentChip({
-  attachment, projectId, removeLabel, onPreview, onRemove,
+  attachment, projectId, projectCreatedAt, isZh = false, removeLabel, onPreview, onRemove,
 }: {
   attachment: DraftAttachment;
   projectId?: string;
+  projectCreatedAt?: number;
+  isZh?: boolean;
   removeLabel: string;
   onPreview: (preview: Preview) => void;
   onRemove: () => void;
 }) {
-  const preview = draftAttachmentPreview(attachment, projectId);
+  const preview = draftAttachmentPreview(attachment, projectId, projectCreatedAt);
+  const notice = attachmentTextNotice(attachment, isZh);
   const paperclip = <Paperclip className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />;
   const label = <span className="max-w-[160px] truncate">{attachment.label}</span>;
   return (
@@ -42,6 +46,7 @@ export function DraftAttachmentChip({
           <span aria-hidden="true">{paperclip}</span>{label}
         </span>
       )}
+      {notice && <small className="break-words">{notice}</small>}
       <IconButton size="xs" touchTarget="comfortable" label={removeLabel}
         icon={<X className="size-3.5" />} onClick={onRemove} />
     </span>

@@ -43,7 +43,7 @@ describe('composer draft ownership', () => {
   });
   it('a project move preserves ordinary text, model, effort and local/task bytes but retires old relative paths', () => {
     const store = createComposerDrafts();
-    const relative = { kind: 'file' as const, label: 'a.txt', value: 'a.txt', draftProjectId: 'project-a' };
+    const relative = { kind: 'file' as const, label: 'a.txt', value: 'a.txt', source: {kind: 'project-file' as const, projectId: 'project-a', projectCreatedAt: 2} };
     const local = { kind: 'file' as const, label: 'import.txt', value: 'import.txt', mimeType: 'text/plain', content: 'local' };
     const asset = { kind: 'image' as const, label: 'image', value: 'asset', assetUrl: '/api/assets/same/image' };
     store.set(a, 'value', 'Keep text');
@@ -53,7 +53,7 @@ describe('composer draft ownership', () => {
     expect(store.reconcileProject(a, 'project-b')).toBe(true);
     expect(store.reconcileProject(a, 'project-b')).toBe(false);
     expect(store.get(a)).toMatchObject({ value: 'Keep text', pickedModel: { value: 'fixture/explicit' }, reasoningEffort: 'high', attachments: [local, asset] });
-    expect(payloadAttachments([relative])).toEqual([{kind:'file', label:'a.txt',value:'a.txt'}]);
+    expect(payloadAttachments([relative])).toEqual([relative]);
   });
   it('deliberately hands a welcome draft to one exact new task and holds later edits across the initial request', () => {
     const welcome = createComposerDrafts(), tasks = createComposerDrafts();
