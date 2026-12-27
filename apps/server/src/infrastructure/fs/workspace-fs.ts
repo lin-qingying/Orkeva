@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import fs, { type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { WorkspaceDirectoryIdentity, WorkspaceFsPort } from '@orkeva/core';
+import type { WorkspaceDirectoryIdentity, WorkspaceFilePreview, WorkspaceFsPort } from '@orkeva/core';
 import type { DirectoryEntry } from '@orkeva/shared';
 import { resolveWorkspacePath } from '../tools/path-guard.js';
 
@@ -153,6 +153,15 @@ export class LocalWorkspaceFs implements WorkspaceFsPort {
     maxLines = 80,
     maxChars?: number,
   ): Promise<string | null> {
+    return (await this.readFilePreview(rootPath, relativePath, maxLines, maxChars))?.content ?? null;
+  }
+
+  public async readFilePreview(
+    rootPath: string,
+    relativePath: string,
+    maxLines = 80,
+    maxChars?: number,
+  ): Promise<WorkspaceFilePreview | null> {
     let handle: FileHandle | undefined;
     try {
       const target = resolveWorkspacePath(rootPath, relativePath).absPath;
@@ -172,7 +181,7 @@ export class LocalWorkspaceFs implements WorkspaceFsPort {
 
       if (!Number.isSafeInteger(maxLines) || (maxChars !== undefined && !Number.isSafeInteger(maxChars))) return null;
       const chars = maxChars === undefined ? undefined : Math.max(0, Math.min(SNIPPET_CHAR_CEILING, maxChars));
-      if (chars === 0 || maxLines <= 0) return '';
+      if (chars === 0 || maxLines <= 0) return { content: '', truncated: opened.size > 0n };
       // Existing line-only previews retain their full lines. Only callers that
       // request a character limit receive the bounded attachment preview.
       // Three bytes cover one UTF-16 unit, including CRLF normalization and four-byte
@@ -186,16 +195,22 @@ export class LocalWorkspaceFs implements WorkspaceFsPort {
         const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
         if (!bytesRead) break;
         const bytes = chunk.subarray(0, bytesRead);
-        if (used < BINARY_SAMPLE_BYTES && bytes.subarray(0, BINARY_SAMPLE_BYTES - used).includes(0)) return '[binary file omitted]';
+        if (used < BINARY_SAMPLE_BYTES && bytes.subarray(0, BINARY_SAMPLE_BYTES - used).includes(0)) return { content: '[binary file omitted]', truncated: false };
         for (const byte of bytes) if (byte === 10) lines++;
         chunks.push(bytes);
         used += bytesRead;
       }
       const text = Buffer.concat(chunks, used).toString('utf8').split(/\r?\n/, Math.min(maxLines, used + 1)).join('\n');
-      if (chars === undefined) return text;
+      // Count evidence from the bytes read, not equality with the requested
+      // character count. A complete file may land exactly on either budget.
+      // With existing split/join semantics a final LF adds an empty final line;
+      // if that line is omitted, the newline itself was omitted.
+      const omitted = lines >= maxLines || used === budget && BigInt(used) < opened.size;
+      if (chars === undefined) return { content: text, truncated: omitted };
       const end = Math.min(chars, text.length);
       const last = text.charCodeAt(end - 1);
-      return text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+      const content = text.slice(0, last >= 0xd800 && last <= 0xdbff ? end - 1 : end);
+      return { content, truncated: omitted || content.length < text.length };
     } catch {
       return null;
     } finally {

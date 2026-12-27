@@ -1257,7 +1257,7 @@ function OwnedRichComposer({
                   </ContextActionGroup>
                 ) : (
                   <DraftAttachmentChip key={`${att.value}-${idx}`}
-                    attachment={att} projectId={activeProject?.id} projectCreatedAt={activeProject?.createdAt} isZh={isZh}
+                    attachment={att} siblings={attachments} index={idx} projectId={activeProject?.id} projectCreatedAt={activeProject?.createdAt} isZh={isZh}
                     removeLabel={isZh ? `移除附件：${att.label}` : `Remove attachment: ${att.label}`}
                     onPreview={setFilePreview}
                     onRemove={() => setAttachments((p) => p.filter((_, i) => i !== idx))} />

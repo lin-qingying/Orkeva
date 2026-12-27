@@ -36,7 +36,7 @@ function openFixtureDatabase(dir: string) {
   vi.stubEnv('ORKEVA_DATA_DIR', dir);
   try { return openSqliteDatabase(); } finally { vi.unstubAllEnvs(); }
 }
-function setup(fsPort?: Pick<WorkspaceFsPort, 'readFileSnippet'>, taskGraph: ReturnType<typeof GraphSchema.parse> | null = null) {
+function setup(fsPort?: Pick<WorkspaceFsPort, 'readFilePreview'>, taskGraph: ReturnType<typeof GraphSchema.parse> | null = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orkeva-history-fixture-'));
   const { db } = openFixtureDatabase(dir);
   destroy.push(() => {
@@ -153,7 +153,7 @@ describe('editing and regenerating retain chat history', () => {
   it.each(['edit', 'regenerate'] as const)('queues a wave until the %s revision is committed', async action => {
     const reading = deferred<void>();
     const file = deferred<string>();
-    const f = setup({ readFileSnippet: () => { reading.resolve(); return file.promise; } });
+    const f = setup({ readFilePreview: () => { reading.resolve(); return file.promise.then(content => ({content, truncated:false})); } });
     const pending = action === 'edit'
       ? f.post('', {
           content: 'New prompt', replaceFromMessageId: 'u1',
@@ -213,9 +213,9 @@ describe('editing and regenerating retain chat history', () => {
     const reading = deferred<void>();
     const file = deferred<string>();
     const f = setup({
-      readFileSnippet: () => {
+      readFilePreview: () => {
         reading.resolve();
-        return file.promise;
+        return file.promise.then(content => ({content, truncated:false}));
       },
     });
     const chatTurnId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -462,8 +462,8 @@ describe('source-bound chat files', () => {
   const reference = {kind:'file' as const,label:'nested/readme.txt',value:'nested/readme.txt',
     source:{kind:'project-file' as const,projectId:'fixture-project',projectCreatedAt:2}};
   it('prepares bounded inline context without resolving missing, empty or browser-only data on disk', async () => {
-    const read = vi.fn(async () => 'not selected');
-    const f = setup({readFileSnippet:read});
+    const read = vi.fn(async () => ({content:'not selected', truncated:false}));
+    const f = setup({readFilePreview:read});
     const content = 'grant:' + 'x'.repeat(15994);
     const pending = f.post('', {content:'Sources',attachments:[
       {kind:'file',label:'note.txt',value:'note.txt',content,source:{kind:'browser-text',sizeBytes:150000,previewTruncated:true,contextTruncated:true}},
@@ -475,8 +475,8 @@ describe('source-bound chat files', () => {
     const prompt = (await f.started).messages.at(-1)!.content;
     expect(prompt).toContain(content.slice(0,8000));
     expect(prompt).not.toContain(content.slice(0,8001));
-    expect(prompt).toContain('--- empty.txt ---\n');
-    expect(prompt).toContain('--- blank.txt ---\n  ');
+    expect(prompt).toContain('--- Attachment #2 [legacy-inline; complete stored text; original completeness unknown] empty.txt ---\n');
+    expect(prompt).toContain('--- Attachment #3 [legacy-inline; complete stored text; original completeness unknown] blank.txt ---\n  ');
     expect(prompt).not.toMatch(/legacy-name-only|metadata-only|do-not-read|nontext.bin/);
     expect(read).not.toHaveBeenCalled();
     f.model.resolve(response('Done')); expect((await pending).status).toBe(200);
@@ -486,12 +486,12 @@ describe('source-bound chat files', () => {
     expect(read).not.toHaveBeenCalled();
   });
   it('selects exactly the visible stored project file; after a move or obsolete task identity, no read occurs', async () => {
-    const read = vi.fn(async () => 'x'.repeat(18000));
-    const f = setup({readFileSnippet:read});
+    const read = vi.fn(async () => ({content:'x'.repeat(16000), truncated:true}));
+    const f = setup({readFilePreview:read});
     f.repo.appendMessage(ChatMessageSchema.parse({id:'with-source',taskId:f.task.id,role:'user',content:'Source',
       attachments:[{kind:'file',label:'legacy',value:'unknown'},reference],createdAt:110}));
     const url = '/messages/with-source/attachments/1?expectedTaskCreatedAt=10';
-    expect(await (await f.get(url)).json()).toEqual({path:reference.value,content:'x'.repeat(16000)});
+    expect(await (await f.get(url)).json()).toEqual({path:reference.value,content:'x'.repeat(16000),truncated:true});
     expect(read).toHaveBeenCalledExactlyOnceWith(f.dir,reference.value,300,16000);
     read.mockClear();
     expect((await f.get(url.replace('=10','=11'))).status).toBe(409);
@@ -501,10 +501,51 @@ describe('source-bound chat files', () => {
     expect((await f.get(url)).status).toBe(409);
     expect(read).not.toHaveBeenCalled();
   });
+  it('uses the message’s true ordinals, explicit sources and actual context completeness for same-name material', async () => {
+    const firstText = 'PROJECT:' + 'P'.repeat(7992);
+    const lastText = 'PARTIAL:' + 'Q'.repeat(7992);
+    const read = vi.fn(async (_root: string, path: string, _lines?: number, _chars?: number) =>
+      path === 'guide.txt' ? {content:firstText, truncated:false} : {content:lastText, truncated:true});
+    const f = setup({readFilePreview:read});
+    const pending = f.post('', {content:'Compare selected notes', attachments:[
+      { ...reference, label:'guide.txt', value:'guide.txt' },
+      { kind:'file', label:'guide.txt', value:'guide.txt', content:'LOCAL:', source:{kind:'browser-text',sizeBytes:6,previewTruncated:false,contextTruncated:false} },
+      { kind:'file', label:'metadata only',value:'skip.bin',source:{kind:'browser-file',sizeBytes:12} },
+      { kind:'file', label:'guide.txt', value:'guide.txt', content:'LEGACY:' },
+      { ...reference, label:'other/guide.txt', value:'other/guide.txt' },
+      { kind:'file', label:'large.txt', value:'large.txt', content:'z'.repeat(16000), source:{kind:'browser-text',sizeBytes:20000,previewTruncated:true,contextTruncated:true} },
+    ]});
+    const llm = await f.started;
+    const message = llm.messages.at(-1)!.content;
+    expect(message).toContain('--- Attachment #1 [project-file; complete read result] guide.txt ---\n'+firstText);
+    expect(message).toContain('--- Attachment #2 [browser-text; complete read result] guide.txt ---\nLOCAL:');
+    expect(message).not.toContain('Attachment #3');
+    expect(message).toContain('--- Attachment #4 [legacy-inline; complete stored text; original completeness unknown] guide.txt ---\nLEGACY:');
+    expect(message).toContain('--- Attachment #5 [project-file; partial] other/guide.txt ---\n'+lastText);
+    expect(message).toContain('--- Attachment #6 [browser-text; partial] large.txt ---\n'+'z'.repeat(8000));
+    expect(message).not.toContain('metadata only');
+    expect(message).not.toContain(f.dir);
+    expect(message).not.toContain('fixture-project');
+    expect(read.mock.calls).toEqual([
+      [f.dir,'guide.txt',180,8000],[f.dir,'other/guide.txt',180,8000]
+    ]);
+    f.model.resolve(response('Done')); expect((await pending).status).toBe(200);
+  });
+  it.each([['empty','',false],['exact', 'x'.repeat(16000), false],['prefix','x'.repeat(16000), true],['line limit','complete prefix of lines',true]] as const)(
+    'returns the reader’s exact project preview status for %s, not a guess from length', async (_label,content,truncated) => {
+      const read = vi.fn(async () => ({content,truncated}));
+      const f = setup({readFilePreview:read});
+      f.repo.appendMessage(ChatMessageSchema.parse({id:'with-source',taskId:f.task.id,role:'user',content:'Source',
+        attachments:[reference],createdAt:110}));
+      const res = await f.get('/messages/with-source/attachments/0?expectedTaskCreatedAt=10');
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({path:reference.value,content,truncated});
+      expect(read).toHaveBeenCalledExactlyOnceWith(f.dir,reference.value,300,16000);
+    });
   it('discards a pending preview when the message is retired or its task changes project', async () => {
     for (const change of ['move','retire']) {
       const reading = deferred<void>(), data = deferred<string>();
-      const f = setup({readFileSnippet:() => { reading.resolve(); return data.promise; }});
+      const f = setup({readFilePreview:() => { reading.resolve(); return data.promise.then(content => ({content, truncated:false})); }});
       const id = 'old-user';
       f.repo.appendMessage(ChatMessageSchema.parse({id,taskId:f.task.id,role:'user',content:'Source',attachments:[reference],createdAt:110}));
       const pending = f.get('/messages/'+id+'/attachments/0?expectedTaskCreatedAt=10');

@@ -6,7 +6,7 @@ import { ReadFeedback } from '../../components/ui/ReadFeedback';
 import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { useScopedRead } from '../../components/ui/scoped-read-resource';
 import { apiClient } from '../../services/api-client';
-import { readProjectFileContent } from '../../services/project-file-content';
+import { readProjectFilePreview } from '../../services/project-file-content';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
 
@@ -24,7 +24,7 @@ function ownsVisibleMessage(opening: FileSelection, state: ReturnType<typeof use
 const ownsSelection = (opening: FileSelection) => useLayoutStore.getState().filePreview === opening &&
   ownsVisibleMessage(opening, useGraphStore.getState());
 const readContent = async (opening: FileSelection) =>
-  readProjectFileContent(opening.history ? await apiClient.getChatAttachmentPreview(opening.history)
+  readProjectFilePreview(opening.history ? await apiClient.getChatAttachmentPreview(opening.history)
     : await apiClient.getProjectFileContent(opening.projectId, opening.path, opening.projectCreatedAt), opening.path);
 
 export function FilePreviewModal() {
@@ -39,14 +39,16 @@ export function FilePreviewModal() {
 
   if (!filePreview || !visible) return null;
   // Inline attachments are already authoritative and do not make a GET.
-  const content = filePreview.content ?? (read.phase === 'ready' ? read.value : undefined);
+  const content = filePreview.content ?? (read.phase === 'ready' ? read.value.content : undefined);
+  const partial = filePreview.content !== undefined ? filePreview.truncated === true : read.phase === 'ready' && read.value.truncated;
   const ready = content !== undefined;
   const error = read.phase === 'error';
-  const title = filePreview.path || t('project.filePreview');
+  const title = filePreview.displayTitle || filePreview.path || t('project.filePreview');
   return (
     <Dialog open onClose={() => {
       if (ownsSelection(filePreview)) useLayoutStore.getState().setFilePreview(null);
     }} title={title} maxWidthClass="max-w-[740px]">
+      {ready && partial && <p role="status" className="px-4 pt-2 text-ui-12px text-[var(--text-secondary)]">{t('project.filePreviewPartial')}</p>}
       <ScrollableReadingRegion label={t('project.filePreviewContent', { file: title })} enabled={ready}
         resetKey={filePreview} className="max-h-[min(70dvh,calc(100dvh-6rem))] bg-[var(--bg-input)] p-4">
         {!ready ? (

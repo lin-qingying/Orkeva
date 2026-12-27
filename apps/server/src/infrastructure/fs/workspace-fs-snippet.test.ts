@@ -49,6 +49,44 @@ describe('local workspace text previews', () => {
     expect(await reader.readFileSnippet(root, 'long.md', 1, 70_000)).toBe(line.slice(0, 65_536));
   });
 
+  it('reports character truncation for 69 lines of 21,595 UTF-16 units at both budgets', async () => {
+    const sample = ('a'.repeat(313) + '\n').repeat(68) + 'b'.repeat(243);
+    expect(sample.length).toBe(21_595);
+    await fs.writeFile(path.join(root, 'report.md'), sample);
+    expect(await reader.readFilePreview(root, 'report.md', 300, 16_000)).toEqual({
+      content: sample.slice(0, 16_000), truncated: true,
+    });
+    expect(await reader.readFilePreview(root, 'report.md', 180, 8_000)).toEqual({
+      content: sample.slice(0, 8_000), truncated: true,
+    });
+    await fs.writeFile(path.join(root, 'report.md'), sample.slice(0, 16_000));
+    expect(await reader.readFilePreview(root, 'report.md', 300, 16_000)).toEqual({
+      content: sample.slice(0, 16_000), truncated: false,
+    });
+  });
+
+  it('reports only actual omitted lines at the line boundary', async () => {
+    const lines = Array.from({ length: 300 }, () => '甲');
+    await fs.writeFile(path.join(root, 'lines.md'), lines.join('\r\n'));
+    expect(await reader.readFilePreview(root, 'lines.md', 300, 16_000)).toEqual({
+      content: lines.join('\n'), truncated: false,
+    });
+    expect(await reader.readFilePreview(root, 'lines.md', 180, 8_000)).toEqual({
+      content: lines.slice(0, 180).join('\n'), truncated: true,
+    });
+    await fs.appendFile(path.join(root, 'lines.md'), '\r\nlast');
+    expect(await reader.readFilePreview(root, 'lines.md', 300, 16_000)).toEqual({
+      content: lines.join('\n'), truncated: true,
+    });
+  });
+
+  it('accounts for CRLF normalization and whole Unicode scalars at exact limits', async () => {
+    await fs.writeFile(path.join(root, 'unicode.md'), '甲\r\n🎨');
+    expect(await reader.readFilePreview(root, 'unicode.md', 2, 4)).toEqual({ content: '甲\n🎨', truncated: false });
+    expect(await reader.readFilePreview(root, 'unicode.md', 2, 3)).toEqual({ content: '甲\n', truncated: true });
+    expect(await reader.readFilePreview(root, 'unicode.md', 3, 4)).toEqual({ content: '甲\n🎨', truncated: false });
+  });
+
   it('distinguishes empty text, unavailable files, directories and binary samples', async () => {
     await fs.writeFile(path.join(root, 'blank.txt'), '');
     await fs.writeFile(path.join(root, 'sample.bin'), Buffer.from([1, 0, 2]));
@@ -56,5 +94,10 @@ describe('local workspace text previews', () => {
     expect(await reader.readFileSnippet(root, 'missing.txt')).toBeNull();
     expect(await reader.readFileSnippet(root, '.')).toBeNull();
     expect(await reader.readFileSnippet(root, 'sample.bin')).toBe('[binary file omitted]');
+    expect(await reader.readFilePreview(root, 'blank.txt', 300, 16_000)).toEqual({ content: '', truncated: false });
+    expect(await reader.readFilePreview(root, 'sample.bin', 300, 16_000)).toEqual({
+      content: '[binary file omitted]', truncated: false,
+    });
+    expect(await reader.readFilePreview(root, 'missing.txt')).toBeNull();
   });
 });

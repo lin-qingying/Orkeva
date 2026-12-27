@@ -120,6 +120,12 @@ export interface WorkspaceDirectoryIdentity {
   fileIdentity?: string;
 }
 
+export interface WorkspaceFilePreview {
+  content: string;
+  /** True if the returned text omits content due to its character or line budget. */
+  truncated: boolean;
+}
+
 export interface WorkspaceFsPort {
   existsDirectory(dirPath: string): Promise<boolean>;
   resolveDirectoryIdentity(dirPath: string): Promise<WorkspaceDirectoryIdentity | null>;
@@ -128,6 +134,7 @@ export interface WorkspaceFsPort {
   detectInstructionDocs(rootPath: string): Promise<string[]>;
   /** UTF-8 preview: optional maxChars caps UTF-16 units (65,536 ceiling), never half a scalar. */
   readFileSnippet(rootPath: string, relativePath: string, maxLines?: number, maxChars?: number): Promise<string | null>;
+  readFilePreview?(rootPath: string, relativePath: string, maxLines?: number, maxChars?: number): Promise<WorkspaceFilePreview | null>;
 }
 
 export interface GitPort {

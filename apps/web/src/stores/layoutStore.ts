@@ -19,6 +19,8 @@ export type MainRoute =
 const STORAGE_KEY = 'orkeva.desktop.layout.v3';
 
 export interface FilePreviewSelection {
+  displayTitle?: string;
+  truncated?: boolean;
   projectId: string;
   path: string;
   content?: string;

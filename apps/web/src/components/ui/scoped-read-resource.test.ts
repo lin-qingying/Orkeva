@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createScopedReadRetryClaim, scopedReadState } from './scoped-read-resource';
-import { readProjectFileContent } from '../../services/project-file-content';
+import { readProjectFilePreview } from '../../services/project-file-content';
 import { useLayoutStore } from '../../stores/layoutStore';
 
 describe('scoped read identity', () => {
@@ -50,12 +50,18 @@ describe('scoped read identity', () => {
 
 describe('file content receipt', () => {
   it('accepts the exact path with nonempty or confirmed empty contents', () => {
-    expect(readProjectFileContent({ path: 'README.md', content: '' }, 'README.md')).toBe('');
-    expect(readProjectFileContent({ path: 'sub/#资料.md', content: '  \n' }, 'sub/#资料.md')).toBe('  \n');
+    expect(readProjectFilePreview({ path: 'README.md', content: '' }, 'README.md')).toEqual({content: '', truncated: false});
+    expect(readProjectFilePreview({ path: 'sub/#资料.md', content: '  \n' }, 'sub/#资料.md')).toEqual({content: '  \n', truncated: false});
+  });
+  it('preserves the receipt’s completion flag independently of content length', () => {
+    for (const truncated of [true, false]) {
+      expect(readProjectFilePreview({path: 'example.txt', content: 'a', truncated}, 'example.txt'))
+        .toEqual({content: 'a', truncated});
+    }
   });
   it.each([null, {}, { path: 'README.md' }, { path: 'README.md', content: null },
-    { path: 'README.md', content: 0 }, { path: 'another.md', content: 'old' }])
+    { path: 'README.md', content: '', truncated: 'false' }, { path: 'README.md', content: 0 }, { path: 'another.md', content: 'old' }])
   ('refuses malformed or mismatched receipts without fabricating an empty file', response => {
-    expect(() => readProjectFileContent(response, 'README.md')).toThrow();
+    expect(() => readProjectFilePreview(response, 'README.md')).toThrow();
   });
 });

@@ -88,11 +88,16 @@ export function createProjectRoutes(
     const relPath = c.req.query('path') ?? '';
     if (!relPath) return c.json({ error: 'Missing path parameter' }, 400);
     const root = expected === undefined ? project.repoPath : await projectService.requireAttachmentRoot(id, project.createdAt);
-    const content = await fsPort.readFileSnippet(root, relPath, 300, expected === undefined ? undefined : CHAT_FILE_PREVIEW_CHARS);
-    if (expected !== undefined && await projectService.requireAttachmentRoot(id, project.createdAt) !== root)
+    if (expected === undefined) {
+      const content = await fsPort.readFileSnippet(root, relPath, 300);
+      if (content === null) return c.json({ error: 'File not found' }, 404);
+      return c.json({ path: relPath, content });
+    }
+    const preview = await fsPort.readFilePreview(root, relPath, 300, CHAT_FILE_PREVIEW_CHARS);
+    if (await projectService.requireAttachmentRoot(id, project.createdAt) !== root)
       return c.json({ error: 'The selected project is no longer available.' }, 409);
-    if (content === null) return c.json({ error: 'File not found' }, 404);
-    return c.json({ path: relPath, content });
+    if (preview === null) return c.json({ error: 'File not found' }, 404);
+    return c.json({ path: relPath, ...preview });
   });
 
   // Real Git changed files & unified diff for a project

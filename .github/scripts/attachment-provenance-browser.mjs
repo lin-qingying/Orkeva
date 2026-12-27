@@ -60,7 +60,7 @@ export async function exerciseAttachmentProvenance(browser, {url}, locale) {
       const key = p+target.search;
       historyReads.push(key);
       return savedUser && task.projectId === first.id && key === historyUrl()
-        ? route.fulfill({json:{path:repoPath, content:projectText}}) : route.fulfill({status:404, json:{}});
+        ? route.fulfill({json:{path:repoPath, content:projectText, truncated:false}}) : route.fulfill({status:404, json:{}});
     }
     const project = projects.find(item => item.id === task.projectId);
     if (p === taskEndpoint) return route.fulfill({json:{task, project, graph:null, runs:{}, messages, chatRevision:revision}});
@@ -97,6 +97,11 @@ export async function exerciseAttachmentProvenance(browser, {url}, locale) {
     await body.waitFor();
     if (expected !== null) assert.equal(await body.textContent(), expected);
     else assert.match(await body.textContent(), zh ? /空/ : /empty/i);
+    const partial = zh ? /预览节选/ : /Partial preview/i;
+    if(label===localName){
+      await dialog.getByText(partial).waitFor();
+      assert.match(await dialog.getByRole('status').textContent(),partial);
+    } else assert.equal(await dialog.getByText(partial).count(),0);
     await act(button(dialog, zh ? '关闭' : 'Close'));
     await dialog.waitFor({state:'hidden'});
   };

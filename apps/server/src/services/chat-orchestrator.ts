@@ -56,6 +56,21 @@ import type {
   GraphService,
 } from './graph-service.js';
 
+// Keep the original file reference for existing graph artifact consumers. The
+// separate display heading identifies material within the current message.
+type PreparedAttachment = { path: string; content: string; heading?: string };
+type TextSource = 'project-file' | 'browser-text' | 'legacy-inline';
+
+function attachmentHeading(index: number, source: TextSource, truncated: boolean, path: string) {
+  // Local and legacy labels are user metadata, not repository-relative paths.
+  // Never disclose an absolute path merely to differentiate two attachments.
+  const name = source === 'project-file' ? path : path.split(/[\\/]/).filter(Boolean).at(-1) || 'attachment';
+  const scope = source === 'legacy-inline'
+    ? (truncated ? 'partial stored text; original completeness unknown' : 'complete stored text; original completeness unknown')
+    : (truncated ? 'partial' : 'complete read result');
+  return `Attachment #${index + 1} [${source}; ${scope}] ${name.replace(/[\u0000-\u001f\u007f]/g, ' ')}`;
+}
+
 const MAX_AUTO_WAVES_PER_USER_TURN = 8;
 const MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -926,7 +941,7 @@ export class ChatOrchestratorService {
     projectName?: string;
     projectInstructions?: string;
     selectedNodeId?: string | null;
-    attachedFiles: Array<{ path: string; content: string }>;
+    attachedFiles: PreparedAttachment[];
     attachedImages?: LlmImagePart[];
     recheckAttachmentScope?: () => Promise<void>;
     syntheticPrompt?: string;
@@ -1072,7 +1087,7 @@ export class ChatOrchestratorService {
       const attachedBlock =
         params.attachedFiles.length > 0
           ? `\n\n<attached_files>\n${params.attachedFiles
-              .map((f) => `--- ${f.path} ---\n${f.content}`)
+              .map((f) => `--- ${f.heading ?? f.path} ---\n${f.content}`)
               .join('\n\n')}\n</attached_files>`
           : '';
 
@@ -1321,7 +1336,7 @@ export class ChatOrchestratorService {
     planFirst: boolean;
     repoPath: string;
     projectInstructions?: string;
-    attachedFiles: Array<{ path: string; content: string }>;
+    attachedFiles: PreparedAttachment[];
     candidates: CandidateModelProfile[];
     allowAutoModels: boolean;
     actionCards: ChatActionCard[];
@@ -1760,28 +1775,35 @@ export class ChatOrchestratorService {
     };
     const item = recorded();
     const root = await this.projectAttachmentRoot(item, taskId, createdAt);
-    const content = await this.fsPort?.readFileSnippet(root, item.value, 300, CHAT_FILE_PREVIEW_CHARS);
+    const preview = await this.fsPort?.readFilePreview?.(root, item.value, 300, CHAT_FILE_PREVIEW_CHARS);
     await this.projectAttachmentRoot(item, taskId, createdAt, root);
     if (!equalChatAttachments([item], [recorded()])) throw new ChatHistoryChangeError(409, 'Attachment changed.');
-    if (content == null) throw new ChatHistoryChangeError(404, 'Attachment not available.');
-    return { path: item.value, content: boundedChatText(content, CHAT_FILE_PREVIEW_CHARS) };
+    if (!preview) throw new ChatHistoryChangeError(404, 'Attachment not available.');
+    return { path: item.value, content: boundedChatText(preview.content, CHAT_FILE_PREVIEW_CHARS),
+      truncated: preview.truncated || preview.content.length > CHAT_FILE_PREVIEW_CHARS };
   }
 
   private async readAttachedFiles(
     repoPath: string, attachments: ChatAttachment[], taskId: string, createdAt: number, isCurrent?: () => boolean,
-  ): Promise<Array<{ path: string; content: string }>> {
-    const out: Array<{ path: string; content: string }> = [];
-    for (const att of attachments) {
+  ): Promise<PreparedAttachment[]> {
+    const out: PreparedAttachment[] = [];
+    for (const [index, att] of attachments.entries()) {
       if (att.kind !== 'file') continue;
       if (isCurrent?.() === false) return [];
       if (att.source?.kind === 'project-file') {
         const root = await this.projectAttachmentRoot(att, taskId, createdAt, repoPath);
-        const text = await this.fsPort?.readFileSnippet(root, att.value, 180, CHAT_FILE_CONTEXT_CHARS);
+        const preview = await this.fsPort?.readFilePreview?.(root, att.value, 180, CHAT_FILE_CONTEXT_CHARS);
         await this.projectAttachmentRoot(att, taskId, createdAt, root);
-        if (text == null) throw new ChatHistoryChangeError(409, 'Attachment file could not be read.');
-        out.push({ path: att.value, content: boundedChatText(text, CHAT_FILE_CONTEXT_CHARS) });
+        if (!preview) throw new ChatHistoryChangeError(409, 'Attachment file could not be read.');
+        out.push({ path: att.value, content: boundedChatText(preview.content, CHAT_FILE_CONTEXT_CHARS),
+          heading: attachmentHeading(index, 'project-file', preview.truncated || preview.content.length > CHAT_FILE_CONTEXT_CHARS, att.value) });
       } else if (att.source?.kind !== 'browser-file' && att.content !== undefined) {
-        out.push({ path: att.label || att.value, content: boundedChatText(att.content, CHAT_FILE_CONTEXT_CHARS) });
+        const path = att.label || att.value;
+        const source = att.source?.kind === 'browser-text' ? 'browser-text' : 'legacy-inline';
+        const truncated = att.content.length > CHAT_FILE_CONTEXT_CHARS ||
+          (att.source?.kind === 'browser-text' && att.source.contextTruncated);
+        out.push({ path, content: boundedChatText(att.content, CHAT_FILE_CONTEXT_CHARS),
+          heading: attachmentHeading(index, source, truncated, path) });
       }
       // A legacy name without inline content is not permission to read any file.
     }

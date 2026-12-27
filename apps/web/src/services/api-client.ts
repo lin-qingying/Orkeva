@@ -156,7 +156,7 @@ export const apiClient = {
       `/api/projects/${encodeURIComponent(id)}/files?q=${encodeURIComponent(query)}`,
     ),
   getProjectFileContent: (id: string, relPath: string, expectedProjectCreatedAt?: number) =>
-    request<{ path: string; content: string }>(
+    request<{ path: string; content: string; truncated?: boolean }>(
       `/api/projects/${encodeURIComponent(id)}/file-content?path=${encodeURIComponent(relPath)}${expectedProjectCreatedAt === undefined ? '' : '&expectedProjectCreatedAt=' + expectedProjectCreatedAt}`,
     ),
   getProjectGitChanges: (id: string) =>
@@ -206,7 +206,7 @@ export const apiClient = {
   // Conversational Orchestrator
   getChatActivity: (taskId: string) => request<unknown>(`/api/tasks/${encodeURIComponent(taskId)}/messages/activity`),
   getChatAttachmentPreview: (ref: { taskId: string; expectedTaskCreatedAt: number; messageId: string; index: number }) =>
-    request<{ path: string; content: string }>(`/api/tasks/${encodeURIComponent(ref.taskId)}/messages/${encodeURIComponent(ref.messageId)}/attachments/${ref.index}?expectedTaskCreatedAt=${ref.expectedTaskCreatedAt}`),
+    request<{ path: string; content: string; truncated?: boolean }>(`/api/tasks/${encodeURIComponent(ref.taskId)}/messages/${encodeURIComponent(ref.messageId)}/attachments/${ref.index}?expectedTaskCreatedAt=${ref.expectedTaskCreatedAt}`),
   getChatHistory: (taskId: string) =>
     request<ChatHistorySnapshot>(`/api/tasks/${encodeURIComponent(taskId)}/messages`),
   sendChatMessage: (taskId: string, body: SendChatMessageRequest) =>

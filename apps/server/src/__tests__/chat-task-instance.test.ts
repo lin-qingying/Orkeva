@@ -75,7 +75,7 @@ function setup(options: { createdAt?: number; attachment?: boolean } = {}) {
   const bus = { emit: vi.fn() };
   const file = deferred<string>();
   const reading = deferred<void>();
-  const fsPort = { readFileSnippet: vi.fn(() => { reading.resolve(); return file.promise; }) };
+  const fsPort = { readFilePreview: vi.fn(() => { reading.resolve(); return file.promise.then(content => ({content,truncated:false})); }) };
   const chat = new ChatOrchestratorService(repo, graph as unknown as GraphService,
     { resolveTarget: () => ({ provider, model: provider.models[0]!, protocol: 'chat', baseUrl: 'http://never.invalid', keys: [] }), streamTurn } as unknown as MultiProtocolLlmClient,
     bus, fsPort as unknown as WorkspaceFsPort, {} as never, { listPublic: () => [] } as never,
@@ -107,7 +107,7 @@ function expectNoDispatch(f: ReturnType<typeof setup>) {
   expect(f.repo.appendMessage).not.toHaveBeenCalled();
   expect(f.repo.replaceChatHistoryTail).not.toHaveBeenCalled();
   expect(f.streamTurn).not.toHaveBeenCalled();
-  expect(f.fsPort.readFileSnippet).not.toHaveBeenCalled();
+  expect(f.fsPort.readFilePreview).not.toHaveBeenCalled();
   expect(f.bus.emit).not.toHaveBeenCalled();
 }
 
