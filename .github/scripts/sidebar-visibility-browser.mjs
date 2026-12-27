@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AppSettingsSchema } from '../../packages/shared/dist/index.js';
 import { makeIsolatedPage, focused } from './dialog-tab-visibility-browser.mjs';
 
 const paint = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -8,7 +9,13 @@ export async function exerciseSidebarVisibility(browser, { url }, locale) {
   const zh = locale === 'zh-CN', l = (en, cn) => zh ? cn : en;
   const page = await makeIsolatedPage(browser, url, { locale, hasTouch: zh, viewport: { width: zh ? 392 : 1280, height: 820 } });
   const { settings: original } = await (await page.request.get(url + '/api/settings')).json();
-  const settings = { ...original, locale, appearance: { ...original.appearance, startupBehavior: 'new_task', reduceMotion: true } };
+  // This isolated receipt fixture exercises the default Toggle Sidebar
+  // gesture, not the keymap imported by an earlier shared-server scenario.
+  const { keybindings, keymap } = AppSettingsSchema.parse({});
+  const settings = {
+    ...original, locale, keybindings, keymap,
+    appearance: { ...original.appearance, startupBehavior: 'new_task', reduceMotion: true },
+  };
   const project = (id, name) => ({ id, name, repoPath: '/synthetic/' + id, description: '', instructions: '',
     pinnedFiles: [], detectedDocs: [], defaultModel: '', createdAt: 1, updatedAt: 1 });
   const task = (id, projectId, title) => ({ id, projectId, title, model: '', status: 'idle', pinned: false, archived: false,
@@ -154,6 +161,8 @@ export async function exerciseSidebarVisibility(browser, { url }, locale) {
     await page.waitForFunction(({ node, old }) => node.scrollTop >= old + 24, { node: await scrollport.elementHandle(), old: scrollStart });
     const savedScroll = await scrollport.evaluate(el => el.scrollTop);
     await focused(page, note.input);
+    assert.equal(await collapse.getAttribute('aria-keyshortcuts'), 'Control+B',
+      'the default Toggle Sidebar gesture must be eligible while the failed name editor is focused');
     // This first pair reproduces the independent R88 failure with its real
     // default Toggle Sidebar binding before testing the strengthened contract.
     await toggle(false, 'key'); await toggle(true, 'key');
