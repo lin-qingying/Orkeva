@@ -9,7 +9,39 @@ const same=(a,b)=>Math.abs(a.x-b.x)<.03&&Math.abs(a.y-b.y)<.03&&Math.abs(a.zoom-
 const near=(a,b)=>Math.abs(a-b)<.002;
 const nodeConfig={model:'',reasoningEffort:'',inheritGoal:true,toolPermissions:'read-only',budgetTokens:16000};
 
+// Prove the isolated browser's native scrolling capability independently of
+// the application. Emulating prefers-reduced-motion alone does not enable
+// Chromium's native animator when the host disabled scroll animations.
+async function assertNativeSmoothScroll(browser) {
+  const probe = await browser.newPage({ reducedMotion: 'no-preference' });
+  try {
+    await probe.setContent('<div id="scroll" style="overflow:auto;width:240px;height:160px"><div style="height:1600px"></div><div id="end">End</div></div>');
+    const evidence = await probe.evaluate(async () => {
+      const scroll = document.querySelector('#scroll'), end = document.querySelector('#end');
+      const before = scroll.scrollTop, max = scroll.scrollHeight - scroll.clientHeight;
+      const mediaReduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const frames = [before], started = performance.now();
+      end.scrollIntoView({ behavior: 'smooth' });
+      await new Promise(resolve => {
+        function sample() {
+          frames.push(scroll.scrollTop);
+          if (performance.now() - started >= 1000) resolve();
+          else requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+      });
+      const after = frames.at(-1), intermediate = frames.filter(y => y > before + 2 && y < max - 2).length;
+      return { mediaReduced, before, max, after, intermediate, frames: frames.length };
+    });
+    assert(!evidence.mediaReduced && evidence.max > 400 && evidence.before === 0 &&
+      Math.abs(evidence.max - evidence.after) <= 3 && evidence.intermediate >= 3,
+    'Native smooth scrolling unavailable in the isolated browser: ' + JSON.stringify(evidence));
+    console.log('motion native capability', JSON.stringify(evidence));
+  } finally { await probe.close(); }
+}
+
 export async function exerciseReducedMotion(browser,{url,projectRoot},locale,legacy=false){
+  await assertNativeSmoothScroll(browser);
   const zh=locale==='zh-CN',page=await makeIsolatedPage(browser,url,{locale,viewport:{width:zh?392:1280,height:820},hasTouch:zh,reducedMotion:'no-preference'});
   const original=(await(await page.request.get(url+'/api/settings')).json()).settings;
   let settings={...original,locale,filePickerProvider:'orkeva',appearance:{...original.appearance,startupBehavior:'new_task',reduceMotion:false},

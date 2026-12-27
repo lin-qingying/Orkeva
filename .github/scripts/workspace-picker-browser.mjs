@@ -282,9 +282,13 @@ async function timeVisibleRow(page, action, eventType, expectedPath) {
 
 try {
   const { visits, old, latest } = await fixtures();
+  // Chromium's host scroll-animation capability is separate from the
+  // prefers-reduced-motion media emulation used by the motion scenario.
+  // Enable it on this isolated test browser, never on the user's machine.
+  const browserArgs = ['--enable-smooth-scrolling', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])];
   browser = await chromium.launch(ORKEVA_BROWSER_EXECUTABLE
-    ? { executablePath: ORKEVA_BROWSER_EXECUTABLE, args: process.platform === 'linux' ? ['--no-sandbox'] : [] }
-    : { channel: 'msedge' });
+    ? { executablePath: ORKEVA_BROWSER_EXECUTABLE, args: browserArgs }
+    : { channel: 'msedge', args: browserArgs });
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 820 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(20_000);
   const requests = [];
