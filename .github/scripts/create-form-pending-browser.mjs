@@ -28,7 +28,9 @@ export async function exerciseCreateFormPending(browser,{url},locale='en-US',{di
   await page.route(u=>u.origin===url&&u.pathname.startsWith('/api/'),async route=>{
     const req=route.request(),p=new URL(req.url()).pathname,m=req.method();
     if(m==='GET'){
-      if(p==='/api/settings')return route.fulfill({json:{settings:{...settings,locale,filePickerProvider:'system',appearance:{...settings.appearance,startupBehavior:'new_task',reduceMotion:true}}}});
+      if(p==='/api/settings')return route.fulfill({json:{settings:{...settings,locale,filePickerProvider:'system',appearance:{...settings.appearance,startupBehavior:'new_task',reduceMotion:true},
+        // This gate covers form ownership, not the separately tested camera follower.
+        canvas:{...settings.canvas,autoFollowActive:false}}}});
       if(p==='/api/projects')return route.fulfill({json:{projects}});
       if(p==='/api/tasks')return route.fulfill({json:{tasks:[task]}});
       if(p==='/api/tasks/'+task.id)return route.fulfill({json:{task,project,graph,messages:[],chatRevision:0,runs:{}}});
@@ -119,6 +121,7 @@ export async function exerciseCreateFormPending(browser,{url},locale='en-US',{di
       assert.equal(await title.inputValue(),'Synthetic submitted node');assert.equal(await prompt.inputValue(),'Synthetic initial prompt');
       await title.fill('Synthetic retry node');h=hold('/api/tasks/'+task.id+'/nodes');assert.equal((await submit(h,title)).title,'Synthetic retry node');await settle(h,true);await editor.waitFor({state:'hidden'});
     }
+    const createdNodeId='qa-create-'+h.number;
     await btn(page,zh?'适应视图':'Fit view').click();
     if(!diagnose){
       // A software-tool selection is a portaled shared Select, not a plain input.
@@ -142,7 +145,19 @@ export async function exerciseCreateFormPending(browser,{url},locale='en-US',{di
       assert.equal(await kind.getAttribute('aria-expanded'),'false');
       assert.equal(await title.inputValue(),'Synthetic tool draft');await btn(editor,l.cancel).click();
     }
-    const parent=page.getByTestId('rf__node-'+root.id);await parent.getByText(root.title,{exact:true}).click();
+    // A delayed graph patch may have changed the nodes/bounds since the prior
+    // fit. Exercise the real user's Fit control on the now-arrived graph.
+    await page.getByTestId('rf__node-'+createdNodeId).waitFor();
+    await btn(page,zh?'适应视图':'Fit view').click();
+    await paint(page);
+    const parent=page.getByTestId('rf__node-'+root.id),parentTitle=parent.getByText(root.title,{exact:true});
+    const hit=await parentTitle.evaluate(el=>{
+      const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+      const target=document.elementFromPoint(x,y);
+      return {x,y,hit:target===el||el.contains(target),target:target?.tagName,sidebar:Boolean(target?.closest('#workbench-sidebar'))};
+    });
+    assert(hit.hit,'Fit did not expose the real parent title: '+JSON.stringify(hit));
+    await parentTitle.click();
     // Inspector Append menu opens the actual typed downstream editor.
     await btn(page,l.append).click();
     await page.getByRole('menu',{name:l.append,exact:true}).getByRole('menuitem',{name:l.decision,exact:true}).click();

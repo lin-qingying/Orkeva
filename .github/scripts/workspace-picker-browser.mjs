@@ -282,13 +282,10 @@ async function timeVisibleRow(page, action, eventType, expectedPath) {
 
 try {
   const { visits, old, latest } = await fixtures();
-  // Chromium's host scroll-animation capability is separate from the
-  // prefers-reduced-motion media emulation used by the motion scenario.
-  // Enable it on this isolated test browser, never on the user's machine.
-  const browserArgs = ['--enable-smooth-scrolling', ...(process.platform === 'linux' ? ['--no-sandbox'] : [])];
-  browser = await chromium.launch(ORKEVA_BROWSER_EXECUTABLE
-    ? { executablePath: ORKEVA_BROWSER_EXECUTABLE, args: browserArgs }
-    : { channel: 'msedge', args: browserArgs });
+  const browserOptions = ORKEVA_BROWSER_EXECUTABLE
+    ? { executablePath: ORKEVA_BROWSER_EXECUTABLE, args: process.platform === 'linux' ? ['--no-sandbox'] : [] }
+    : { channel: 'msedge' };
+  browser = await chromium.launch(browserOptions);
   const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 820 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(20_000);
   const requests = [];
@@ -481,7 +478,14 @@ try {
     await exerciseCanvasNodeKeyboardBoundary(browser, { url, projectRoot: latest });
     await exerciseEdgeKeyboardInspection(browser, { url, projectRoot: latest });
     await exerciseInspectorViewportFit(browser, { url, projectRoot: latest });
-    for (const locale of ['en-US', 'zh-CN']) await exerciseReducedMotion(browser, { url, projectRoot: latest }, locale);
+    // Only this scenario requires native scrolling to animate independently
+    // of media emulation. Keep the primary browser's original host behavior.
+    const motionBrowser = await chromium.launch({
+      ...browserOptions, args: [...(browserOptions.args ?? []), '--enable-smooth-scrolling'],
+    });
+    try {
+      for (const locale of ['en-US', 'zh-CN']) await exerciseReducedMotion(motionBrowser, { url, projectRoot: latest }, locale);
+    } finally { await motionBrowser.close(); }
     await exerciseInspectorNavigationSwitch(browser, { url, projectRoot: latest });
     await exerciseCanvasToolRunActivation(browser, { url, projectRoot: latest });
     for (const locale of ['en-US', 'zh-CN']) await exerciseCanvasNodeNames(browser, { url, projectRoot: latest }, locale);
