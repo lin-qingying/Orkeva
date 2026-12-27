@@ -21,11 +21,12 @@ import { focusedReadingScrollAxes } from '../subsystems/keybindings/native-readi
 import { type CommandDefinition, type CommandUndoAction } from '../subsystems/keybindings/commands';
 import { compileWhen, inheritShortcutContext } from '../subsystems/keybindings/context';
 import { hasFilePickerNativeActivation } from '../subsystems/keybindings/file-picker-native-input';
-import { FILE_PICKER_SCOPE, FILE_PICKER_SHORTCUT_DEFINITIONS, isFilePickerShortcut } from '../subsystems/keybindings/file-picker-shortcut-definitions';
+import { FILE_PICKER_SHORTCUT_DEFINITIONS } from '../subsystems/keybindings/file-picker-shortcut-definitions';
 import {
   canRunFilePickerShortcut, filePickerShortcutFrame, runFilePickerShortcut, subscribeFilePickerShortcutSessions,
 } from '../subsystems/keybindings/file-picker-shortcuts';
 import { resolveKeymap } from '../subsystems/keybindings/keymap';
+import { filePickerOwnedScopes, filePickerOwnsBinding } from '../subsystems/keybindings/workbench-scope';
 import { KEYBINDING_DEFINITIONS } from '../subsystems/keybindings/registry';
 import {
   currentShortcutWorkspace,
@@ -63,8 +64,8 @@ function createContext(element: Element | null) {
   const readingScrollAxes = focusedReadingScrollAxes(element);
   const extensions = shortcutExtensionSnapshot();
   const filePicker = filePickerShortcutFrame(element);
-  const scopes = filePicker.active ? (filePicker.focusedSession !== undefined ? [FILE_PICKER_SCOPE] : [])
-    : layout.settingsOpen ? ['settings', 'modal'] : [
+  const pickerScopes = filePickerOwnedScopes(filePicker.active, filePicker.focusedSession !== undefined);
+  const scopes = pickerScopes ?? (layout.settingsOpen ? ['settings', 'modal'] : [
     ...(dialog ? ['modal'] : []),
     ...(scopeHost ? [scopeHost] : []),
     ...(typing ? ['editor'] : []),
@@ -72,7 +73,7 @@ function createContext(element: Element | null) {
     ...(isTask && !preview && (!scopeHost || scopeHost === 'canvas' || changesDrawer) ? ['canvas'] : []),
     ...(workspaceId ? ['workspace'] : []),
     'window', 'application', 'global',
-  ];
+  ]);
   const range = element && 'selectionStart' in element && 'selectionEnd' in element
     ? { start: element.selectionStart, end: element.selectionEnd } : undefined;
   const textSelection = typing && !protectedInput &&
@@ -100,7 +101,7 @@ function createContext(element: Element | null) {
     platform: shortcutPlatform(),
   });
   const context: WorkbenchShortcutContext = {
-    values, scopes: filePicker.active ? scopes : [...new Set([...extensions.scopes, ...scopes])],
+    values, scopes: pickerScopes ?? [...new Set([...extensions.scopes, ...scopes])],
     typing, preview, protectedInput, readingScrollAxes, filePickerSessionId: filePicker.focusedSession,
     filePickerNativeActivation: filePicker.focusedSession !== undefined && hasFilePickerNativeActivation(element),
     modal: dialog || changesDrawer, via: 'shortcut',
@@ -289,7 +290,7 @@ export function useWorkbenchShortcuts(t: Translate, locale: string, pendingDelet
           });
           // User or extension bindings for other commands must not borrow the
           // exclusive picker scope. Its only actions belong to the owned picker.
-          pickerBindings = bindings.filter(binding => isFilePickerShortcut(binding.commandId));
+          pickerBindings = bindings.filter(filePickerOwnsBinding);
           settingsBindings = bindings.filter(binding => binding.commandId !== 'openSettings');
           // Move only the existing, editable toggle into its own modal.
           // A child dialog/menu never borrows it or any other global command.

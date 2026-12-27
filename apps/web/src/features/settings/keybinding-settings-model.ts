@@ -1,6 +1,7 @@
 import type { KeymapBinding, KeymapPatch, KeymapSettings } from '@orkeva/shared';
 import { gestureConflictKind, type GestureConflictKind } from '../../subsystems/keybindings/gesture-expression';
 import { isMacPlatform } from '../../subsystems/keybindings/registry';
+import { workbenchBindingsMaySharePickerScope } from '../../subsystems/keybindings/workbench-scope';
 import { compileWhen, whenOverlap } from '../../subsystems/keybindings/context';
 
 export type Layer = 'user' | 'profile' | 'workspace';
@@ -39,7 +40,7 @@ const outsideSettings = new Set(['global', 'window', 'application', 'canvas', 'w
 export function bindingOverlaps(proposed: KeymapBinding, all: readonly KeymapBinding[]): Overlap[] {
   const platform = isMacPlatform() ? 'mac' : 'other';
   return all.flatMap(other => {
-    if (other.id === proposed.id || !other.combo) return [];
+    if (other.id === proposed.id || !other.combo || !workbenchBindingsMaySharePickerScope(proposed, other)) return [];
     if (other.scope === 'settings' && outsideSettings.has(proposed.scope) ||
       proposed.scope === 'settings' && outsideSettings.has(other.scope)) return [];
     const kind = gestureConflictKind(proposed.combo, other.combo, platform);

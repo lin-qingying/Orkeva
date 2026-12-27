@@ -1,4 +1,4 @@
-import { isGestureModifier, parseGestureExpression } from './gesture-expression';
+import { gestureModifierFamily, isGestureModifier, parseGestureExpression } from './gesture-expression';
 
 export type NativeKey = {
   key: string;
@@ -31,13 +31,6 @@ function knownLogicalKey(token: string): string | undefined {
   return /^(?:Code:|Mouse:|Numpad)/.test(token) ? undefined : token;
 }
 
-function modifierFamily(token: string, platform: Platform): string {
-  if (token === 'Mod') return platform === 'mac' ? 'Meta' : 'Ctrl';
-  const physical = /^Code:(Control|Alt|Meta|Shift)(?:Left|Right)$/i.exec(token)?.[1];
-  if (physical) return physical.toLowerCase() === 'control' ? 'Ctrl' : physical;
-  return token.replace(/^(?:Left|Right)/, '');
-}
-
 /** Derive context-accurate presentation from the same native key contract as
  * runtime. Do not infer physical character layout or assume every alternate
  * base of a modified multi-key chord must produce a native event. */
@@ -47,7 +40,7 @@ export function gestureUsesNativeKey(combo: string, platform: Platform, owns: (e
   const steps = gesture.kind === 'sequence' ? gesture.steps.map(step => step.tokens)
     : gesture.kind === 'tap' ? [[gesture.token]] : [gesture.chord.tokens];
   return steps.some(tokens => {
-    const modifiers = tokens.filter(isGestureModifier).map(token => modifierFamily(token, platform));
+    const modifiers = tokens.filter(isGestureModifier).map(token => gestureModifierFamily(token, platform));
     const flags = {
       ctrlKey: modifiers.includes('Ctrl'), metaKey: modifiers.includes('Meta'), altKey: modifiers.includes('Alt'),
     };

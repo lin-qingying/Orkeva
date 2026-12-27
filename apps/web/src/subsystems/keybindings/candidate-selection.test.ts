@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { filePickerOwnedScopes, filePickerOwnsBinding } from './workbench-scope';
 import { hasUnsafeTextPrefix, isDefinitelySystemReserved, selectShortcutBindings } from './candidate-selection';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
@@ -45,6 +46,29 @@ describe('shortcut binding resolution', () => {
     expect(selectShortcutBindings(bindings, ctx, () => true).active).toHaveLength(4);
   });
 
+  it.each(['Code:ControlLeft', 'Code:ControlRight', 'Code:MetaLeft', 'Code:MetaRight', 'LeftCtrl', 'RightCtrl', 'Mod'])(
+    'recognizes %s as a command family without weakening native editing or opt-in', modifier => {
+      const command = bind('command', { combo: modifier + '+Code:KeyK', allowWhileTyping: true });
+      const typing = { ...ctx, typing: true };
+      expect(selectShortcutBindings([command], typing, () => true).active).toEqual([command]);
+      expect(selectShortcutBindings([{ ...command, allowWhileTyping: false }], typing, () => true).active).toEqual([]);
+      expect(selectShortcutBindings([command], { ...typing, protectedInput: true }, () => true).active).toEqual([]);
+      for (const key of ['C', 'V', 'Z', 'A', 'Code:ArrowLeft']) {
+        expect(selectShortcutBindings([{ ...command, combo: modifier + '+' + key }], typing, () => true).active).toEqual([]);
+      }
+    },
+  );
+
+  it.each(['Shift+GreaterThan', 'Shift+<', 'Plus', 'Shift+Code:Period', 'Code:IntlRo', 'Code:IntlYen',
+    'Code:NumpadComma', 'NumpadComma', '中', '🌱', 'Code:ControlRight+Code:ShiftLeft+Code:ArrowLeft',
+    'Code:ShiftRight+Code:KeyK', 'Code:AltLeft+Code:KeyK'])(
+    'keeps %s owned by ordinary text editing even with the opt-in', combo => {
+      const command = bind('edit', { combo, allowWhileTyping: true });
+      expect(selectShortcutBindings([command], { ...ctx, typing: true }, () => true).active).toEqual([]);
+      expect(selectShortcutBindings([command], ctx, () => true).active).toEqual([command]);
+    },
+  );
+
   it('protects printable key prefixes even if allowed while editing, and detects known reservations', () => {
     expect(hasUnsafeTextPrefix('Seq:K>>C')).toBe(true);
     expect(hasUnsafeTextPrefix('Code:KeyX')).toBe(true);
@@ -56,4 +80,21 @@ describe('shortcut binding resolution', () => {
     const editable = { ...ctx, typing: true };
     expect(selectShortcutBindings([bind('bare', { combo: 'K', allowWhileTyping: true })], editable, () => true).active).toEqual([]);
   });
+});
+
+it('honors exclusive picker ownership when opened and closed, including spoofed plugin scope', () => {
+  const refresh = bind('filePicker.refresh', { combo: 'F8', scope: 'file-picker' });
+  const sidebar = bind('toggleSidebar', { combo: 'F8', scope: 'global', allowWithModal: true });
+  const plugin = bind('plugin.command', { combo: 'F8', scope: 'file-picker', allowWithModal: true });
+  const all = [refresh, sidebar, plugin];
+  const candidates = (active: boolean, focusedId?: number) => {
+    const owned = filePickerOwnedScopes(active, focusedId !== undefined);
+    return selectShortcutBindings(owned ? all.filter(filePickerOwnsBinding) : all,
+      { ...ctx, scopes: owned ?? ['file-picker', 'global'], modal: active, filePickerSessionId: focusedId }, () => true, true);
+  };
+  expect(candidates(false).active.map(b => b.id)).toEqual(['toggleSidebar']);
+  expect(candidates(false).traces.find(trace => trace.id === plugin.id)?.reason).toBe('inactive scope');
+  expect(candidates(true, 1).active.map(b => b.id)).toEqual(['filePicker.refresh']);
+  expect(candidates(true).active).toEqual([]);
+  expect(candidates(false).active.map(b => b.id)).toEqual(['toggleSidebar']);
 });

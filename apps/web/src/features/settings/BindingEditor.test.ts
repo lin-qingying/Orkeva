@@ -126,3 +126,20 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('· +1');
   });
 });
+
+describe('shortcut editor exclusive picker scope', () => {
+  it.each(['en-US', 'zh-CN'] as const)('does not label reused F8 as a conflict (%s)', locale => {
+    fixture.locale = locale;
+    const zh = locale === 'zh-CN';
+    const global: KeymapBinding = { id: 'toggleSidebar', commandId: 'toggleSidebar', combo: 'F8', scope: 'global' };
+    const refresh: KeymapBinding = { id: 'filePicker.refresh', commandId: 'filePicker.refresh', combo: 'F8', scope: 'file-picker' };
+    for (const [initial, other] of [[global, refresh], [refresh, global]] as const) {
+      const html = renderBindingEditor({ initial, siblings: [other] });
+      expect(html).not.toContain(zh ? '已分配给：' : 'Already assigned to:');
+      expect(html).not.toContain(zh ? '可能冲突：' : 'Potential conflicts:');
+      expect(html).not.toContain(zh ? '替换已有绑定' : 'Replace existing');
+      expect(html).not.toContain(zh ? '同时保留' : 'Keep both');
+      expect(html).toContain(`data-tooltip-content="${zh ? '确定' : 'OK'}"`);
+    }
+  });
+});

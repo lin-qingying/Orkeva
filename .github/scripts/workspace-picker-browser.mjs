@@ -113,6 +113,8 @@ import { exerciseKeymapPlatformRoundtrip } from './keymap-platform-roundtrip-bro
 import { exerciseShortcutChordRoundtrip } from './shortcut-chord-roundtrip-browser.mjs';
 import { exerciseShortcutEscapeContinuation } from './shortcut-escape-continuation-browser.mjs';
 import { exerciseShortcutConflictTruthfulness } from './shortcut-conflict-truthfulness-browser.mjs';
+import { exerciseShortcutExclusiveScope } from './shortcut-exclusive-scope-browser.mjs';
+import { exercisePhysicalEditorKeyboard } from './keybinding-physical-editor-browser.mjs';
 import { exerciseSidebarActionNames, exerciseSidebarMenuAnchors } from './sidebar-menu-anchors-browser.mjs';
 import { exerciseKeybindingMenuAnchors } from './keybinding-menu-anchor-browser.mjs';
 import { exerciseModelSelectAnchor, exerciseSelectAnchor } from './select-anchor-browser.mjs';
@@ -634,6 +636,8 @@ try {
     await exerciseShortcutChordRoundtrip(browser, { url });
     await exerciseShortcutEscapeContinuation(browser, { url });
     await exerciseShortcutConflictTruthfulness(browser, { url });
+    await exerciseShortcutExclusiveScope(browser, { url });
+    for (const locale of ['en-US', 'zh-CN']) await exercisePhysicalEditorKeyboard(browser, { url }, { locale });
     for (const locale of ['en-US', 'zh-CN']) await exerciseKeybindingCaptureSave(browser, { url }, { locale });
     await exerciseSharedSwitchActivation(browser, { url });
     await exerciseShortSearchEverywhere(browser, { url });

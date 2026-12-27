@@ -86,6 +86,23 @@ export function isGestureModifier(token: string): boolean {
   return modifiers.includes(token) || (token.startsWith('Code:') && modifierCodes.has(token.slice(5).toLowerCase()));
 }
 
+/** Family for input ownership only; matching keeps the full side-specific identity. */
+export function gestureModifierFamily(token: string, platform: 'mac' | 'other'): string | undefined {
+  if (!isGestureModifier(token)) return undefined;
+  return resolvedToken(token, platform).replace(/^(?:Left|Right)/, '');
+}
+
+/** The grammar has names for characters whose literals would conflict with syntax.
+ * Physical codes can produce characters according to the active keyboard layout. */
+export function isPrintableGestureToken(token: string): boolean {
+  const physical = token.startsWith('Code:');
+  const value = physical ? token.slice(5) : token;
+  if (['Space', 'Plus', 'GreaterThan'].includes(value)) return true;
+  if (/^Numpad(?:[0-9]|Add|Subtract|Multiply|Divide|Decimal|Comma|Equal)$/.test(value)) return true;
+  if (physical) return /^(?:Key[A-Z]|Digit[0-9]|Backquote|Backslash|BracketLeft|BracketRight|Comma|Equal|IntlBackslash|IntlRo|IntlYen|Minus|Period|Quote|Semicolon|Slash)$/.test(value);
+  return [...value].length === 1;
+}
+
 function chord(raw: string): GestureChord | null {
   const parts = raw.trim() === '+' ? ['Plus'] : raw.split('+');
   if (!parts.length || parts.length > MAX_CHORD_KEYS) return null;
