@@ -4,10 +4,11 @@ const btn = (scope, name) => scope.getByRole('button', { name, exact: true });
 const paint = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 const code = 'SyntheticCode_' + 'W'.repeat(1900);
 const columns = Array.from({ length: 18 }, (_, i) => 'SyntheticColumn' + i);
+const apiHref = 'https://docs.example.invalid/api/render_(task)/options';
 const table = ['| ' + columns.join(' | ') + ' |', '| ' + columns.map(() => '---').join(' | ') + ' |',
   '| ' + ['[Fixture nested link](https://fixture.invalid)', ...columns.slice(1)].join(' | ') + ' |'].join('\n');
 const markdown = ['### Synthetic Heading', '', '```ts', code, '```', '',
-  '```text', 'short fence', '```', '', table, '', '| A | B |', '| -- | -- |', '| [Short nested link](https://fixture.invalid) | C |',
+  '```text', 'short fence', '```', '', table, '', '| A | B |', '| -- | -- |', '| [Short nested link](https://fixture.invalid) | C |', `| [API *reference*](${apiHref}) | C |`,
   '', '###### Last heading'].join('\n');
 const testOutput = Array.from({ length: 120 }, (_, i) => String(i) + ': ' + 'W'.repeat(1100)).join('\n');
 const preMetrics = el => ({ width: el.clientWidth, scrollWidth: el.scrollWidth, height: el.clientHeight,
@@ -92,6 +93,12 @@ export async function exerciseMarkdownReading(browser, { url, projectRoot }, { l
       const shortTable=region(zh?'阅读第 1 条回复中的第 2 个表格':'Read table 2 in reply 1');
       assert.equal((await metrics(shortTable)).tabIndex,-1);
       await page.keyboard.press('Tab');await focused(page,shortTable.getByRole('link',{name:'Short nested link',exact:true}));
+      const apiLink = shortTable.getByRole('link', { name: 'API reference', exact: true });
+      await page.keyboard.press('Tab');await focused(page,apiLink);
+      assert.equal(await apiLink.getAttribute('href'), apiHref);
+      assert.equal(await apiLink.locator('em').textContent(), 'reference');
+      assert.equal(await apiLink.locator('..').textContent(), 'API reference');
+      assert((await apiLink.ariaSnapshot()).includes(apiHref));
       // Reading ownership must not suppress the user's global key everywhere.
       await copy(1).focus();await page.keyboard.press('ArrowRight');await search.waitFor();
       await page.keyboard.press('Escape');await search.waitFor({state:'hidden'});

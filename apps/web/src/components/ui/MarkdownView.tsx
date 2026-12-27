@@ -5,6 +5,7 @@ import { useI18n } from '../../subsystems/i18n';
 import { ActionButton } from './ActionButton';
 import { ScrollableReadingRegion } from './ScrollableReadingRegion';
 
+import { inlineLinkReader } from './markdown-link';
 import { parseMarkdownBlocks } from './markdown-blocks';
 
 /** Retain the existing lightweight emphasis/link dialect, but parse code
@@ -12,7 +13,8 @@ import { parseMarkdownBlocks } from './markdown-blocks';
  * code. A table's escaped pipe has already been unescaped by the row lexer. */
 function renderInline(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRe = /\\[!-/:-@[-`{-~]|`+|\*\*[^*\n]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*/g;
+  const tokenRe = /\\[!-/:-@[-`{-~]|`+|\*\*[^*\n]+\*\*|\[|\*[^*\n]+\*/g;
+  const readLink = inlineLinkReader(text);
   const codeRuns = new Map<number, number[]>();
   for (const match of text.matchAll(/`+/g)) {
     const length = match[0].length;
@@ -38,8 +40,10 @@ function renderInline(text: string): ReactNode[] {
   let key = 0;
 
   while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIdx) nodes.push(<Fragment key={key++}>{text.slice(lastIdx, match.index)}</Fragment>);
     const token = match[0]!;
+    const link = token === '[' ? readLink(match.index) : undefined;
+    if (token === '[' && !link) continue; // unmatched punctuation stays ordinary text
+    if (match.index > lastIdx) nodes.push(<Fragment key={key++}>{text.slice(lastIdx, match.index)}</Fragment>);
     lastIdx = match.index + token.length;
     if (token.startsWith('\\')) {
       nodes.push(<Fragment key={key++}>{token.slice(1)}</Fragment>);
@@ -64,18 +68,14 @@ function renderInline(text: string): ReactNode[] {
           {renderInline(token.slice(2, -2))}
         </strong>,
       );
-    } else if (token.startsWith('[') && token.endsWith(')')) {
-      const m = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
-      if (m) {
-        nodes.push(
-          <a key={key++} href={m[2]} target="_blank" rel="noopener noreferrer"
-            className="text-[var(--accent)] underline underline-offset-2 hover:opacity-85">
-            {renderInline(m[1]!)}
-          </a>,
-        );
-      } else {
-        nodes.push(<Fragment key={key++}>{token}</Fragment>);
-      }
+    } else if (link) {
+      lastIdx = tokenRe.lastIndex = link.end;
+      nodes.push(
+        <a key={key++} href={link.href} target="_blank" rel="noopener noreferrer"
+          className="text-[var(--accent)] underline underline-offset-2 hover:opacity-85">
+          {renderInline(link.label)}
+        </a>,
+      );
     } else if (token.startsWith('*') && token.endsWith('*')) {
       nodes.push(<em key={key++} className="italic">{renderInline(token.slice(1, -1))}</em>);
     }

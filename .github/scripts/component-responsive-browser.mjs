@@ -134,6 +134,14 @@ export async function exerciseWinningShortcutPresentation(page) {
     assert(logicalChord(aria, expected), 'sidebar did not advertise its real available ' + expected + ' keyboard chord: ' + aria);
     if (other) assert(!logicalChord(aria, other), 'sidebar advertises shadowed ' + other + ' keyboard chord');
     const tooltip = page.locator('[role="tooltip"]').filter({ hasText: /Collapse sidebar/i });
+    // Escape may restore keyboard focus to Collapse. Its focus tooltip is
+    // independent of hover: move both pointer and keyboard focus off first.
+    await page.mouse.move(840, 240);
+    if (await collapse.evaluate(el => el.matches(':focus'))) {
+      await page.keyboard.press('Tab');
+      assert(!(await collapse.evaluate(el => el.matches(':focus'))), 'Tab did not leave Collapse sidebar');
+    }
+    await tooltip.waitFor({ state: 'hidden' });
     await collapse.hover();
     await tooltip.waitFor();
     const tip = (await tooltip.textContent()) ?? '';
