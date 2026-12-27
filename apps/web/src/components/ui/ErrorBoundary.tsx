@@ -25,10 +25,10 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div className="flex h-screen w-screen flex-col items-center justify-center bg-[var(--bg-app)] p-6 text-center">
-          <p className="text-[14px] font-medium text-[var(--text-primary)]">
+          <p className="text-ui-14px font-medium text-[var(--text-primary)]">
             界面渲染出现异常
           </p>
-          <p className="mt-1 max-w-[420px] font-mono text-[12px] text-[var(--text-muted)]">
+          <p className="mt-1 max-w-[420px] font-mono text-ui-12px text-[var(--text-muted)]">
             {this.state.message}
           </p>
           <Button

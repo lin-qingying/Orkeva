@@ -102,6 +102,26 @@ export function openSqliteDatabase(): { db: DatabaseSync; dbPath: string; dataDi
   `);
 
   // Non-destructive schema migrations for existing databases
+  const projectCols = new Set((db.prepare('PRAGMA table_info(projects)').all() as unknown as { name: string }[]).map(column => column.name));
+  if (!projectCols.has('canonical_path')) db.exec('ALTER TABLE projects ADD COLUMN canonical_path TEXT NULL;');
+  if (!projectCols.has('directory_identity')) db.exec('ALTER TABLE projects ADD COLUMN directory_identity TEXT NULL;');
+  // Freeze the registered root independently of the mutable alias lookup index.
+  if (!projectCols.has('attachment_root_path') || !projectCols.has('attachment_root_identity')) {
+    db.exec('BEGIN');
+    try {
+      if (!projectCols.has('attachment_root_path')) db.exec('ALTER TABLE projects ADD COLUMN attachment_root_path TEXT NULL');
+      if (!projectCols.has('attachment_root_identity')) db.exec('ALTER TABLE projects ADD COLUMN attachment_root_identity TEXT NULL');
+      db.exec('UPDATE projects SET attachment_root_path = canonical_path, attachment_root_identity = directory_identity WHERE attachment_root_path IS NULL AND canonical_path IS NOT NULL');
+      db.exec('COMMIT');
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_projects_canonical_path ON projects(canonical_path);
+    CREATE INDEX IF NOT EXISTS idx_projects_directory_identity ON projects(directory_identity);
+    CREATE INDEX IF NOT EXISTS idx_projects_path_case ON projects(repo_path COLLATE NOCASE);
+    CREATE INDEX IF NOT EXISTS idx_projects_unindexed ON projects(id) WHERE canonical_path IS NULL;
+  `);
+
   const graphCols = db
     .prepare('PRAGMA table_info(graphs)')
     .all() as unknown as Array<{ name: string }>;

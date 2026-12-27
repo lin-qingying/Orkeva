@@ -51,7 +51,7 @@ export function GroupNode({ node, highlightState }: Props) {
         }}
       />
       <OmniHandles />
-      <div className="flex items-center gap-1.5 px-3.5 py-2 text-[11.5px] font-medium text-[var(--text-secondary)]">
+      <div className="flex items-center gap-1.5 px-3.5 py-2 text-ui-11-5px font-medium text-[var(--text-secondary)]">
         <Box className="h-3.5 w-3.5 text-[var(--text-muted)]" />
         <span className="truncate">{node.title}</span>
       </div>

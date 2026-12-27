@@ -1,8 +1,14 @@
+import type { DatabaseExecutionExpectation } from '@orkeva/shared';
 import { sessionFetch } from './local-session';
+import { readMcpCatalogSnapshot } from './mcp-tool-catalog';
+import { readStorageOverview, readStorageCleanup, readStorageFolderOpen, type DisposableStorageCategory } from './storage-snapshot';
 import { reviewDocumentStartError } from './review-document-start-error';
-import { WorkspaceNativePickerResponseSchema } from '@orkeva/shared';
+import {
+  CHAT_TASK_INSTANCE_CHANGED, CHAT_TURN_CANCELLED, ModelPricingMutationResponseSchema, ProviderRateMutationResponseSchema, WorkspaceNativePickerResponseSchema,
+} from '@orkeva/shared';
 import type {
   AppSettings,
+  AbortChatMessageRequest,
   ArtifactEntity,
   CatalogStatus,
   ChatHistorySnapshot,
@@ -10,7 +16,6 @@ import type {
   CreateProjectRequest,
   CreateTaskRequest,
   DecisionState,
-  DiskStorageOverview,
   EdgeKind,
   EdgePayloadMode,
   GraphEdge,
@@ -19,6 +24,8 @@ import type {
   ModelLimits,
   ModelModalities,
   ModelPricing,
+  ModelPricingMutationRequest,
+  ModelPricingMutationResponse,
   ModelReasoningConfig,
   NetworkProbeResult,
   NetworkSettings,
@@ -30,10 +37,10 @@ import type {
   ProviderConfig,
   ProviderPreset,
   ProviderProbeResult,
+  ProviderRateMutationRequest,
   RegenerateChatMessageRequest,
   SendChatMessageRequest,
   SetReviewDocumentInputRequest,
-  StorageCategoryId,
   TaskDetailResponse,
   TaskSummary,
   ToolNodeConfig,
@@ -48,9 +55,47 @@ import type {
 } from '@orkeva/shared';
 
 export class LockedReviewEdgeConflict extends Error {}
+export class CanvasEdgeGraphChanged extends Error {}
+const apiPricingFailureReasons = [
+  'pricing_conflict', 'catalog_pricing_unavailable', 'model_pricing_not_found', 'invalid_model_pricing',
+] as const;
+type ApiPricingFailureReason = typeof apiPricingFailureReasons[number];
+
+export class ModelPricingMutationError extends Error {
+  constructor(
+    readonly reason: ApiPricingFailureReason | 'pricing_in_progress',
+    message: string,
+    readonly current?: ModelPricingMutationResponse,
+  ) {
+    super(message);
+    this.name = 'ModelPricingMutationError';
+  }
+}
+
+export class ProviderRateConflict extends Error {
+  constructor(message: string, readonly priceRate: number) {
+    super(message);
+    this.name = 'ProviderRateConflict';
+  }
+}
+
+export class ChatTaskInstanceChangedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ChatTaskInstanceChangedError';
+  }
+}
+
+export class ChatTurnCancelledError extends Error {}
+
+/** Generic HTTP rejection retains its status for read-state recovery. */
+export class ApiRequestError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
 export type OrdinaryEdgeHistoryScope = { graphId: string; graphCreatedAt: number };
 
-async function request<T>(url: string, init?: RequestInit, reviewStart = false): Promise<T> {
+async function request<T>(url: string, init?: RequestInit, reviewStart = false, preserveStatus = false): Promise<T> {
   const res = await sessionFetch(url, {
     ...init,
     headers: {
@@ -65,7 +110,19 @@ async function request<T>(url: string, init?: RequestInit, reviewStart = false):
     if (res.status === 409 && data?.code === 'locked-review-edge-changed') {
       throw new LockedReviewEdgeConflict(data.error);
     }
-    throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+    const message = typeof data?.error === 'string' ? data.error : `Request failed (${res.status})`;
+    if (res.status === 409 && data?.code === 'canvas-edge-graph-changed') throw new CanvasEdgeGraphChanged(message);
+    if (res.status === 409 && data?.code === CHAT_TASK_INSTANCE_CHANGED) throw new ChatTaskInstanceChangedError(message);
+    if (res.status === 409 && data?.code === CHAT_TURN_CANCELLED) throw new ChatTurnCancelledError(message);
+    if (res.status === 409 && data?.code === 'provider_rate_conflict') {
+      const current = ProviderRateMutationResponseSchema.safeParse(data.current);
+      if (current.success) throw new ProviderRateConflict(message, current.data.priceRate);
+    }
+    if (apiPricingFailureReasons.includes(data?.code)) {
+      const current = ModelPricingMutationResponseSchema.safeParse(data.current);
+      throw new ModelPricingMutationError(data.code, message, current.success ? current.data : undefined);
+    }
+    throw preserveStatus ? new ApiRequestError(message, res.status) : new Error(message);
   }
   return data as T;
 }
@@ -79,9 +136,9 @@ export const apiClient = {
 
   // Projects
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
-  getProject: (id: string) => request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`),
+  getProject: (id: string) => request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, undefined, false, true),
   createProject: (body: CreateProjectRequest) =>
-    request<{ project: Project }>('/api/projects', {
+    request<unknown>('/api/projects', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -98,9 +155,9 @@ export const apiClient = {
     request<{ files: string[] }>(
       `/api/projects/${encodeURIComponent(id)}/files?q=${encodeURIComponent(query)}`,
     ),
-  getProjectFileContent: (id: string, relPath: string) =>
-    request<{ path: string; content: string }>(
-      `/api/projects/${encodeURIComponent(id)}/file-content?path=${encodeURIComponent(relPath)}`,
+  getProjectFileContent: (id: string, relPath: string, expectedProjectCreatedAt?: number) =>
+    request<{ path: string; content: string; truncated?: boolean }>(
+      `/api/projects/${encodeURIComponent(id)}/file-content?path=${encodeURIComponent(relPath)}${expectedProjectCreatedAt === undefined ? '' : '&expectedProjectCreatedAt=' + expectedProjectCreatedAt}`,
     ),
   getProjectGitChanges: (id: string) =>
     request<{ changes: WorkspaceGitFileChange[]; diff: string }>(
@@ -147,16 +204,19 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
 
   // Conversational Orchestrator
+  getChatActivity: (taskId: string) => request<unknown>(`/api/tasks/${encodeURIComponent(taskId)}/messages/activity`),
+  getChatAttachmentPreview: (ref: { taskId: string; expectedTaskCreatedAt: number; messageId: string; index: number }) =>
+    request<{ path: string; content: string; truncated?: boolean }>(`/api/tasks/${encodeURIComponent(ref.taskId)}/messages/${encodeURIComponent(ref.messageId)}/attachments/${ref.index}?expectedTaskCreatedAt=${ref.expectedTaskCreatedAt}`),
   getChatHistory: (taskId: string) =>
     request<ChatHistorySnapshot>(`/api/tasks/${encodeURIComponent(taskId)}/messages`),
   sendChatMessage: (taskId: string, body: SendChatMessageRequest) =>
-    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }>(
+    request<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number; cancelled?: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/messages`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  abortChatMessage: (taskId: string) =>
-    request<{ ok: boolean }>(`/api/tasks/${encodeURIComponent(taskId)}/messages/abort`, {
-      method: 'POST',
+  abortChatMessage: (taskId: string, body: AbortChatMessageRequest) =>
+    request<unknown>(`/api/tasks/${encodeURIComponent(taskId)}/messages/abort`, {
+      method: 'POST', body: JSON.stringify(body),
     }),
   regenerateChatMessage: (
     taskId: string,
@@ -206,10 +266,11 @@ export const apiClient = {
     target: string,
     payloadMode: EdgePayloadMode = 'summary',
     edgeKind: EdgeKind = 'context',
+    options?: { label?: string; enabled?: boolean; expectedGraph?: OrdinaryEdgeHistoryScope },
   ) =>
     request<{ edge: GraphEdge }>(`/api/tasks/${encodeURIComponent(taskId)}/edges`, {
       method: 'POST',
-      body: JSON.stringify({ source, target, payloadMode, edgeKind }),
+      body: JSON.stringify({ source, target, payloadMode, edgeKind, ...options }),
     }),
   updateEdge: (
     taskId: string,
@@ -220,9 +281,10 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     ),
-  deleteEdge: (taskId: string, edgeId: string, history?: OrdinaryEdgeHistoryScope) => {
-    const query = history ? `?${new URLSearchParams({ history: 'unlocked', graphId: history.graphId,
-      graphCreatedAt: String(history.graphCreatedAt) })}` : '';
+  deleteEdge: (taskId: string, edgeId: string, history?: OrdinaryEdgeHistoryScope, expectedGraph?: OrdinaryEdgeHistoryScope) => {
+    const scope = history ?? expectedGraph;
+    const query = scope ? `?${new URLSearchParams({ ...(history ? { history: 'unlocked' } : {}), graphId: scope.graphId,
+      graphCreatedAt: String(scope.graphCreatedAt) })}` : '';
     return request<{ ok: boolean; lockedReviewUndo?: string | null }>(
       `/api/tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}${query}`, { method: 'DELETE' },
     );
@@ -281,6 +343,7 @@ export const apiClient = {
       inheritGoal?: boolean;
       collapsed?: boolean;
       toolConfig?: ToolNodeConfig;
+      expectedDatabase?: DatabaseExecutionExpectation;
       groupSize?: { width: number; height: number };
     },
   ) =>
@@ -307,15 +370,15 @@ export const apiClient = {
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/decision`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  runToolNode: (taskId: string, nodeId: string, toolConfigPatch?: Partial<ToolNodeConfig>) =>
+  runToolNode: (taskId: string, nodeId: string, toolConfigPatch?: Partial<ToolNodeConfig> & { expectedDatabase?: DatabaseExecutionExpectation }) =>
     request<{ snapshot: ToolNodeSnapshot }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/run`,
       { method: 'POST', body: JSON.stringify(toolConfigPatch ?? {}) },
     ),
-  sendToolInput: (taskId: string, nodeId: string, data: string) =>
+  sendToolInput: (taskId: string, nodeId: string, sessionId: string, data: string) =>
     request<{ ok: boolean }>(
       `/api/tasks/${encodeURIComponent(taskId)}/nodes/${encodeURIComponent(nodeId)}/tool/input`,
-      { method: 'POST', body: JSON.stringify({ data }) },
+      { method: 'POST', body: JSON.stringify({ sessionId, data }) },
     ),
   stopToolNode: (taskId: string, nodeId: string) =>
     request<{ ok: boolean; snapshot?: ToolNodeSnapshot }>(
@@ -342,6 +405,7 @@ export const apiClient = {
     taskId: string,
     parentNodeId: string,
     body: {
+      expectedBrowserObservationId?: string;
       title: string;
       prompt?: string;
       type: NodeType;
@@ -387,11 +451,21 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  updateProvider: (id: string, patch: Partial<ProviderConfig>) =>
+  updateProvider: (id: string, patch: Partial<ProviderConfig>, preserveModelPricing?: true) =>
     request<{ provider: ProviderConfig }>(`/api/providers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(preserveModelPricing ? { ...patch, preserveModelPricing } : patch),
     }),
+  patchProviderRate: (id: string, input: ProviderRateMutationRequest) =>
+    request<unknown>(`/api/providers/${encodeURIComponent(id)}/price-rate`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(data => ProviderRateMutationResponseSchema.parse(data)),
+  patchModelPricing: (id: string, input: ModelPricingMutationRequest) =>
+    request<unknown>(`/api/providers/${encodeURIComponent(id)}/model-pricing`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }).then(data => ModelPricingMutationResponseSchema.parse(data)),
   deleteProvider: (id: string) =>
     request<{ ok: boolean }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   fetchProviderModels: (id: string, override?: Partial<ProviderConfig>) =>
@@ -430,56 +504,18 @@ export const apiClient = {
       }`,
     ),
 
-  // Built-in & External MCP Tools Catalog
+  // Both reads and deliberate reconnects publish the same complete catalog.
   listBuiltinTools: () =>
-    request<{
-      tools: Array<{
-        name: string;
-        category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
-        permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
-        description: string;
-        descriptionZh: string;
-        source?: 'builtin' | 'mcp';
-        serverName?: string;
-      }>;
-      mcpServers?: Array<{
-        id: string;
-        name: string;
-        enabled: boolean;
-        status: 'connected' | 'connecting' | 'disconnected' | 'error';
-        toolCount: number;
-        tools: string[];
-        error?: string;
-      }>;
-    }>('/api/tools'),
+    request<unknown>('/api/tools').then(readMcpCatalogSnapshot),
   reloadMcpServers: () =>
-    request<{
-      tools: Array<{
-        name: string;
-        category: 'filesystem' | 'search' | 'edit' | 'git' | 'runtime' | 'graph' | 'mcp';
-        permission: 'read' | 'write' | 'execute' | 'network' | 'graph';
-        description: string;
-        descriptionZh: string;
-        source?: 'builtin' | 'mcp';
-        serverName?: string;
-      }>;
-      mcpServers: Array<{
-        id: string;
-        name: string;
-        enabled: boolean;
-        status: 'connected' | 'connecting' | 'disconnected' | 'error';
-        toolCount: number;
-        tools: string[];
-        error?: string;
-      }>;
-    }>('/api/tools/mcp/reload', { method: 'POST' }),
+    request<unknown>('/api/tools/mcp/reload', { method: 'POST' }).then(readMcpCatalogSnapshot),
 
   // Real Disk Storage Overview & Cleanup
-  getStorageOverview: () => request<{ storage: DiskStorageOverview }>('/api/storage/overview'),
-  cleanStorageCategory: (category: StorageCategoryId) =>
-    request<{ freedBytes: number; overview: DiskStorageOverview }>(
+  getStorageOverview: () => request<unknown>('/api/storage/overview').then(readStorageOverview),
+  cleanStorageCategory: (category: DisposableStorageCategory) =>
+    request<unknown>(
       `/api/storage/clean/${encodeURIComponent(category)}`,
       { method: 'POST' },
-    ),
-  openStorageFolder: () => request<{ ok: boolean }>('/api/storage/open-folder', { method: 'POST' }),
+    ).then(readStorageCleanup),
+  openStorageFolder: () => request<unknown>('/api/storage/open-folder', { method: 'POST' }).then(readStorageFolderOpen),
 };

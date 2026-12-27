@@ -74,7 +74,13 @@ describe('add local project with the internal picker', () => {
     expect(html).toContain('value="' + path + '"');
     expect(html).toMatch(/<input[^>]*readOnly=""/);
     expect(html).toMatch(/<input[^>]*data-dialog-initial-focus=""[^>]*placeholder="Defaults to folder name"/);
-    expect(html).toMatch(/<button type="button"[^>]*>.*Choose folder…<\/button>/);
+    const chooseButtons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+      .filter(([, attrs]) => attrs?.includes('data-tooltip-content="Choose folder…"'));
+    expect(chooseButtons).toHaveLength(1);
+    const [, attributes, contents] = chooseButtons[0]!;
+    expect(attributes).toContain('type="button"');
+    expect(contents?.replace(/<[^>]+>/g, '')).toBe('Choose folder…');
+    expect(contents).toMatch(/<span\b[^>]*aria-hidden="true"[^>]*><svg\b/);
     expect(html.match(/<button type="submit"[^>]*>/)?.[0]).not.toContain(' disabled=""');
   });
 });

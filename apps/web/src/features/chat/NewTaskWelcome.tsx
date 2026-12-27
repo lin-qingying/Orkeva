@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ToolNodeKind } from '@orkeva/shared';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { TaskSummary, ToolNodeKind } from '@orkeva/shared';
 import {
   Compass,
   FileDiff,
@@ -7,19 +7,31 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { OrkevaMark } from '../../components/ui/OrkevaMark';
-import { apiClient } from '../../services/api-client';
+import { useTrackedState } from '../../components/ui/use-tracked-state';
+import { apiClient, ChatTaskInstanceChangedError } from '../../services/api-client';
+import { markChatTaskInstanceConflict } from './chat-task-instance-conflict';
 import { useGraphStore } from '../../stores/graphStore';
-import { useLayoutStore } from '../../stores/layoutStore';
+import { useLayoutStore, type MainRoute } from '../../stores/layoutStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useI18n } from '../../subsystems/i18n';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { useProjectRegistrationStore } from '../../stores/projectRegistrationStore';
-import { RichComposer, type ComposerSubmitPayload } from './RichComposer';
+import { RichComposer, type ComposerSubmitPayload, type ComposerSubmission } from './RichComposer';
+import { captureOrdinarySend, sendOrdinaryChat, type OrdinaryRetry } from './ordinary-send';
 import { spawnToolNodeOnTask } from './spawnToolNode';
+import { sameToolReturnSurface } from '../canvas/tool-workbench-session';
+import { captureCanvasTaskVisit, isCurrentCanvasTaskVisit } from '../canvas/canvas-task-visit';
 
-export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string | null }) {
+type WelcomeOpening = Readonly<{
+  kind: 'canvas' | 'tool' | 'submit';
+  route: Extract<MainRoute, { kind: 'new_task' }>;
+  projectId: string;
+}>;
+
+export function NewTaskWelcome() {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -28,129 +40,221 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   const openTask = useGraphStore((s) => s.openTask);
   const setSendingMessage = useGraphStore((s) => s.setSendingMessage);
   const setForceCanvasTask = useGraphStore((s) => s.setForceCanvasTask);
-  const selectNode = useGraphStore((s) => s.selectNode);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
   const setRoute = useLayoutStore((s) => s.setRoute);
+  const route = useLayoutStore(s => s.route);
 
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(initialProjectId ?? null);
+  const [pendingOpening, setPendingOpening, openingAttempt] = useTrackedState<WelcomeOpening | null>(null);
+  const mounted = useRef(false);
   const [registrationOwner] = useState(() => Symbol('new-task-composer'));
   const [draftInject, setDraftInject] = useState<{ text: string; seq: number } | null>(null);
-  const submittingRef = useRef(false);
 
-  useEffect(() => {
-    setSelectedProjectId(initialProjectId ?? null);
-  }, [initialProjectId]);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const selectProject = (id: string | null) => {
+    const current = useLayoutStore.getState();
+    if (!mounted.current || current.route.kind !== 'new_task' || current.route.projectId === id) return;
+    setPendingOpening(null);
+    current.selectWelcomeProject(id);
+  };
 
   useEffect(() => () => {
     useProjectRegistrationStore.getState().dismissScope(registrationOwner);
   }, [registrationOwner]);
 
-  const effectiveProjectId = selectedProjectId;
+  const effectiveProjectId = route.kind === 'new_task' ? route.projectId : null;
   const activeProject = projects.find((p) => p.id === effectiveProjectId);
   const dirtyCount = activeProject?.gitStatus?.dirtyCount ?? 0;
 
-  const ensureProject = () => {
-    if (effectiveProjectId) return true;
-    notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error' });
-    return false;
-  };
+  const ownsWelcome = (attempt: WelcomeOpening) => mounted.current && openingAttempt.current === attempt &&
+    useLayoutStore.getState().route === attempt.route;
 
-  const handleOpenBlankCanvas = async () => {
-    if (!ensureProject()) return;
-    try {
-      const task = await createTask({
-        projectId: effectiveProjectId,
-        title: isZh ? '自由画布' : 'Blank canvas',
-      });
-      setForceCanvasTask(task.id);
-      setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to open canvas', { kind: 'error' });
+  // One live Welcome visit owns creation across all entry points. Selecting a
+  // different project, changing routes (including A→B→A), or unmounting
+  // invalidates its authority to issue a follow-up or navigate.
+  const beginOpening = (kind: WelcomeOpening['kind']): WelcomeOpening | null => {
+    const openingRoute = useLayoutStore.getState().route;
+    if (!mounted.current || openingRoute.kind !== 'new_task') return null;
+    const projectId = openingRoute.projectId;
+    if (!projectId) {
+      notify(isZh ? '请先选择项目' : 'Select a project first', { kind: 'error', announce: true });
+      return null;
     }
+    if (openingAttempt.current && ownsWelcome(openingAttempt.current)) return null;
+    const attempt: WelcomeOpening = { kind, route: openingRoute, projectId };
+    setPendingOpening(attempt);
+    return attempt;
   };
+  const finishOpening = (attempt: WelcomeOpening) => {
+    if (mounted.current && openingAttempt.current === attempt) setPendingOpening(null);
+  };
+  const validTask = (task: TaskSummary, projectId: string) => Boolean(task?.id?.trim() &&
+    task.projectId === projectId && Number.isFinite(task.createdAt));
 
-  const handleSpawnToolNode = async (toolKind: ToolNodeKind) => {
-    if (!ensureProject()) return;
+  const openingBusy = pendingOpening !== null && pendingOpening.route === route && pendingOpening.projectId === effectiveProjectId;
+  const blankBusy = openingBusy && pendingOpening.kind === 'canvas';
+  const openCanvasLabel = isZh ? '打开活图画布' : 'Open canvas';
+
+  const openWorkspace = async (attempt: WelcomeOpening, toolKind?: ToolNodeKind) => {
+    const { projectId } = attempt;
+    let destination: { route: Extract<MainRoute, { kind: 'task' }>; task: TaskSummary; visit: number } | null = null;
+    const ownsDestination = (requireLoaded: boolean) => {
+      if (!destination || useLayoutStore.getState().route !== destination.route) return false;
+      const current = useGraphStore.getState();
+      const record = current.activeTask;
+      return current.activeTaskId === destination.task.id && current.getTaskVisit() === destination.visit &&
+        (!record || record.createdAt === destination.task.createdAt && record.projectId === projectId) &&
+        (!requireLoaded || (!current.loadingTask && Boolean(record)));
+    };
+    const taskStillExists = (task: TaskSummary) => useTaskStore.getState().tasks.some(record =>
+      record.id === task.id && record.createdAt === task.createdAt && record.projectId === projectId && !record.archived);
     try {
-      const task = await createTask({
-        projectId: effectiveProjectId,
-        title: isZh ? '工具工作台' : 'Tool workbench',
-      });
-      const node = await spawnToolNodeOnTask(task.id, toolKind, isZh);
+      if (!ownsWelcome(attempt)) return;
+      const task = await createTask({ projectId, title: toolKind
+        ? (isZh ? '工具工作台' : 'Tool workbench') : (isZh ? '自由画布' : 'Blank canvas') });
+      // A confirmed task remains in the sidebar. A retired Welcome must not
+      // append a tool to it, select it, or disturb the newer view.
+      if (!ownsWelcome(attempt)) return;
+      if (!validTask(task, projectId) || !taskStillExists(task)) throw new Error('Unconfirmed task identity');
+      const node = toolKind ? await spawnToolNodeOnTask(task.id, toolKind, isZh) : null;
+      if (!ownsWelcome(attempt)) return;
+      if (!taskStillExists(task) || (toolKind && (!node?.id?.trim() || node.type !== 'tool' || node.toolConfig?.toolKind !== toolKind))) {
+        throw new Error('Unconfirmed tool target');
+      }
       setForceCanvasTask(task.id);
-      setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id);
-      selectNode(node.id);
-      openToolWorkbench(node.id);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to open tool node', { kind: 'error' });
-    }
+      const route = { kind: 'task', taskId: task.id } as const;
+      setRoute(route);
+      if (useLayoutStore.getState().route !== route) return;
+      const opened = openTask(task.id, task.createdAt);
+      destination = { route, task, visit: useGraphStore.getState().getTaskVisit() };
+      await opened;
+      if (!ownsDestination(true)) {
+        if (ownsDestination(false)) throw new Error('Unconfirmed task detail');
+        return;
+      }
+      if (node && toolKind) {
+        const current = useGraphStore.getState();
+        const confirmed = current.graph?.taskId === task.id && current.graph.nodes.find(item => item.id === node.id &&
+          item.type === 'tool' && item.toolConfig?.toolKind === toolKind);
+        const graphVisit = captureCanvasTaskVisit(current);
+        if (!confirmed || !graphVisit) throw new Error('Unconfirmed tool detail');
+        // A direct tool command opens its workbench, not a second inspector
+        // behind it. Do not replace a surface the user has already opened.
+        if (current.selectedNodeId || current.selectedEdgeId || current.boxMoveSelection ||
+            current.reviewInputInspection || current.nodeComposerRequest || current.activeToolWorkbenchNodeId) return;
+        const latest = useGraphStore.getState();
+        if (ownsDestination(true) && isCurrentCanvasTaskVisit(graphVisit, latest) && sameToolReturnSurface(current, latest) &&
+            !latest.nodeComposerRequest &&
+            latest.graph?.nodes.some(item => item.id === confirmed.id && item.type === 'tool' && item.toolConfig?.toolKind === toolKind)) {
+          openToolWorkbench(node.id);
+        }
+      }
+    } catch {
+      if (ownsWelcome(attempt) || ownsDestination(false)) {
+        notify(toolKind ? (isZh ? '无法打开工具工作台' : 'Could not open tool workbench')
+          : (isZh ? '无法打开活图画布' : 'Could not open canvas'), { kind: 'error', announce: true });
+      }
+    } finally { finishOpening(attempt); }
+  };
+  const handleOpenBlankCanvas = () => {
+    const attempt = beginOpening('canvas');
+    if (!attempt) return false;
+    void openWorkspace(attempt);
+    return true;
+  };
+  const handleSpawnToolNode = (toolKind: ToolNodeKind) => {
+    const attempt = beginOpening('tool');
+    if (!attempt) return false;
+    void openWorkspace(attempt, toolKind);
+    return true;
   };
 
-  const handleSubmit = async (payload: ComposerSubmitPayload) => {
-    if (submittingRef.current || !ensureProject()) return;
-    submittingRef.current = true;
-    setSendingMessage(true);
+  const handleSubmit = async (payload: ComposerSubmitPayload, submission: ComposerSubmission) => {
+    const attempt = beginOpening('submit');
+    if (!attempt) return false;
+    const { projectId } = attempt;
     try {
-      const task = await createTask({
-        projectId: effectiveProjectId,
-        model: payload.model,
-      });
-
-      // Persist any pasted dataUrl images onto the new task's local asset store
-      const hydratedAttachments = await Promise.all(
-        payload.attachments.map(async (att) => {
+      const task = await createTask({ projectId, model: payload.model });
+      if (!validTask(task, projectId)) {
+        if (ownsWelcome(attempt)) notify(isZh ? '无法确认新任务。草稿尚未发送。' : 'The new task could not be confirmed. Your draft has not been sent.', { kind: 'error', announce: true });
+        return false;
+      }
+      // A completed create belongs to its exact task even after navigation.
+      // The retired welcome may not open the task or begin a second request.
+      const activeWelcome = ownsWelcome(attempt);
+      const handoff = submission.transferToTask(task, activeWelcome);
+      if (!handoff) {
+        if (activeWelcome) notify(isZh ? '未能移交草稿。未发送消息。' : 'Could not transfer the draft. No message was sent.', {kind:'error', announce:true});
+        return false;
+      }
+      if (!activeWelcome) return false;
+      // From this point, both the submitted snapshot and any newer authoring
+      // belong to the newly created task. Its shared draft lease survives docking,
+      // leaving and reopening, even if the original composer unmounts.
+      setForceCanvasTask(null);
+      setRoute({ kind: 'task', taskId: task.id });
+      const opened = openTask(task.id, task.createdAt);
+      const visit = useGraphStore.getState().getTaskVisit();
+      const ownsTaskVisit = () => {
+        const route = useLayoutStore.getState().route;
+        const now = useGraphStore.getState();
+        return route.kind === 'task' && route.taskId === task.id && now.activeTaskId === task.id &&
+          now.activeTask?.createdAt === task.createdAt && now.getTaskVisit() === visit && !now.loadingTask;
+      };
+      const ownsTask = () => ownsTaskVisit() && useGraphStore.getState().activeTask?.projectId === projectId;
+      let attempted = false, accepted = false;
+      let retry: OrdinaryRetry | undefined;
+      try {
+        await opened;
+        if (!ownsTask()) return true; // transferred, not sent
+        setSendingMessage(true);
+        const hydratedAttachments = await Promise.all(payload.attachments.map(async att => {
           if (att.kind === 'image' && att.assetUrl?.startsWith('data:')) {
             try {
               const { asset } = await apiClient.uploadTaskAsset(task.id, {
-                dataUrl: att.assetUrl,
-                fileName: att.label,
-                mimeType: att.mimeType,
+                dataUrl: att.assetUrl, fileName: att.label, mimeType: att.mimeType,
               });
               return { ...att, value: asset.assetUrl, assetUrl: asset.assetUrl };
-            } catch {
-              return att;
-            }
+            } catch { return att; }
           }
           return att;
-        }),
-      );
-
-      setForceCanvasTask(null);
-      setRoute({ kind: 'task', taskId: task.id });
-      await openTask(task.id);
-      setSendingMessage(true);
-      try {
-        const res = await apiClient.sendChatMessage(task.id, {
-          content: payload.content,
-          model: payload.model,
-          reasoningEffort: payload.reasoningEffort,
-          executionMode: payload.executionMode,
-          modeHint: payload.modeHint,
-          attachments: hydratedAttachments,
-          selectedNodeId: null,
-        });
-        if (useGraphStore.getState().activeTaskId === task.id && res.messages) {
-          useGraphStore.getState().replaceMessages(res.messages);
+        }));
+        if (!ownsTask()) return true;
+        const scope = captureOrdinarySend(useGraphStore.getState());
+        if (!scope || !ownsTask()) return true;
+        attempted = true;
+        const result = await sendOrdinaryChat(scope, {
+          ...payload, attachments: hydratedAttachments, selectedNodeId: null,
+        }, submission.retry);
+        accepted = result.accepted;
+        retry = result.retry;
+        if (ownsTask()) {
+          if (result.cancelled) notify(isZh ? '生成已取消。' : 'Generation was cancelled.', { kind: 'info', announce: true });
+          else if (!accepted) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+            : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
+          else if (result.recordedOnly) notify(isZh ? '消息已记录，回复尚未确认。请查看对话。'
+            : 'Your message was recorded; the reply is not confirmed. Check the conversation.', { kind: 'warning', announce: true });
+          else if (result.assistantMessage?.actionCards.length === 0 && /失败|尚未配置/.test(result.assistantMessage.content)) {
+            notify(result.assistantMessage.content, { kind: 'error', announce: true });
+          }
         }
-        if (
-          res.assistantMessage.actionCards.length === 0 &&
-          /失败|尚未配置/.test(res.assistantMessage.content)
-        ) {
-          notify(res.assistantMessage.content, { kind: 'error' });
-        }
+      } catch (err) {
+        if (err instanceof ChatTaskInstanceChangedError) markChatTaskInstanceConflict(task);
+        else if (ownsTask()) notify(isZh ? '消息未获确认，草稿已保留。请检查对话后重试。'
+          : 'The message was not confirmed. Your draft is retained; check the conversation before retrying.', { kind: 'error', announce: true });
       } finally {
-        if (useGraphStore.getState().activeTaskId === task.id) {
-          setSendingMessage(false);
-        }
+        handoff.finish(accepted, attempted, retry);
+        if (ownsTaskVisit()) setSendingMessage(false);
       }
-    } catch (err) {
-      setSendingMessage(false);
-      notify(err instanceof Error ? err.message : 'Failed to start task', { kind: 'error' });
-      throw err;
+      return true; // the original editor deliberately transferred its draft
+    } catch {
+      if (ownsWelcome(attempt)) notify(isZh ? '无法创建任务，草稿已保留。' : 'Could not create the task. Your draft is retained.', { kind: 'error', announce: true });
+      return false;
     } finally {
-      submittingRef.current = false;
+      finishOpening(attempt);
     }
   };
 
@@ -159,13 +263,13 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
   };
 
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center bg-[var(--bg-app)] px-6">
-      <div className="-mt-12 w-full max-w-[700px]">
+    <div className="@container/welcome flex h-full w-full flex-col items-center justify-center bg-[var(--bg-app)]">
+      <div className="-mt-12 w-[calc(100%-1rem)] max-w-[700px] @min-[360px]/welcome:w-[calc(100%-3rem)]">
         {/* Clean Centered Brand Title */}
         <div className="mb-7 flex flex-col items-center text-center">
           <div className="flex items-center gap-2.5">
             <OrkevaMark size={28} className="shrink-0" />
-            <h1 className="text-[26px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
+            <h1 className="text-ui-26px font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
               {isZh ? '今天想构建什么？' : 'What are we building today?'}
             </h1>
           </div>
@@ -175,18 +279,19 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
         <RichComposer
           size="hero"
           projectId={effectiveProjectId}
-          onProjectChange={setSelectedProjectId}
+          onProjectChange={selectProject}
           onAddProject={(trigger) => {
             useProjectRegistrationStore.getState().start({
               returnFocus: trigger,
-              scope: { owner: registrationOwner, onCreated: project => setSelectedProjectId(project.id) },
+              scope: { owner: registrationOwner, onCreated: project => selectProject(project.id) },
             });
           }}
           showProjectSelector
           showModeSelector
           externalDraft={draftInject}
-          onOpenCanvas={() => void handleOpenBlankCanvas()}
-          onSpawnToolNode={(kind) => void handleSpawnToolNode(kind)}
+          openingBusy={openingBusy}
+          onOpenCanvas={handleOpenBlankCanvas}
+          onSpawnToolNode={handleSpawnToolNode}
           onSubmit={handleSubmit}
           placeholder={
             isZh
@@ -198,7 +303,7 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
         {/* Quiet Monochrome Workspace Starter Pills */}
         <div className="mt-3.5 flex flex-wrap items-center justify-center gap-1.5">
           {dirtyCount > 0 && (
-            <button
+            <ActionButton label={isZh ? `审查改动 (${dirtyCount})` : `Review diff (${dirtyCount})`} variant="plain" icon={<FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
               type="button"
               onClick={() =>
                 injectPrompt(
@@ -207,16 +312,10 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                     : 'Review all uncommitted changes in this repository for bugs and edge cases.',
                 )
               }
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-            >
-              <FileDiff className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>
-                {isZh ? `审查改动 (${dirtyCount})` : `Review diff (${dirtyCount})`}
-              </span>
-            </button>
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
           )}
 
-          <button
+          <ActionButton label={isZh ? '梳理项目架构' : 'Explore codebase'} variant="plain" icon={<Compass className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
             onClick={() =>
               injectPrompt(
@@ -225,13 +324,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                   : 'Explore and map the repository architecture, core directories, and main flow.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <Compass className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '梳理项目架构' : 'Explore codebase'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
-          <button
+          <ActionButton label={isZh ? '补充并运行测试' : 'Write & verify tests'} variant="plain" icon={<FlaskConical className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
             onClick={() =>
               injectPrompt(
@@ -240,13 +335,9 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                   : 'Audit test coverage, add unit tests for core modules, and verify them.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <FlaskConical className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '补充并运行测试' : 'Write & verify tests'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
-          <button
+          <ActionButton label={isZh ? '启动服务与预览' : 'Run & preview'} variant="plain" icon={<Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
             type="button"
             onClick={() =>
               injectPrompt(
@@ -255,20 +346,15 @@ export function NewTaskWelcome({ initialProjectId }: { initialProjectId: string 
                   : 'Create a live terminal node to start the dev server and connect a browser preview node.',
               )
             }
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <Terminal className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '启动服务与预览' : 'Run & preview'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]" />
 
-          <button
-            type="button"
+          <ActionButton label={openCanvasLabel} tooltip={false} variant="plain" size="xs"
+            aria-busy={blankBusy || undefined} aria-disabled={openingBusy || undefined}
             onClick={() => void handleOpenBlankCanvas()}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <Workflow className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{isZh ? '打开活图画布' : 'Open canvas'}</span>
-          </button>
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-composer)] px-3 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:text-[var(--text-primary)] aria-disabled:opacity-60">
+            <Workflow aria-hidden="true" className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <span>{openCanvasLabel}</span>
+          </ActionButton>
         </div>
       </div>
     </div>

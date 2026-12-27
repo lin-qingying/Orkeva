@@ -1,3 +1,4 @@
+import { CHAT_FILE_PREVIEW_CHARS } from '@orkeva/shared';
 import { execFile } from 'node:child_process';
 import { Hono } from 'hono';
 import { CreateProjectRequestSchema, UpdateProjectRequestSchema } from '@orkeva/shared';
@@ -30,8 +31,8 @@ export function createProjectRoutes(
       return c.json({ error: 'Invalid project payload', issues: parsed.error.issues }, 400);
     }
     try {
-      const project = await projectService.createProject(parsed.data);
-      return c.json({ project }, 201);
+      const receipt = await projectService.registerProject(parsed.data);
+      return c.json(receipt, receipt.disposition === 'created' ? 201 : 200);
     } catch (err) {
       return c.json({ error: err instanceof Error ? err.message : 'Failed to create project' }, 400);
     }
@@ -78,13 +79,25 @@ export function createProjectRoutes(
 
   // Read file content snippet for read-only workspace file preview
   router.get('/:id/file-content', async (c) => {
-    const project = await projectService.getProject(c.req.param('id'));
+    const id = c.req.param('id');
+    const expected = c.req.query('expectedProjectCreatedAt');
+    const project = expected === undefined ? await projectService.getProject(id) : projectService.requireRegisteredProject(id);
     if (!project) return c.json({ error: 'Project not found' }, 404);
+    if (expected !== undefined && String(project.createdAt) !== expected)
+      return c.json({ error: 'The selected project is no longer available.' }, 409);
     const relPath = c.req.query('path') ?? '';
     if (!relPath) return c.json({ error: 'Missing path parameter' }, 400);
-    const content = await fsPort.readFileSnippet(project.repoPath, relPath, 300);
-    if (content === null) return c.json({ error: 'File not found' }, 404);
-    return c.json({ path: relPath, content });
+    const root = expected === undefined ? project.repoPath : await projectService.requireAttachmentRoot(id, project.createdAt);
+    if (expected === undefined) {
+      const content = await fsPort.readFileSnippet(root, relPath, 300);
+      if (content === null) return c.json({ error: 'File not found' }, 404);
+      return c.json({ path: relPath, content });
+    }
+    const preview = await fsPort.readFilePreview(root, relPath, 300, CHAT_FILE_PREVIEW_CHARS);
+    if (await projectService.requireAttachmentRoot(id, project.createdAt) !== root)
+      return c.json({ error: 'The selected project is no longer available.' }, 409);
+    if (preview === null) return c.json({ error: 'File not found' }, 404);
+    return c.json({ path: relPath, ...preview });
   });
 
   // Real Git changed files & unified diff for a project

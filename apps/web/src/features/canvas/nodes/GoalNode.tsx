@@ -25,12 +25,12 @@ export function GoalNode({ node, highlightState, isShaking }: Props) {
         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent-soft)] text-[var(--accent)]">
           <Target className="h-3 w-3" strokeWidth={2} />
         </span>
-        <span className="font-mono text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+        <span className="font-mono text-ui-10px font-semibold tracking-wider text-[var(--text-muted)] uppercase">
           Goal
         </span>
       </div>
 
-      <p className="line-clamp-3 text-[12.5px] leading-relaxed font-medium text-[var(--text-primary)]">
+      <p className="line-clamp-3 text-ui-12-5px leading-relaxed font-medium text-[var(--text-primary)]">
         {node.prompt}
       </p>
 

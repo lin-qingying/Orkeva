@@ -136,7 +136,14 @@ describe('fixed document preflight at normal Web entry points', () => {
     const markup = renderToStaticMarkup(createElement(NotificationToast, { item, dismiss: vi.fn() }));
     expect(markup).toContain('data-canvas-read-only-preview="true" class="nokey ');
     expect(markup).toContain(`id="${item.id}-message" role="alert"`);
-    expect(markup).toContain(`<button type="button" aria-describedby="${item.id}-message"`);
+    // Inspect the action itself rather than depending on attribute ordering in
+    // the shared native Button wrapper; it must still reference this message.
+    const actionMarkup = (markup.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [])
+      .find(button => button.includes(item.actionLabel!));
+    expect(actionMarkup).toContain('type="button"');
+    expect(actionMarkup).toContain(`aria-describedby="${item.id}-message"`);
+    expect(actionMarkup).toContain('orkeva-action-button');
+    expect(actionMarkup).not.toContain('aria-keyshortcuts=');
     expect(markup).not.toMatch(/autofocus/i);
     item.onAction?.();
     expect(state().graph).toBe(g);

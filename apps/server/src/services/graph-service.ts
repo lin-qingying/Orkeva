@@ -16,7 +16,7 @@ import {
   type ReviewEdgeWriteStamp,
   type TaskRepository,
 } from '@orkeva/core';
-import { isContextEdge, isWorkflowProcess } from '@orkeva/shared';
+import { capturedBrowserFix, isContextEdge, isWorkflowProcess } from '@orkeva/shared';
 import type {
   AppSettings,
   ArtifactEntity,
@@ -50,6 +50,8 @@ import type {
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 import type { DecisionWakeup } from './chat-wakeups.js';
 import { requireTaskWorkspace } from './workspace-binding.js';
+
+export class BrowserObservationChanged extends Error {}
 
 const READ_ONLY_TYPES = new Set<NodeType>([
   'goal',
@@ -1009,11 +1011,15 @@ export class GraphService {
 
   public cutCanvasEdge(
     taskId: string, edgeId: string, unlockedHistory?: { graphId: string | undefined; graphCreatedAt: number },
+    expectedGraph?: { graphId: string | undefined; graphCreatedAt: number },
   ):
-    { status: 'not-found' | 'conflict' } | { status: 'ok'; lockedReviewUndo?: string | null } {
+    { status: 'not-found' | 'conflict' | 'graph-changed' } | { status: 'ok'; lockedReviewUndo?: string | null } {
     const graph = this.getGraph(taskId);
     const persisted = this.graphRepo.getByTaskId(taskId);
     const edge = graph?.edges.find((item) => item.id === edgeId);
+    if (expectedGraph && (!graph || !persisted || graph.id !== expectedGraph.graphId ||
+        graph.createdAt !== expectedGraph.graphCreatedAt || persisted.id !== graph.id ||
+        persisted.createdAt !== graph.createdAt)) return { status: 'graph-changed' };
     if (!graph || !edge) return { status: unlockedHistory ? 'conflict' : 'not-found' };
     const storedEdge = persisted?.edges.find((item) => item.id === edgeId);
     if (unlockedHistory) {
@@ -1158,8 +1164,17 @@ export class GraphService {
     payloadMode: EdgePayloadMode = 'summary',
     edgeKind: EdgeKind = 'context',
     label?: string,
-  ): { edge: GraphEdge } | { error: string } {
+    enabled = true,
+    expectedGraph?: { graphId: string; graphCreatedAt: number },
+  ): { edge: GraphEdge } | { error: string; conflict?: true } {
     const graph = this.getGraph(taskId);
+    if (expectedGraph) {
+      const persisted = this.graphRepo.getByTaskId(taskId);
+      if (!graph || !persisted || graph.id !== expectedGraph.graphId || graph.createdAt !== expectedGraph.graphCreatedAt ||
+          persisted.id !== graph.id || persisted.createdAt !== graph.createdAt) {
+        return { error: 'The graph changed. No connection was created.', conflict: true };
+      }
+    }
     if (!graph) return { error: 'Task graph not found' };
     const runs = this.getRuns(taskId);
     if (!graph.nodes.some((n) => n.id === source) || !graph.nodes.some((n) => n.id === target)) {
@@ -1194,6 +1209,7 @@ export class GraphService {
       payloadMode,
       edgeKind,
       label,
+      enabled,
     );
     graph.edges.push(edge);
     const isContext = isContextEdge(edge);
@@ -1817,6 +1833,7 @@ export class GraphService {
     taskId: string,
     parentNodeId: string,
     input: {
+      expectedBrowserObservationId?: string;
       title: string;
       prompt?: string;
       type: NodeType;
@@ -1840,6 +1857,15 @@ export class GraphService {
     await this.getNodeWorkspace(graph, parent);
     if (this.getGraph(taskId) !== graph || !graph.nodes.includes(parent)) return null;
 
+    if (input.expectedBrowserObservationId) {
+      const capture = capturedBrowserFix(parent.toolSnapshot, {
+        taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: parent.id,
+      });
+      if (parent.toolConfig?.toolKind !== 'browser' || input.type !== 'fix' ||
+          capture?.observation.id !== input.expectedBrowserObservationId) throw new BrowserObservationChanged();
+      // A queued/retried repair must not pick up tomorrow's errors via a live feedback edge.
+      input = { ...input, prompt: capture.prompt, edgeKind: 'derives' };
+    }
     const nodeKind = inferNodeKind(input.type, input.nodeKind);
     const isStaticEntity = nodeKind === 'artifact' || nodeKind === 'tool' || nodeKind === 'group';
     const suffix = crypto.randomUUID().slice(0, 8);

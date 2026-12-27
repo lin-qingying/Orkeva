@@ -1,6 +1,7 @@
 import type { KeymapBinding, KeymapPatch, KeymapSettings } from '@orkeva/shared';
-import { gestureConflictKind } from '../../subsystems/keybindings/gesture-expression';
+import { gestureConflictKind, type GestureConflictKind } from '../../subsystems/keybindings/gesture-expression';
 import { isMacPlatform } from '../../subsystems/keybindings/registry';
+import { workbenchBindingsMaySharePickerScope } from '../../subsystems/keybindings/workbench-scope';
 import { compileWhen, whenOverlap } from '../../subsystems/keybindings/context';
 
 export type Layer = 'user' | 'profile' | 'workspace';
@@ -16,10 +17,10 @@ export function writeLayer(map: KeymapSettings, layer: Layer, workspaceId: strin
     return { ...map, profiles: map.profiles.map(p => p.id === map.activeProfileId ? { ...p, patches } : p) };
   }
   if (!workspaceId) throw new Error('No active workspace');
-  return {
-    ...map, workspaces: [...map.workspaces.filter(w => w.workspaceId !== workspaceId),
-    ...(patches.length ? [{ workspaceId, patches }] : [])]
-  };
+  const present = map.workspaces.some(w => w.workspaceId === workspaceId);
+  return { ...map, workspaces: present
+    ? map.workspaces.flatMap(w => w.workspaceId !== workspaceId ? [w] : patches.length ? [{ ...w, patches }] : [])
+    : patches.length ? [...map.workspaces, { workspaceId, patches }] : map.workspaces };
 }
 export function belongsTo(p: KeymapPatch, id: string): boolean {
   return (p.op === 'bind' ? p.binding.id : p.id) === id;
@@ -32,14 +33,14 @@ export function matchesSearch(query: string, fields: readonly (string | undefine
   const text = fields.filter(Boolean).join(' ').toLowerCase();
   return tokens.every(token => text.includes(token));
 }
-export interface Overlap { id: string; type: 'exact' | 'prefix' | 'conditional' | 'layout' }
+export interface Overlap { id: string; type: GestureConflictKind | 'conditional' }
 
 const outsideSettings = new Set(['global', 'window', 'application', 'canvas', 'workspace', 'component', 'assistant', 'terminal']);
 
 export function bindingOverlaps(proposed: KeymapBinding, all: readonly KeymapBinding[]): Overlap[] {
   const platform = isMacPlatform() ? 'mac' : 'other';
   return all.flatMap(other => {
-    if (other.id === proposed.id || !other.combo) return [];
+    if (other.id === proposed.id || !other.combo || !workbenchBindingsMaySharePickerScope(proposed, other)) return [];
     if (other.scope === 'settings' && outsideSettings.has(proposed.scope) ||
       proposed.scope === 'settings' && outsideSettings.has(other.scope)) return [];
     const kind = gestureConflictKind(proposed.combo, other.combo, platform);

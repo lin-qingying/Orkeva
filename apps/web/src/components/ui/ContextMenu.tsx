@@ -1,107 +1,86 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { useI18n } from '../../subsystems/i18n';
+import { MenuSurface, type MenuSurfaceItem } from './MenuSurface';
 
-export interface ContextMenuItem {
-  id: string;
+export type ContextMenuItem = Omit<MenuSurfaceItem, 'separatorBefore'> & { dividerAbove?: boolean };
+export type ContextMenuGroup = { id: string; label: string; items: readonly ContextMenuItem[] };
+type ContextMenuContents =
+  | { items: readonly ContextMenuItem[]; groups?: never }
+  | { groups: readonly ContextMenuGroup[]; items?: never };
+
+type PointPosition = { x: number; y: number; anchor?: never; alignEnd?: never };
+type AnchorPosition = { anchor: HTMLElement; alignEnd?: boolean; x?: never; y?: never };
+
+export type ContextMenuOpening = PointPosition & { openingEvent: Event; returnFocus?: HTMLElement | null };
+export type AnchoredContextMenuOpening = AnchorPosition & { openingEvent: Event; returnFocus: HTMLElement };
+
+interface ContextMenuPresentation {
+  id?: string;
   label: string;
-  icon?: ReactNode;
-  danger?: boolean;
-  dividerAbove?: boolean;
-  onSelect: () => void;
-}
-
-export type ContextMenuOpening = {
-  x: number;
-  y: number;
-  openingEvent: Event;
-};
-
-interface ContextMenuPanelProps {
-  x: number;
-  y: number;
-  items: ContextMenuItem[];
   onClose: () => void;
+  openingEvent?: Event;
+  returnFocus?: HTMLElement | null;
+  returnFocusFallback?: HTMLElement | null;
+  dismissOnScroll?: boolean;
+  keepOpenOnTrigger?: boolean;
 }
 
-export function dismissContextMenu<Opening extends ContextMenuOpening>(current: Opening | null, opening: Opening): Opening | null {
+export function dismissContextMenu<Opening>(current: Opening | null, opening: Opening): Opening | null {
   return current === opening ? null : current;
 }
 
-type ContextMenuClose = { openingEvent: Event; onClose: () => void };
-
-export function closeCurrentContextMenu(openingEvent: Event, current: ContextMenuClose) {
-  if (current.openingEvent === openingEvent) current.onClose();
+export function isContextMenuKey(event: KeyboardEvent): boolean {
+  return !event.defaultPrevented && !event.repeat && !event.isComposing && event.keyCode !== 229 &&
+    !event.altKey && !event.ctrlKey && !event.metaKey && !event.getModifierState('AltGraph') &&
+    ((event.key === 'ContextMenu' && !event.shiftKey) || (event.key === 'F10' && event.shiftKey));
 }
 
-export function listenForContextMenuDismissal(target: EventTarget, openingEvent: Event, onClose: () => void) {
-  const onPointerDismiss = (event: Event) => {
-    // React can commit the menu and run its effect before the native opener
-    // reaches window. Other clicks and contextmenu events still close it.
-    if (event !== openingEvent) onClose();
-  };
-  const onKey = (event: Event) => {
-    if ((event as KeyboardEvent).key === 'Escape') onClose();
-  };
-  target.addEventListener('click', onPointerDismiss);
-  target.addEventListener('contextmenu', onPointerDismiss);
-  target.addEventListener('keydown', onKey);
-  return () => {
-    target.removeEventListener('click', onPointerDismiss);
-    target.removeEventListener('contextmenu', onPointerDismiss);
-    target.removeEventListener('keydown', onKey);
-  };
+export function contextMenuOpening(event: MouseEvent | KeyboardEvent, trigger?: HTMLElement | null): ContextMenuOpening {
+  if (event.type === 'keydown' && trigger) {
+    const rect = trigger.getBoundingClientRect();
+    return { x: rect.left + 8, y: rect.bottom + 4, openingEvent: event, returnFocus: trigger };
+  }
+  const pointer = event as MouseEvent;
+  // Browsers can also dispatch a contextmenu MouseEvent from a keyboard/AT command.
+  if (trigger && (!Number.isFinite(pointer.clientX) || (!pointer.clientX && !pointer.clientY))) {
+    const rect = trigger.getBoundingClientRect();
+    return { x: rect.left + 8, y: rect.bottom + 4, openingEvent: event, returnFocus: trigger };
+  }
+  return { x: pointer.clientX || 0, y: pointer.clientY || 0, openingEvent: event, returnFocus: trigger };
 }
 
-export function ContextMenu({ x, y, openingEvent, items, onClose }: ContextMenuPanelProps & ContextMenuOpening) {
-  const latestClose = useRef({ openingEvent, onClose });
-  useLayoutEffect(() => {
-    latestClose.current = { openingEvent, onClose };
-  }, [openingEvent, onClose]);
-  // Shell can synchronously update the selection during Escape. Keep the
-  // listener for this opening mounted through that re-render, but never let
-  // an old listener close a replacement waiting for effect cleanup.
-  useEffect(() => listenForContextMenuDismissal(window, openingEvent,
-    () => closeCurrentContextMenu(openingEvent, latestClose.current)), [openingEvent]);
+export function anchoredContextMenuOpening(event: Event, anchor: HTMLElement): AnchoredContextMenuOpening {
+  return { anchor, alignEnd: true, openingEvent: event, returnFocus: anchor };
+}
 
+export function ContextMenu({ label, openingEvent, returnFocus, ...props }:
+  Omit<ContextMenuPresentation, 'label'> & { label?: string } &
+  (ContextMenuOpening | AnchoredContextMenuOpening) & ContextMenuContents) {
+  const { t } = useI18n();
+  const trigger = useMemo(() => {
+    if (returnFocus !== undefined) return returnFocus;
+    if (props.anchor) return props.anchor;
+    if (typeof document === 'undefined') return null;
+    const active = document.activeElement;
+    return active instanceof HTMLElement && active !== document.body && !active.closest('[role="menu"]') ? active : null;
+  }, [openingEvent, returnFocus, props.anchor]);
   if (typeof document === 'undefined') return null;
-
-  const estHeight = items.length * 34 + 24;
-  const left = Math.max(8, Math.min(x, window.innerWidth - 208));
-  const top = Math.max(8, Math.min(y, window.innerHeight - estHeight));
-
   return createPortal(
-    <ContextMenuPanel x={left} y={top} items={items} onClose={onClose} />,
+    <ContextMenuPanel {...props} label={label ?? t('kb.actions')} openingEvent={openingEvent} returnFocus={trigger} />,
     document.body,
   );
 }
 
-export function ContextMenuPanel({ x, y, items, onClose }: ContextMenuPanelProps) {
-  return (
-    <div
-      style={{ left: x, top: y }}
-      className="fixed z-[9995] min-w-[184px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-dropdown)] backdrop-blur-xl"
-      onClick={(e) => e.stopPropagation()}
-    >
-      {items.map((item) => (
-        <div key={item.id}>
-          {item.dividerAbove && <div className="my-1 h-px bg-[var(--border-subtle)]" />}
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              item.onSelect();
-            }}
-            className={`flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition ${
-              item.danger
-                ? 'text-rose-500 dark:text-rose-300 hover:bg-rose-500/12'
-                : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            {item.icon && <span className="opacity-75">{item.icon}</span>}
-            <span>{item.label}</span>
-          </button>
-        </div>
-      ))}
-    </div>
-  );
+export function ContextMenuPanel({
+  id, x, y, anchor, alignEnd, openingEvent, returnFocus, returnFocusFallback, dismissOnScroll,
+  label, items, groups, onClose, keepOpenOnTrigger,
+}: ContextMenuPresentation & (PointPosition | AnchorPosition) & ContextMenuContents) {
+  const menuItem = ({ dividerAbove, ...item }: ContextMenuItem): MenuSurfaceItem => ({ ...item, separatorBefore: dividerAbove });
+  const contents = groups ? { groups: groups.map(group => ({ ...group, items: group.items.map(menuItem) })) }
+    : { items: items.map(menuItem) };
+  return <MenuSurface {...contents} id={id} x={x} y={y} anchor={anchor} alignEnd={alignEnd}
+    label={label} openingEvent={openingEvent} returnFocus={returnFocus}
+    returnFocusFallback={returnFocusFallback} dismissOnScroll={dismissOnScroll}
+    keepOpenOnTrigger={keepOpenOnTrigger} onDismiss={onClose} />;
 }

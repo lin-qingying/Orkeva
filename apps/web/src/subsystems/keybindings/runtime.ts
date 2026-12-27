@@ -1,13 +1,16 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import type { KeymapPatch } from '@orkeva/shared';
+import type { KeymapPatch, TaskSummary } from '@orkeva/shared';
 import { useGraphStore } from '../../stores/graphStore';
-import { useLayoutStore } from '../../stores/layoutStore';
+import { useLayoutStore, type MainRoute } from '../../stores/layoutStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { CommandRegistry, type CommandDefinition, type CommandDispatchOptions } from './commands';
 import { inheritShortcutContext, type ShortcutValues } from './context';
 import { resolveKeymap, type EffectiveKeybinding } from './keymap';
+import { configuredShortcutIndex, shortcutPresentationIndex, type ShortcutPresentation, type ShortcutPresentationFrame } from './shortcut-presentation';
+import { isShortcutCaptureActive, isWorkbenchShortcutInputSuspended, subscribeShortcutInputBoundary } from './recording';
 import { isMacPlatform, KEYBINDING_DEFINITIONS } from './registry';
+import type { ReadingScrollAxes } from './native-reading-scroll';
 
 export interface WorkbenchShortcutContext {
   values: ShortcutValues;
@@ -18,22 +21,62 @@ export interface WorkbenchShortcutContext {
   protectedInput: boolean;
   via: 'shortcut' | 'ui';
   filePickerSessionId?: number;
+  filePickerNativeActivation?: boolean;
+  readingScrollAxes?: ReadingScrollAxes;
 }
 export const shortcutCommands = new CommandRegistry<WorkbenchShortcutContext>();
 const emptyContext: WorkbenchShortcutContext = {
   values: {}, scopes: ['global'], typing: false, modal: false, preview: false, protectedInput: false, via: 'ui',
 };
 let captureContext: () => WorkbenchShortcutContext = () => emptyContext;
+const commandContextListeners = new Set<() => void>();
+const publishContextChange = () => {
+  for (const notify of commandContextListeners) notify();
+};
 
-export function installWorkbenchShortcutContext(provider: () => WorkbenchShortcutContext): () => void {
+export function refreshWorkbenchCommandContext() { publishContextChange(); invalidateShortcutPresentation(); }
+
+let capturePresentationFrame: (() => ShortcutPresentationFrame) | undefined;
+export function installWorkbenchShortcutContext(provider: () => WorkbenchShortcutContext,
+  presentationFrame?: () => ShortcutPresentationFrame): () => void {
   captureContext = provider;
-  return () => { if (captureContext === provider) captureContext = () => emptyContext; };
+  capturePresentationFrame = presentationFrame;
+  publishContextChange();
+  invalidateShortcutPresentation();
+  return () => {
+    if (captureContext !== provider) return;
+    captureContext = () => emptyContext;
+    capturePresentationFrame = undefined;
+    publishContextChange();
+    invalidateShortcutPresentation();
+  };
 }
 export function currentWorkbenchShortcutContext(): WorkbenchShortcutContext {
   return captureContext();
 }
+function uiCommandContext(): WorkbenchShortcutContext {
+  return { ...captureContext(), via: 'ui' };
+}
+
 export function invokeShortcutCommand(id: string, options?: CommandDispatchOptions) {
-  return shortcutCommands.dispatch(id, { ...captureContext(), via: 'ui' }, options);
+  return shortcutCommands.dispatch(id, uiCommandContext(), options);
+}
+
+export interface UiCommandRequest { id: string; args?: unknown }
+const noSubscription = () => () => {};
+const emptyFlags = () => '';
+
+/** UI affordances enumerate the same registered commands/context as dispatch.
+ * A keyboard shortcut's modal/focus binding eligibility is a different question. */
+export function useUiCommandAvailability(requests: readonly UiCommandRequest[], active = true) {
+  const observe = active && requests.length > 0;
+  const flags = useSyncExternalStore(observe ? subscribeWorkbenchContextChanges : noSubscription, () => {
+    if (!observe) return '';
+    const context = uiCommandContext();
+    return requests.map(({ id, args }) => shortcutCommands.isEnabled(id, context, args) ? '1' : '0').join('');
+  }, emptyFlags);
+  return useMemo<ReadonlySet<UiCommandRequest>>(() =>
+    new Set(requests.filter((_, index) => flags[index] === '1')), [flags, requests]);
 }
 
 type CommandMeta = { id: string; title: string; category?: string; description?: string };
@@ -161,28 +204,33 @@ export function shortcutPlatformPatches(platform = shortcutPlatform()): readonly
   ];
 }
 
-export function currentShortcutWorkspace(): string | undefined {
-  const { route } = useLayoutStore.getState();
+export function shortcutWorkspaceFor(route: MainRoute, active: TaskSummary | null, tasks: readonly TaskSummary[]): string | undefined {
   if (route.kind === 'new_task') return route.projectId ?? undefined;
-  const active = useGraphStore.getState().activeTask;
-  return (active?.id === route.taskId ? active : useTaskStore.getState().tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
+  return (active?.id === route.taskId ? active : tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
+}
+
+export function currentShortcutWorkspace(): string | undefined {
+  return shortcutWorkspaceFor(useLayoutStore.getState().route, useGraphStore.getState().activeTask, useTaskStore.getState().tasks);
+}
+
+export function useShortcutWorkspace(): string | undefined {
+  const route = useLayoutStore(s => s.route);
+  const active = useGraphStore(s => s.activeTask);
+  const tasks = useTaskStore(s => s.tasks);
+  return shortcutWorkspaceFor(route, active, tasks);
 }
 
 export function useEffectiveShortcutBindings() {
   const settings = useSettingsStore(s => s.settings);
-  const route = useLayoutStore(s => s.route);
-  const active = useGraphStore(s => s.activeTask);
-  const tasks = useTaskStore(s => s.tasks);
+  const workspaceId = useShortcutWorkspace();
   const revision = useSyncExternalStore(subscribeShortcutExtensions, () => extensionRevision, () => 0);
   return useMemo(() => {
-    const workspaceId = route.kind === 'new_task' ? route.projectId ?? undefined :
-      (active?.id === route.taskId ? active : tasks.find(task => task.id === route.taskId))?.projectId ?? undefined;
     const { pluginPatches, temporaryPatches } = shortcutExtensionSnapshot();
     return resolveKeymap({
       settings: settings?.keymap, legacy: settings?.keybindings, workspaceId,
       platform: shortcutPlatform(), platformPatches: shortcutPlatformPatches(), pluginPatches, temporaryPatches,
     });
-  }, [settings?.keymap, settings?.keybindings, route, active, tasks, revision]);
+  }, [settings?.keymap, settings?.keybindings, workspaceId, revision]);
 }
 
 /** The primary alternative is shared by chips and hover labels. */
@@ -200,4 +248,117 @@ export function useEffectiveShortcutCombos(scope?: string) {
   const bindings = useEffectiveShortcutBindings();
   return useMemo(() => new Map([...preferredShortcutBindings(bindings, scope)]
     .map(([id, binding]) => [id, binding.combo])), [bindings, scope]);
+}
+
+
+const emptyIndex: ShortcutPresentation['active'] = new Map();
+const emptyPresentation: ShortcutPresentation = { configured: emptyIndex, active: emptyIndex, discovery: emptyIndex, ranked: [] };
+let displaySnapshot = emptyPresentation;
+let lastWorkbenchIndex = emptyIndex;
+let displayQueued = false;
+const presentationListeners = new Set<() => void>();
+
+function sameDisplayIndex(a: ShortcutPresentation['active'], b: ShortcutPresentation['active']) {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [id, bindings] of a) {
+    const old = b.get(id);
+    if (!old || old.length !== bindings.length || bindings.some((binding, i) => binding !== old[i])) return false;
+  }
+  return true;
+}
+
+/** One coalesced projection per changed frame, never a keymap scan per rendered command. */
+export function invalidateShortcutPresentation() {
+  if (displayQueued) return;
+  displayQueued = true;
+  queueMicrotask(() => {
+    displayQueued = false;
+    if (!presentationListeners.size) return;
+    const frame = capturePresentationFrame?.();
+    let next = emptyPresentation;
+    if (frame) {
+      const protectedFrame = isShortcutCaptureActive() || isWorkbenchShortcutInputSuspended() || document.hidden;
+      const activeFrame = protectedFrame ? { ...frame, bindings: [], catalog: frame.catalog ?? frame.bindings } : frame;
+      const searching = frame.context.values.searchOpen === true;
+      next = shortcutPresentationIndex(activeFrame, (binding, context) =>
+        shortcutCommands.isEnabled(binding.commandId, context, binding.args), searching ? lastWorkbenchIndex : undefined);
+      if (!searching && !frame.context.protectedInput && !protectedFrame) {
+        // Keep the projection's current phase/order qualifications with its index.
+        lastWorkbenchIndex = next.active;
+      }
+    }
+    if (sameDisplayIndex(next.active, displaySnapshot.active) &&
+        sameDisplayIndex(next.discovery, displaySnapshot.discovery) &&
+        next.configured === displaySnapshot.configured &&
+        next.ranked.length === displaySnapshot.ranked.length &&
+        next.ranked.every((binding, i) => binding === displaySnapshot.ranked[i])) return;
+    displaySnapshot = next;
+    for (const listener of presentationListeners) listener();
+  });
+}
+function subscribeWorkbenchContextChanges(refresh: () => void) {
+  commandContextListeners.add(refresh);
+  const stops = [
+    useLayoutStore.subscribe(refresh), useGraphStore.subscribe(refresh),
+    useSettingsStore.subscribe(refresh), useTaskStore.subscribe(refresh),
+    shortcutCommands.subscribe(refresh), subscribeShortcutExtensions(refresh),
+  ];
+  const doc = typeof document !== 'undefined' ? document : null;
+  const win = doc?.defaultView;
+  const events = ['focusin', 'focusout', 'selectionchange', 'input'] as const;
+  // A trusted input event can checkpoint microtasks between DOM listeners.
+  // Wait for React's delegated handler to commit the controlled value.
+  let pendingFrame: number | undefined;
+  const refreshAfterDispatch = () => {
+    if (pendingFrame === undefined && win) pendingFrame = win.requestAnimationFrame(() => {
+      pendingFrame = undefined;
+      refresh();
+    });
+  };
+  for (const type of events) doc?.addEventListener(type, refreshAfterDispatch);
+  doc?.addEventListener('visibilitychange', refresh);
+  return () => {
+    commandContextListeners.delete(refresh);
+    for (const stop of stops) stop();
+    for (const type of events) doc?.removeEventListener(type, refreshAfterDispatch);
+    doc?.removeEventListener('visibilitychange', refresh);
+    if (pendingFrame !== undefined) win?.cancelAnimationFrame(pendingFrame);
+  };
+}
+
+let detachPresentation: (() => void) | undefined;
+function subscribeShortcutPresentation(listener: () => void) {
+  presentationListeners.add(listener);
+  if (presentationListeners.size === 1 && typeof document !== 'undefined') {
+    const stopContext = subscribeWorkbenchContextChanges(invalidateShortcutPresentation);
+    const stopInput = subscribeShortcutInputBoundary(invalidateShortcutPresentation);
+    detachPresentation = () => { stopContext(); stopInput(); };
+  }
+  invalidateShortcutPresentation();
+  return () => {
+    presentationListeners.delete(listener);
+    if (!presentationListeners.size) {
+      detachPresentation?.();
+      detachPresentation = undefined;
+      displaySnapshot = emptyPresentation;
+      lastWorkbenchIndex = emptyIndex;
+    }
+  };
+}
+
+function fallbackShortcutPresentation(): ShortcutPresentation {
+  const snapshot = shortcutExtensionSnapshot();
+  const settings = useSettingsStore.getState().settings;
+  const platform = shortcutPlatform();
+  const catalog = resolveKeymap({
+    settings: settings?.keymap, legacy: settings?.keybindings, workspaceId: currentShortcutWorkspace(),
+    platform, platformPatches: shortcutPlatformPatches(platform), pluginPatches: snapshot.pluginPatches,
+    temporaryPatches: snapshot.temporaryPatches,
+  });
+  const configured = configuredShortcutIndex(catalog, platform === 'mac' ? 'mac' : 'other');
+  return { configured, active: configured, discovery: configured, ranked: catalog };
+}
+export function useShortcutPresentation(): ShortcutPresentation {
+  return useSyncExternalStore(subscribeShortcutPresentation, () => displaySnapshot, fallbackShortcutPresentation);
 }

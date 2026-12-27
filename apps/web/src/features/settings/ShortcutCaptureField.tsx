@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { CircleDot, Keyboard } from 'lucide-react';
+import { Button } from '../../components/ui/Button';
 import { ShortcutGesturePreview } from '../../components/ui/ShortcutGesturePreview';
 import { useI18n } from '../../subsystems/i18n';
 import { formatComboLabel } from '../../subsystems/keybindings/label';
@@ -12,6 +13,8 @@ export interface ShortcutCaptureFieldProps {
   value: string;
   onCapture(value: string): void;
   onAccept?(): void;
+  /** Whether bare Enter can currently reach onAccept on this recording field. */
+  onAcceptAvailableChange?(available: boolean): void;
   onCancel?(): void;
   onPause?(): void;
   /** Used by filters that mount only in response to their explicit record action. */
@@ -20,6 +23,8 @@ export interface ShortcutCaptureFieldProps {
   tap?: boolean;
   allowRepeat?: boolean;
   showStatus?: boolean;
+  /** Disable recording while the owner is committing the captured draft. */
+  disabled?: boolean;
   interval?: number;
   className?: string;
   placeholder?: string;
@@ -48,6 +53,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
       session.current();
       session.current = null;
       setShortcutCaptureActive(false);
+      current.current.onAcceptAvailableChange?.(false);
     }, []);
     const pause = useCallback(() => {
       if (!session.current) return;
@@ -58,7 +64,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
     }, [stop]);
     const activate = useCallback(() => {
       const surface = node.current;
-      if (!surface || session.current) return;
+      if (!surface || session.current || current.current.disabled) return;
       const doc = surface.ownerDocument;
       // Some browsers do not focus buttons on pointer activation.
       surface.focus({ preventScroll: true });
@@ -72,7 +78,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
           else onCapture(value);
         },
         preview: setPreview,
-        accept: () => current.current.onAccept?.(),
+        accept: current.current.onAccept ? () => current.current.onAccept?.() : undefined,
         cancel: () => current.current.onCancel?.(),
       }, current.current.interval ?? 400, undefined, current.current.physical ?? false,
       { tap: current.current.tap ?? false, allowRepeat: current.current.allowRepeat, pauseOnBlur: true });
@@ -83,6 +89,7 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
       };
       setShortcutCaptureActive(true);
       setActive(true);
+      current.current.onAcceptAvailableChange?.(Boolean(current.current.onAccept));
     }, [pause]);
 
     useLayoutEffect(() => {
@@ -98,27 +105,33 @@ export const ShortcutCaptureField = forwardRef<HTMLButtonElement, ShortcutCaptur
       };
     }, [activate, pause, props.activateOnMount, stop]);
 
-    const display = active && preview ? preview : props.value;
-    const state = active ? (preview ? 'preview' : 'listening') : 'idle';
-    const status = t(state === 'preview' ? 'kb.capturePreview' : state === 'listening' ? 'kb.captureListening' : 'kb.captureIdle');
-    const StatusIcon = active ? CircleDot : Keyboard;
+    useLayoutEffect(() => { if (props.disabled) pause(); }, [props.disabled, pause]);
+
+    const recording = active && !props.disabled;
+    const display = recording && preview ? preview : props.value;
+    const state = recording ? (preview ? 'preview' : 'listening') : 'idle';
+    const status = t(props.disabled ? 'common.saving' : state === 'preview' ? 'kb.capturePreview'
+      : state === 'listening' ? 'kb.captureListening' : 'kb.captureIdle');
+    const StatusIcon = recording ? CircleDot : Keyboard;
     return <>
-      <button ref={updateRef} type="button" aria-label={props.label}
+      <Button ref={updateRef} variant="plain" type="button" aria-label={props.label} disabled={props.disabled}
         aria-describedby={props.showStatus ? statusId : undefined}
-        aria-keyshortcuts={active ? undefined : 'Enter Space'}
-        data-shortcut-capture={active ? 'active' : 'idle'} data-capture-state={state}
+        aria-keyshortcuts={recording || props.disabled ? undefined : 'Enter Space'}
+        data-shortcut-capture={recording ? 'active' : 'idle'} data-capture-state={state}
         onClick={activate} onBlur={pause}
-        className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-left text-[12px] outline-none transition-colors ${active ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]'} ${props.className ?? ''}`}>
+        onCompositionStart={() => { if (session.current) current.current.onAcceptAvailableChange?.(false); }}
+        onCompositionEnd={() => { if (session.current) current.current.onAcceptAvailableChange?.(Boolean(current.current.onAccept)); }}
+        className={`@container/capture flex min-h-8 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-md border bg-[var(--bg-input)] px-2 text-left text-ui-12px outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${recording ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/25' : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--border-strong)]'} ${props.className ?? ''}`}>
         <span className="min-w-0 shrink overflow-hidden">
           {display ? <ShortcutGesturePreview value={display} /> :
-            <span className="whitespace-nowrap text-[var(--text-muted)]">{props.showStatus && !active ? '—' : (props.placeholder ?? t('settings.pressKeys'))}</span>}
+            <span className="whitespace-nowrap text-[var(--text-muted)]">{props.showStatus && !recording ? '—' : (props.placeholder ?? t('settings.pressKeys'))}</span>}
         </span>
         {props.showStatus && <span aria-hidden="true" data-capture-status-label title={status}
-          className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-[10px] leading-4 ${active ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
-          <StatusIcon size={12} className={active ? 'text-[var(--accent)]' : undefined} />
+          className={`ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1 py-0.5 text-ui-10px leading-4 ${recording ? 'bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'}`}>
+          <StatusIcon size={12} className={recording ? 'text-[var(--accent)]' : undefined} />
           <span className="sr-only @min-[9rem]/capture:not-sr-only">{status}</span>
         </span>}
-      </button>
+      </Button>
       {props.showStatus && <span id={statusId} role="status" className="sr-only">
         {status}{display ? ': ' + formatComboLabel(display, t) : ''}
       </span>}

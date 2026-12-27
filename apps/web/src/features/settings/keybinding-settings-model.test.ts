@@ -28,3 +28,30 @@ describe('editable keymap layers', () => {
     expect(validCondition('foo && (')).toBe(false);
   });
 });
+
+describe('exclusive picker input domain', () => {
+  const picker = (id = 'filePicker.refresh', combo = 'F8', when?: string): KeymapBinding => ({
+    id, commandId: id, combo, scope: 'file-picker', when,
+  });
+  it('does not report or replace a binding that cannot compete in the same input domain (both directions)', () => {
+    const refresh = picker();
+    for (const scope of ['global', 'window', 'application', 'canvas', 'settings', 'modal', 'workspace', 'editor', 'component', 'plugin.dynamic']) {
+      const sidebar = { ...b('toggleSidebar', 'F8'), scope, allowWithModal: true, allowWhileTyping: true };
+      expect(bindingOverlaps(sidebar, [refresh]), scope).toEqual([]);
+      expect(bindingOverlaps(refresh, [sidebar]), scope).toEqual([]);
+      expect(bindingOverlaps({ ...sidebar, combo: 'Seq:F8>>C' }, [refresh]), scope).toEqual([]);
+      expect(bindingOverlaps({ ...sidebar, combo: 'Code:F8' }, [refresh]), scope).toEqual([]);
+    }
+  });
+  it('still diagnoses genuine competing commands in the picker and normal workbench', () => {
+    const refresh = picker();
+    expect(bindingOverlaps(refresh, [picker('filePicker.confirm')])).toEqual([{ id: 'filePicker.confirm', type: 'exact' }]);
+    expect(bindingOverlaps(refresh, [picker('filePicker.back', 'Seq:F8>>C')])).toEqual([{ id: 'filePicker.back', type: 'prefix' }]);
+    expect(bindingOverlaps(picker('filePicker.refresh', 'F8', 'ready'), [picker('filePicker.confirm', 'F8', '!ready')])).toEqual([]);
+    const canvas = { ...b('canvas', 'F8'), scope: 'canvas' };
+    const global = { ...b('global', 'F8'), scope: 'global' };
+    expect(bindingOverlaps(canvas, [global])).toEqual([{ id: 'global', type: 'conditional' }]);
+    const custom = { ...b('custom', 'F8'), scope: 'plugin.dynamic' };
+    expect(bindingOverlaps(canvas, [custom])).toEqual([{ id: 'custom', type: 'conditional' }]);
+  });
+});

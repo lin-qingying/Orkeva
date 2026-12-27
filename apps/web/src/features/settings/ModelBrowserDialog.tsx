@@ -1,23 +1,23 @@
-import { useMemo, useState } from 'react';
+import { formatModelPrice } from '../../subsystems/providers/model-price-display';
+import { ActionButton } from '../../components/ui/ActionButton';
+import { useEffect, useMemo, useState } from 'react';
 import type { ProviderModelEntry, ProviderProbeResult } from '@orkeva/shared';
 import {
   Brain,
   Check,
   CheckCircle2,
   Eye,
-  FileText,
   Image as ImageIcon,
   RefreshCw,
   Search,
-  Volume2,
   Wrench,
   XCircle,
 } from 'lucide-react';
-import { Button } from '../../components/ui/Button';
 import { Dialog } from '../../components/ui/Dialog';
 import { Input } from '../../components/ui/Input';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { Tooltip } from '../../components/ui/Tooltip';
+import { ModelCapabilityBadges } from './ModelCapabilityBadges';
 import { useI18n } from '../../subsystems/i18n';
 
 interface ModelBrowserDialogProps {
@@ -62,7 +62,7 @@ export function ModelBrowserDialog({
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all');
-  const [makerFilter, setMakerFilter] = useState<string>('ALL');
+  const [makerFilter, setMakerFilter] = useState<string | null>(null);
   const [capFilters, setCapFilters] = useState<Set<CapFilter>>(new Set());
 
   const makers = useMemo(() => {
@@ -74,13 +74,24 @@ export function ModelBrowserDialog({
     return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   }, [catalogModels]);
 
+  const activeMaker = makers.length > 1 && makerFilter !== null && makers.some(([maker]) => maker === makerFilter)
+    ? makerFilter : null;
+  useEffect(() => {
+    if (!fetching && makerFilter !== null && activeMaker === null) setMakerFilter(null);
+  }, [fetching, makerFilter, activeMaker]);
+  // A selected maker remains representable even if a refresh changes its
+  // rank. The unfiltered option is a distinct key, never a real maker name.
+  const visibleMakers = makers.slice(0, 7);
+  if (activeMaker !== null && !visibleMakers.some(([maker]) => maker === activeMaker)) {
+    visibleMakers.splice(6, 1, makers.find(([maker]) => maker === activeMaker)!);
+  }
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return catalogModels.filter((m) => {
       const isAdded = addedModelIds.has(m.id);
       if (statusFilter === 'added' && !isAdded) return false;
       if (statusFilter === 'unadded' && isAdded) return false;
-      if (makerFilter !== 'ALL' && (m.maker || 'Other') !== makerFilter) return false;
+      if (activeMaker !== null && (m.maker || 'Other') !== activeMaker) return false;
 
       if (capFilters.has('vision') && !m.modalities.input.includes('image')) return false;
       if (capFilters.has('imageGen') && !m.modalities.output.includes('image')) return false;
@@ -94,7 +105,7 @@ export function ModelBrowserDialog({
         (m.maker?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [addedModelIds, capFilters, catalogModels, makerFilter, query, statusFilter]);
+  }, [addedModelIds, capFilters, catalogModels, activeMaker, query, statusFilter]);
 
   const toggleCap = (cap: CapFilter) => {
     setCapFilters((prev) => {
@@ -120,22 +131,27 @@ export function ModelBrowserDialog({
       }
       maxWidthClass="max-w-[780px]"
     >
-      <div className="flex h-[580px] max-h-[78vh] flex-col">
+      <div className="flex h-[580px] min-h-0 max-h-[min(78dvh,calc(100dvh-7rem))] flex-col">
+        {/* Small or short viewports scroll the entire filter/results surface.
+            A roomy desktop keeps the filters in place while browsing results. */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-sidebar)]">
         {/* Top Search & Filters */}
-        <div className="space-y-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+        <div className="min-w-0 shrink-0 space-y-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <div className="relative min-w-0 flex-[1_1_16rem]">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <Input
-                autoFocus
+                data-dialog-initial-focus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={isZh ? '输入关键字快速搜索模型 ID 或别名…' : 'Search model ID or name…'}
-                className="pl-8"
+                aria-label={isZh ? '搜索模型' : 'Search models'}
+                className="min-w-0 pl-8 [@media(any-pointer:coarse)]:min-h-[32px]"
               />
             </div>
 
-            <SegmentedControl<FilterStatus>
+            <SegmentedControl<FilterStatus> wrap touchTarget="comfortable"
+              ariaLabel={isZh ? '模型添加状态筛选' : 'Model addition status filter'}
               value={statusFilter}
               onChange={setStatusFilter}
               options={[
@@ -145,15 +161,12 @@ export function ModelBrowserDialog({
               ]}
             />
 
-            <Button variant="secondary" size="sm" disabled={fetching} onClick={() => void onRefresh()}>
-              <RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />
-              <span>{fetching ? (isZh ? '拉取中…' : 'Fetching…') : isZh ? '重新拉取' : 'Refresh'}</span>
-            </Button>
+            <ActionButton label={fetching ? (isZh ? '拉取中…' : 'Fetching…') : isZh ? '重新拉取' : 'Refresh'} icon={<RefreshCw className={`h-3.5 w-3.5 ${fetching ? 'animate-spin' : ''}`} />} variant="secondary" size="sm" touchTarget="comfortable" disabled={fetching} onClick={() => void onRefresh()} />
           </div>
 
           {/* Capability & Maker Filter Row */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div role="group" aria-label={isZh ? '模型能力筛选' : 'Model capability filter'} className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
               {(
                 [
                   ['reasoning', isZh ? '深度思考' : 'Reasoning', Brain],
@@ -164,65 +177,43 @@ export function ModelBrowserDialog({
               ).map(([cap, label, Icon]) => {
                 const active = capFilters.has(cap);
                 return (
-                  <button
+                  <ActionButton label={label} variant="plain" aria-pressed={active} touchTarget="comfortable" icon={<Icon className="h-3 w-3" />}
                     key={cap}
                     type="button"
                     onClick={() => toggleCap(cap)}
-                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition ${
+                    className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-ui-11px transition ${
                       active
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
-                  >
-                    <Icon className="h-3 w-3" />
-                    <span>{label}</span>
-                  </button>
+                  />
                 );
               })}
             </div>
 
             {makers.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => setMakerFilter('ALL')}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 text-[11px] transition ${
-                    makerFilter === 'ALL'
-                      ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {isZh ? '全部厂商' : 'All'}
-                </button>
-                {makers.slice(0, 7).map(([mk, cnt]) => (
-                  <button
-                    key={mk}
-                    type="button"
-                    onClick={() => setMakerFilter(mk)}
-                    className={`tabular-nums cursor-pointer rounded-md px-2 py-0.5 text-[11px] transition ${
-                      makerFilter === mk
-                        ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    {mk} ({cnt})
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl appearance="chips" wrap touchTarget="comfortable"
+                ariaLabel={isZh ? '模型厂商筛选' : 'Model maker filter'}
+                value={activeMaker === null ? 'all' : 'maker:' + activeMaker}
+                onChange={value => setMakerFilter(value === 'all' ? null : value.slice('maker:'.length))}
+                options={[
+                  { value: 'all', label: isZh ? '全部厂商' : 'All' },
+                  ...visibleMakers.map(([maker, count]) => ({ value: 'maker:' + maker, label: `${maker} (${count})` })),
+                ]} />
             )}
           </div>
 
           {probeResult && !probeResult.ok && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11.5px] text-rose-500 dark:text-rose-300">
-              <XCircle className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{probeResult.message}</span>
+            <div role="alert" className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-ui-11-5px text-rose-500 dark:text-rose-300">
+              <XCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{probeResult.message}</span>
             </div>
           )}
 
           {probeResult && probeResult.ok && (
-            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <CheckCircle2 className="h-3 w-3" />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-ui-11px text-[var(--text-muted)]">
+              <span role="status" className="inline-flex min-w-0 items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0" />
                 <span>
                   {isZh
                     ? `连接成功（${probeResult.latencyMs}ms）· 匹配到 ${filtered.length} 个模型`
@@ -230,28 +221,23 @@ export function ModelBrowserDialog({
                 </span>
               </span>
               {unaddedInFilter.length > 0 && unaddedInFilter.length <= 50 && (
-                <button
-                  type="button"
+                <ActionButton variant="plain" size="auto" tooltip={false} touchTarget="comfortable"
+                  label={isZh ? `添加当前筛选全部 (${unaddedInFilter.length})` : `Add all filtered (${unaddedInFilter.length})`}
                   onClick={() => onAddBatch(unaddedInFilter)}
-                  className="cursor-pointer text-[var(--accent)] hover:underline"
-                >
-                  {isZh
-                    ? `添加当前筛选全部 (${unaddedInFilter.length})`
-                    : `Add all filtered (${unaddedInFilter.length})`}
-                </button>
+                  className="cursor-pointer text-[var(--accent)] hover:underline" />
               )}
             </div>
           )}
         </div>
 
         {/* Clean Card-Separated Model Rows */}
-        <div className="flex-1 space-y-1.5 overflow-y-auto bg-[var(--bg-sidebar)] p-3">
+        <div className="min-w-0 shrink-0 space-y-1.5 p-3 [@media(min-width:640px)_and_(min-height:640px)]:min-h-32 [@media(min-width:640px)_and_(min-height:640px)]:flex-1 [@media(min-width:640px)_and_(min-height:640px)]:overflow-y-auto">
           {fetching && catalogModels.length === 0 ? (
-            <div className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div role="status" className="py-16 text-center text-ui-12-5px text-[var(--text-muted)]">
               {isZh ? '正在从上游接口拉取可用模型列表…' : 'Fetching upstream models…'}
             </div>
           ) : visibleSlice.length === 0 ? (
-            <div className="py-16 text-center text-[12.5px] text-[var(--text-muted)]">
+            <div className="py-16 text-center text-ui-12-5px text-[var(--text-muted)]">
               {catalogModels.length === 0
                 ? isZh
                   ? '暂未获取到模型列表，请检查端点与密钥后点击「重新拉取」。'
@@ -266,7 +252,7 @@ export function ModelBrowserDialog({
                 const isAdded = addedModelIds.has(m.id);
                 const ctx = formatCtx(m.limit.context);
                 return (
-                  <button
+                  <ActionButton label={m.id} variant="plain" aria-pressed={isAdded} tooltip={false}
                     key={m.id}
                     type="button"
                     onClick={() =>
@@ -286,22 +272,22 @@ export function ModelBrowserDialog({
                             : 'border-[var(--border-strong)] bg-[var(--bg-input)] text-transparent'
                         }`}
                       >
-                        <Check className="h-3 w-3 stroke-[3]" />
+                        <Check aria-hidden="true" className="h-3 w-3 stroke-[3]" />
                       </span>
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="truncate font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                          <span className="truncate font-mono text-ui-12px font-medium text-[var(--text-primary)]">
                             {m.id}
                           </span>
                           {m.displayName && m.displayName !== m.id && (
-                            <span className="truncate text-[11px] text-[var(--text-muted)]">
+                            <span className="truncate text-ui-11px text-[var(--text-muted)]">
                               {m.displayName}
                             </span>
                           )}
                         </div>
 
-                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[10.5px] text-[var(--text-muted)]">
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-ui-10-5px text-[var(--text-muted)]">
                           {m.maker && (
                             <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.2">
                               {m.maker}
@@ -318,39 +304,10 @@ export function ModelBrowserDialog({
                               <span className="tabular-nums font-mono">{ctx}</span>
                             </Tooltip>
                           )}
-                          {m.modalities.input.includes('image') && (
-                            <Tooltip content={isZh ? '图像输入（视觉）' : 'Image input'}>
-                              <Eye className="h-3 w-3 text-sky-500" />
-                            </Tooltip>
-                          )}
-                          {m.modalities.input.includes('audio') && (
-                            <Tooltip content={isZh ? '音频输入' : 'Audio input'}>
-                              <Volume2 className="h-3 w-3 text-emerald-500" />
-                            </Tooltip>
-                          )}
-                          {m.modalities.input.includes('pdf') && (
-                            <Tooltip content={isZh ? 'PDF / 文档输入' : 'PDF input'}>
-                              <FileText className="h-3 w-3 text-cyan-500" />
-                            </Tooltip>
-                          )}
-                          {m.modalities.output.includes('image') && (
-                            <Tooltip content={isZh ? '图像生成' : 'Image generation'}>
-                              <ImageIcon className="h-3 w-3 text-violet-500" />
-                            </Tooltip>
-                          )}
-                          {m.capabilities.reasoning && (
-                            <Tooltip content={isZh ? '深度思考 / 推理' : 'Reasoning'}>
-                              <Brain className="h-3 w-3 text-amber-500" />
-                            </Tooltip>
-                          )}
-                          {m.capabilities.toolCall && (
-                            <Tooltip content={isZh ? '工具调用' : 'Tool calling'}>
-                              <Wrench className="h-2.5 w-2.5 opacity-65" />
-                            </Tooltip>
-                          )}
+                          <ModelCapabilityBadges model={m} chinese={isZh} />
                           {m.pricing?.input !== undefined && m.pricing?.output !== undefined && (
                             <span className="tabular-nums font-mono opacity-85">
-                              ${m.pricing.input} / ${m.pricing.output}
+                              {formatModelPrice(m.pricing.input, m.pricing.currency)} / {formatModelPrice(m.pricing.output, m.pricing.currency)}
                             </span>
                           )}
                         </div>
@@ -358,16 +315,16 @@ export function ModelBrowserDialog({
                     </div>
 
                     {isAdded && (
-                      <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                      <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-ui-10-5px font-medium text-[var(--accent)]">
                         {isZh ? '已选' : 'Selected'}
                       </span>
                     )}
-                  </button>
+                  </ActionButton>
                 );
               })}
 
               {filtered.length > visibleSlice.length && (
-                <div className="px-5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
+                <div className="px-5 py-3 text-center text-ui-11-5px text-[var(--text-muted)]">
                   {isZh
                     ? `当前仅展示前 ${visibleSlice.length} 条（共匹配 ${filtered.length} 个模型），请输入更精确的关键字缩小范围。`
                     : `Showing first ${visibleSlice.length} of ${filtered.length} matching models. Refine your search to narrow down.`}
@@ -376,15 +333,14 @@ export function ModelBrowserDialog({
             </>
           )}
         </div>
+        </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
-          <span className="tabular-nums text-[12px] text-[var(--text-secondary)]">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-5 py-3">
+          <span className="tabular-nums text-ui-12px text-[var(--text-secondary)]">
             {isZh ? `当前已添加 ${addedModelIds.size} 个模型` : `${addedModelIds.size} models added`}
           </span>
-          <Button variant="primary" size="sm" onClick={onClose}>
-            {isZh ? '完成' : 'Done'}
-          </Button>
+          <ActionButton label={isZh ? '完成' : 'Done'} variant="primary" size="sm" touchTarget="comfortable" tooltip={false} onClick={onClose} />
         </div>
       </div>
     </Dialog>

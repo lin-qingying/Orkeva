@@ -103,7 +103,7 @@ export function ReviewDocumentStartNotice({ node, isZh, modelRepair }: {
   if (!node.reviewDocumentStartBlock) return null;
   const action = isReviewModelStartBlock(node.reviewDocumentStartBlock) ? modelRepair : undefined;
   return (
-    <div className="rounded-xl border border-amber-500/40 bg-[var(--bg-panel)] p-3 text-[12px] shadow-[var(--shadow-popover)]">
+    <div className="rounded-xl border border-amber-500/40 bg-[var(--bg-panel)] p-3 text-ui-12px shadow-[var(--shadow-popover)]">
       <div role="status">
         <p className="font-semibold text-[var(--text-primary)]">
           {isZh ? '审查未启动' : 'Review did not start'} · {action?.reviewLabel ?? node.title}
@@ -192,7 +192,7 @@ export function ReviewDocumentInput({ graph, node, isZh }: { graph: Graph; node:
 
   return (
     <section aria-label={label} data-canvas-read-only-preview
-      className="nokey space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11.5px]">
+      className="nokey space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-ui-11-5px">
       <p className="font-medium text-[var(--text-primary)]">{label}</p>
       <p className="text-[var(--text-secondary)]">{fixed
         ? (isZh ? `已固定 V${fixed.revisionVersion}。版本不可用时不开始审查，不改用活动版本。`

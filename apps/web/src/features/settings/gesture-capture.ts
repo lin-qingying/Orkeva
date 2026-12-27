@@ -1,5 +1,6 @@
 import { canonicalGestureExpression, gestureToken, isGestureModifier } from '../../subsystems/keybindings/gesture-expression';
 import { isMacPlatform } from '../../subsystems/keybindings/registry';
+import { shortcutKeyFromEvent, shortcutKeyEventId } from '../../subsystems/keybindings/input-engine';
 
 export interface CaptureCallbacks {
   step: (value: string) => void;
@@ -30,20 +31,36 @@ export function startGestureCapture(
   options: CaptureOptions = {},
 ): () => void {
   const bases = new Map<string, string>();
-  const modifierKeys = new Map<string, string>();
+  const modifierKeys = new Map<string, { token: string; logical: string; side?: string }>();
   let composing = false;
   let disposed = false;
   let chord = '';
+  let modifierChord = '';
+  let modifiersUsed = false;
   let isolated: { id: string; value: string; at: number } | null = null;
   let burst: { value: string; count: number; at: number } | null = null;
   let tapTimer: ReturnType<typeof setTimeout> | undefined;
   let mouseTimer: ReturnType<typeof setTimeout> | undefined;
   let mouseDraft: { button: number; combo: string } | null = null;
 
-  const pressedKey = (e: KeyboardEvent) => e.code && e.code !== 'Unidentified' ? e.code : e.key;
-  const mods = (e: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>) =>
-    [e.ctrlKey ? (mac ? 'Ctrl' : 'Mod') : '', e.metaKey ? (mac ? 'Mod' : 'Meta') : '',
-      e.shiftKey ? 'Shift' : '', e.altKey ? 'Alt' : ''].filter(Boolean);
+  const pressedKey = shortcutKeyEventId;
+  const mods = (e: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>) => {
+    const families = [
+      { held: e.ctrlKey, logical: 'Ctrl', generic: mac ? 'Ctrl' : 'Mod' },
+      { held: e.metaKey, logical: 'Meta', generic: mac ? 'Mod' : 'Meta' },
+      { held: e.shiftKey, logical: 'Shift', generic: 'Shift' },
+      { held: e.altKey, logical: 'Alt', generic: 'Alt' },
+    ];
+    return families.flatMap(({ held, logical, generic }) => {
+      if (!held) return [];
+      const known = [...modifierKeys.values()].filter(key => key.logical === logical);
+      // Flags can tell us about a modifier held before capture started (or a
+      // sticky modifier), but cannot establish a physical side. Never guess it.
+      if (physical && known.length) return known.map(key => key.token);
+      if (known.length > 1 && known.every(key => key.side)) return known.map(key => key.side!);
+      return [generic];
+    });
+  };
   const combo = (parts: readonly string[]) => canonicalGestureExpression(parts.join('+')) ?? '';
   const modified = (e: KeyboardEvent) => e.ctrlKey || e.metaKey || e.altKey || e.shiftKey;
   const tab = (e: KeyboardEvent) => e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey;
@@ -82,7 +99,7 @@ export function startGestureCapture(
     const modifier = isGestureModifier(value);
     if (!press || press.id !== id || press.value !== value || at < press.at || at - press.at >= interval) {
       clearTap();
-      if (!modifier) publish(value);
+      if (!modifier || physical) publish(value);
       else callbacks.preview('');
       return;
     }
@@ -108,6 +125,8 @@ export function startGestureCapture(
     bases.clear();
     modifierKeys.clear();
     chord = '';
+    modifierChord = '';
+    modifiersUsed = false;
     clearTap();
     clearMouse();
     callbacks.preview('');
@@ -164,14 +183,24 @@ export function startGestureCapture(
       const hasOtherModifiers = (logical !== 'Ctrl' && e.ctrlKey) || (logical !== 'Meta' && e.metaKey) ||
         (logical !== 'Alt' && e.altKey) || (logical !== 'Shift' && e.shiftKey);
       beginCycle(id, token, e.timeStamp, !bases.size && !modifierKeys.size && !hasOtherModifiers);
-      modifierKeys.set(id, token);
-      // Pressing a modifier while the ordinary keys are still held may complete a simultaneous chord.
-      if (bases.size) chord = combo([...mods(e), ...bases.values()]);
-      callbacks.preview(chord || combo(mods(e)) || token);
+      const side = [...shortcutKeyFromEvent(e, mac).aliases].find(alias => /^(Left|Right)(Ctrl|Shift|Alt|Meta)$/.test(alias));
+      modifierKeys.set(id, { token, logical: logical!, side });
+      const activeModifiers = mods(e);
+      // Capture the entire simultaneous gesture, preserving observed
+      // physical identities when requested, regardless of press order.
+      if (bases.size) {
+        chord = combo([...activeModifiers, ...bases.values()]);
+        modifiersUsed = true;
+      } else if (!modifiersUsed && activeModifiers.length > 1) {
+        modifierChord = combo(activeModifiers);
+      }
+      callbacks.preview(chord || combo(activeModifiers) || token);
       return;
     }
     beginCycle(id, token, e.timeStamp, !bases.size && !modifierKeys.size && !modified(e));
     bases.set(id, token);
+    modifiersUsed = true;
+    modifierChord = '';
     chord = combo([...mods(e), ...bases.values()]);
     callbacks.preview(chord);
   }
@@ -190,8 +219,9 @@ export function startGestureCapture(
         // Committing on the last non-modifier up permits Ctrl+K then Ctrl+C
         // while Ctrl remains held. Preserve the widest simultaneous base chord.
         finishCycle(id, final, e.timeStamp);
-        // Modifiers used in this chord cannot become isolated taps on release.
-        for (const key of modifierKeys.keys()) modifierKeys.set(key, '');
+        // Preserve actual modifier identity across consecutive strokes, but
+        // don't turn their eventual release into a second, isolated gesture.
+        if (!modifierKeys.size) modifiersUsed = false;
       }
       return;
     }
@@ -199,9 +229,15 @@ export function startGestureCapture(
     if (modifier === undefined) return;
     consume(e);
     modifierKeys.delete(id);
-    if (bases.size || modifierKeys.size || !modifier) return;
-    if (captureTaps) finishCycle(id, modifier, e.timeStamp);
-    else if (physical) publish(modifier);
+    if (bases.size || modifierKeys.size) return;
+    const pureChord = modifierChord;
+    const used = modifiersUsed;
+    modifierChord = '';
+    modifiersUsed = false;
+    if (used) { clearTap(); callbacks.preview(''); return; }
+    if (pureChord) { clearTap(); publish(pureChord); return; }
+    if (captureTaps) finishCycle(id, modifier.token, e.timeStamp);
+    else if (physical) publish(modifier.token);
     else callbacks.preview('');
   }
 
@@ -210,8 +246,8 @@ export function startGestureCapture(
     const button = mouseButtons[e.button];
     if (!button || composing || e.getModifierState?.('AltGraph')) { clearTap(); return; }
     consume(e);
-    clear();
     const value = combo([...mods(e), 'Mouse:' + button]);
+    clear();
     if (!value) return;
     mouseDraft = { button: e.button, combo: value };
     callbacks.preview(value);

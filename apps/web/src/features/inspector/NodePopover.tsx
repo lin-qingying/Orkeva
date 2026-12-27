@@ -1,3 +1,7 @@
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
+import { useNodeConfigDrafts } from './node-config-drafts';
+import { isCurrentActiveProjectScope, useActiveProjectScope } from '../projects/active-project-scope';
+import { usePendingNodeDeletion } from '../canvas/node-delete-actions';
 import { ReviewProofFailureHistory } from './ReviewProofFailureHistory';
 import { labelReviewDocumentIssue, previewOtherReviewInputs, ReviewDocumentInput, ReviewDocumentStartNotice } from './ReviewDocumentInput';
 import { captureReviewStartAttempt, rerunWithReviewInputFeedback } from './review-document-start-notice';
@@ -7,9 +11,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useReactFlow, useViewport } from '@xyflow/react';
 import { compileNodeContext, formatCompiledContextXml } from '@orkeva/core';
-import type { EdgePayloadMode, GraphNode, NodeType } from '@orkeva/shared';
+import type { GraphNode, NodeType } from '@orkeva/shared';
 import {
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code,
@@ -18,36 +21,41 @@ import {
   GitMerge,
   History,
   Maximize2,
+  LoaderCircle,
   PanelRight,
   Play,
   Plus,
   Terminal,
   Trash2,
   X,
-  XCircle,
 } from 'lucide-react';
-import { IconButton } from '../../components/ui/ActionButton';
+import { Disclosure } from '../../components/ui/Disclosure';
+import { ToolStepStatus } from '../../components/ui/ToolStepStatus';
+import { EdgeEnabledSwitch, EdgePayloadModeChoices } from '../canvas/EdgeControls';
+import { ActionButton, IconButton } from '../../components/ui/ActionButton';
+import { disambiguateActionTargets } from '../../components/ui/action-target-names';
+import { plainPopoverKey } from '../../components/ui/anchored-popover';
 import { Button } from '../../components/ui/Button';
-import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { Dialog, popPopoverLayer, pushPopoverLayer } from '../../components/ui/Dialog';
+import { Dialog } from '../../components/ui/Dialog';
 import { Input, Textarea } from '../../components/ui/Input';
+import { FieldRow } from '../../components/ui/SectionCard';
 import { MarkdownView } from '../../components/ui/MarkdownView';
-import { ModelSelect } from '../../components/ui/ModelSelect';
-import { SegmentedControl } from '../../components/ui/SegmentedControl';
-import { Switch } from '../../components/ui/Switch';
+import { MenuSurface } from '../../components/ui/MenuSurface';
+import { TabView } from '../../components/ui/TabView';
 import { apiClient } from '../../services/api-client';
 import { platformBridge } from '../../services/platform-bridge';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
+import { invokeShortcutCommand } from '../../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
-import { useModelCatalog } from '../../subsystems/providers/useModelCatalog';
 import { NodeRoleIcon, ToolVectorIcon } from '../canvas/nodes/NodePrimitives';
-import { keepInspectorEditorFocus, type InspectorPlacement } from '../canvas/canvas-inspector-placement';
-import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
+import { fitAnchoredInspector, FLOATING_ASSISTANT_RESERVE, isInspectorNavigationFocusTarget, keepInspectorEditorFocus, viewportInspectorStyle, type InspectorPlacement, type InspectorViewportFrame } from '../canvas/canvas-inspector-placement';
+import { EdgeCutButton } from '../canvas/EdgeCutButton';
+import { DELETE_SELECTION_COMMAND_ID, type NodeDeleteRequest } from '../canvas/delete-selection';
+import { canvasNodeTargetName, namedCanvasAction } from '../canvas/node-action-target';
 import {
   EDGE_MODE_META,
-  EDGE_MODES,
   formatCostUsd,
   formatDuration,
   formatTokens,
@@ -57,6 +65,9 @@ import {
 import { DiffViewer } from './DiffViewer';
 import { recordedAttempts, RunInputManifest } from './RunInputManifest';
 import { useExpandedInspectorFocus } from './expanded-inspector-focus';
+import { CheckpointRestoreAction } from '../changes/CheckpointRestoreAction';
+import { NodeConfigFields } from './NodeConfigFields';
+import { useNodeConfigFields } from './node-config-fields';
 
 type PopoverTab = 'primary' | 'context' | 'execution' | 'config';
 
@@ -65,6 +76,10 @@ interface NodePopoverProps {
   focusTargetRef?: Ref<HTMLDivElement>;
   modelRepairDraftReader?: RefObject<ReadInspectorDraft | null>;
   placement?: InspectorPlacement;
+  viewportDock?: boolean;
+  canvasTop?: number;
+  viewportFrame?: InspectorViewportFrame;
+  navigationHidden?: boolean;
   onTogglePlacement?: () => void;
   onBeforeKeyboardClose?: (button: HTMLButtonElement) => void;
 }
@@ -100,8 +115,8 @@ function computeSmartPlacement(
   const gap = 12;
   const safeLeft = pad;
   const safeTop = pad;
-  const safeRight = Math.max(safeLeft + popW, canvasSize.width - rightReserved - pad);
-  const safeBottom = Math.max(safeTop + popH, canvasSize.height - 62);
+  const safeRight = canvasSize.width - rightReserved - pad;
+  const safeBottom = canvasSize.height - 62;
 
   const spaceRight = safeRight - (nodeScreen.x + nodeScreen.w + gap);
   const spaceLeft = nodeScreen.x - gap - safeLeft;
@@ -135,7 +150,7 @@ function computeSmartPlacement(
 }
 
 export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader,
-  placement: inspectorPlacement = 'anchored', onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
+  placement: inspectorPlacement = 'anchored', viewportDock = false, canvasTop = 0, viewportFrame, navigationHidden = false, onTogglePlacement, onBeforeKeyboardClose }: NodePopoverProps) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const notify = useNotificationStore((s) => s.notify);
@@ -143,11 +158,14 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const { getInternalNode } = useReactFlow();
 
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
-  const activeProject = useGraphStore((s) => s.activeProject);
+  const projectScope = useActiveProjectScope();
+  const activeProject = projectScope?.project;
   const graph = useGraphStore((s) => s.graph);
   const runs = useGraphStore((s) => s.runs);
   const layoutPositions = useGraphStore((s) => s.layoutPositions);
   const selectedNodeId = useGraphStore((s) => s.selectedNodeId);
+  const pendingNodeDeletion = usePendingNodeDeletion(selectedNodeId ?? undefined);
+  const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const selectNode = useGraphStore((s) => s.selectNode);
   const reviewInputInspection = useGraphStore((s) => s.reviewInputInspection);
   const openNodeComposer = useGraphStore((s) => s.openNodeComposer);
@@ -159,47 +177,57 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   const [tabByNode, setTabByNode] = useState<Record<string, PopoverTab>>({});
   const [inputRunByScope, setInputRunByScope] = useState<Record<string, string>>({});
   const expandedInspector = useExpandedInspectorFocus();
-  const [appendMenuOpen, setAppendMenuOpen] = useState(false);
-  const [appendMenuPos, setAppendMenuPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
-  const [titleDraft, setTitleDraft] = useState('');
-  const [promptDraft, setPromptDraft] = useState('');
+  const [appendMenu, setAppendMenu] = useState<{
+    anchor: HTMLButtonElement;
+    event: Event;
+    initialFocus: 'first' | 'last';
+    taskId: string;
+    nodeId: string;
+    visit: number;
+  } | null>(null);
   const [showRawXml, setShowRawXml] = useState(false);
   const [expandedSlices, setExpandedSlices] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [applyingWorktree, setApplyingWorktree] = useState(false);
-  const { options: catalogModels } = useModelCatalog();
-  const appendBtnRef = useRef<HTMLButtonElement>(null);
-  const appendMenuRef = useRef<HTMLDivElement>(null);
-  const budgetEditorRef = useRef<HTMLDivElement>(null);
-  const editedBudgetField = useRef<HTMLInputElement | null>(null);
-  const appendPopoverId = useId();
-
-  // Reset the append menu whenever node selection changes or clears
-  useEffect(() => {
-    setAppendMenuOpen(false);
-  }, [selectedNodeId]);
+  const appendMenuId = useId();
+  const activeAppendMenu = appendMenu?.taskId === activeTaskId && appendMenu.nodeId === selectedNodeId ? appendMenu : null;
+  useEffect(() => { setAppendMenu(null); }, [activeTaskId, selectedNodeId]);
 
   const node: GraphNode | null = useMemo(
     () => graph?.nodes.find((n) => n.id === selectedNodeId) ?? null,
     [graph, selectedNodeId],
   );
 
+  const { owner: nodeConfig, snapshot: configDrafts } = useNodeConfigDrafts(node);
+  const configFields = useNodeConfigFields(node);
+  const titleDraft = configDrafts.drafts.title?.text ?? node?.title ?? '';
+  const promptDraft = configDrafts.drafts.prompt?.text ?? node?.prompt ?? '';
+  const titleSavingError = configDrafts.drafts.title?.phase === 'failed';
+  const promptSavingError = configDrafts.drafts.prompt?.phase === 'failed';
+  const draftErrorLabel = isZh ? '未能保存节点配置，请重试。' : 'Could not save node configuration. Retry.';
+  const requiredTitle = !!configDrafts.drafts.title && !titleDraft.trim();
+  const executionBlocked = !configFields || configFields.isBlockedForRun();
+  const configBlocked = titleSavingError || promptSavingError || requiredTitle || executionBlocked;
+  const configBlockReason = requiredTitle ? (isZh ? '请输入节点标题。' : 'Node title is required.')
+    : executionBlocked ? (isZh ? '请先修正或重试未确认的执行配置。' : 'Correct or retry unconfirmed execution settings first.') : draftErrorLabel;
+  const titleEditorId = useId(), promptEditorId = useId();
+  const composition = useRef(new Set<'title' | 'prompt'>());
+  const provisionalBlur = useRef(false);
+  useLayoutEffect(() => { composition.current.clear(); provisionalBlur.current = false; }, [nodeConfig]);
+
   useLayoutEffect(() => {
     if (!modelRepairDraftReader || !node) return;
     const readDraft = () => {
-      const budget = budgetEditorRef.current?.querySelector('input');
-      return hasInspectorFieldDraft(
+      return Boolean(configFields?.hasDirtyDraft()) || hasInspectorFieldDraft(
         { title: node.type === 'goal' ? undefined : node.title, prompt: node.prompt, budget: node.config.budgetTokens },
-        { title: titleDraft, prompt: promptDraft, budget: budget && budget === editedBudgetField.current ? budget.value : undefined },
+        { title: titleDraft, prompt: promptDraft },
       );
     };
     modelRepairDraftReader.current = readDraft;
     return () => {
       if (modelRepairDraftReader.current === readDraft) modelRepairDraftReader.current = null;
     };
-  }, [modelRepairDraftReader, node, titleDraft, promptDraft]);
+  }, [modelRepairDraftReader, node, titleDraft, promptDraft, configFields]);
 
   useLayoutEffect(() => {
     if (!reviewInputInspection) return;
@@ -210,67 +238,6 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     }
     state.consumeReviewInputInspection(reviewInputInspection);
   }, [reviewInputInspection]);
-
-  // Sync controlled drafts when switching selected node or receiving external WS updates
-  useEffect(() => {
-    setTitleDraft(node?.title ?? '');
-    setPromptDraft(node?.prompt ?? '');
-  }, [node?.id, node?.title, node?.prompt]);
-
-  const updateAppendMenuPos = useCallback(() => {
-    const rect = appendBtnRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const menuW = 304;
-    const gap = 6;
-    const spaceBelow = window.innerHeight - rect.bottom - gap - 12;
-    const openUp = spaceBelow < 240 && rect.top > spaceBelow;
-    const left = Math.max(10, Math.min(rect.left, window.innerWidth - menuW - 10));
-    setAppendMenuPos(
-      openUp
-        ? { left, bottom: window.innerHeight - rect.top + gap }
-        : { left, top: rect.bottom + gap },
-    );
-  }, []);
-
-  // The popup is a body portal; the same trigger can move without remounting
-  // when docking or when its actual canvas changes size.
-  useLayoutEffect(() => {
-    if (appendMenuOpen) updateAppendMenuPos();
-  }, [appendMenuOpen, inspectorPlacement, canvasSize.width, canvasSize.height, updateAppendMenuPos]);
-
-  useLayoutEffect(() => {
-    if (!appendMenuOpen) return;
-    pushPopoverLayer(appendPopoverId);
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        appendBtnRef.current &&
-        !appendBtnRef.current.contains(target) &&
-        appendMenuRef.current &&
-        !appendMenuRef.current.contains(target)
-      ) {
-        setAppendMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setAppendMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', updateAppendMenuPos);
-    window.addEventListener('scroll', updateAppendMenuPos, true);
-    return () => {
-      popPopoverLayer(appendPopoverId);
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('resize', updateAppendMenuPos);
-      window.removeEventListener('scroll', updateAppendMenuPos, true);
-    };
-  }, [appendMenuOpen, appendPopoverId, updateAppendMenuPos]);
 
   const contextPreview = useMemo(() => {
     if (!graph || !node) return null;
@@ -290,9 +257,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
   if (!graph || !activeTaskId || !node) return null;
 
   const meta = NODE_TYPE_META[node.type];
-  const activeTab = tabByNode[node.id] ?? defaultTabForNode(node.type);
+  const activeTab = node.type === 'goal' ? 'config' : tabByNode[node.id] ?? defaultTabForNode(node.type);
   const setActiveTab = (tab: PopoverTab) =>
     setTabByNode((prev) => ({ ...prev, [node.id]: tab }));
+  const incomingContextRows = activeTab === 'context' && compiledContext
+    ? graph.edges.filter(edge => edge.target === node.id).map(edge => ({
+        edge, src: graph.nodes.find(candidate => candidate.id === edge.source),
+      }))
+    : [];
+  const incomingActionTargets = disambiguateActionTargets(incomingContextRows.map(({ src }) => src?.title ?? ''), {
+    unnamed: row => isZh ? `入边 ${row}` : `Incoming connection ${row}`,
+    duplicate: (source, row) => isZh ? `${source}（入边 ${row}）` : `${source} (connection ${row})`,
+  });
 
   const nodePos = layoutPositions[node.id] ?? node.position;
   const internal = getInternalNode(node.id);
@@ -305,10 +281,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     h: measuredH * viewport.zoom,
   };
 
-  const popW = 392;
-  const popH = node.type === 'goal' ? 320 : 448;
-  const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
-  const placement = computeSmartPlacement(nodeScreen, canvasSize, popW, popH, rightReserved);
+  const preferred = { width: 392, height: node.type === 'goal' ? 320 : 448 };
+  const rightReserved = assistantOpen && !assistantDocked ? FLOATING_ASSISTANT_RESERVE : 0;
+  const fit = fitAnchoredInspector(canvasSize, preferred, rightReserved);
+  const viewportPanel = viewportDock || (inspectorPlacement === 'anchored' && fit.mode === 'viewport');
+  const placement = computeSmartPlacement(nodeScreen, canvasSize, fit.width, fit.height, rightReserved);
 
   const latestRun = node.latestRunId ? runs[node.latestRunId] : undefined;
   const latestExecution = latestRun?.id.startsWith('run_preview_') ? undefined : latestRun;
@@ -324,8 +301,16 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         { id: 'config', label: isZh ? '设置' : 'Config' },
       ];
 
+  const openAppendMenu = (anchor: HTMLButtonElement, event: Event, initialFocus: 'first' | 'last') => {
+    const current = useGraphStore.getState();
+    if (current.loadingTask || current.activeTaskId !== activeTaskId || current.selectedNodeId !== node.id) return;
+    setAppendMenu({ anchor, event, initialFocus, taskId: activeTaskId, nodeId: node.id, visit: current.getTaskVisit() });
+  };
+
   const handleAppendTyped = (nextType: NodeType) => {
-    setAppendMenuOpen(false);
+    const current = useGraphStore.getState();
+    if (!activeAppendMenu || current.loadingTask || current.activeTaskId !== activeAppendMenu.taskId ||
+        current.selectedNodeId !== activeAppendMenu.nodeId || current.getTaskVisit() !== activeAppendMenu.visit) return;
     openNodeComposer({
       mode: 'append',
       parentNodeId: node.id,
@@ -354,36 +339,21 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
     }
   };
 
-  const flushNodeDrafts = async (): Promise<boolean> => {
-    const patch: { title?: string; prompt?: string } = {};
-    const nextTitle = titleDraft.trim();
-    const nextPrompt = promptDraft.trim();
-    if (!isGoal && nextTitle && nextTitle !== node.title) patch.title = nextTitle;
-    if (nextPrompt !== node.prompt) patch.prompt = nextPrompt;
-    if (Object.keys(patch).length === 0) return true;
-    try {
-      await apiClient.updateNode(activeTaskId, node.id, patch);
-      notify(t('settings.saved'), { kind: 'success' });
-      return true;
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Save failed', { kind: 'error' });
-      return false;
-    }
-  };
-
-  const handleRerunWithFlush = async () => {
-    const scope = captureReviewStartAttempt(activeTaskId, graph);
-    const ok = await flushNodeDrafts();
-    if (!ok) return;
-    await rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh);
+  const handleRerunWithFlush = () => {
+    if (composition.current.size || provisionalBlur.current || configBlocked || !configFields || configFields.isBlockedForRun()) return;
+    return nodeConfig?.run(async (_visit, ownsFeedback) => {
+      const current = useGraphStore.getState();
+      const scope = captureReviewStartAttempt(activeTaskId, current.graph);
+      return rerunWithReviewInputFeedback(activeTaskId, node.id, scope, isZh, ownsFeedback);
+    }, configFields.prepareExecutionConfig);
   };
 
   const renderContent = (inFocusModal = false) => (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
       {/* Header */}
-      <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="min-w-0">
-          <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+          <div className="mb-1 flex flex-wrap items-center gap-1.5 font-mono text-ui-10px text-[var(--text-muted)]">
             <span style={{ color: meta.accentHex }}>
               <NodeRoleIcon type={node.type} className="h-3 w-3" />
             </span>
@@ -394,7 +364,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             {node.tokensUsed > 0 && <span>· {formatTokens(node.tokensUsed)}</span>}
             {nodeCostLabel && <span className="text-[var(--text-secondary)]">· {nodeCostLabel}</span>}
           </div>
-          <h3 className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
+          <h3 className="truncate text-ui-13-5px font-semibold text-[var(--text-primary)]">
             {node.title}
           </h3>
         </div>
@@ -402,7 +372,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         <div className="flex shrink-0 items-center gap-1">
           {!inFocusModal && onTogglePlacement && (
             <IconButton
-              size="auto"
+              size="auto" touchTarget="comfortable"
               label={inspectorPlacement === 'docked'
                 ? (isZh ? '移回节点旁' : 'Return to floating node details')
                 : (isZh ? '固定详情窗格' : 'Dock node details')}
@@ -422,7 +392,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             />
           )}
           {!inFocusModal && (
-            <IconButton size="auto"
+            <IconButton size="auto" touchTarget="comfortable"
               label={isZh ? '放大查看完整内容' : 'Expand focus view'}
               icon={<Maximize2 className="h-3.5 w-3.5" />}
               ref={expandedInspector.expandButtonRef}
@@ -433,12 +403,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             />
           )}
           <IconButton
-            size="auto"
+            size="auto" touchTarget="comfortable"
             label={inFocusModal
               ? (isZh ? '关闭放大视图' : 'Close focus view')
               : (isZh ? '关闭节点详情' : 'Close node details')}
             icon={<X className="h-3.5 w-3.5" />}
             ref={inFocusModal ? expandedInspector.closeButtonRef : undefined}
+            data-dialog-initial-focus={inFocusModal ? "" : undefined}
             onClick={(event) => {
               const button = event.currentTarget;
               if (inFocusModal) {
@@ -454,21 +425,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
       </div>
 
       {/* Quick Action Bar */}
-      <div className="relative flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
-        <div className="flex items-center gap-1.5">
+      <div className="relative flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {!isGoal && (
             <>
-              <Button
+              <ActionButton label={node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')} icon={configDrafts.busy ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
                 variant={node.status === 'pending' ? 'primary' : 'secondary'}
                 size="xs"
-                onClick={() => void handleRerunWithFlush()}
-              >
-                <Play className="h-3 w-3" />
-                <span>
-                  {node.status === 'pending' ? (isZh ? '运行' : 'Run') : t('canvas.rerun')}
-                </span>
-              </Button>
-              <Button
+                className={configDrafts.busy ? 'aria-disabled:opacity-60 aria-disabled:cursor-wait' : 'aria-disabled:opacity-60 aria-disabled:cursor-not-allowed'}
+                description={configBlocked ? configBlockReason : undefined}
+                aria-disabled={configDrafts.busy || configBlocked || undefined} aria-busy={configDrafts.busy || undefined}
+                onClick={() => void handleRerunWithFlush()} />
+              <ActionButton label={t('canvas.fork')} icon={<GitBranch className="h-3 w-3" />}
                 variant="secondary"
                 size="xs"
                 onClick={() =>
@@ -477,142 +445,113 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     .catch((err) =>
                       notify(err instanceof Error ? err.message : 'Fork failed', { kind: 'error' }),
                     )
-                }
-              >
-                <GitBranch className="h-3 w-3" />
-                <span>{t('canvas.fork')}</span>
-              </Button>
+                } />
             </>
           )}
-          <button
-            ref={appendBtnRef}
-            type="button"
-            aria-expanded={appendMenuOpen}
-            onClick={() => setAppendMenuOpen((v) => !v)}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          <ActionButton
+            label={t('canvas.append')}
+            variant="plain"
+            tooltip={false}
+            touchTarget="comfortable"
+            aria-haspopup="menu"
+            aria-expanded={Boolean(activeAppendMenu)}
+            aria-controls={activeAppendMenu ? appendMenuId : undefined}
+            onClick={(event) => {
+              if (activeAppendMenu) {
+                event.currentTarget.focus({ preventScroll: true });
+                setAppendMenu(null);
+              } else openAppendMenu(event.currentTarget, event.nativeEvent, 'first');
+            }}
+            onKeyDown={(event) => {
+              if (!plainPopoverKey(event.nativeEvent) || event.shiftKey ||
+                  (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+              event.preventDefault();
+              event.stopPropagation();
+              openAppendMenu(event.currentTarget, event.nativeEvent, event.key === 'ArrowUp' ? 'last' : 'first');
+            }}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-ui-11px font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
           >
-            <Plus className="h-3 w-3" />
+            <Plus aria-hidden="true" className="h-3 w-3" />
             <span>{t('canvas.append')}</span>
-          </button>
+          </ActionButton>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
           {!isGoal && (
             <IconButton size="auto" tone="danger" label={t('canvas.deleteNode')} icon={<Trash2 className="h-3.5 w-3.5" />}
-              onClick={() => setConfirmDeleteOpen(true)} className="rounded p-1" />
+              commandId={inFocusModal || selectedEdgeId ? undefined : DELETE_SELECTION_COMMAND_ID} scope="canvas"
+              disabled={pendingNodeDeletion} aria-busy={pendingNodeDeletion || undefined}
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                void invokeShortcutCommand(DELETE_SELECTION_COMMAND_ID, {
+                  args: { kind: 'node', taskId: activeTaskId, nodeId: node.id } satisfies NodeDeleteRequest,
+                });
+              }}
+              className="rounded p-1" />
           )}
           {activeProject && (
             <IconButton size="auto" label={t('common.openInIde')} icon={<ExternalLink className="h-3.5 w-3.5" />}
-              onClick={() => platformBridge.openInExternalIde(node.meta?.worktreePath || activeProject.repoPath)}
+              onClick={() => {
+                const state = useGraphStore.getState();
+                if (!isCurrentActiveProjectScope(projectScope) || state.selectedNodeId !== node.id ||
+                    state.graph?.id !== graph.id || state.graph.createdAt !== graph.createdAt) return;
+                platformBridge.openInExternalIde(node.meta?.worktreePath || activeProject.repoPath);
+              }}
               className="rounded p-1" />
           )}
         </div>
 
-        {/* 4-Family Typed Node Append Picker (Portaled to body so short Goal cards never clip it) */}
-        {appendMenuOpen &&
-          appendMenuPos &&
-          typeof document !== 'undefined' &&
-          createPortal(
-            <div
-              ref={appendMenuRef}
-              data-node-append-picker
-              style={{
-                left: appendMenuPos.left,
-                top: appendMenuPos.top,
-                bottom: appendMenuPos.bottom,
-              }}
-              className="fixed z-[9998]"
-            >
-              <div className="orkeva-pop-in w-[304px] space-y-2 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 shadow-[var(--shadow-dropdown)]">
-                {NODE_FAMILIES.map((fam) => (
-                  <div key={fam.id}>
-                    <div className="mb-1 px-1 text-[10px] font-medium text-[var(--text-muted)]">
-                      {isZh ? fam.labelZh : fam.labelEn}
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {fam.types.map((nt) => {
-                        const m = NODE_TYPE_META[nt];
-                        return (
-                          <button
-                            key={nt}
-                            type="button"
-                            onClick={() => void handleAppendTyped(nt)}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                          >
-                            <span style={{ color: m.accentHex }}>
-                              <NodeRoleIcon type={nt} className="h-3 w-3" />
-                            </span>
-                            <span>{isZh ? m.labelZh : m.labelEn}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>,
-            document.body,
-          )}
+        {activeAppendMenu && createPortal(
+          <MenuSurface id={appendMenuId} label={t('canvas.append')} anchor={activeAppendMenu.anchor}
+            returnFocus={activeAppendMenu.anchor} openingEvent={activeAppendMenu.event}
+            initialFocus={activeAppendMenu.initialFocus}
+            onDismiss={() => setAppendMenu(current => current === activeAppendMenu ? null : current)}
+            groups={NODE_FAMILIES.map(family => ({
+              id: family.id,
+              label: isZh ? family.labelZh : family.labelEn,
+              items: family.types.map(type => {
+                const meta = NODE_TYPE_META[type];
+                return {
+                  id: type,
+                  label: isZh ? meta.labelZh : meta.labelEn,
+                  icon: <span style={{ color: meta.accentHex }}><NodeRoleIcon type={type} className="h-3 w-3" /></span>,
+                  onSelect: () => handleAppendTyped(type),
+                };
+              }),
+            }))} />,
+          activeAppendMenu.anchor.ownerDocument.body,
+        )}
       </div>
 
       {/* Role-Adaptive Tabs */}
-      {tabs.length > 1 && (
-        <div className="flex border-b border-[var(--border-subtle)] px-2">
-          {tabs.map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`relative flex flex-1 cursor-pointer items-center justify-center gap-1 py-2 text-[11.5px] font-medium transition ${
-                  active
-                    ? 'text-[var(--text-primary)]'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.count != null && tab.count > 0 && (
-                  <span className="tabular-nums font-mono text-[10px] text-[var(--text-muted)]">
-                    {tab.count}
-                  </span>
-                )}
-                {active && (
-                  <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-[var(--accent)]" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Tab Body */}
-      <div className="flex-1 overflow-y-auto p-3.5">
+      <TabView value={activeTab} options={tabs} onChange={setActiveTab}
+        ariaLabel={isZh ? '节点详情页面' : 'Node details pages'}
+        panelClassName="flex-1 overflow-y-auto p-3.5">
         {/* PRIMARY TAB (Role-Adaptive: Diff / Terminal / Findings) */}
         {activeTab === 'primary' && (
           <div className="space-y-3">
             {node.type === 'verify' && (
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-ui-11px text-[var(--text-muted)]">
                 <h4 className="font-medium">{isZh ? '当前节点产物' : 'Current node artifact'}</h4>
                 <p>{isZh ? '这里显示画布上保存的产物，不随「上下文」的历史执行选择切换。'
                   : 'This is the artifact on the canvas. Choosing a historical run in Context does not change it.'}</p>
               </div>
             )}
             {!node.artifact ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-[12px] text-[var(--text-muted)]">
+              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-ui-12px text-[var(--text-muted)]">
                 {t('inspector.noArtifact')}
               </div>
             ) : (
               <>
                 {node.artifact.testResult && (
                   <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-                    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[11px]">
+                    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-ui-11px">
                       <span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--text-primary)]">
                         <Terminal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                         <span className="truncate">{node.artifact.testResult.command}</span>
                       </span>
                       <span
-                        className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-ui-10px font-semibold ${
                           node.artifact.testResult.exitCode === 0
                             ? 'bg-emerald-500/15 text-emerald-500'
                             : 'bg-rose-500/15 text-rose-500'
@@ -621,72 +560,62 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         exit {node.artifact.testResult.exitCode}
                       </span>
                     </div>
-                    <pre className="max-h-56 overflow-auto p-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
-                      {node.artifact.testResult.output}
-                    </pre>
+                    <ScrollableReadingRegion label={isZh ? '测试命令输出' : 'Test command output'}
+                      resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, node.latestRunId])}
+                      className="max-h-56 p-3 font-mono text-ui-10-5px leading-relaxed text-[var(--text-secondary)]">
+                      <pre>{node.artifact.testResult.output}</pre>
+                    </ScrollableReadingRegion>
                   </div>
                 )}
 
                 {node.meta?.worktreePath && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/25 bg-indigo-500/8 px-3 py-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-primary)]">
+                      <div className="flex items-center gap-1.5 text-ui-11-5px font-medium text-[var(--text-primary)]">
                         <GitBranch className="h-3.5 w-3.5 text-indigo-400" />
                         <span>{t('canvas.isolatedWorktree')}</span>
                         {node.meta.branchLabel && (
-                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                          <span className="font-mono text-ui-10px text-[var(--text-muted)]">
                             ({node.meta.branchLabel})
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                      <div className="truncate font-mono text-ui-10px text-[var(--text-muted)]">
                         {node.meta.worktreePath}
                       </div>
                     </div>
-                    <Button
+                    <ActionButton label={node.meta.worktreeApplied
+                          ? t('canvas.worktreeApplied')
+                          : t('canvas.applyWorktree')} icon={<GitMerge className="h-3 w-3" />}
                       variant={node.meta.worktreeApplied ? 'secondary' : 'primary'}
                       size="xs"
                       disabled={applyingWorktree || node.status === 'running' || node.meta.worktreeApplied}
-                      onClick={() => void handleApplyWorktree()}
-                    >
-                      <GitMerge className="h-3 w-3" />
-                      <span>
-                        {node.meta.worktreeApplied
-                          ? t('canvas.worktreeApplied')
-                          : t('canvas.applyWorktree')}
-                      </span>
-                    </Button>
+                      onClick={() => void handleApplyWorktree()} />
                   </div>
                 )}
 
                 {node.artifact.gitCheckpoint && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
-                    <div className="flex min-w-0 items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    <div className="flex min-w-0 items-center gap-1.5 font-mono text-ui-10-5px text-[var(--text-muted)]">
                       <History className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{node.artifact.gitCheckpoint}</span>
                     </div>
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => setConfirmRestoreOpen(true)}
-                    >
-                      {t('changes.restoreCheckpoint')}
-                    </Button>
+                    <CheckpointRestoreAction node={node} />
                   </div>
                 )}
 
                 {node.artifact.diff && <DiffViewer diff={node.artifact.diff} />}
 
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  <div className="mb-1.5 text-ui-10-5px font-medium text-[var(--text-muted)]">
                     {t('inspector.summary')}
                   </div>
                   <MarkdownView
                     content={node.artifact.summary}
-                    className="text-[12px] leading-relaxed text-[var(--text-primary)]"
+                    className="text-ui-12px leading-relaxed text-[var(--text-primary)]"
                   />
                   {node.artifact.decisions.length > 0 && (
-                    <ul className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2 text-[11.5px] text-[var(--text-secondary)]">
+                    <ul className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2 text-ui-11-5px text-[var(--text-secondary)]">
                       {node.artifact.decisions.map((d, i) => (
                         <li key={i}>· {d}</li>
                       ))}
@@ -701,16 +630,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         key={f.path}
                         className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                       >
-                        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-[11px]">
+                        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 font-mono text-ui-11px">
                           <span className="truncate text-[var(--text-primary)]">{f.path}</span>
                           {f.lineRange && (
-                            <span className="text-[10px] text-[var(--text-muted)]">L{f.lineRange}</span>
+                            <span className="text-ui-10px text-[var(--text-muted)]">L{f.lineRange}</span>
                           )}
                         </div>
                         {f.snippet && (
-                          <pre className="max-h-36 overflow-auto p-2.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                            {f.snippet}
-                          </pre>
+                          <ScrollableReadingRegion label={isZh ? `文件片段：${f.path}` : `File snippet: ${f.path}`}
+                            resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, node.latestRunId, f.path])}
+                            className="max-h-36 p-2.5 font-mono text-ui-10-5px text-[var(--text-secondary)]">
+                            <pre>{f.snippet}</pre>
+                          </ScrollableReadingRegion>
                         )}
                       </div>
                     ))}
@@ -734,7 +665,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             <ReviewDocumentStartNotice node={node} isZh={isZh} />
             <ReviewProofFailureHistory graph={graph} node={node} runs={runs} isZh={isZh} />
             {contextPreview?.fixedIssue && (
-              <p className="rounded-xl border border-[var(--border-subtle)] p-3 text-[11.5px] text-[var(--text-secondary)]">
+              <p className="rounded-xl border border-[var(--border-subtle)] p-3 text-ui-11-5px text-[var(--text-secondary)]">
                 {labelReviewDocumentIssue(contextPreview.fixedIssue, isZh)}
               </p>
             )}
@@ -742,20 +673,18 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                 ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
                 : (isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview')} className="space-y-3">
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-              <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
+              <div className="mb-1.5 flex items-center justify-between text-ui-11-5px">
                 <span className="font-medium text-[var(--text-primary)]">
                   {node.reviewDocumentInput
                 ? (isZh ? '其他入边预览（不含固定文档）' : 'Other incoming preview (excludes the fixed document)')
                 : (isZh ? '当前图 · 下次输入预览' : 'Current graph · Next input preview')} · {formatTokens(compiledContext.totalTokens)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowRawXml((v) => !v)}
-                  className="flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                <ActionButton label="XML" icon={<Code className="h-2.5 w-2.5" />} variant="plain" size="auto" tooltip={false}
+                  aria-pressed={showRawXml} onClick={() => setShowRawXml((v) => !v)}
+                  className="flex cursor-pointer items-center gap-1 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-ui-10px text-[var(--text-secondary)] hover:text-[var(--text-primary)] aria-pressed:bg-[var(--bg-active)]"
                 >
-                  <Code className="h-2.5 w-2.5" />
-                  <span>{showRawXml ? 'Card' : 'XML'}</span>
-                </button>
+                  <span>XML</span>
+                </ActionButton>
               </div>
               <div className="h-1 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                 <div
@@ -771,16 +700,15 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
             </div>
 
             {showRawXml ? (
-              <pre className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                {formatCompiledContextXml(compiledContext)}
-              </pre>
+              <ScrollableReadingRegion label={isZh ? '下次输入的 XML 预览' : 'Next input XML preview'}
+                resetKey={JSON.stringify([graph.id, graph.createdAt, node.id])}
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 font-mono text-ui-10-5px text-[var(--text-secondary)]">
+                <pre>{formatCompiledContextXml(compiledContext)}</pre>
+              </ScrollableReadingRegion>
             ) : (
               <div className="space-y-2">
-                {graph.edges
-                  .filter((e) => e.target === node.id)
-                  .map((edge) => {
+                {incomingContextRows.map(({ edge, src }, index) => {
                     const slice = compiledContext.slices.find((s) => s.edgeId === edge.id);
-                    const src = graph.nodes.find((n) => n.id === edge.source);
                     const expanded = expandedSlices[edge.id] ?? false;
                     return (
                       <div
@@ -788,8 +716,7 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
                       >
                         <div className="flex items-center justify-between gap-2 bg-[var(--bg-surface)] px-3 py-2">
-                          <button
-                            type="button"
+                          <ActionButton label={src?.title ?? edge.source} variant="plain" size="auto" tooltip={false} disabled={!src}
                             onClick={() => src && selectNode(src.id)}
                             className="flex min-w-0 cursor-pointer items-center gap-1.5 text-left hover:text-[var(--accent)]"
                           >
@@ -797,46 +724,25 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{ backgroundColor: EDGE_MODE_META[edge.payloadMode].stroke }}
                             />
-                            <span className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                            <span className="truncate text-ui-12px font-medium text-[var(--text-primary)]">
                               {src?.title ?? edge.source}
                             </span>
-                          </button>
+                          </ActionButton>
 
                           <div className="flex shrink-0 items-center gap-1.5">
-                            <Switch
+                            <EdgeEnabledSwitch edgeId={edge.id}
+                              aria-label={t('inspector.edgeEnableSwitch') + ' · ' + (src?.title ?? edge.source)}
                               checked={edge.enabled !== false}
-                              onChange={(enabled) =>
-                                void apiClient.updateEdge(activeTaskId, edge.id, { enabled })
-                              }
                             />
-                            <IconButton size="auto" tone="danger" label={t('canvas.cutEdge')} icon={<Trash2 className="h-3 w-3" />}
-                              onClick={() => void cutEdgeWithUndo(activeTaskId, edge.id, { ...edge }, t('canvas.cutEdge'), isZh, false)
-                                .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }))}
+                            <EdgeCutButton edgeId={edge.id} iconOnly size="auto"
+                              aria-label={namedCanvasAction(t('canvas.cutEdge'), incomingActionTargets[index]!, isZh)}
                               className="rounded p-1" />
                           </div>
                         </div>
 
                         <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-2.5 py-1.5">
-                          <div className="flex flex-wrap gap-1">
-                            {EDGE_MODES.map((m) => (
-                              <button
-                                key={m}
-                                type="button"
-                                onClick={() =>
-                                  void apiClient.updateEdge(activeTaskId, edge.id, {
-                                    payloadMode: m as EdgePayloadMode,
-                                  })
-                                }
-                                className={`cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] ${
-                                  edge.payloadMode === m
-                                    ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
-                                }`}
-                              >
-                                {m}
-                              </button>
-                            ))}
-                          </div>
+                          <EdgePayloadModeChoices edgeId={edge.id} mode={edge.payloadMode} compact
+                            label={t('inspector.edgePayloadMode') + ' · ' + incomingActionTargets[index]} />
                           {slice && (
                             <IconButton size="auto"
                               label={expanded ? (isZh ? '收起上下文预览' : 'Collapse context preview') : (isZh ? '展开上下文预览' : 'Expand context preview')}
@@ -850,9 +756,11 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                         </div>
 
                         {expanded && slice && (
-                          <pre className="max-h-36 overflow-auto border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] whitespace-pre-wrap text-[var(--text-secondary)]">
-                            {slice.content}
-                          </pre>
+                          <ScrollableReadingRegion label={(isZh ? '上下文预览：' : 'Context preview: ') + incomingActionTargets[index]}
+                            resetKey={JSON.stringify([graph.id, graph.createdAt, node.id, edge.id])}
+                            className="max-h-36 border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-ui-10-5px text-[var(--text-secondary)]">
+                            <pre className="whitespace-pre-wrap">{slice.content}</pre>
+                          </ScrollableReadingRegion>
                         )}
                       </div>
                     );
@@ -866,13 +774,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* EXECUTION TAB */}
         {activeTab === 'execution' && (
           <section className="space-y-2" aria-label={isZh ? '最新执行' : 'Latest run'}>
-            <p className="break-all text-[11px] text-[var(--text-muted)]">
+            <p className="break-all text-ui-11px text-[var(--text-muted)]">
               {isZh ? '最新执行' : 'Latest run'}
               {latestExecution && <> · <code>{latestExecution.id}</code></>}
               {latestRun && !latestExecution && (isZh ? ' · 输入预览不是执行记录' : ' · Input preview is not a run record')}
             </p>
             {!latestExecution || latestExecution.steps.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-[12px] text-[var(--text-muted)]">
+              <div className="rounded-xl border border-dashed border-[var(--border-default)] py-8 text-center text-ui-12px text-[var(--text-muted)]">
                 {t('inspector.noSteps')}
               </div>
             ) : (
@@ -885,41 +793,30 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
                     >
                       <MarkdownView
                         content={step.content}
-                        className="text-[12px] leading-relaxed text-[var(--text-primary)]"
+                        className="text-ui-12px leading-relaxed text-[var(--text-primary)]"
                       />
                     </div>
                   );
                 }
                 const open = expandedTools[step.id] ?? step.status === 'error';
                 return (
-                  <div
-                    key={step.id}
+                  <Disclosure key={step.id} expanded={open} onExpandedChange={expanded => setExpandedTools(p => ({ ...p, [step.id]: expanded }))}
                     className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setExpandedTools((p) => ({ ...p, [step.id]: !open }))}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--bg-hover)]"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5 font-mono text-[11px]">
-                        <ToolVectorIcon tool={step.tool} className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    headerClassName="flex w-full items-center justify-between gap-2 px-3 py-2 text-left" triggerClassName="hover:bg-[var(--bg-hover)]"
+                    panelClassName="border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-ui-10-5px text-[var(--text-secondary)]"
+                    panel={step.preview?.trim() ? step.preview : null}
+                    header={<>
+                      <span className="flex min-w-0 items-center gap-1.5 font-mono text-ui-11px">
+                        <span aria-hidden="true"><ToolVectorIcon tool={step.tool} className="h-3 w-3 shrink-0 text-[var(--text-muted)]" /></span>
                         <span className="font-medium text-[var(--text-primary)]">{step.tool}</span>
                         <span className="truncate text-[var(--text-muted)]">{step.argsSummary}</span>
                       </span>
-                      <span className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
-                        {step.durationMs != null && (
-                          <span className="text-[var(--text-muted)]">{step.durationMs}ms</span>
-                        )}
-                        {step.status === 'ok' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />}
-                        {step.status === 'error' && <XCircle className="h-3.5 w-3.5 text-rose-500" />}
+                      <span className="flex shrink-0 items-center gap-1 font-mono text-ui-10px">
+                        {step.durationMs != null && <span className="text-[var(--text-muted)]">{step.durationMs}ms</span>}
+                        <ToolStepStatus status={step.status} size="regular"
+                          live={node.status === 'running' && latestExecution.status === 'running' && latestExecution.endedAt == null} />
                       </span>
-                    </button>
-                    {open && step.preview && (
-                      <div className="border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                        {step.preview}
-                      </div>
-                    )}
-                  </div>
+                    </>} />
                 );
               })
             )}
@@ -929,191 +826,49 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         {/* NODE CONFIG TAB (Real per-node editing: title, prompt, model, budget, permissions) */}
         {activeTab === 'config' && (
           <div className="space-y-3.5">
-            {!isGoal && (
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                  {isZh ? '节点标题' : 'Node title'}
-                </label>
-                <Input
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  onBlur={(e) => {
-                    if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
-                  }}
-                />
-              </div>
-            )}
+            {!isGoal && <FieldRow layout="stacked" label={isZh ? '节点标题' : 'Node title'} control={
+              <Input id={titleEditorId} value={titleDraft} onChange={event => { provisionalBlur.current = false; nodeConfig?.setField('title', event.target.value); }}
+                aria-invalid={titleSavingError || !titleDraft.trim() || undefined}
+                aria-busy={configDrafts.drafts.title?.phase === 'saving' || undefined}
+                onCompositionStart={() => composition.current.add('title')}
+                onCompositionEnd={() => { composition.current.delete('title'); provisionalBlur.current = false; }}
+                onCommit={event => { void nodeConfig?.controllers.title.commit('explicit'); event.currentTarget.blur(); }}
+                onBlur={event => {
+                  const composing = composition.current.delete('title');
+                  if (composing) provisionalBlur.current = true;
+                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget) && !isInspectorNavigationFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.title.commit('blur');
+                }} />
+            } />}
 
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                {isZh ? '节点指令 (Prompt)' : 'Node prompt'}
-              </label>
-              <Textarea
-                rows={3}
-                value={promptDraft}
-                onChange={(e) => setPromptDraft(e.target.value)}
-                onBlur={(e) => {
-                  if (!isReviewModelSettingsFocusTarget(e.relatedTarget)) void flushNodeDrafts();
-                }}
-              />
-            </div>
+            <FieldRow layout="stacked" label={isZh ? '节点指令 (Prompt)' : 'Node prompt'} control={
+              <Textarea id={promptEditorId} rows={3} value={promptDraft} onChange={event => { provisionalBlur.current = false; nodeConfig?.setField('prompt', event.target.value); }}
+                aria-invalid={promptSavingError || undefined}
+                aria-busy={configDrafts.drafts.prompt?.phase === 'saving' || undefined}
+                onCompositionStart={() => composition.current.add('prompt')}
+                onCompositionEnd={() => { composition.current.delete('prompt'); provisionalBlur.current = false; }}
+                onBlur={event => {
+                  const composing = composition.current.delete('prompt');
+                  if (composing) provisionalBlur.current = true;
+                  if (!composing && !isReviewModelSettingsFocusTarget(event.relatedTarget) && !isInspectorNavigationFocusTarget(event.relatedTarget)) void nodeConfig?.controllers.prompt.commit('blur');
+                }} />
+            } />
+            {(titleSavingError || promptSavingError) && <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span role="alert" className="text-[var(--text-secondary)]">{draftErrorLabel}</span>
+              <ActionButton label={isZh ? '重试保存' : 'Retry saving'} variant="secondary" size="xs" onClick={event => {
+                const id = titleSavingError ? titleEditorId : promptEditorId;
+                event.currentTarget.ownerDocument.getElementById(id)?.focus({ preventScroll: true });
+                if (titleSavingError) void nodeConfig?.controllers.title.commit('explicit');
+                if (promptSavingError) void nodeConfig?.controllers.prompt.commit('explicit');
+              }} />
+            </div>}
 
-            {!isGoal && (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '节点模型覆盖' : 'Model override'}
-                  </span>
-                  <ModelSelect
-                    size="xs"
-                    align="right"
-                    allowUnset
-                    unsetLabel={t('common.inherit')}
-                    value={node.config.model}
-                    onChange={(model) =>
-                      void apiClient.updateNode(activeTaskId, node.id, {
-                        model,
-                        modelLockedByUser: Boolean(model),
-                      })
-                    }
-                    className="w-[180px]"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '思考强度覆盖' : 'Reasoning effort'}
-                  </span>
-                  <div className="flex flex-wrap justify-end gap-1">
-                    {(() => {
-                      const matchedModel = catalogModels.find(
-                        (m) => m.value === (node.config.model || node.meta?.lastModelUsed),
-                      );
-                      const dynamicLevels =
-                        matchedModel?.supportedEfforts && matchedModel.supportedEfforts.length > 0
-                          ? matchedModel.supportedEfforts
-                          : ['low', 'medium', 'high'];
-                      const labelsZh: Record<string, string> = {
-                        '': '默认',
-                        none: '关闭',
-                        minimal: '极低',
-                        low: '低',
-                        medium: '中',
-                        high: '高',
-                        xhigh: '极高',
-                        max: '最高',
-                      };
-                      return ['', ...dynamicLevels].map((eff) => (
-                        <button
-                          key={eff || 'default'}
-                          type="button"
-                          onClick={() =>
-                            void apiClient
-                              .updateNode(activeTaskId, node.id, { reasoningEffort: eff })
-                              .catch((err) =>
-                                notify(err instanceof Error ? err.message : 'Update failed', {
-                                  kind: 'error',
-                                }),
-                              )
-                          }
-                          className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] transition ${
-                            (node.config.reasoningEffort ?? '') === eff
-                              ? 'border-[var(--border-strong)] bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {isZh ? (labelsZh[eff] ?? eff) : eff || 'auto'}
-                        </button>
-                      ));
-                    })()}
-                  </div>
-                </div>
-
-                {(node.nodeKind === 'tool' || node.toolConfig) && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => openToolWorkbench(node.id)}
-                  >
-                    <Terminal className="h-3.5 w-3.5" />
-                    <span>{isZh ? '打开交互工作台' : 'Open interactive workbench'}</span>
-                  </Button>
-                )}
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '上下文预算 (tokens)' : 'Context budget'}
-                  </span>
-                  <div ref={budgetEditorRef} className="w-24">
-                    <Input
-                      mono
-                      type="number"
-                      min={2000}
-                      max={200000}
-                      defaultValue={node.config.budgetTokens}
-                      key={`${node.id}-budget`}
-                      onInput={(e) => { editedBudgetField.current = e.currentTarget; }}
-                      onBlur={(e) => {
-                        if (isReviewModelSettingsFocusTarget(e.relatedTarget)) return;
-                        const raw = Number(e.target.value);
-                        if (!Number.isFinite(raw)) {
-                          e.target.value = String(node.config.budgetTokens);
-                          return;
-                        }
-                        const clamped = Math.max(2000, Math.min(200000, Math.round(raw)));
-                        e.target.value = String(clamped);
-                        if (clamped !== node.config.budgetTokens) {
-                          void apiClient
-                            .updateNode(activeTaskId, node.id, { budgetTokens: clamped })
-                            .catch((err) =>
-                              notify(err instanceof Error ? err.message : 'Update failed', {
-                                kind: 'error',
-                              }),
-                            );
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '工具权限' : 'Tool permissions'}
-                  </span>
-                  <SegmentedControl<'read-only' | 'workspace-write'>
-                    value={node.config.toolPermissions === 'read-only' ? 'read-only' : 'workspace-write'}
-                    onChange={(toolPermissions) =>
-                      void apiClient.updateNode(activeTaskId, node.id, { toolPermissions })
-                    }
-                    options={[
-                      { value: 'read-only', label: isZh ? '只读' : 'Read-only' },
-                      { value: 'workspace-write', label: isZh ? '可写代码' : 'Write' },
-                    ]}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] text-[var(--text-secondary)]">
-                    {isZh ? '继承顶层目标锚点' : 'Inherit root goal'}
-                  </span>
-                  <Switch
-                    checked={node.config.inheritGoal}
-                    onChange={(inheritGoal) =>
-                      void apiClient.updateNode(activeTaskId, node.id, { inheritGoal })
-                    }
-                  />
-                </div>
-              </>
+            {!isGoal && configFields && (
+              <NodeConfigFields node={node} owner={configFields}
+                onOpenTool={node.nodeKind === 'tool' || node.toolConfig ? () => openToolWorkbench(node.id) : undefined} />
             )}
           </div>
         )}
-      </div>
+      </TabView>
     </div>
   );
 
@@ -1125,10 +880,14 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
           role={focusTargetRef ? 'region' : undefined}
           aria-label={focusTargetRef ? (isZh ? '节点详情' : 'Node details') : undefined}
           tabIndex={focusTargetRef ? -1 : undefined}
-          data-node-inspector-region
-          style={inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: popW, height: popH } : undefined}
+          data-node-inspector-region={node.id}
+          inert={navigationHidden || undefined}
+          aria-hidden={navigationHidden || undefined}
+          aria-description={focusTargetRef ? canvasNodeTargetName(graph.nodes, node, isZh) : undefined}
+          style={viewportPanel ? { ...viewportInspectorStyle(preferred, viewportDock, canvasTop, viewportFrame), height: preferred.height, ...(navigationHidden ? { visibility: 'hidden' as const } : {}) }
+            : inspectorPlacement === 'anchored' ? { left: placement.left, top: placement.top, width: fit.width, height: fit.height } : undefined}
           onClick={(e) => e.stopPropagation()}
-          className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${inspectorPlacement === 'anchored'
+          className={`orkeva-dialog-in overflow-hidden border border-[var(--border-default)] bg-[var(--bg-panel)] focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-[var(--text-primary)] ${viewportPanel ? 'fixed z-[35] rounded-2xl shadow-[var(--shadow-popover)]' : inspectorPlacement === 'anchored'
             ? 'absolute z-30 rounded-2xl shadow-[var(--shadow-popover)]'
             : 'relative h-full w-full rounded-xl'}`}
         >
@@ -1142,64 +901,13 @@ export function NodePopover({ canvasSize, focusTargetRef, modelRepairDraftReader
         onClose={() => expandedInspector.close()}
         onEscape={(event) => expandedInspector.close(event.isComposing || event.repeat ? null : event.target)}
         hideHeader
+        ariaLabel={isZh ? '节点详情' : 'Node details'}
         maxWidthClass="max-w-[820px]"
       >
         <div ref={expandedInspector.expandedRegionRef} className="h-[640px] max-h-[84vh] bg-[var(--bg-panel)]">
           {renderContent(true)}
         </div>
       </Dialog>
-
-      <ConfirmDialog
-        open={confirmDeleteOpen}
-        title={t('canvas.deleteNodeTitle')}
-        description={t('canvas.deleteNodeDesc')}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setConfirmDeleteOpen(false)}
-        onConfirm={() => {
-          setConfirmDeleteOpen(false);
-          expandedInspector.close();
-          void apiClient
-            .deleteNode(activeTaskId, node.id)
-            .then(() => {
-              selectNode(null);
-              notify(t('canvas.deleteNode'), { kind: 'info' });
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete node', {
-                kind: 'error',
-              }),
-            );
-        }}
-      />
-
-      <ConfirmDialog
-        open={confirmRestoreOpen}
-        title={t('changes.restoreTitle')}
-        description={t('changes.restoreDesc')}
-        confirmLabel={t('changes.restoreCheckpoint')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setConfirmRestoreOpen(false)}
-        onConfirm={() => {
-          setConfirmRestoreOpen(false);
-          void apiClient
-            .restoreCheckpoint(activeTaskId, node.id)
-            .then((res) => {
-              notify(
-                t('changes.restored', {
-                  restored: res.restoredFiles.length,
-                  deleted: res.deletedFiles.length,
-                }),
-                { kind: 'success' },
-              );
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Restore failed', { kind: 'error' }),
-            );
-        }}
-      />
     </>
   );
 }

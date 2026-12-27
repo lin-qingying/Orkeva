@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ToolRegistry, type GraphRepository, type ProjectRepository, type TaskRepository } from '@orkeva/core';
-import { AppSettingsSchema, GraphSchema, ProjectSchema, TaskSummarySchema, type ChatMessage } from '@orkeva/shared';
+import { AppSettingsSchema, GraphSchema, ProjectSchema, TaskSummarySchema, SendChatMessageRequestSchema, ChatMessageSchema, type ChatMessage } from '@orkeva/shared';
 import type { NodeRunner } from '../engine/node-runner.js';
 import { ReviewedWave, reviewedRevision } from '../engine/plan-approval.js';
 import { WaveScheduler, type WaveFrontierEvent } from '../engine/wave-scheduler.js';
@@ -33,7 +33,7 @@ function fixture(changeOnReply: boolean | 'fork' = false, worktrees?: WorktreeMa
   });
   const tasks: TaskRepository = {
     list: () => [task], getById: (id) => ({ ...task, id }), save: () => {}, delete: () => false,
-    listMessages: () => [...history], appendMessage: (message) => { history.push(message); },
+    getChatHistory: () => ({ revision: 0, messages: [...history] }), listMessages: () => [...history], appendMessage: (message) => { history.push(message); },
   };
   const store: GraphRepository = {
     getByTaskId: (id) => id === taskId ? graph : { ...graph, taskId: id, id: 'other-graph' },
@@ -326,5 +326,38 @@ describe('chat coordination for a task', () => {
     await Promise.all([first, queued, decision]);
     expect(f.prompts).toHaveLength(1);
     expect(f.history).toEqual([]);
+  });
+});
+
+describe('attachment admission limits', () => {
+  const attachments = (kind: ChatMessage['attachments'][number]['kind'], count: number) =>
+    Array.from({ length: count }, (_, i) => ({ kind, label: kind + i, value: kind + i, content: 'synthetic ' + i }));
+  it.each([['file', 7], ['image', 5], ['node', 5]] as const)('rejects over-limit %s before storing history or model dispatch', async (kind, count) => {
+    const f = fixture();
+    await expect(f.service.sendMessage(f.taskId, { content: 'fixture', attachments: attachments(kind,count) })).rejects.toMatchObject({status:400});
+    expect(f.history).toEqual([]);
+    expect(f.prompts).toEqual([]);
+  });
+  it('accepts the exact mixed boundary and projects every entry to an inert model', async () => {
+    const f = fixture();
+    const files = attachments('file',6), images = attachments('image',4).map(att=>({...att,value:'data:image/png;base64,YQ=='}));
+    const nodes = attachments('node',4).map((att,i)=>({...att,value:['a','b','c','a'][i]!}));
+    const input = SendChatMessageRequestSchema.parse({content:'fixture',attachments:[...files,...images,...nodes]});
+    const pending = f.service.sendMessage(f.taskId,input);
+    await f.entered; f.finish(); await pending;
+    expect(f.history.find(m=>m.role==='user')?.attachments).toHaveLength(14);
+    for (const file of files) expect(f.prompts[0]).toContain(file.label);
+    for (const image of images) expect(f.prompts[0]).toContain(image.label);
+    expect(f.prompts[0]).toContain('Attached 4 image(s)');
+    expect(SendChatMessageRequestSchema.safeParse({...input,attachments:[...input.attachments,...attachments('file',1)]}).success).toBe(false);
+  });
+  it('legacy excessive history remains loadable but cannot silently regenerate only a subset', async () => {
+    const f = fixture();
+    f.history.push({ id: 'old', taskId: f.taskId, role: 'user', content: 'old', createdAt: 1, toolSteps: [],
+      actionCards: [], attachments: attachments('file',7) });
+    expect(ChatMessageSchema.parse(f.history[0]).attachments).toHaveLength(7);
+    await expect(f.service.regenerateMessage(f.taskId, 'old', { expectedChatRevision: 0 })).rejects.toMatchObject({status:400});
+    expect(f.history[0]?.attachments).toHaveLength(7);
+    expect(f.prompts).toEqual([]);
   });
 });

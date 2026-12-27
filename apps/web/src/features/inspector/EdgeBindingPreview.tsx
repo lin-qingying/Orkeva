@@ -25,7 +25,7 @@ const descriptions: Record<BindingPreviewResult['state'], [string, string]> = {
   'lineage-only': ['只说明衍生来源，不等待、不传入材料。', 'Shows lineage only: no execution gate and no material.'],
 };
 
-const selectClass = 'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1 text-[11px] text-[var(--text-primary)]';
+const selectClass = 'w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] p-1 text-ui-11px text-[var(--text-primary)]';
 
 function PortPicker({ label, ports, value, onChange, isZh }: {
   label: string; ports: readonly CandidatePort[]; value: string; onChange: (id: string) => void; isZh: boolean;
@@ -58,7 +58,7 @@ export function EdgeBindingPreview({ source, target, isZh }: {
   return (
     <details
       data-canvas-read-only-preview
-      className="nokey space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]"
+      className="nokey space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-ui-11px text-[var(--text-secondary)]"
     >
       <summary className="cursor-pointer font-medium text-[var(--text-primary)]">
         {isZh ? '具名端口预演（只读）' : 'Named port preview (read-only)'}

@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   ChatHistorySnapshot,
   ChatMessage,
   DirectoryEntry,
@@ -21,6 +22,19 @@ export interface ProjectRepository {
   delete(id: string): boolean;
 }
 
+/** Registration is the only project operation that owns physical directory identity. */
+export interface ProjectRegistrationRepository extends ProjectRepository {
+  /** Private index of physical directories, separate from the displayed repoPath. */
+  getAttachmentRootIdentity(project: Project): WorkspaceDirectoryIdentity | null;
+  findByDirectoryIdentity(identity: WorkspaceDirectoryIdentity): Project[];
+  findLegacyByCasePath(repoPath: string): Project[];
+  listUnindexedDirectories(limit: number, afterId?: string): Project[];
+  hasDirectoryIdentity(project: Project): boolean;
+  indexDirectory(project: Project, identity: WorkspaceDirectoryIdentity): void;
+  /** Atomic insertion; false means another registration owns the path/identity. */
+  insertRegisteredProject(project: Project, identity: WorkspaceDirectoryIdentity): boolean;
+}
+
 export interface TaskListOptions {
   /** When true, return archived tasks instead of active ones. */
   archived?: boolean;
@@ -33,6 +47,9 @@ export interface TaskRepository {
   delete(id: string): boolean;
   listMessages(taskId: string): ChatMessage[];
   appendMessage(message: ChatMessage): number | void;
+  /** Includes retired messages and other tasks: an ordinary submission ID must never be reused. */
+  hasMessageId?(id: string): boolean;
+  getCurrentUserAttachment?(taskId: string, taskCreatedAt: number, messageId: string, index: number): ChatAttachment | null;
   getChatHistory?(taskId: string, revision?: number): ChatHistorySnapshot | null;
   replaceChatHistoryTail?(
     taskId: string,
@@ -97,12 +114,27 @@ export interface GraphRepository {
   recoverInterruptedGraphs?(): number;
 }
 
+export interface WorkspaceDirectoryIdentity {
+  canonicalPath: string;
+  /** Only when the filesystem reports stable, nonzero device and file identity. */
+  fileIdentity?: string;
+}
+
+export interface WorkspaceFilePreview {
+  content: string;
+  /** True if the returned text omits content due to its character or line budget. */
+  truncated: boolean;
+}
+
 export interface WorkspaceFsPort {
   existsDirectory(dirPath: string): Promise<boolean>;
+  resolveDirectoryIdentity(dirPath: string): Promise<WorkspaceDirectoryIdentity | null>;
   listDirectory(dirPath: string, relativeSubpath?: string): Promise<DirectoryEntry[]>;
   searchFiles(rootPath: string, query: string, limit?: number): Promise<string[]>;
   detectInstructionDocs(rootPath: string): Promise<string[]>;
-  readFileSnippet(rootPath: string, relativePath: string, maxLines?: number): Promise<string | null>;
+  /** UTF-8 preview: optional maxChars caps UTF-16 units (65,536 ceiling), never half a scalar. */
+  readFileSnippet(rootPath: string, relativePath: string, maxLines?: number, maxChars?: number): Promise<string | null>;
+  readFilePreview?(rootPath: string, relativePath: string, maxLines?: number, maxChars?: number): Promise<WorkspaceFilePreview | null>;
 }
 
 export interface GitPort {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { measureKeycapText } from './shortcut-contrast-browser.mjs';
 
 const labels = {
   'en-US': { add: 'Add local project', picker: 'Select folder', location: 'Location', list: 'Folders', back: 'Back', forward: 'Forward', go: 'Go', cancel: 'Cancel', attach: 'Add items' },
@@ -134,6 +135,8 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
     const element = await badge.elementHandle();
     await page.waitForFunction(isPainted, element);
     assert.match((await badge.textContent()) ?? '', text, id + ' displayed the wrong key');
+    const contrast = await measureKeycapText(badge);
+    assert(contrast.length && contrast.every(item => item.contrast >= 4.5), id + ' advertised an unreadable active shortcut: ' + JSON.stringify(contrast));
   };
   const expectQuiet = async (parent, detail, id) => {
     await nextPaint();
@@ -183,7 +186,8 @@ export async function exerciseWorkspacePickerAffordances(page, { url, visits, re
   const palette = page.getByPlaceholder('Search commands, projects, tasks, or nodes…');
   await palette.fill('new task');
   await expectBadge(page, 'newTask', /Ctrl.*N/i); // A discoverability surface, not a passive badge.
-  const discovered = page.getByRole('button', { name: /New task/i })
+  const discovered = page.getByRole('dialog', { name: 'Search Everywhere', exact: true })
+    .getByRole('option', { name: 'New task', exact: true })
     .filter({ has: page.locator(visibleBadge('newTask')) });
   assert.equal(await discovered.getAttribute('aria-keyshortcuts'), 'Control+N');
   await page.keyboard.press('Escape');

@@ -71,10 +71,12 @@ export function reportReviewDocumentStartError(error: unknown, scope: ReviewStar
 /** All node rerun affordances share the existing request and its actual outcome. */
 export async function rerunWithReviewInputFeedback(
   taskId: string, nodeId: string, scope: ReviewStartScope | undefined, isZh: boolean,
+  ownsFeedback: () => boolean = () => true,
 ): Promise<boolean> {
   try {
     return (await apiClient.rerunNode(taskId, nodeId)).ok === true;
   } catch (error) {
+    if (!ownsFeedback()) return false;
     if (!reportReviewDocumentStartError(error, scope, isZh)) {
       useNotificationStore.getState().notify(error instanceof Error ? error.message : (isZh ? '重跑失败' : 'Rerun failed'),
         { kind: 'error' });

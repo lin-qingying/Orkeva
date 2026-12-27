@@ -1,0 +1,39 @@
+.orkeva-action-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Size the real control, not an overlapping pseudo-element. Base-layer
+   important minima win over utility-level compact overrides (including
+   important utilities), without changing any fine-pointer desktop sizes. */
+@layer base {
+  @media (any-pointer: coarse) {
+    .orkeva-action-button[data-action-touch-target="minimum"] {
+      min-inline-size: max(1.5rem, 24px) !important;
+      min-block-size: max(1.5rem, 24px) !important;
+    }
+
+    .orkeva-action-button[data-action-touch-target="comfortable"] {
+      min-inline-size: max(2rem, 32px) !important;
+      min-block-size: max(2rem, 32px) !important;
+    }
+  }
+}
+
+/* Hidden desktop actions remain tabbable, but have no invisible hit target.
+   Swap both properties instantly; a fade must not conceal a clickable action. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  [data-context-actions] [data-contextual-action] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-context-actions]:is(:hover, :has(:focus-visible)) [data-contextual-action],
+  [data-context-actions] [data-contextual-action]:focus-visible,
+  [data-context-actions] [data-contextual-action][aria-haspopup="menu"][aria-expanded="true"]:not(:disabled) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  [data-context-actions]:is(:hover, :has(:focus-visible)) [data-contextual-action]:disabled {
+    opacity: 0.35;
+  }
+}

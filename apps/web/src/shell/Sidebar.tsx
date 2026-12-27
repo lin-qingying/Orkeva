@@ -1,4 +1,8 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { keepInspectorEditorFocus } from '../features/canvas/canvas-inspector-placement';
+import { TaskCollectionFeedback } from '../features/tasks/TaskReadFeedback';
+import { ProjectListFeedback } from '../features/projects/ProjectListFeedback';
+import { InlineRename, keepInlineRenameFocusOnLayoutAction, useInlineRename } from '../components/ui/InlineRename';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { GraphStatus, Project, TaskSummary } from '@orkeva/shared';
 import {
   Archive,
@@ -7,17 +11,16 @@ import {
   CircleAlert,
   CirclePause,
   Folder,
-  FolderInput,
   FolderOpen,
   FolderPlus,
   GitBranch,
   Layers,
+  ListTree,
   LoaderCircle,
   MoreHorizontal,
   PanelLeftClose,
+  PanelRight,
   Pencil,
-  Pin,
-  PinOff,
   Plus,
   Search,
   Settings,
@@ -26,21 +29,29 @@ import {
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import {
   ContextMenu,
+  anchoredContextMenuOpening,
+  contextMenuOpening,
   dismissContextMenu,
+  isContextMenuKey,
+  type AnchoredContextMenuOpening,
   type ContextMenuItem,
   type ContextMenuOpening,
 } from '../components/ui/ContextMenu';
-import { Dialog } from '../components/ui/Dialog';
-import { ActionButton, IconButton } from '../components/ui/ActionButton';
+import { restoreVisibleFocus } from '../components/ui/focus-visibility';
+import { ActionButton, ContextActionGroup, IconButton } from '../components/ui/ActionButton';
 import { OrkevaMark } from '../components/ui/OrkevaMark';
 import { apiClient } from '../services/api-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
 import { useProjectStore } from '../stores/projectStore';
 import { useTaskStore } from '../stores/taskStore';
+import { taskRecordKey } from '../stores/task-update-acknowledgement';
+import { sameProjectRecord } from '../stores/project-update-acknowledgement';
 import { useI18n, type TranslationKey } from '../subsystems/i18n';
 import { invokeShortcutCommand } from '../subsystems/keybindings/runtime';
 import { useNotificationStore } from '../subsystems/notifications/notificationStore';
+import { beginOwnedTaskRename, isSidebarTaskActionsFocus, leaveOwnedTask, TaskActionsButton, useTaskActions, type TaskActionOrigin } from './TaskActions';
+import { sidebarTargetNames } from './sidebar-target-names';
 
 const ACTIVE_ROW_CLASS = 'bg-[var(--bg-active)] text-[var(--text-primary)]';
 
@@ -71,13 +82,33 @@ function formatTaskTime(timestamp: number): string {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-type MenuState =
-  | (ContextMenuOpening & { kind: 'task'; task: TaskSummary })
-  | (ContextMenuOpening & { kind: 'project'; project: Project });
+type MenuOwner = { kind: 'project'; project: Project };
+type MenuState = MenuOwner & { opening: ContextMenuOpening | AnchoredContextMenuOpening };
 
-export function Sidebar() {
-  const { t } = useI18n();
+export function Sidebar({ visible = true, detailsNavigation }: { visible?: boolean; detailsNavigation?: { revealed: boolean; onToggle: () => void } } = {}) {
+  const { t, locale } = useI18n();
   const notify = useNotificationStore((s) => s.notify);
+  const navigationSuppressed = Boolean(detailsNavigation && !detailsNavigation.revealed);
+  const navigationUnavailable = !visible || navigationSuppressed;
+  // A shortcut can conceal the frame before the browser delivers focusout.
+  // Consult the live layout authority, not the render that created the input.
+  const canCommitRenameBlur = () => useLayoutStore.getState().sidebarOpen && !navigationSuppressed;
+  const navigationAreaRef = useRef<HTMLDivElement>(null);
+  const navigationToggleRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const nav = navigationAreaRef.current, doc = nav?.ownerDocument;
+    if (!visible || !navigationSuppressed || !doc ||
+        !(nav.contains(doc.activeElement) || isSidebarTaskActionsFocus(doc.activeElement))) return;
+    if (restoreVisibleFocus(navigationToggleRef.current)) return;
+    // A Sidebar-owned confirmation may still be the top modal until the
+    // provider observes this view transition. Recover only its lost focus,
+    // after the modal releases isolation, not a later user-chosen target.
+    const win = doc.defaultView;
+    const frame = win?.requestAnimationFrame(() => {
+      if (doc.hasFocus() && doc.activeElement === doc.body) restoreVisibleFocus(navigationToggleRef.current);
+    });
+    return () => { if (frame !== undefined) win?.cancelAnimationFrame(frame); };
+  }, [navigationSuppressed, visible]);
 
   const sidebarWidth = useLayoutStore((s) => s.sidebarWidth);
   const route = useLayoutStore((s) => s.route);
@@ -90,32 +121,56 @@ export function Sidebar() {
   const deleteProject = useProjectStore((s) => s.deleteProject);
 
   const tasks = useTaskStore((s) => s.tasks);
-  const updateTask = useTaskStore((s) => s.updateTask);
-  const deleteTask = useTaskStore((s) => s.deleteTask);
+  const taskListStatus = useTaskStore(s => s.loadStatus);
   const loadTasks = useTaskStore((s) => s.loadTasks);
 
-  const openTask = useGraphStore((s) => s.openTask);
-  const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
-  const clearActiveTask = useGraphStore((s) => s.clearActiveTask);
+  const activateTask = useGraphStore((s) => s.activateTask);
   const wsConnected = useGraphStore((s) => s.wsConnected);
 
+  const projectsHeading = useRef<HTMLButtonElement>(null);
   const [projectsExpanded, setProjectsExpanded] = useState(true);
-  const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({});
+  const [expandedProjects, setExpandedProjects] = useState<ReadonlySet<string>>(new Set());
   const [menuState, setMenuState] = useState<MenuState | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null);
-  const [projectRenameDraft, setProjectRenameDraft] = useState('');
-  const [pendingDeleteTask, setPendingDeleteTask] = useState<TaskSummary | null>(null);
+  const taskActions = useTaskActions();
+  useLayoutEffect(() => {
+    if (navigationUnavailable) {
+      setMenuState(null);
+      taskActions.dismissFrom('sidebar');
+    }
+  }, [navigationUnavailable, taskActions.dismissFrom]);
+  const rowMenuId = useId();
+  const rowMenuFallback = useRef<HTMLButtonElement>(null);
+  const rename = useInlineRename(() => rowMenuFallback.current);
+  const taskRenameKey = (task: TaskSummary) => 'task:' + taskRecordKey(task);
+  const projectRenameKey = (project: Project) => 'project:' + projectActionKey(project);
+  useLayoutEffect(() => {
+    const projectKeys = new Set(projects.map(projectRenameKey));
+    rename.retain(new Set([...tasks.map(taskRenameKey), ...projectKeys]));
+    setExpandedProjects(current => [...current].some(key => !projectKeys.has(key))
+      ? new Set([...current].filter(key => projectKeys.has(key))) : current);
+  }, [tasks, projects]);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<Project | null>(null);
-  const [movingTask, setMovingTask] = useState<TaskSummary | null>(null);
+  // Task confirmations and leases belong to the shared provider. The
+  // project confirmation is still Sidebar-owned and must not outlive a hide.
+  useLayoutEffect(() => {
+    if (!visible) setPendingDeleteProject(null);
+  }, [visible]);
 
-  const activeProjectId = useMemo(() => {
-    if (route.kind !== 'task') return null;
-    return tasks.find((task) => task.id === route.taskId)?.projectId ?? null;
-  }, [route, tasks]);
+  const pendingProjectActions = useRef(new Set<string>());
+  const [destructiveActions, setDestructiveActions] = useState<ReadonlySet<string>>(new Set());
+  const projectActionKey = (project: Project) => JSON.stringify([project.id, project.createdAt, project.repoPath]);
+  const projectActionPending = (project: Project) => destructiveActions.has(projectActionKey(project));
 
-
+  const beginAction = (key: string, pending: Set<string>) => {
+    if (pending.has(key)) return false;
+    pending.add(key);
+    setDestructiveActions(state => new Set([...state, key]));
+    return true;
+  };
+  const finishAction = (key: string, pending: Set<string>) => {
+    pending.delete(key);
+    setDestructiveActions(state => { const next = new Set(state); next.delete(key); return next; });
+  };
 
   const handleNewTask = (projectId: string | null = null) => {
     void invokeShortcutCommand('newTask', { args: { projectId } });
@@ -123,92 +178,22 @@ export function Sidebar() {
 
   const handleOpenTask = (task: TaskSummary) => {
     setRoute({ kind: 'task', taskId: task.id });
-    void openTask(task.id);
+    void activateTask(task);
   };
 
-  const commitRename = async (taskId: string) => {
-    const trimmed = renameDraft.trim();
-    setRenamingId(null);
-    if (!trimmed) return;
-    try {
-      await updateTask(taskId, { title: trimmed });
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
-    }
+  const taskOrigin: TaskActionOrigin = { surface: 'sidebar',
+    available: () => Boolean(navigationAreaRef.current && !navigationAreaRef.current.inert),
+    rename: (task, opener) => beginOwnedTaskRename(rename, taskRenameKey(task), task, opener),
+    fallbackFocus: () => navigationSuppressed ? navigationToggleRef.current : rowMenuFallback.current,
   };
 
-  const commitProjectRename = async (projectId: string) => {
-    const trimmed = projectRenameDraft.trim();
-    setRenamingProjectId(null);
-    if (!trimmed) return;
-    const project = projects.find((p) => p.id === projectId);
-    if (!project || project.name === trimmed) return;
-    try {
-      await updateProject(projectId, { name: trimmed });
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Rename failed', { kind: 'error' });
-    }
-  };
-
-  const handleArchive = async (task: TaskSummary) => {
-    try {
-      await updateTask(task.id, { archived: true });
-      notify(t('sidebar.archivedNotice', { title: task.title }), { kind: 'info' });
-      if (route.kind === 'task' && route.taskId === task.id) {
-        handleNewTask(task.projectId);
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Archive failed', { kind: 'error' });
-    }
+  const openTaskMenu = (task: TaskSummary, opening: ContextMenuOpening) => {
+    setMenuState(null);
+    taskActions.openMenu(task, opening, taskOrigin);
   };
 
   const menuItems: ContextMenuItem[] = !menuState
-    ? []
-    : menuState.kind === 'task'
-      ? (() => {
-          const task = menuState.task;
-          return [
-            {
-              id: 'pin',
-              label: task.pinned ? t('sidebar.unpin') : t('sidebar.pin'),
-              icon: task.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />,
-              onSelect: () =>
-                void updateTask(task.id, { pinned: !task.pinned }).catch((err) =>
-                  notify(err instanceof Error ? err.message : 'Update failed', { kind: 'error' }),
-                ),
-            },
-            {
-              id: 'rename',
-              label: t('common.rename'),
-              icon: <Pencil className="h-3.5 w-3.5" />,
-              onSelect: () => {
-                setRenamingId(task.id);
-                setRenameDraft(task.title);
-              },
-            },
-            {
-              id: 'move',
-              label: t('sidebar.moveToProject'),
-              icon: <FolderInput className="h-3.5 w-3.5" />,
-              onSelect: () => setMovingTask(task),
-            },
-            {
-              id: 'archive',
-              label: t('sidebar.archive'),
-              icon: <Archive className="h-3.5 w-3.5" />,
-              onSelect: () => void handleArchive(task),
-            },
-            {
-              id: 'delete',
-              label: t('common.delete'),
-              icon: <Trash2 className="h-3.5 w-3.5" />,
-              danger: true,
-              dividerAbove: true,
-              onSelect: () => setPendingDeleteTask(task),
-            },
-          ];
-        })()
-      : (() => {
+    ? [] : (() => {
           const project = menuState.project;
           return [
             {
@@ -234,13 +219,18 @@ export function Sidebar() {
               label: t('common.rename'),
               icon: <Pencil className="h-3.5 w-3.5" />,
               onSelect: () => {
-                setRenamingProjectId(project.id);
-                setProjectRenameDraft(project.name);
+                const read = () => useProjectStore.getState().projects.find(item => sameProjectRecord(item, project))?.name;
+                rename.begin(projectRenameKey(project), menuState.opening.returnFocus ?? null, read, async name => {
+                  if (read() === undefined) return false;
+                  const receipt = await updateProject(project.id, { name });
+                  return Boolean(receipt && sameProjectRecord(receipt, project) && receipt.name === name);
+                });
               },
             },
             {
               id: 'remove',
               label: t('common.remove'),
+              disabled: projectActionPending(project),
               icon: <Trash2 className="h-3.5 w-3.5" />,
               danger: true,
               dividerAbove: true,
@@ -249,104 +239,94 @@ export function Sidebar() {
           ];
         })();
 
-  const renderTaskRow = (task: TaskSummary): ReactNode => {
+  const toggleRowMenu = (owner: MenuOwner, anchor: HTMLButtonElement, event: Event) => {
+    taskActions.dismissFrom('sidebar');
+    // A second tap may leave focus in the portal on browsers that do not focus clicked buttons.
+    if (menuState?.opening.anchor === anchor) restoreVisibleFocus(anchor);
+    const opening = anchoredContextMenuOpening(event, anchor);
+    setMenuState(current => current?.opening.anchor === anchor ? null : { ...owner, opening });
+  };
+
+  const renderTaskRow = (task: TaskSummary, taskTarget: string, projectTarget: string): ReactNode => {
     const active = route.kind === 'task' && route.taskId === task.id;
-    const isRenaming = renamingId === task.id;
+    const editing = rename.get(taskRenameKey(task));
+    const isRenaming = Boolean(editing);
     const status = STATUS_META[task.status];
     const StatusIcon = status?.icon;
 
     return (
-      <div
-        key={task.id}
+      <ContextActionGroup
+        key={taskRenameKey(task)}
         style={{ paddingTop: 'var(--list-item-py)', paddingBottom: 'var(--list-item-py)' }}
         onClick={() => {
           if (!isRenaming) handleOpenTask(task);
         }}
         onContextMenu={(e) => {
+          if (isRenaming) return;
           e.preventDefault();
-          setMenuState({ kind: 'task', x: e.clientX, y: e.clientY, openingEvent: e.nativeEvent, task });
+          openTaskMenu(task, contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')));
         }}
-        className={`group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
+        className={`orkeva-sidebar-task-row group relative flex cursor-pointer items-center gap-2 rounded-lg pl-2 pr-1 transition ${
           active ? ACTIVE_ROW_CLASS : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         }`}
       >
-        {isRenaming ? (
-          <input
-            type="text"
-            autoFocus
-            value={renameDraft}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => setRenameDraft(e.target.value)}
-            onFocus={(e) => e.currentTarget.select()}
-            onBlur={() => void commitRename(task.id)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void commitRename(task.id);
-              if (e.key === 'Escape') setRenamingId(null);
-            }}
-            className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-          />
-        ) : (
-          <button
-            type="button"
-            aria-current={active ? 'page' : undefined}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+        {editing && <InlineRename session={editing} label={t('common.rename') + ': ' + task.title} canCommitBlur={canCommitRenameBlur} />}
+        {/* Keep the live row triggers mounted so Escape can return to the exact opener. */}
+        <ActionButton label={task.title} tooltip={false} variant="plain"
+          hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}
+          aria-current={active ? 'page' : undefined} data-row-navigation=""
+          onKeyDown={(event) => {
+            if (!isContextMenuKey(event.nativeEvent)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            openTaskMenu(task, contextMenuOpening(event.nativeEvent, event.currentTarget));
+          }}
+          className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+        >
+          <span
+            aria-hidden
+            className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)]"
           >
-            <span
-              aria-hidden
-              className="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[var(--text-muted)]"
-            >
-              <Layers className="h-3.5 w-3.5" />
-            </span>
-            <span className="truncate text-[12.5px]">{task.title}</span>
-          </button>
-        )}
-
-        {!isRenaming && (
-          <span className="relative flex h-6 w-12 shrink-0 items-center justify-end">
-            {status && StatusIcon ? (
-              <span
-                role="img"
-                aria-label={t(status.labelKey)}
-                title={t(status.labelKey)}
-                className="flex items-center justify-end transition group-hover:opacity-0 group-focus-within:opacity-0"
-              >
-                <StatusIcon
-                  className={`h-3.5 w-3.5 ${status.className} ${status.spin ? 'animate-spin' : ''}`}
-                />
-              </span>
-            ) : (
-              <span className="text-[11px] tabular-nums text-[var(--text-muted)] transition group-hover:opacity-0 group-focus-within:opacity-0">
-                {formatTaskTime(task.updatedAt)}
-              </span>
-            )}
-            <IconButton size="auto" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
-              onClick={(e) => {
-                e.stopPropagation();
-                void handleArchive(task);
-              }}
-              className="absolute! right-6 h-6 w-6 opacity-0 transition! hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            />
-            <IconButton size="auto" label={t('sidebar.taskActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-              onClick={(e) => {
-                e.stopPropagation();
-                const rect = e.currentTarget.getBoundingClientRect();
-                setMenuState({
-                  kind: 'task',
-                  x: rect.right - 184,
-                  y: rect.bottom + 4,
-                  openingEvent: e.nativeEvent,
-                  task,
-                });
-              }}
-              className="absolute! right-0 h-6 w-6 opacity-0 transition! hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-            />
+            <Layers className="h-3.5 w-3.5" />
           </span>
-        )}
-      </div>
+          <span className="truncate text-ui-12-5px">{task.title}</span>
+        </ActionButton>
+
+        <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5"
+          hidden={isRenaming} style={isRenaming ? { display: 'none' } : undefined}>
+          {status && StatusIcon ? (
+            <span
+              role="img"
+              aria-label={t(status.labelKey)}
+              title={t(status.labelKey)}
+              className="flex items-center justify-end"
+            >
+              <StatusIcon
+                className={`h-3.5 w-3.5 ${status.className} ${status.spin ? 'animate-spin' : ''}`}
+              />
+            </span>
+          ) : (
+            <span className="text-ui-11px tabular-nums text-[var(--text-muted)]">
+              {formatTaskTime(task.updatedAt)}
+            </span>
+          )}
+          <IconButton size="xs" visibility="contextual" label={t('sidebar.archive')} icon={<Archive className="h-3.5 w-3.5" />}
+            aria-label={t('sidebar.archiveTaskTarget', { task: taskTarget, project: projectTarget })}
+            aria-disabled={taskActions.pending(task) || undefined} aria-busy={taskActions.pending(task) || undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              void taskActions.archive(task);
+            }}
+          />
+          <TaskActionsButton task={task} origin={taskOrigin} contextual
+            ariaLabel={t('sidebar.taskActionsTarget', { task: taskTarget, project: projectTarget })} />
+        </span>
+      </ContextActionGroup>
     );
   };
 
   const isNewTaskRoute = route.kind === 'new_task';
+  const projectTargets = useMemo(() => sidebarTargetNames(projects.map(project => project.name), 'project', t), [projects, t]);
 
   return (
     <aside
@@ -355,100 +335,132 @@ export function Sidebar() {
     >
       {/* Top Brand Row */}
       <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
-        <div className="flex items-center gap-2 px-1.5 py-1">
+        <div className="flex min-w-0 items-center gap-2 px-1.5 py-1">
           <OrkevaMark size={22} className="shrink-0 shadow-xs" />
-          <span className="text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="truncate text-ui-14px font-semibold tracking-tight text-[var(--text-primary)]">
             {t('app.name')}
           </span>
         </div>
 
-        <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
+        <div className="flex shrink-0 items-center gap-0.5">
+          {detailsNavigation && <ActionButton ref={navigationToggleRef}
+            label={t(detailsNavigation.revealed ? 'sidebar.returnDetails' : 'sidebar.showTaskNavigation')}
+            aria-label={t(detailsNavigation.revealed ? 'sidebar.returnDetails' : 'sidebar.showTaskNavigation')}
+            aria-controls="workbench-sidebar-navigation" aria-expanded={detailsNavigation.revealed}
+            data-inspector-view-only-action="" data-inline-rename-layout-action=""
+            variant="plain" touchTarget="comfortable" size="xs"
+            icon={detailsNavigation.revealed ? <PanelRight className="h-3.5 w-3.5" /> : <ListTree className="h-3.5 w-3.5" />}
+            className="orkeva-sidebar-navigation-toggle !gap-1 !px-1 !min-h-8"
+            onMouseDown={event => {
+              keepInlineRenameFocusOnLayoutAction(event);
+              if (event.button !== 0) return;
+              const active = event.currentTarget.ownerDocument.activeElement;
+              const region = active?.closest<HTMLElement>('[data-node-inspector-region], [data-edge-inspector-region]') ?? null;
+              if (active instanceof HTMLElement && keepInspectorEditorFocus(active, region, event.currentTarget)) event.preventDefault();
+            }}
+            onClick={event => {
+              // Focus this explicit non-writing destination BEFORE making
+              // details inert; the editor's ordinary blur contract remains
+              // intact everywhere else.
+              event.currentTarget.focus({ preventScroll: true });
+              detailsNavigation.onToggle();
+            }}>
+            <span className="orkeva-sidebar-navigation-toggle-label">{t(detailsNavigation.revealed ? 'sidebar.detailsShort' : 'sidebar.tasksShort')}</span>
+          </ActionButton>}
+          <IconButton commandId="toggleSidebar" label={t('sidebar.collapse')} variant="plain"
+          aria-controls="workbench-sidebar" aria-expanded touchTarget="comfortable"
+          data-sidebar-collapse="" data-inline-rename-layout-action=""
           icon={<PanelLeftClose className="h-4 w-4" />}
-          onClick={() => void invokeShortcutCommand('toggleSidebar')}
-          hintClassName="absolute right-full top-1/2 z-20 mr-1 -translate-y-1/2"
-          className="relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]" />
+          onMouseDown={keepInlineRenameFocusOnLayoutAction}
+          onClick={event => {
+            event.currentTarget.focus({ preventScroll: true });
+            void invokeShortcutCommand('toggleSidebar');
+          }}
+          hintPlacement="before" size="md" />
+        </div>
       </div>
 
+      <div id="workbench-sidebar-navigation" ref={navigationAreaRef} inert={navigationSuppressed || undefined}
+        aria-hidden={navigationSuppressed || undefined}
+        className={`flex min-h-0 flex-1 flex-col ${navigationSuppressed ? 'invisible' : ''}`}>
       {/* Primary Actions */}
       <div className="space-y-1 px-2.5 pb-3.5">
-        <ActionButton commandId="newTask" label={t('sidebar.newTask')} variant="plain"
-          onClick={() => handleNewTask()} hintClassName="ml-auto"
-          className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-[12.5px] font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
+        <ActionButton ref={rowMenuFallback} commandId="newTask" label={t('sidebar.newTask')} variant="plain"
+          onClick={() => handleNewTask()} hintClassName="ml-auto" icon={<Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />}
+          className={`flex w-full cursor-pointer items-center gap-2 rounded-xl bg-[var(--btn-primary-bg)] py-1.5 pr-1 pl-2.5 text-ui-12-5px font-medium text-[var(--btn-primary-fg)] shadow-[0_1px_2px_rgba(0,0,0,0.08)] transition hover:bg-[var(--btn-primary-hover)] ${
             isNewTaskRoute ? 'ring-2 ring-[var(--accent)]/30' : ''
           }`}
         >
-          <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
           <span className="truncate">{t('sidebar.newTask')}</span>
         </ActionButton>
 
         <ActionButton commandId="searchEverywhere" label={t('sidebar.search')} variant="plain"
           onClick={() => void invokeShortcutCommand('searchEverywhere')}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span className="flex items-center gap-2">
-            <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{t('sidebar.search')}</span>
-          </span>
-        </ActionButton>
+          icon={<Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />} hintClassName="ml-auto"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        />
       </div>
 
       {/* Scrollable Navigation */}
       <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4 [scrollbar-gutter:stable]">
         {/* Projects */}
         <div>
-          <div className="group/header mb-1 flex h-7 items-center justify-between pr-1 pl-1.5">
-            <button
-              type="button"
+          <div className="mb-1 flex min-h-7 items-center justify-between pr-1 pl-1.5">
+            <ActionButton ref={projectsHeading} label={t('sidebar.projects')} tooltip={false} variant="ghost" size="auto" touchTarget="comfortable"
               onClick={() => setProjectsExpanded((v) => !v)}
               aria-expanded={projectsExpanded}
-              className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-[12px] font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+              className="flex h-7 cursor-pointer items-center gap-1 rounded-md pr-1.5 pl-1 text-ui-12px font-semibold text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
             >
               <span>{t('sidebar.projects')}</span>
               {projectsExpanded ? (
-                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover/header:opacity-100" />
+                <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)] opacity-0 transition group-hover/header:opacity-100" />
+                <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden />
               )}
-            </button>
+            </ActionButton>
 
-            <IconButton commandId="newProject" label={t('sidebar.newProject')} variant="plain"
-              icon={<FolderPlus className="h-3.5 w-3.5 opacity-0 transition-opacity group-hover/header:opacity-100 group-focus-visible/new-project:opacity-100 group-hover/new-project:opacity-100" />}
+            <IconButton commandId="newProject" label={t('sidebar.newProject')} touchTarget="comfortable"
+              icon={<FolderPlus className="h-3.5 w-3.5" />}
               onClick={(event) => setNewProjectOpen(true, event.currentTarget)}
-              hintClassName="absolute right-full top-1/2 z-20 mr-1 -translate-y-1/2"
-              className="group/new-project relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]" />
+              hintPlacement="before" />
           </div>
 
           {projectsExpanded && (
             <div className="space-y-0.5">
-              {projects.map((proj) => {
-                const isExpanded = expandedProjectIds[proj.id] ?? false;
-                const isRenamingProject = renamingProjectId === proj.id;
+              <ProjectListFeedback focusAfterRetry={() => projectsHeading.current?.focus({ preventScroll: true })} />
+              <TaskCollectionFeedback focusAfterRetry={() => projectsHeading.current?.focus({ preventScroll: true })} />
+              {projects.map((proj, projectIndex) => {
+                const projectTarget = projectTargets[projectIndex]!;
+                const expansionKey = projectRenameKey(proj);
+                const isExpanded = expandedProjects.has(expansionKey);
+                const actionsOpen = Boolean(menuState?.opening.anchor && menuState.kind === 'project' && menuState.project.id === proj.id);
+                const projectEditing = rename.get(projectRenameKey(proj));
+                const isRenamingProject = Boolean(projectEditing);
                 const projTasks = tasks.filter((x) => x.projectId === proj.id).slice(0, 6);
+                const taskTargets = isExpanded ? sidebarTargetNames(projTasks.map(task => task.title), 'task', t) : [];
                 const gitBranch = proj.gitStatus?.branch ?? '';
                 const gitDirty = proj.gitStatus?.dirtyCount ?? 0;
                 const hasGit = Boolean(proj.gitStatus?.isGitRepo && gitBranch);
 
                 return (
-                  <div key={proj.id}>
-                    <div
+                  <div key={projectRenameKey(proj)}>
+                    <ContextActionGroup
                       style={{
                         paddingTop: 'var(--list-item-py)',
                         paddingBottom: 'var(--list-item-py)',
                       }}
-                      onClick={() =>
-                        setExpandedProjectIds((p) => ({ ...p, [proj.id]: !isExpanded }))
-                      }
+                      onClick={() => setExpandedProjects(current => {
+                        const next = new Set(current);
+                        if (next.has(expansionKey)) next.delete(expansionKey); else next.add(expansionKey);
+                        return next;
+                      })}
                       onContextMenu={(e) => {
+                        if (isRenamingProject) return;
                         e.preventDefault();
-                        setMenuState({
-                          kind: 'project',
-                          project: proj,
-                          x: e.clientX,
-                          y: e.clientY,
-                          openingEvent: e.nativeEvent,
-                        });
+                        taskActions.dismissFrom('sidebar');
+                        setMenuState({ opening: contextMenuOpening(e.nativeEvent, e.currentTarget.querySelector<HTMLButtonElement>('[data-row-navigation]')), kind: 'project', project: proj });
                       }}
-                      className="group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="orkeva-sidebar-project-row group flex cursor-pointer items-center rounded-lg pr-1 pl-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       <span
                         aria-hidden
@@ -461,34 +473,25 @@ export function Sidebar() {
                         )}
                       </span>
 
-                      {isRenamingProject ? (
-                        <input
-                          type="text"
-                          autoFocus
-                          value={projectRenameDraft}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setProjectRenameDraft(e.target.value)}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onBlur={() => void commitProjectRename(proj.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void commitProjectRename(proj.id);
-                            if (e.key === 'Escape') setRenamingProjectId(null);
-                          }}
-                          className="min-w-0 flex-1 rounded bg-[var(--bg-input)] px-1.5 py-0.5 text-[12px] text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
-                        />
-                      ) : (
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          className="flex min-w-0 flex-1 cursor-pointer items-center text-left"
-                        >
-                          <span className="truncate text-[12.5px] font-medium">{proj.name}</span>
-                        </button>
-                      )}
+                      {projectEditing && <InlineRename session={projectEditing} label={t('common.rename') + ': ' + proj.name} canCommitBlur={canCommitRenameBlur} />}
+                      <ActionButton label={proj.name} tooltip={false} variant="plain"
+                        hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
+                        aria-expanded={isExpanded} data-row-navigation=""
+                        onKeyDown={(event) => {
+                          if (!isContextMenuKey(event.nativeEvent)) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          taskActions.dismissFrom('sidebar');
+                          setMenuState({ opening: contextMenuOpening(event.nativeEvent, event.currentTarget), kind: 'project', project: proj });
+                        }}
+                        className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center text-left"
+                      >
+                        <span className="truncate text-ui-12-5px font-medium">{proj.name}</span>
+                      </ActionButton>
 
-                      <span className="relative flex h-6 shrink-0 items-center justify-end">
+                      <span className="orkeva-sidebar-row-actions flex shrink-0 items-center gap-0.5">
                         {hasGit && (
-                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-[11px] text-[var(--text-muted)] transition group-hover:opacity-0 group-focus-within:opacity-0">
+                          <span className="flex max-w-[68px] min-w-0 items-center gap-1 text-ui-11px text-[var(--text-muted)]">
                             <GitBranch className="h-3 w-3 shrink-0" />
                             <span className="truncate">{gitBranch}</span>
                             {gitDirty > 0 && (
@@ -502,41 +505,34 @@ export function Sidebar() {
                             )}
                           </span>
                         )}
-                        <span className="absolute top-0 right-0 h-6 w-6">
-                          <IconButton size="auto" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleNewTask(proj.id);
-                            }}
-                            aria-label={`${t('sidebar.newTask')} · ${proj.name}`}
-                            className="absolute! top-0 right-0 h-6 w-6 opacity-0 transition-all! duration-150 hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
-                          />
-                          <IconButton size="auto" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setMenuState({
-                                kind: 'project',
-                                project: proj,
-                                x: rect.right - 184,
-                                y: rect.bottom + 4,
-                                openingEvent: e.nativeEvent,
-                              });
-                            }}
-                            className="absolute! top-0 right-0 h-6 w-6 opacity-0 transition-all! duration-150 hover:bg-[var(--bg-active)] focus-visible:opacity-100 group-hover:-translate-x-[22px] group-hover:opacity-100 group-focus-within:-translate-x-[22px] group-focus-within:opacity-100"
-                          />
-                        </span>
+                        <IconButton size="xs" visibility="contextual" label={t('sidebar.newTask')} icon={<Plus className="h-3.5 w-3.5" />}
+                          hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleNewTask(proj.id);
+                          }}
+                          aria-label={`${t('sidebar.newTask')} · ${projectTarget}`}
+                        />
+                        <IconButton size="xs" visibility="contextual" label={t('sidebar.projectActions')} icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                          aria-label={t('sidebar.projectActionsTarget', { project: projectTarget })}
+                          hidden={isRenamingProject} style={isRenamingProject ? { display: 'none' } : undefined}
+                          aria-haspopup="menu" aria-expanded={actionsOpen} aria-controls={actionsOpen ? rowMenuId : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRowMenu({ kind: 'project', project: proj }, e.currentTarget, e.nativeEvent);
+                          }}
+                        />
                       </span>
-                    </div>
+                    </ContextActionGroup>
 
                     {isExpanded && (
-                      <div className="mt-0.5 ml-4 space-y-0.5 pl-1.5">
-                        {projTasks.length === 0 ? (
-                          <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]">
+                      <div className="orkeva-sidebar-project-tasks mt-0.5 ml-4 space-y-0.5 pl-1.5">
+                        {projTasks.length === 0 ? (taskListStatus === 'ready' || taskListStatus === 'refreshing') && (
+                          <div className="px-2 py-1 text-ui-11px text-[var(--text-muted)]">
                             {t('sidebar.noProjectTasks')}
                           </div>
                         ) : (
-                          projTasks.map((item) => renderTaskRow(item))
+                          projTasks.map((item, index) => renderTaskRow(item, taskTargets[index]!, projectTarget))
                         )}
                       </div>
                     )}
@@ -549,132 +545,38 @@ export function Sidebar() {
 
       </div>
 
+      </div>
+
       {/* Calm Utility Footer */}
       <div className="border-t border-[var(--border-subtle)] p-2.5">
         <ActionButton commandId="openSettings" label={t('sidebar.settings')} variant="plain"
           aria-label={t('sidebar.settings')} description={wsConnected ? undefined : t('sidebar.disconnected')}
           onClick={() => void invokeShortcutCommand('openSettings')}
-          trailingFirst trailingClassName="flex items-center gap-1.5"
+          icon={<Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />}
+          trailingFirst trailingClassName="ml-auto flex items-center gap-1.5"
           trailing={!wsConnected && (
             <span role="status" aria-label={t('sidebar.disconnected')} title={t('sidebar.disconnected')}
               className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
           )}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-[12px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span className="flex items-center gap-2">
-            <Settings className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            <span>{t('sidebar.settings')}</span>
-          </span>
-        </ActionButton>
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-ui-12px text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        />
       </div>
 
-      {menuState && (
+      {!navigationUnavailable && menuState && (
         <ContextMenu
-          x={menuState.x}
-          y={menuState.y}
-          openingEvent={menuState.openingEvent}
+          {...menuState.opening}
+          id={rowMenuId}
+          returnFocusFallback={navigationSuppressed ? navigationToggleRef.current : rowMenuFallback.current}
+          dismissOnScroll
+          label={`${t('sidebar.projectActions')}: ${menuState.project.name}`}
           items={menuItems}
           onClose={() => setMenuState((current) => dismissContextMenu(current, menuState))}
         />
       )}
 
-      <Dialog
-        open={Boolean(movingTask)}
-        onClose={() => setMovingTask(null)}
-        title={t('sidebar.moveToProject')}
-        maxWidthClass="max-w-[380px]"
-      >
-        <div className="space-y-1.5 p-4">
-          {projects.map((proj) => {
-            const isCurrent = movingTask?.projectId === proj.id;
-            return (
-              <button
-                key={proj.id}
-                type="button"
-                onClick={() => {
-                  if (!movingTask) return;
-                  const target = movingTask;
-                  setMovingTask(null);
-                  void updateTask(target.id, { projectId: proj.id })
-                    .then(() => {
-                      if (useGraphStore.getState().activeTaskId === target.id) {
-                        void syncActiveTaskSilently();
-                      }
-                      notify(t('sidebar.movedToProject', { name: proj.name }), { kind: 'success' });
-                    })
-                    .catch((err) =>
-                      notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }),
-                    );
-                }}
-                className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-[12.5px] transition ${
-                  isCurrent
-                    ? 'border-[var(--accent)] bg-[var(--bg-active)] text-[var(--text-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                  <span className="truncate font-medium">{proj.name}</span>
-                </span>
-                {isCurrent && (
-                  <span className="shrink-0 font-mono text-[10px] text-[var(--accent)]">
-                    ✓
-                  </span>
-                )}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              if (!movingTask) return;
-              const target = movingTask;
-              setMovingTask(null);
-              void updateTask(target.id, { projectId: null })
-                .then(() => {
-                  if (useGraphStore.getState().activeTaskId === target.id) {
-                    void syncActiveTaskSilently();
-                  }
-                  notify(t('sidebar.movedToProject', { name: t('sidebar.unassigned') }), {
-                    kind: 'info',
-                  });
-                })
-                .catch((err) =>
-                  notify(err instanceof Error ? err.message : 'Move failed', { kind: 'error' }),
-                );
-            }}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-2 text-left text-[12px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <span>{t('sidebar.unassigned')}</span>
-          </button>
-        </div>
-      </Dialog>
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteTask)}
-        title={t('sidebar.deleteTaskTitle')}
-        description={t('sidebar.deleteTaskDesc')}
-        confirmLabel={t('common.delete')}
-        cancelLabel={t('common.cancel')}
-        danger
-        onClose={() => setPendingDeleteTask(null)}
-        onConfirm={() => {
-          if (!pendingDeleteTask) return;
-          const { id } = pendingDeleteTask;
-          setPendingDeleteTask(null);
-          void deleteTask(id)
-            .then(() => {
-              if (route.kind === 'task' && route.taskId === id) handleNewTask();
-              notify(t('common.delete'), { kind: 'info' });
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Delete failed', { kind: 'error' }),
-            );
-        }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(pendingDeleteProject)}
+        open={visible && Boolean(pendingDeleteProject)}
         title={t('project.deleteTitle')}
         description={t('project.deleteDesc')}
         confirmLabel={t('common.remove')}
@@ -684,21 +586,27 @@ export function Sidebar() {
         onConfirm={() => {
           if (!pendingDeleteProject) return;
           const project = pendingDeleteProject;
+          const key = projectActionKey(project);
+          const liveProject = useProjectStore.getState().projects.find(current => sameProjectRecord(current, project));
+          if (!liveProject || !beginAction(key, pendingProjectActions.current)) return;
           setPendingDeleteProject(null);
           void deleteProject(project.id)
             .then(() => {
-              if (activeProjectId === project.id) {
-                clearActiveTask();
-                setRoute({ kind: 'new_task', projectId: null });
+              const liveRoute = useLayoutStore.getState().route;
+              const graph = useGraphStore.getState();
+              // Only the currently displayed task belonging to the removed
+              // project may be left. A different task's draft is never reset.
+              const currentTask = liveRoute.kind === 'task' && graph.activeTaskId === liveRoute.taskId
+                ? graph.activeTask : null;
+              if (currentTask?.projectId === project.id && !useProjectStore.getState().projects.some(p => p.id === project.id)) {
+                leaveOwnedTask(currentTask, null);
               }
               void loadTasks();
               notify(t('common.remove'), { kind: 'info' });
             })
             .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete project', {
-                kind: 'error',
-              }),
-            );
+              notify(err instanceof Error ? err.message : 'Failed to delete project', { kind: 'error' }),
+            ).finally(() => finishAction(key, pendingProjectActions.current));
         }}
       />
     </aside>

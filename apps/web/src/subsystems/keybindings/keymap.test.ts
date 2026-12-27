@@ -1,7 +1,8 @@
 import { AppSettingsSchema, applySettingsPatch, type KeymapPatch } from '@orkeva/shared';
 import { describe, expect, it } from 'vitest';
 import {
-  EMPTY_KEYMAP, exportKeymap, importKeymap, MAX_KEYMAP_IMPORT_BYTES, resolveKeymap, resetKeymapPatch, upsertKeymapPatch,
+  EMPTY_KEYMAP, exportKeymap, importKeymap, MAX_KEYMAP_IMPORT_BYTES, resolveKeymap, resolveKeymapDefinitions,
+  editBindingCombo, bindingComboForPlatform, resetKeymapPatch, upsertKeymapPatch,
 } from './keymap';
 
 const binding = (combo: string, id = 'toggleSidebar'): KeymapPatch => ({
@@ -46,6 +47,45 @@ describe('layered keymap', () => {
     });
     expect(resolved.find((item) => item.id === 'toggleSidebar')?.combo).toBe('F6');
     expect(resolved.find((item) => item.id === 'alternate')?.combo).toBe('F8');
+  });
+
+  it('separates a winning definition from its active platform gesture and edits only that slot', () => {
+    const imported = importKeymap(JSON.stringify({
+      format: 'orkeva-keybindings', version: 2, keybindings: {}, keymap: { version: 1, user: [
+        { op: 'bind', binding: { id: 'toggleSidebar', commandId: 'toggleSidebar', scope: 'global', combo: 'F15',
+          platformCombos: { windows: 'F16', mac: 'F17' } } },
+        { op: 'bind', binding: { id: 'toggleAssistant', commandId: 'toggleAssistant', scope: 'global', combo: 'F19',
+          platformCombos: { windows: '', mac: 'F20' } } },
+        { op: 'bind', binding: { id: 'newTask', commandId: 'newTask', scope: 'global', combo: '',
+          platformCombos: { windows: 'F21' } } },
+      ] },
+    }));
+    const initial = applySettingsPatch(AppSettingsSchema.parse({}), imported);
+    const input = { settings: initial.keymap, platform: 'windows' as const };
+    const byId = (id: string) => resolveKeymapDefinitions(input).find(binding => binding.id === id)!;
+    expect(byId('toggleSidebar').combo).toBe('F15');
+    expect(resolveKeymap(input).find(binding => binding.id === 'toggleSidebar')?.combo).toBe('F16');
+    for (const id of ['toggleSidebar', 'toggleAssistant', 'newTask']) {
+      const definition = byId(id);
+      const { source: _source, sourceRank: _sourceRank, ...binding } = definition;
+      const unchanged = editBindingCombo(binding, 'windows', bindingComboForPlatform(binding, 'windows'));
+      expect(unchanged).toEqual(binding);
+      const changed = editBindingCombo(binding, 'windows', 'F24');
+      expect(changed.combo).toBe(binding.combo);
+      expect(bindingComboForPlatform(changed, 'mac')).toBe(bindingComboForPlatform(binding, 'mac'));
+      expect(bindingComboForPlatform(changed, 'linux')).toBe(bindingComboForPlatform(binding, 'linux'));
+      expect(bindingComboForPlatform(changed, 'windows')).toBe('F24');
+    }
+    expect(resolveKeymap(input).find(binding => binding.id === 'toggleAssistant')?.combo).toBe('');
+    expect(resolveKeymap({ ...input, platform: 'linux' }).find(binding => binding.id === 'newTask')?.combo).toBe('');
+    expect(applySettingsPatch(AppSettingsSchema.parse({}), importKeymap(exportKeymap(initial)))).toEqual(initial);
+    const shared = byId('toggleSidebar');
+    expect(editBindingCombo(shared, 'linux', 'F22')).toMatchObject({ combo: 'F22', platformCombos: shared.platformCombos });
+    expect(() => importKeymap(JSON.stringify({
+      format: 'orkeva-keybindings', version: 2, keybindings: {}, keymap: { version: 1, user: [
+        { op: 'bind', binding: { id: 'empty', commandId: 'toggleSidebar', scope: 'global', combo: '', platformCombos: { windows: '' } } },
+      ] },
+    }))).toThrow();
   });
 
   it('preserves old preferences and round trips the new format and saved macro', () => {

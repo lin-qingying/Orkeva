@@ -1,9 +1,11 @@
+import { DatabaseExecutionExpectationSchema } from '../domain/database-observation.js';
 import { z } from 'zod';
 import {
   AppSettingsPatchSchema,
   ArtifactEntitySchema,
-  ChatAttachmentSchema,
+  ChatSubmitAttachmentsSchema,
   ChatMessageSchema,
+  ChatActivitySchema, ChatTurnIdSchema,
   DecisionStateSchema,
   EdgeKindSchema,
   EdgePayloadModeSchema,
@@ -28,6 +30,17 @@ export const CreateProjectRequestSchema = z.object({
   defaultModel: z.string().optional(),
 });
 export type CreateProjectRequest = z.infer<typeof CreateProjectRequestSchema>;
+
+/** Registration may discover an existing directory, not create or update a project.
+ * The resolved path preserves the selected registration spelling. Physical
+ * directory identities remain private to the server. */
+export const ProjectRegistrationResponseSchema = z.object({
+  disposition: z.enum(['created', 'existing']),
+  requestedPath: z.string().min(1),
+  resolvedPath: z.string().min(1),
+  project: ProjectSchema,
+});
+export type ProjectRegistrationResponse = z.infer<typeof ProjectRegistrationResponseSchema>;
 
 export const UpdateProjectRequestSchema = z.object({
   name: z.string().min(1).optional(),
@@ -62,22 +75,43 @@ export const TaskDetailResponseSchema = z.object({
   chatRevision: z.number().int().nonnegative(),
   graph: GraphSchema.nullable(),
   runs: z.record(z.string(), RunSchema),
+  /** Older local fixtures/hosts may omit activity, which is unknown, not idle. */
+  chatActivity: ChatActivitySchema.optional(),
 });
 export type TaskDetailResponse = z.infer<typeof TaskDetailResponseSchema>;
 
 // Conversational Orchestrator
+export const CHAT_TASK_INSTANCE_CHANGED = 'task_instance_changed' as const;
+export const CHAT_TURN_CANCELLED = 'chat_turn_cancelled' as const;
+export const AbortChatMessageRequestSchema = z.object({
+  expectedTaskCreatedAt: z.number().finite(),
+  chatTurnId: ChatTurnIdSchema,
+}).strict();
+export type AbortChatMessageRequest = z.infer<typeof AbortChatMessageRequestSchema>;
+/** A request was accepted by this exact active turn, not a claim that generation ended. */
+export const AbortChatMessageReceiptSchema = z.object({
+  ok: z.literal(true), status: z.literal('requested'), taskId: z.string().min(1),
+  taskCreatedAt: z.number().finite(), chatTurnId: ChatTurnIdSchema,
+});
+export type AbortChatMessageReceipt = z.infer<typeof AbortChatMessageReceiptSchema>;
 export const SendChatMessageRequestSchema = z.object({
   content: z.string().trim().min(1),
   model: z.string().optional(),
   reasoningEffort: z.string().optional(),
   executionMode: z.enum(['autopilot', 'plan_first']).optional(),
   modeHint: z.enum(['explore', 'image_gen', 'write', 'review']).optional(),
-  attachments: z.array(ChatAttachmentSchema).default([]),
+  attachments: ChatSubmitAttachmentsSchema.default([]),
   selectedNodeId: z.string().nullable().optional(),
   /** Prepare a replacement from this user message without removing earlier versions. */
   replaceFromMessageId: z.string().optional(),
   /** The history revision the user saw. Required for edits and regeneration. */
   expectedChatRevision: z.number().int().nonnegative().optional(),
+  /** The task instance whose draft/history authorized this request; legacy clients may omit it. */
+  expectedTaskCreatedAt: z.number().finite().optional(),
+  /** Opaque random 128-bit identity for one ordinary send; edits use their own revision contract. */
+  submissionId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+  /** One transport attempt; unlike submissionId, a deliberate retry gets a new turn ID. */
+  chatTurnId: ChatTurnIdSchema.optional(),
 });
 export type SendChatMessageRequest = z.infer<typeof SendChatMessageRequestSchema>;
 
@@ -86,6 +120,8 @@ export const RegenerateChatMessageRequestSchema = SendChatMessageRequestSchema.p
   reasoningEffort: true,
   executionMode: true,
   expectedChatRevision: true,
+  expectedTaskCreatedAt: true,
+  chatTurnId: true,
 }).required({ expectedChatRevision: true });
 export type RegenerateChatMessageRequest = z.infer<typeof RegenerateChatMessageRequestSchema>;
 
@@ -120,12 +156,15 @@ export const CreateEdgeRequestSchema = z.object({
   edgeKind: EdgeKindSchema.default('context'),
   payloadMode: EdgePayloadModeSchema.default('summary'),
   label: z.string().optional(),
+  enabled: z.boolean().optional(),
+  expectedGraph: z.object({ graphId: z.string().min(1), graphCreatedAt: z.number().finite() }).optional(),
 });
 export type CreateEdgeRequest = z.infer<typeof CreateEdgeRequestSchema>;
 
 export const LockedReviewEdgeUndoRequestSchema = z.object({ token: z.string().uuid() }).strict();
 
 export const AppendNodeRequestSchema = z.object({
+  expectedBrowserObservationId: z.string().uuid().optional(),
   title: z.string().min(1),
   prompt: z.string().default(''),
   type: NodeTypeSchema.default('code'),
@@ -181,6 +220,7 @@ export const UpdateNodeRequestSchema = z.object({
   collapsed: z.boolean().optional(),
   artifactEntity: ArtifactEntitySchema.optional(),
   toolConfig: ToolNodeConfigSchema.optional(),
+  expectedDatabase: DatabaseExecutionExpectationSchema.optional(),
   decisionState: DecisionStateSchema.optional(),
   groupSize: z.object({ width: z.number(), height: z.number() }).optional(),
 });

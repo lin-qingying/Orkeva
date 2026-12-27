@@ -1,5 +1,6 @@
+import { useReducedMotion } from '../../subsystems/motion';
 import { isContextEdge } from '@orkeva/shared';
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import {
   BaseEdge,
   EdgeLabelRenderer,
@@ -8,18 +9,17 @@ import {
   type Edge,
   type EdgeProps,
 } from '@xyflow/react';
-import { Trash2 } from 'lucide-react';
 import type { EdgeKind, EdgePayloadMode, GraphEdge } from '@orkeva/shared';
-import { IconButton } from '../../components/ui/ActionButton';
-import { apiClient } from '../../services/api-client';
+import { ActionButton } from '../../components/ui/ActionButton';
+import { EdgePayloadModeChoices } from './EdgeControls';
+import { useEdgePointerPress } from './use-edge-pointer-press';
 import { useGraphStore, type EdgePulseVisual } from '../../stores/graphStore';
 import { useI18n } from '../../subsystems/i18n';
-import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { computeFloatingEdgeParams } from './floating-edge-math';
-import { cutEdgeWithUndo } from './cut-edge-with-undo';
+import { EdgeCutButton } from './EdgeCutButton';
 import { ReviewDocumentEdgeBadge, ReviewDocumentEdgeRail } from './ReviewDocumentEdgeBadge';
 import type { ReviewDocumentEdgePresentation } from './review-document-edge-presentation';
-import { EDGE_KIND_META, EDGE_MODE_META, EDGE_MODES, formatTokens, NODE_TYPE_META } from './theme';
+import { EDGE_KIND_META, EDGE_MODE_META, formatTokens, NODE_TYPE_META } from './theme';
 
 export interface ContextFlowEdgeData extends Record<string, unknown> {
   edge: GraphEdge;
@@ -32,6 +32,37 @@ export interface ContextFlowEdgeData extends Record<string, unknown> {
 }
 
 export type ContextFlowEdge = Edge<ContextFlowEdgeData, 'context'>;
+
+/** SMIL's default begin=0 is relative to the containing SVG timeline,
+ * not the insertion time. Start each independent receipt at its real mount. */
+function MovingEdgePulse({ path, color }: { path: string; color: string }) {
+  const group = useRef<SVGGElement>(null);
+  useLayoutEffect(() => {
+    group.current?.querySelectorAll<SVGAnimationElement>('set, animateMotion').forEach(animation => animation.beginElement());
+  }, []);
+  const circle = (radius: number, fill: string, opacity?: number) => (
+    <circle r={radius} fill={fill} opacity={opacity} visibility="hidden">
+      <set attributeName="visibility" to="visible" begin="indefinite" dur="1s" fill="remove" />
+      <animateMotion begin="indefinite" dur="1s" repeatCount="1" path={path} />
+    </circle>
+  );
+  return <g ref={group} className="pointer-events-none" data-edge-pulse-feedback="animated">
+    {circle(4.5, color, 0.45)}
+    {circle(2.5, '#ffffff')}
+  </g>;
+}
+
+function EdgePulseFeedback({ path, color, dotColor, width }: { path: string; color: string; dotColor: string; width: number }) {
+  const reduced = useReducedMotion();
+  const [suppressed, setSuppressed] = useState(reduced);
+  useLayoutEffect(() => { if (reduced) setSuppressed(true); }, [reduced]);
+  // A pulse that was already made static must not restart from its source
+  // when motion is restored. The next independent receipt chooses afresh.
+  return reduced || suppressed ? (
+    <path d={path} fill="none" stroke={dotColor} strokeWidth={width + 1.6}
+      strokeLinecap="round" strokeOpacity={0.85} className="pointer-events-none" data-edge-pulse-feedback="static" />
+  ) : <MovingEdgePulse path={path} color={color} />;
+}
 
 export const ContextEdge = memo(function ContextEdge({
   id,
@@ -49,6 +80,7 @@ export const ContextEdge = memo(function ContextEdge({
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const [hovered, setHovered] = useState(false);
+  const pointerPress = useEdgePointerPress(id, source, target);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -71,18 +103,18 @@ export const ContextEdge = memo(function ContextEdge({
     hoverTimerRef.current = setTimeout(() => {
       hoverTimerRef.current = null;
       setHovered(false);
-      setModeMenuOpen(false);
+      if (!pillHostRef.current?.contains(document.activeElement)) setModeMenuOpen(false);
     }, 160);
   };
 
   const srcInternal = useInternalNode(source);
   const dstInternal = useInternalNode(target);
 
-  const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const commandTargetsThisEdge = useGraphStore((s) => s.selectedEdgeId === id);
   const selectEdge = useGraphStore((s) => s.selectEdge);
-  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
-  const notify = useNotificationStore((s) => s.notify);
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const pillHostRef = useRef<HTMLDivElement>(null);
+  const menuId = useId();
 
   const edge = data?.edge;
   const reviewDocument = data?.reviewDocument;
@@ -200,44 +232,18 @@ export const ContextEdge = memo(function ContextEdge({
   const showReviewDocumentBadge = !!reviewDocument &&
     (hovered || selected || modeMenuOpen || highlightState === 'selected');
 
+  const pillLabel = orderLabel ? (edge?.label ? edge.label + ' · ' + orderLabel : orderLabel)
+    : edge?.label || (edgeKind === 'context' ? t(`edge.mode.${mode}`) : isZh ? EDGE_KIND_META[edgeKind].labelZh : EDGE_KIND_META[edgeKind].labelEn);
   const markerId = `orkeva-arrow-${edgeKind}-${id.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-
-  const handleModeSwitch = (nextMode: EdgePayloadMode) => (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setModeMenuOpen(false);
-    if (!activeTaskId || nextMode === mode) return;
-    const prevMode = mode;
-    void apiClient.updateEdge(activeTaskId, id, { payloadMode: nextMode });
-    pushUndoEntry({
-      label: `${t('canvas.switchMode')} → ${nextMode}`,
-      undo: async () => {
-        await apiClient.updateEdge(activeTaskId, id, { payloadMode: prevMode });
-      },
-      redo: async () => {
-        await apiClient.updateEdge(activeTaskId, id, { payloadMode: nextMode });
-      },
-    });
-    notify(`${t('canvas.switchMode')} → ${nextMode}`);
-  };
-
-  const handleDelete = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setModeMenuOpen(false);
-    if (!activeTaskId) return;
-    const snap = edge ? { ...edge } : null;
-    void cutEdgeWithUndo(activeTaskId, id, snap, t('canvas.cutEdge'), isZh)
-      .then(() => notify(t('canvas.cutEdge')))
-      .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }));
-    selectEdge(null);
-  };
 
   return (
     <g
       onMouseEnter={enterHover}
       onMouseLeave={leaveHover}
+      onPointerDown={pointerPress.begin}
       onClick={(e) => {
         e.stopPropagation();
-        selectEdge(id);
+        if (pointerPress.ownsClick(e)) selectEdge(id);
       }}
       className="cursor-pointer"
     >
@@ -333,32 +339,27 @@ export const ContextEdge = memo(function ContextEdge({
         />
       )}
 
-      {pulse && carriesContext && (
-        <g key={pulse.pulseId} className="pointer-events-none">
-          <circle r={4.5} fill={strokeColor} opacity={0.45}>
-            <animateMotion dur="1.0s" repeatCount="1" path={edgePath} />
-          </circle>
-          <circle r={2.5} fill="#ffffff">
-            <animateMotion dur="1.0s" repeatCount="1" path={edgePath} />
-          </circle>
-        </g>
-      )}
+      {pulse && carriesContext && <EdgePulseFeedback key={pulse.pulseId}
+        path={edgePath} color={strokeColor} dotColor={modeMeta.dotColor} width={strokeWidth} />}
 
       {showPill && edge && (
         <EdgeLabelRenderer>
-          <div
+          <div ref={pillHostRef}
+            onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setModeMenuOpen(false); }}
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-              pointerEvents: 'all',
+              pointerEvents: pointerPress.pressing ? 'none' : 'all',
             }}
             className="nodrag nopan z-30 flex flex-col items-center"
             onMouseEnter={enterHover}
             onMouseLeave={leaveHover}
           >
-            <div className="tabular-nums flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
-              <button
-                type="button"
+            <div className="tabular-nums flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-ui-10px font-medium text-[var(--text-primary)] shadow-[var(--shadow-popover)]">
+              <ActionButton ref={pillRef} label={pillLabel}
+                variant="plain" size="auto" tooltip={false}
+                aria-expanded={!orderLabel ? modeMenuOpen : undefined}
+                aria-controls={!orderLabel && modeMenuOpen ? menuId : undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   selectEdge(id);
@@ -367,66 +368,37 @@ export const ContextEdge = memo(function ContextEdge({
                 className="flex cursor-pointer items-center gap-1.5 font-mono"
               >
                 <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: strokeColor }} />
-                <span>
-                  {orderLabel ? (edge.label ? edge.label + ' · ' + orderLabel : orderLabel) : edge.label
-                    ? edge.label
-                    : edgeKind !== 'context'
-                      ? isZh
-                        ? EDGE_KIND_META[edgeKind].labelZh
-                        : EDGE_KIND_META[edgeKind].labelEn
-                      : t(`edge.mode.${mode}`)}
-                </span>
+                <span>{pillLabel}</span>
                 {carriesContext && edge.tokenEstimate > 0 && (
                   <span className="text-[var(--text-muted)]">· {formatTokens(edge.tokenEstimate)}</span>
                 )}
-              </button>
+              </ActionButton>
 
               {showReviewDocumentBadge && reviewDocument && (
                 <ReviewDocumentEdgeBadge presentation={reviewDocument} isZh={isZh} />
               )}
 
               {(hovered || selected) && (
-                <IconButton
+                <EdgeCutButton
+                  edgeId={id}
+                  iconOnly
                   size="xs"
-                  tone="danger"
                   commandId="deleteEdge"
                   scope="canvas"
                   shortcutDisabled={!commandTargetsThisEdge}
-                  hintClassName="absolute bottom-full right-0 z-30 mb-1"
+                  hintPlacement="above-end"
                   hintVariant="compact"
-                  label={t('canvas.cutEdge')}
-                  icon={<Trash2 className="h-2.5 w-2.5" />}
+                  iconClassName="h-2.5 w-2.5"
                   className="ml-0.5"
-                  onClick={handleDelete}
+                  onActivate={() => setModeMenuOpen(false)}
                 />
               )}
             </div>
 
             {modeMenuOpen && !orderLabel && (
-              <div className="mt-1.5 w-[184px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]">
-                {EDGE_MODES.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={handleModeSwitch(m)}
-                    className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2 py-1 text-left text-[11px] transition ${
-                      m === mode
-                        ? 'bg-[var(--bg-active)] font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5 font-mono">
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: EDGE_MODE_META[m].stroke }}
-                      />
-                      {m}
-                    </span>
-                    <span className="text-[10px] text-[var(--text-muted)]">
-                      {t(`edge.mode.${m}`)}
-                    </span>
-                  </button>
-                ))}
+              <div id={menuId} className="mt-1.5 w-[184px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 shadow-[var(--shadow-popover)]"
+                onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setModeMenuOpen(false); pillRef.current?.focus({ preventScroll: true }); } }}>
+                <EdgePayloadModeChoices edgeId={id} mode={mode} menu onChoose={() => { setModeMenuOpen(false); pillRef.current?.focus({ preventScroll: true }); }} />
               </div>
             )}
           </div>

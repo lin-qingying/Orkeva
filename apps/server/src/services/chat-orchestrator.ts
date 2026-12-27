@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { CHAT_TASK_INSTANCE_CHANGED, CHAT_TURN_CANCELLED, ordinaryChatMessageId, attachmentSourceKey, boundedChatText, CHAT_FILE_CONTEXT_CHARS, CHAT_FILE_PREVIEW_CHARS, equalChatAttachments, isChatProjectPath, attachmentLimitViolation, CHAT_ATTACHMENT_LIMITS } from '@orkeva/shared';
 import {
   compileNodeContext,
   isLiveToolNode,
@@ -11,7 +12,10 @@ import {
 } from '@orkeva/core';
 import type {
   AppSettings,
+  AbortChatMessageRequest,
+  AbortChatMessageReceipt,
   ChatActionCard,
+  ChatActivity,
   ChatAttachment,
   ChatHistorySnapshot,
   ChatMessage,
@@ -51,6 +55,21 @@ import type {
   BatchCreateNodeSpec,
   GraphService,
 } from './graph-service.js';
+
+// Keep the original file reference for existing graph artifact consumers. The
+// separate display heading identifies material within the current message.
+type PreparedAttachment = { path: string; content: string; heading?: string };
+type TextSource = 'project-file' | 'browser-text' | 'legacy-inline';
+
+function attachmentHeading(index: number, source: TextSource, truncated: boolean, path: string) {
+  // Local and legacy labels are user metadata, not repository-relative paths.
+  // Never disclose an absolute path merely to differentiate two attachments.
+  const name = source === 'project-file' ? path : path.split(/[\\/]/).filter(Boolean).at(-1) || 'attachment';
+  const scope = source === 'legacy-inline'
+    ? (truncated ? 'partial stored text; original completeness unknown' : 'complete stored text; original completeness unknown')
+    : (truncated ? 'partial' : 'complete read result');
+  return `Attachment #${index + 1} [${source}; ${scope}] ${name.replace(/[\u0000-\u001f\u007f]/g, ' ')}`;
+}
 
 const MAX_AUTO_WAVES_PER_USER_TURN = 8;
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -237,8 +256,11 @@ type ChatTurnOptions = {
   modeHint?: SendChatMessageRequest['modeHint'];
   selectedNodeId?: string | null;
   expectedChatRevision?: number;
+  expectedTaskCreatedAt?: number;
+  chatTurnId?: string;
 };
-type ChatTurnAbort = { aborted: boolean };
+type ChatTurnIdentity = { taskCreatedAt: number; chatTurnId: string };
+type ChatTurnAbort = { aborted: boolean; identity?: ChatTurnIdentity; stopRequested?: boolean };
 type AssistantReply = {
   replyContent: string;
   thinking?: string;
@@ -252,7 +274,7 @@ type AssistantReply = {
 };
 
 export class ChatHistoryChangeError extends Error {
-  constructor(readonly status: 400 | 404 | 409 | 502, message: string) {
+  constructor(readonly status: 400 | 404 | 409 | 502, message: string, readonly code?: typeof CHAT_TASK_INSTANCE_CHANGED | typeof CHAT_TURN_CANCELLED) {
     super(message);
   }
 }
@@ -264,6 +286,9 @@ export class ChatOrchestratorService {
   );
   private readonly waveTrackers = new Map<string, AutoWaveTracker>();
   private readonly activeAborts = new Map<string, ChatTurnAbort>();
+  private readonly activityEpoch = crypto.randomBytes(16).toString('hex');
+  private activitySequence = 0;
+  private readonly activities = new Map<string, ChatActivity>();
 
   constructor(
     private readonly taskRepo: TaskRepository,
@@ -275,19 +300,93 @@ export class ChatOrchestratorService {
     private readonly providerStore: LocalProviderStore,
     private readonly getSettings: () => AppSettings,
     private readonly assetStore?: LocalAssetStore,
+    private readonly requireAttachmentRoot?: (projectId: string, projectCreatedAt: number) => Promise<string>,
   ) {}
 
   public cleanupTask(taskId: string): void {
     this.abortChat(taskId);
+    this.activeAborts.delete(taskId);
     this.wakeups.discard(taskId);
     this.waveTrackers.delete(taskId);
+    this.activities.delete(taskId);
   }
 
   public abortChat(taskId: string): boolean {
     const sig = this.activeAborts.get(taskId);
     if (!sig) return false;
     sig.aborted = true;
+    this.publishStopRequested(taskId, sig);
     return true;
+  }
+
+  /** External cancellation must own the exact live user turn. The unscoped
+   * internal interrupt above remains for cleanup/preemption only. */
+  public requestChatAbort(taskId: string, request: AbortChatMessageRequest): AbortChatMessageReceipt | null {
+    const active = this.activeAborts.get(taskId);
+    const identity = active?.identity;
+    if (!active || !identity || identity.chatTurnId !== request.chatTurnId ||
+        identity.taskCreatedAt !== request.expectedTaskCreatedAt ||
+        this.taskRepo.getById(taskId)?.createdAt !== identity.taskCreatedAt) return null;
+    active.stopRequested = true;
+    active.aborted = true;
+    this.publishStopRequested(taskId, active);
+    return { ok: true, status: 'requested', taskId, ...identity };
+  }
+
+  public getChatActivity(taskId: string): ChatActivity | null {
+    const task = this.taskRepo.getById(taskId);
+    if (!task) return null;
+    const existing = this.activities.get(taskId);
+    return existing?.taskCreatedAt === task.createdAt ? existing : {
+      taskId, taskCreatedAt: task.createdAt, epoch: this.activityEpoch, revision: 0, turn: null, endedTurnId: null,
+    };
+  }
+
+  private publishChatActivity(taskId: string, identity: ChatTurnIdentity, phase: 'running' | 'stop-requested' | 'ended'): void {
+    if (this.taskRepo.getById(taskId)?.createdAt !== identity.taskCreatedAt) return;
+    const prior = this.activities.get(taskId);
+    const same = prior?.taskCreatedAt === identity.taskCreatedAt ? prior : undefined;
+    const retired = same?.turn && same.turn.chatTurnId !== identity.chatTurnId ? same.turn.chatTurnId : same?.endedTurnId ?? null;
+    const activity: ChatActivity = {
+      taskId, taskCreatedAt: identity.taskCreatedAt, epoch: this.activityEpoch, revision: ++this.activitySequence,
+      turn: phase === 'ended' ? null : { chatTurnId: identity.chatTurnId, phase },
+      endedTurnId: phase === 'ended' ? identity.chatTurnId : retired,
+    };
+    this.activities.set(taskId, activity);
+    this.eventBus.emit({ type: 'chat.activity', taskId, timestamp: Date.now(), chatActivity: activity });
+  }
+
+  private publishStopRequested(taskId: string, turn: ChatTurnAbort): void {
+    if (turn.identity && this.activeAborts.get(taskId) === turn &&
+        this.activities.get(taskId)?.turn?.phase !== 'stop-requested') {
+      this.publishChatActivity(taskId, turn.identity, 'stop-requested');
+    }
+  }
+
+  private finishChatTurn(taskId: string, turn: ChatTurnAbort): void {
+    if (this.activeAborts.get(taskId) !== turn) return;
+    this.activeAborts.delete(taskId);
+    if (turn.identity) this.publishChatActivity(taskId, turn.identity, 'ended');
+  }
+
+  private instanceChanged(): ChatHistoryChangeError {
+    return new ChatHistoryChangeError(409, '任务实例已变更，请重新打开任务后再重试。', CHAT_TASK_INSTANCE_CHANGED);
+  }
+
+  private requireChatTask(taskId: string, expectedTaskCreatedAt?: number) {
+    const task = this.taskRepo.getById(taskId);
+    if (!task) throw new Error('Task not found');
+    if (expectedTaskCreatedAt !== undefined && task.createdAt !== expectedTaskCreatedAt) throw this.instanceChanged();
+    return task;
+  }
+
+  private chatTaskOwner(taskId: string, expectedTaskCreatedAt?: number): (() => boolean) | undefined {
+    return expectedTaskCreatedAt === undefined ? undefined :
+      () => this.taskRepo.getById(taskId)?.createdAt === expectedTaskCreatedAt;
+  }
+
+  private requireCurrentChatOwner(isCurrent?: () => boolean): void {
+    if (isCurrent?.() === false) throw this.instanceChanged();
   }
 
   public async regenerateMessage(
@@ -295,6 +394,8 @@ export class ChatOrchestratorService {
     assistantMessageId: string,
     options: ChatTurnOptions = {},
   ): Promise<{ messages: ChatMessage[]; chatRevision: number; assistantMessage: ChatMessage }> {
+    // Reject before even reserving a wakeup or interrupting a background turn.
+    if (options.expectedTaskCreatedAt !== undefined) this.requireChatTask(taskId, options.expectedTaskCreatedAt);
     return this.wakeups.user(taskId,
       accept => this.performRegenerateMessage(taskId, assistantMessageId, options, accept),
       () => this.abortChat(taskId),
@@ -307,8 +408,9 @@ export class ChatOrchestratorService {
     options: ChatTurnOptions,
     accept: () => void,
   ): Promise<{ messages: ChatMessage[]; chatRevision: number; assistantMessage: ChatMessage }> {
-    const task = this.taskRepo.getById(taskId);
-    if (!task) throw new Error('Task not found');
+    // Recheck at execution, independently of the public request admission.
+    const task = this.requireChatTask(taskId, options.expectedTaskCreatedAt);
+    const isCurrent = this.chatTaskOwner(taskId, task.createdAt);
     const { project, repoPath } = this.graphService.requireWorkspace(taskId);
 
     const original = this.requireChatHistory(taskId, options.expectedChatRevision);
@@ -321,11 +423,13 @@ export class ChatOrchestratorService {
     const history = original.messages.slice(0, start);
     const prompt = [...history].reverse().find((message) => message.role === 'user');
     if (!prompt) throw new ChatHistoryChangeError(400, '未找到可以重新生成的原始提问。');
+    this.requireAttachmentLimit(prompt.attachments);
+    this.requireCurrentChatOwner(isCurrent);
     accept();
     this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0 });
 
     return this.completeChatHistoryChange({
-      taskId, original, start, history, prompt, repoPath, options,
+      taskId, taskCreatedAt: task.createdAt, original, start, history, prompt, repoPath, options,
       preferredModel: options.model?.trim() || task.model?.trim() || '',
       projectName: project?.name,
       projectInstructions: project?.instructions,
@@ -335,7 +439,9 @@ export class ChatOrchestratorService {
   public async sendMessage(
     taskId: string,
     input: SendChatMessageRequest,
-  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }> {
+  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number; cancelled?: boolean }> {
+    this.requireAttachmentLimit(input.attachments ?? []);
+    if (input.expectedTaskCreatedAt !== undefined) this.requireChatTask(taskId, input.expectedTaskCreatedAt);
     return this.wakeups.user(taskId, accept => this.performSendMessage(taskId, input, accept), () => this.abortChat(taskId));
   }
 
@@ -343,9 +449,41 @@ export class ChatOrchestratorService {
     taskId: string,
     input: SendChatMessageRequest,
     accept: () => void,
-  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number }> {
-    const task = this.taskRepo.getById(taskId);
-    if (!task) throw new Error('Task not found');
+  ): Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage; messages?: ChatMessage[]; chatRevision?: number; cancelled?: boolean }> {
+    this.requireAttachmentLimit(input.attachments ?? []);
+    const task = this.requireChatTask(taskId, input.expectedTaskCreatedAt);
+    const isCurrent = this.chatTaskOwner(taskId, task.createdAt);
+    const submission = !input.replaceFromMessageId && input.submissionId;
+    // The request's semantic fields, in a stable order independent of DTO
+    // property order/defaults (including direct callers and nested attachments).
+    const submissionFingerprint = submission ? crypto.createHash('sha256').update(JSON.stringify([
+      taskId, task.createdAt, task.projectId, input.content.trim(), input.model?.trim() || '',
+      input.reasoningEffort ?? null, input.executionMode ?? null, input.modeHint ?? null, input.selectedNodeId ?? null,
+      (input.attachments ?? []).map(item => [item.kind, item.label, item.value, item.assetUrl ?? null, item.mimeType ?? null, item.content ?? null, ...(item.source ? [attachmentSourceKey(item.source)] : [])]),
+    ])).digest('hex') : undefined;
+    if (submission) {
+      const userId = ordinaryChatMessageId(submission, 'user');
+      const assistantId = ordinaryChatMessageId(submission, 'assistant');
+      const lookup = this.taskRepo.hasMessageId;
+      const collision = lookup ? lookup.call(this.taskRepo, userId) || lookup.call(this.taskRepo, assistantId) : undefined;
+      const messages = collision === false ? [] : this.taskRepo.listMessages(taskId);
+      const recorded = messages.find(message => message.id === userId);
+      if (recorded) {
+        if (recorded.role !== 'user' || recorded.taskId !== taskId || recorded.submissionFingerprint !== submissionFingerprint) {
+          throw new ChatHistoryChangeError(409, 'Chat submission identity is already in use.');
+        }
+        const assistant = messages.find(message => message.id === assistantId && message.role === 'assistant' && message.taskId === taskId);
+        // The user record is durable even if generation failed or is still in
+        // flight. Never re-run it just because the original receipt was lost.
+        if (!assistant) throw new ChatHistoryChangeError(409, 'The message is already recorded. Check the conversation.');
+        const history = this.taskRepo.getChatHistory?.(taskId);
+        return { userMessage: recorded, assistantMessage: assistant,
+          ...(history ? { messages: history.messages, chatRevision: history.revision } : {}) };
+      }
+      if (collision || messages.some(message => message.id === assistantId)) {
+        throw new ChatHistoryChangeError(409, 'Chat submission identity is already in use.');
+      }
+    }
     const { project, repoPath } = this.graphService.requireWorkspace(taskId);
 
     const original = input.replaceFromMessageId
@@ -356,13 +494,16 @@ export class ChatOrchestratorService {
       throw new ChatHistoryChangeError(409, '当前历史已变更，或选中的不是用户消息。');
     }
 
+    if ((input.attachments ?? []).some(item => item.source?.kind === 'project-file'))
+      await this.authorizeProjectFiles(input.attachments ?? [], taskId, task.createdAt, repoPath);
+    this.requireCurrentChatOwner(isCurrent);
     accept();
     // Reset auto-wave safety budget whenever user sends a fresh message
     this.waveTrackers.set(taskId, { waves: 0, consecutiveFailures: 0 });
 
     const now = Date.now();
     const userMessage: ChatMessage = {
-      id: `msg_${now.toString(36)}_u_${crypto.randomUUID().slice(0, 6)}`,
+      id: submission ? ordinaryChatMessageId(submission, 'user') : `msg_${now.toString(36)}_u_${crypto.randomUUID().slice(0, 6)}`,
       taskId,
       role: 'user',
       content: input.content.trim(),
@@ -370,11 +511,12 @@ export class ChatOrchestratorService {
       eventKind: 'message',
       attachments: input.attachments ?? [],
       actionCards: [],
+      ...(submissionFingerprint ? { submissionFingerprint } : {}),
       createdAt: now,
     };
     if (original) {
       const result = await this.completeChatHistoryChange({
-        taskId, original, start: editStart, history: [...original.messages.slice(0, editStart), userMessage],
+        taskId, taskCreatedAt: task.createdAt, original, start: editStart, history: [...original.messages.slice(0, editStart), userMessage],
         prompt: userMessage, replacementUser: userMessage, repoPath, options: input,
         preferredModel: input.model?.trim() || task.model?.trim() || '',
         projectName: project?.name,
@@ -382,53 +524,76 @@ export class ChatOrchestratorService {
       });
       return { userMessage, ...result };
     }
-    this.appendChatMessage(userMessage);
-
-    const nextModel = input.model !== undefined && input.model.trim() ? input.model.trim() : task.model;
-    const shouldAutoTitle = task.title === '新任务';
-    if (shouldAutoTitle || nextModel !== task.model) {
-      const autoTitle =
-        userMessage.content.length > 28
-          ? `${userMessage.content.slice(0, 28)}…`
-          : userMessage.content;
-      const updated = {
-        ...task,
-        title: shouldAutoTitle ? autoTitle : task.title,
-        model: nextModel,
-        updatedAt: now,
-      };
-      this.taskRepo.save(updated);
-      this.eventBus.emit({ type: 'task.updated', timestamp: now, task: updated });
-    }
-
-    const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId);
-    const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments);
-    const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
+    const abortSignal = this.beginChatTurn(taskId, isCurrent, input.chatTurnId ?
+      { taskCreatedAt: task.createdAt, chatTurnId: input.chatTurnId } : undefined);
+    const assistantMsgId = submission ? ordinaryChatMessageId(submission, 'assistant') : `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
     const modelUsed = input.model?.trim() || task.model?.trim() || '';
-    const playback = this.playbackReply(taskId, userMessage.content, input, project?.instructions, modelUsed);
-    if (playback) {
-      return { userMessage, assistantMessage: this.finalizeAssistantMessage(taskId, assistantMsgId, playback, 'message') };
+    const cancelled = () => new ChatHistoryChangeError(409, 'Chat turn cancelled.', CHAT_TURN_CANCELLED);
+    try {
+      this.appendChatMessage(userMessage);
+
+      const nextModel = input.model !== undefined && input.model.trim() ? input.model.trim() : task.model;
+      const shouldAutoTitle = task.title === '新任务';
+      if (shouldAutoTitle || nextModel !== task.model) {
+        const autoTitle =
+          userMessage.content.length > 28
+            ? `${userMessage.content.slice(0, 28)}…`
+            : userMessage.content;
+        const updated = {
+          ...task,
+          title: shouldAutoTitle ? autoTitle : task.title,
+          model: nextModel,
+          updatedAt: now,
+        };
+        this.taskRepo.save(updated);
+        this.eventBus.emit({ type: 'task.updated', timestamp: now, task: updated });
+      }
+
+      const attachedFiles = await this.readAttachedFiles(repoPath, userMessage.attachments, taskId, task.createdAt, isCurrent);
+      this.requireCurrentChatOwner(isCurrent);
+      if (abortSignal.aborted) throw cancelled();
+      const attachedImages = await this.readAttachedImages(taskId, userMessage.attachments, isCurrent);
+      this.requireCurrentChatOwner(isCurrent);
+      if (abortSignal.aborted) throw cancelled();
+      const playback = this.playbackReply(taskId, userMessage.content, input, project?.instructions, modelUsed);
+      if (playback) {
+        this.requireCurrentChatOwner(isCurrent);
+        return this.completeOrdinaryReply(userMessage, assistantMsgId, playback);
+      }
+
+      // Unified Assistant Graph Manager turn
+      const turn = await this.runGraphManagerTurn({
+        taskId,
+        assistantMsgId,
+        preferredModel: modelUsed,
+        reasoningEffortOverride: input.reasoningEffort,
+        executionModeOverride: input.executionMode,
+        modeHint: input.modeHint,
+        repoPath,
+        projectName: project?.name,
+        projectInstructions: project?.instructions,
+        selectedNodeId: input.selectedNodeId,
+        recheckAttachmentScope: this.attachmentRecheck(userMessage.attachments, taskId, task.createdAt, repoPath),
+        attachedFiles,
+        attachedImages,
+        abortSignal,
+        isCurrent,
+        eventKind: 'message',
+      });
+
+      this.requireCurrentChatOwner(isCurrent);
+      if (abortSignal.aborted) {
+        // Never fabricate an assistant answer for a preempted/retired turn.
+        // Preserve actual partial output only for this user's explicit stop
+        // while the same turn still owns the session (no synthetic prose).
+        if (!abortSignal.stopRequested || !turn.hasReply || this.activeAborts.get(taskId) !== abortSignal) throw cancelled();
+        const partial = this.completeOrdinaryReply(userMessage, assistantMsgId, turn, true);
+        return { ...partial, cancelled: true };
+      }
+      return this.completeOrdinaryReply(userMessage, assistantMsgId, turn);
+    } finally {
+      this.finishChatTurn(taskId, abortSignal);
     }
-
-    // Unified Assistant Graph Manager turn
-    const turn = await this.runGraphManagerTurn({
-      taskId,
-      assistantMsgId,
-      preferredModel: modelUsed,
-      reasoningEffortOverride: input.reasoningEffort,
-      executionModeOverride: input.executionMode,
-      modeHint: input.modeHint,
-      repoPath,
-      projectName: project?.name,
-      projectInstructions: project?.instructions,
-      selectedNodeId: input.selectedNodeId,
-      attachedFiles,
-      attachedImages,
-      eventKind: 'message',
-    });
-
-    const assistantMessage = this.finalizeAssistantMessage(taskId, assistantMsgId, turn, 'message');
-    return { userMessage, assistantMessage };
   }
 
   private requireChatHistory(taskId: string, expectedRevision: number | undefined): ChatHistorySnapshot {
@@ -441,6 +606,7 @@ export class ChatOrchestratorService {
 
   private async completeChatHistoryChange(params: {
     taskId: string;
+    taskCreatedAt: number;
     original: ChatHistorySnapshot;
     start: number;
     history: ChatMessage[];
@@ -453,32 +619,40 @@ export class ChatOrchestratorService {
     options: ChatTurnOptions;
   }): Promise<{ messages: ChatMessage[]; chatRevision: number; assistantMessage: ChatMessage }> {
     const { taskId, original, start, history, prompt, replacementUser, preferredModel, repoPath, options } = params;
-    const cancel = () => new ChatHistoryChangeError(409, '已停止生成，原聊天记录未更改。');
+    const cancel = () => new ChatHistoryChangeError(409, 'Chat turn cancelled; original history retained.', CHAT_TURN_CANCELLED);
     if (!this.taskRepo.replaceChatHistoryTail) {
       throw new ChatHistoryChangeError(409, '当前聊天历史不可编辑。');
     }
     const assistantMsgId = `msg_${Date.now().toString(36)}_a_${crypto.randomUUID().slice(0, 6)}`;
-    // Make cancellation effective even before attachment reads and model streaming.
-    const abortSignal = this.beginChatTurn(taskId);
+    // Make cancellation and task-instance replacement effective even before attachment reads and streaming.
+    const isCurrent = this.chatTaskOwner(taskId, params.taskCreatedAt);
+    this.requireCurrentChatOwner(isCurrent);
+    const abortSignal = this.beginChatTurn(taskId, isCurrent, options.chatTurnId ?
+      { taskCreatedAt: params.taskCreatedAt, chatTurnId: options.chatTurnId } : undefined);
     try {
-      const attachedFiles = await this.readAttachedFiles(repoPath, prompt.attachments, taskId);
-      const attachedImages = await this.readAttachedImages(taskId, prompt.attachments);
+      const attachedFiles = await this.readAttachedFiles(repoPath, prompt.attachments, taskId, params.taskCreatedAt, isCurrent);
+      this.requireCurrentChatOwner(isCurrent);
+      if (abortSignal.aborted) throw cancel();
+      const attachedImages = await this.readAttachedImages(taskId, prompt.attachments, isCurrent);
+      this.requireCurrentChatOwner(isCurrent);
       if (abortSignal.aborted) throw cancel();
       const direct = replacementUser
         ? this.playbackReply(taskId, replacementUser.content, options, params.projectInstructions, preferredModel)
         : undefined;
       const turn = direct ?? await this.runGraphManagerTurn({
-        taskId, assistantMsgId, preferredModel, repoPath, history, abortSignal,
+        taskId, assistantMsgId, preferredModel, repoPath, history, abortSignal, isCurrent,
         projectName: params.projectName,
         projectInstructions: params.projectInstructions,
         reasoningEffortOverride: options.reasoningEffort,
         executionModeOverride: options.executionMode,
         modeHint: options.modeHint,
         selectedNodeId: options.selectedNodeId ?? null,
+        recheckAttachmentScope: this.attachmentRecheck(prompt.attachments, taskId, params.taskCreatedAt, repoPath),
         attachedFiles,
         attachedImages,
         eventKind: 'message',
       });
+      this.requireCurrentChatOwner(isCurrent);
       if (abortSignal.aborted) throw cancel();
       if ('outcome' in turn && turn.outcome !== 'completed') {
         const message = turn.outcome === 'model-unavailable'
@@ -500,7 +674,7 @@ export class ChatOrchestratorService {
       });
       return { messages: committed.messages, chatRevision: committed.revision, assistantMessage };
     } finally {
-      if (this.activeAborts.get(taskId) === abortSignal) this.activeAborts.delete(taskId);
+      this.finishChatTurn(taskId, abortSignal);
     }
   }
 
@@ -739,16 +913,20 @@ export class ChatOrchestratorService {
     }
   }
 
-  private beginChatTurn(taskId: string, isCurrent?: () => boolean): ChatTurnAbort {
+  private beginChatTurn(taskId: string, isCurrent?: () => boolean, identity?: ChatTurnIdentity): ChatTurnAbort {
     // Preserve the transport's existing abort contract, including after asynchronous waits.
     let interrupted = false;
+    const task = this.taskRepo.getById(taskId);
+    const turnIdentity = identity ?? (task ? { taskCreatedAt: task.createdAt, chatTurnId: crypto.randomBytes(16).toString('hex') } : undefined);
     const abortSignal: ChatTurnAbort = {
+      identity: turnIdentity,
       get aborted() { return interrupted ||= isCurrent?.() === false; },
       set aborted(value: boolean) { interrupted ||= value; },
     };
     const previous = this.activeAborts.get(taskId);
     if (previous) previous.aborted = true;
     this.activeAborts.set(taskId, abortSignal);
+    if (turnIdentity) this.publishChatActivity(taskId, turnIdentity, 'running');
     return abortSignal;
   }
 
@@ -763,8 +941,9 @@ export class ChatOrchestratorService {
     projectName?: string;
     projectInstructions?: string;
     selectedNodeId?: string | null;
-    attachedFiles: Array<{ path: string; content: string }>;
+    attachedFiles: PreparedAttachment[];
     attachedImages?: LlmImagePart[];
+    recheckAttachmentScope?: () => Promise<void>;
     syntheticPrompt?: string;
     history?: readonly ChatMessage[];
     abortSignal?: ChatTurnAbort;
@@ -779,10 +958,12 @@ export class ChatOrchestratorService {
     modelUsed: string;
     triggeredRun: boolean;
     aborted: boolean;
+    hasReply: boolean;
     outcome: 'completed' | 'failed' | 'cancelled' | 'empty' | 'model-unavailable';
     durationMs: number;
     usage?: ChatMessageUsage;
   }> {
+    if (params.eventKind === 'message') this.requireCurrentChatOwner(params.isCurrent);
     const { project } = this.graphService.requireWorkspace(params.taskId, params.repoPath);
     const startedAt = Date.now();
     const settings = this.getSettings();
@@ -797,11 +978,26 @@ export class ChatOrchestratorService {
     const executionMode = planFirst ? 'plan_first' : 'autopilot';
 
     const abortSignal = params.abortSignal ?? this.beginChatTurn(params.taskId, params.isCurrent);
+    const deltaOwner = () => {
+      const identity = abortSignal.identity;
+      if (!identity) return {};
+      const activity = this.getChatActivity(params.taskId);
+      return { ...identity,
+        ...(activity?.turn?.chatTurnId === identity.chatTurnId ? { chatActivity: activity } : {}) };
+    };
+    const emitDone = () => {
+      if (params.isCurrent?.() === false) return;
+      this.eventBus.emit({
+        type: 'chat.delta', ...deltaOwner(), taskId: params.taskId, messageId: params.assistantMsgId,
+        timestamp: Date.now(), delta: '', done: true,
+      });
+    };
     let failed = false;
     let modelUnavailable = false;
     let hasReply = false;
 
     let replyContent = '';
+    let partialText = '';
     let thinkingContent = '';
     let thinkingStart: number | null = null;
     let thinkingEnd: number | null = null;
@@ -891,7 +1087,7 @@ export class ChatOrchestratorService {
       const attachedBlock =
         params.attachedFiles.length > 0
           ? `\n\n<attached_files>\n${params.attachedFiles
-              .map((f) => `--- ${f.path} ---\n${f.content}`)
+              .map((f) => `--- ${f.heading ?? f.path} ---\n${f.content}`)
               .join('\n\n')}\n</attached_files>`
           : '';
 
@@ -934,6 +1130,7 @@ export class ChatOrchestratorService {
       for (let step = 0; step < 6; step++) {
         if (abortSignal.aborted) break;
 
+        partialText = '';
         let textBuf = '';
         let thinkBuf = '';
         let lastTextEmit = 0;
@@ -951,7 +1148,7 @@ export class ChatOrchestratorService {
             }
             if (thinkBuf && (force || tNow - lastThinkEmit >= 80 || thinkBuf.length >= 48)) {
               this.eventBus.emit({
-                type: 'chat.delta',
+                type: 'chat.delta', ...deltaOwner(),
                 taskId: params.taskId,
                 messageId: params.assistantMsgId,
                 timestamp: tNow,
@@ -962,10 +1159,10 @@ export class ChatOrchestratorService {
               lastThinkEmit = tNow;
             }
           } else {
-            if (delta) textBuf += delta;
+            if (delta) { textBuf += delta; partialText += delta; }
             if (textBuf && (force || tNow - lastTextEmit >= 65 || textBuf.length >= 36)) {
               this.eventBus.emit({
-                type: 'chat.delta',
+                type: 'chat.delta', ...deltaOwner(),
                 taskId: params.taskId,
                 messageId: params.assistantMsgId,
                 timestamp: tNow,
@@ -978,6 +1175,13 @@ export class ChatOrchestratorService {
           }
         };
 
+        // Keep prepared project text bound through the last asynchronous boundary
+        // before each provider dispatch (including tool follow-up steps).
+        if (params.recheckAttachmentScope) {
+          await params.recheckAttachmentScope();
+          this.requireCurrentChatOwner(params.isCurrent);
+          if (abortSignal.aborted) break;
+        }
         const res = await this.llmClient.streamTurn({
           target,
           messages: llmMsgs,
@@ -1002,6 +1206,7 @@ export class ChatOrchestratorService {
         }
 
         if (res.text) replyContent += (replyContent ? '\n' : '') + res.text;
+        partialText = '';
 
         llmMsgs.push(toAssistantLlmMessage(res));
 
@@ -1021,7 +1226,7 @@ export class ChatOrchestratorService {
           };
           toolSteps.push(liveStep);
           this.eventBus.emit({
-            type: 'chat.delta',
+            type: 'chat.delta', ...deltaOwner(),
             taskId: params.taskId,
             messageId: params.assistantMsgId,
             timestamp: tCallStart,
@@ -1053,7 +1258,7 @@ export class ChatOrchestratorService {
               : summarizeGraphToolOutcome(tc.name, outcome);
 
           this.eventBus.emit({
-            type: 'chat.delta',
+            type: 'chat.delta', ...deltaOwner(),
             taskId: params.taskId,
             messageId: params.assistantMsgId,
             timestamp: Date.now(),
@@ -1070,34 +1275,23 @@ export class ChatOrchestratorService {
         }
       }
 
+      if (abortSignal.stopRequested && partialText.trim()) replyContent += (replyContent ? '\n' : '') + partialText;
       hasReply = Boolean(replyContent.trim() || actionCards.length > 0);
       replyContent =
         replyContent.trim() ||
         (abortSignal.aborted
-          ? '已停止生成。'
+          ? (hasReply ? '' : '已停止生成。')
           : actionCards.length > 0
             ? '已完成画布编排操作。'
             : '已完成。');
-      this.eventBus.emit({
-        type: 'chat.delta',
-        taskId: params.taskId,
-        messageId: params.assistantMsgId,
-        timestamp: Date.now(),
-        delta: '',
-        done: true,
-      });
+      emitDone();
     } catch (err) {
       failed = !abortSignal.aborted;
       if (abortSignal.aborted) {
-        replyContent = replyContent.trim() || '已停止生成。';
-        this.eventBus.emit({
-          type: 'chat.delta',
-          taskId: params.taskId,
-          messageId: params.assistantMsgId,
-          timestamp: Date.now(),
-          delta: '',
-          done: true,
-        });
+        if (abortSignal.stopRequested && partialText.trim()) replyContent += (replyContent ? '\n' : '') + partialText;
+        hasReply = Boolean(replyContent.trim() || actionCards.length > 0);
+        replyContent = replyContent.trim() || (hasReply ? '' : '已停止生成。');
+        emitDone();
       } else {
         logger.error('chat', 'Assistant Graph Manager turn failed', {
           taskId: params.taskId,
@@ -1109,19 +1303,10 @@ export class ChatOrchestratorService {
         } else {
           replyContent = `执行请求失败：${err instanceof Error ? err.message : String(err)}`;
         }
-        this.eventBus.emit({
-          type: 'chat.delta',
-          taskId: params.taskId,
-          messageId: params.assistantMsgId,
-          timestamp: Date.now(),
-          delta: '',
-          done: true,
-        });
+        emitDone();
       }
     } finally {
-      if (!params.abortSignal && this.activeAborts.get(params.taskId) === abortSignal) {
-        this.activeAborts.delete(params.taskId);
-      }
+      if (!params.abortSignal) this.finishChatTurn(params.taskId, abortSignal);
     }
 
     return {
@@ -1135,7 +1320,7 @@ export class ChatOrchestratorService {
       actionCards,
       modelUsed,
       triggeredRun,
-      aborted: abortSignal.aborted,
+      aborted: abortSignal.aborted, hasReply,
       outcome: abortSignal.aborted ? 'cancelled'
         : modelUnavailable ? 'model-unavailable' : failed ? 'failed' : hasReply ? 'completed' : 'empty',
       durationMs: Date.now() - startedAt,
@@ -1151,11 +1336,12 @@ export class ChatOrchestratorService {
     planFirst: boolean;
     repoPath: string;
     projectInstructions?: string;
-    attachedFiles: Array<{ path: string; content: string }>;
+    attachedFiles: PreparedAttachment[];
     candidates: CandidateModelProfile[];
     allowAutoModels: boolean;
     actionCards: ChatActionCard[];
   }): Promise<Record<string, unknown>> {
+    if (params.isCurrent?.() === false) return { ok: false, error: 'Chat turn is no longer current.' };
     const review = params.planFirst || needsPlanReview(this.graphService.getGraph(params.taskId), this.getSettings());
     if (review) {
       if (params.toolName === 'run_graph' || params.toolName === 'fork_node' ||
@@ -1522,42 +1708,108 @@ export class ChatOrchestratorService {
     return message;
   }
 
-  private appendChatMessage(message: ChatMessage): void {
+  private completeOrdinaryReply(userMessage: ChatMessage, assistantId: string, turn: AssistantReply, cancelled = false) {
+    const assistantMessage = this.createAssistantMessage(userMessage.taskId, assistantId, turn, 'message');
+    if (cancelled) assistantMessage.completion = 'cancelled';
+    const revision = this.appendChatMessage(assistantMessage);
+    return { userMessage, assistantMessage, ...(typeof revision === 'number' ? { chatRevision: revision } : {}) };
+  }
+
+  private appendChatMessage(message: ChatMessage): number | void {
     const revision = this.taskRepo.appendMessage(message);
     this.eventBus.emit({
       type: 'chat.message', taskId: message.taskId, timestamp: message.createdAt, message,
       revision: typeof revision === 'number' ? revision : undefined,
     });
+    return revision;
+  }
+
+  private requireAttachmentLimit(items: ChatAttachment[]) {
+    const kind = attachmentLimitViolation(items);
+    if (kind) throw new ChatHistoryChangeError(400, `At most ${CHAT_ATTACHMENT_LIMITS[kind]} ${kind} attachments per message.`);
+  }
+
+  private async projectAttachmentRoot(att: ChatAttachment, taskId: string, createdAt: number, expectedRoot?: string) {
+    const source = att.source;
+    const unavailable = () => new ChatHistoryChangeError(409, 'Attachment source is no longer available.');
+    if (att.kind !== 'file' || source?.kind !== 'project-file' || !isChatProjectPath(att.value) || !this.requireAttachmentRoot)
+      throw unavailable();
+    const currentRoot = () => {
+      const task = this.taskRepo.getById(taskId);
+      if (!task || task.createdAt !== createdAt || task.projectId !== source.projectId) throw unavailable();
+      const { project, repoPath } = this.graphService.requireWorkspace(taskId, expectedRoot);
+      if (!project || project.id !== source.projectId || project.createdAt !== source.projectCreatedAt) throw unavailable();
+      return repoPath;
+    };
+    const root = currentRoot();
+    if (await this.requireAttachmentRoot(source.projectId, source.projectCreatedAt) !== root || currentRoot() !== root) throw unavailable();
+    return root;
+  }
+
+  private async authorizeProjectFiles(items: ChatAttachment[], taskId: string, createdAt: number, root: string) {
+    // A message may contain six references; validate every path, but fetch the
+    // physical project grant only once for an identical registration.
+    const first = items.find(item => item.source?.kind === 'project-file');
+    if (!first) return;
+    if (items.some(item => item.source?.kind === 'project-file' &&
+        (item.kind !== 'file' || !isChatProjectPath(item.value) || attachmentSourceKey(item.source) !== attachmentSourceKey(first.source))))
+      throw new ChatHistoryChangeError(409, 'Attachment sources differ from the task project.');
+    await this.projectAttachmentRoot(first, taskId, createdAt, root);
+  }
+
+  private attachmentRecheck(items: ChatAttachment[], taskId: string, createdAt: number, root: string) {
+    return items.some(item => item.source?.kind === 'project-file')
+      ? () => this.authorizeProjectFiles(items, taskId, createdAt, root) : undefined;
+  }
+
+  /** A historical read takes no caller-supplied path or project. Both are
+   * derived from the currently visible, persisted user message. */
+  public async previewHistoryAttachment(taskId: string, messageId: string, index: number, createdAt: number) {
+    const recorded = () => {
+      const task = this.taskRepo.getById(taskId);
+      if (!task) throw new ChatHistoryChangeError(404, 'Task not found.');
+      if (task.createdAt !== createdAt) throw this.instanceChanged();
+      const item = this.taskRepo.getCurrentUserAttachment?.(taskId, createdAt, messageId, index);
+      if (!item || item.kind !== 'file' || item.source?.kind !== 'project-file') throw new ChatHistoryChangeError(404, 'Attachment not available.');
+      return item;
+    };
+    const item = recorded();
+    const root = await this.projectAttachmentRoot(item, taskId, createdAt);
+    const preview = await this.fsPort?.readFilePreview?.(root, item.value, 300, CHAT_FILE_PREVIEW_CHARS);
+    await this.projectAttachmentRoot(item, taskId, createdAt, root);
+    if (!equalChatAttachments([item], [recorded()])) throw new ChatHistoryChangeError(409, 'Attachment changed.');
+    if (!preview) throw new ChatHistoryChangeError(404, 'Attachment not available.');
+    return { path: item.value, content: boundedChatText(preview.content, CHAT_FILE_PREVIEW_CHARS),
+      truncated: preview.truncated || preview.content.length > CHAT_FILE_PREVIEW_CHARS };
   }
 
   private async readAttachedFiles(
-    repoPath: string,
-    attachments: ChatAttachment[],
-    taskId?: string,
-  ): Promise<Array<{ path: string; content: string }>> {
-    if (attachments.length === 0) return [];
-    const out: Array<{ path: string; content: string }> = [];
-
-    // 1. Repository & uploaded local files
-    const fileAtts = attachments.filter((a) => a.kind === 'file').slice(0, 6);
-    for (const att of fileAtts) {
-      if (att.content && att.content.trim().length > 0) {
-        out.push({ path: att.label || att.value, content: att.content.slice(0, 8000) });
-        continue;
+    repoPath: string, attachments: ChatAttachment[], taskId: string, createdAt: number, isCurrent?: () => boolean,
+  ): Promise<PreparedAttachment[]> {
+    const out: PreparedAttachment[] = [];
+    for (const [index, att] of attachments.entries()) {
+      if (att.kind !== 'file') continue;
+      if (isCurrent?.() === false) return [];
+      if (att.source?.kind === 'project-file') {
+        const root = await this.projectAttachmentRoot(att, taskId, createdAt, repoPath);
+        const preview = await this.fsPort?.readFilePreview?.(root, att.value, 180, CHAT_FILE_CONTEXT_CHARS);
+        await this.projectAttachmentRoot(att, taskId, createdAt, root);
+        if (!preview) throw new ChatHistoryChangeError(409, 'Attachment file could not be read.');
+        out.push({ path: att.value, content: boundedChatText(preview.content, CHAT_FILE_CONTEXT_CHARS),
+          heading: attachmentHeading(index, 'project-file', preview.truncated || preview.content.length > CHAT_FILE_CONTEXT_CHARS, att.value) });
+      } else if (att.source?.kind !== 'browser-file' && att.content !== undefined) {
+        const path = att.label || att.value;
+        const source = att.source?.kind === 'browser-text' ? 'browser-text' : 'legacy-inline';
+        const truncated = att.content.length > CHAT_FILE_CONTEXT_CHARS ||
+          (att.source?.kind === 'browser-text' && att.source.contextTruncated);
+        out.push({ path, content: boundedChatText(att.content, CHAT_FILE_CONTEXT_CHARS),
+          heading: attachmentHeading(index, source, truncated, path) });
       }
-      if (!this.fsPort) continue;
-      try {
-        const snippet = await this.fsPort.readFileSnippet(repoPath, att.value, 180);
-        if (snippet !== null) {
-          out.push({ path: att.value, content: snippet.slice(0, 8000) });
-        }
-      } catch {
-        // ignore unreadable file
-      }
+      // A legacy name without inline content is not permission to read any file.
     }
-
+    if (isCurrent?.() === false) return [];
     // 2. Referenced graph node attachments
-    const nodeAtts = attachments.filter((a) => a.kind === 'node').slice(0, 4);
+    const nodeAtts = attachments.filter((a) => a.kind === 'node');
     if (nodeAtts.length > 0 && taskId) {
       const graph = this.graphService.getGraph(taskId);
       for (const att of nodeAtts) {
@@ -1580,11 +1832,13 @@ export class ChatOrchestratorService {
   private async readAttachedImages(
     taskId: string,
     attachments: ChatAttachment[],
+    isCurrent?: () => boolean,
   ): Promise<LlmImagePart[]> {
-    const imgAtts = attachments.filter((a) => a.kind === 'image').slice(0, 4);
+    const imgAtts = attachments.filter((a) => a.kind === 'image');
     if (imgAtts.length === 0) return [];
     const out: LlmImagePart[] = [];
     for (const att of imgAtts) {
+      if (isCurrent?.() === false) return out;
       const rawUrl = att.assetUrl || att.value;
       if (!rawUrl) continue;
       if (rawUrl.startsWith('data:')) {

@@ -143,6 +143,8 @@ export const ProviderModelEntrySchema = z.object({
 });
 export type ProviderModelEntry = z.infer<typeof ProviderModelEntrySchema>;
 
+export const ProviderPriceRateSchema = z.number().finite().positive().max(1000);
+
 export const ProviderConfigSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -161,7 +163,7 @@ export const ProviderConfigSchema = z.object({
   maxConcurrency: z.number().int().min(1).max(64).default(4),
   maxRetries: z.number().int().min(0).max(5).default(2),
   streamEnabled: z.boolean().default(true),
-  priceRate: z.number().positive().max(1000).default(1),
+  priceRate: ProviderPriceRateSchema.default(1),
   models: z.array(ProviderModelEntrySchema).default([]),
   lastFetchedAt: z.number().optional(),
   lastError: z.string().optional(),
@@ -306,7 +308,9 @@ export function isKeymapJson(value: unknown): value is KeymapJson {
 
 const keymapId = z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:/-]+$/)
   .refine((id) => !unsafeKeymapKeys.has(id), 'Invalid keymap identifier');
-const keymapCombo = z.string().min(1).max(256);
+// An empty platform entry explicitly disables that platform; an empty fallback
+// describes a platform-only binding. Do not treat either as a missing value.
+const keymapCombo = z.string().max(256);
 export const KeymapPresetIdSchema = z.enum(['default', 'intellij', 'vscode']);
 export type KeymapPresetId = z.infer<typeof KeymapPresetIdSchema>;
 export const KeymapBindingSchema = z.object({
@@ -324,7 +328,8 @@ export const KeymapBindingSchema = z.object({
     windows: keymapCombo.optional(),
     linux: keymapCombo.optional(),
   }).strict().optional(),
-}).strict();
+}).strict().refine(binding => Boolean(binding.combo) || Object.values(binding.platformCombos ?? {}).some(Boolean),
+  { message: 'A binding needs a shortcut on at least one platform', path: ['combo'] });
 export type KeymapBinding = z.infer<typeof KeymapBindingSchema>;
 
 export const KeymapPatchSchema = z.discriminatedUnion('op', [

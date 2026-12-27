@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { boundedPaneSize, dockedChatPercent, sidebarSize } from './layout-sizing';
 import { useProjectRegistrationStore } from './projectRegistrationStore';
 
 export type SettingsSectionId =
@@ -17,6 +18,16 @@ export type MainRoute =
 
 const STORAGE_KEY = 'orkeva.desktop.layout.v3';
 
+export interface FilePreviewSelection {
+  displayTitle?: string;
+  truncated?: boolean;
+  projectId: string;
+  path: string;
+  content?: string;
+  projectCreatedAt?: number;
+  history?: { taskId: string; expectedTaskCreatedAt: number; messageId: string; index: number };
+}
+
 interface PersistedLayout {
   sidebarOpen: boolean;
   sidebarWidth: number;
@@ -33,11 +44,11 @@ function loadLayout(): PersistedLayout {
       const parsed = JSON.parse(raw) as Partial<PersistedLayout>;
       return {
         sidebarOpen: parsed.sidebarOpen ?? true,
-        sidebarWidth: Math.max(216, Math.min(340, parsed.sidebarWidth ?? 252)),
+        sidebarWidth: boundedPaneSize(parsed.sidebarWidth ?? sidebarSize.initial, sidebarSize),
         assistantOpen: parsed.assistantOpen ?? false,
         assistantDocked: parsed.assistantDocked ?? false,
         assistantWidth: Math.max(280, Math.min(520, parsed.assistantWidth ?? 320)),
-        assistantDockedRatio: Math.max(0.25, Math.min(0.75, parsed.assistantDockedRatio ?? 0.5)),
+        assistantDockedRatio: boundedPaneSize((parsed.assistantDockedRatio ?? 0.5) * 100, dockedChatPercent) / 100,
       };
     }
   } catch {
@@ -45,7 +56,7 @@ function loadLayout(): PersistedLayout {
   }
   return {
     sidebarOpen: true,
-    sidebarWidth: 252,
+    sidebarWidth: sidebarSize.initial,
     assistantOpen: false,
     assistantDocked: false,
     assistantWidth: 320,
@@ -67,16 +78,20 @@ export type PendingSettingsNavigation =
 
 interface LayoutState extends PersistedLayout {
   route: MainRoute;
+  /** Explicit navigation may retire a welcome draft; changing its selected project must not. */
+  welcomeVisit: number;
   settingsOpen: boolean;
   settingsSection: SettingsSectionId;
   hasUnsavedSettingsDraft: boolean;
   pendingSettingsNav: PendingSettingsNavigation | null;
   searchEverywhereOpen: boolean;
   projectSettingsId: string | null;
+  projectSettingsOpening: number;
   changesDrawerOpen: boolean;
-  filePreview: { projectId: string; path: string; content?: string } | null;
+  filePreview: FilePreviewSelection | null;
 
   setRoute: (route: MainRoute) => void;
+  selectWelcomeProject: (projectId: string | null) => void;
   openSettings: (section?: SettingsSectionId) => void;
   setSettingsSection: (section: SettingsSectionId) => void;
   closeSettings: () => void;
@@ -92,13 +107,13 @@ interface LayoutState extends PersistedLayout {
   setAssistantWidth: (width: number) => void;
   adjustAssistantWidth: (delta: number) => void;
   adjustAssistantDockedRatio: (deltaPx: number, containerWidth: number) => void;
-  resetAssistantDockedRatio: () => void;
+  setAssistantDockedPercent: (value: number) => void;
   setSearchEverywhereOpen: (open: boolean) => void;
   setNewProjectOpen: (open: boolean, trigger?: HTMLElement | null) => void;
   openProjectSettings: (projectId: string) => void;
   closeProjectSettings: () => void;
   setChangesDrawerOpen: (open: boolean) => void;
-  setFilePreview: (file: { projectId: string; path: string; content?: string } | null) => void;
+  setFilePreview: (file: FilePreviewSelection | null) => void;
 }
 
 const initial = loadLayout();
@@ -106,12 +121,14 @@ const initial = loadLayout();
 export const useLayoutStore = create<LayoutState>((set, get) => ({
   ...initial,
   route: { kind: 'new_task', projectId: null },
+  welcomeVisit: 0,
   settingsOpen: false,
   settingsSection: 'general',
   hasUnsavedSettingsDraft: false,
   pendingSettingsNav: null,
   searchEverywhereOpen: false,
   projectSettingsId: null,
+  projectSettingsOpening: 0,
   changesDrawerOpen: false,
   filePreview: null,
 
@@ -120,7 +137,15 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     const sameRoute = before.kind === 'new_task' && route.kind === 'new_task' ? before.projectId === route.projectId
       : before.kind === 'task' && route.kind === 'task' && before.taskId === route.taskId;
     if (!sameRoute) useProjectRegistrationStore.getState().dismiss();
-    set({ route, changesDrawerOpen: false });
+    set(s => ({ route, changesDrawerOpen: false,
+      welcomeVisit: s.welcomeVisit + Number(!sameRoute && route.kind === 'new_task') }));
+  },
+  selectWelcomeProject: (projectId) => {
+    const current = get().route;
+    if (current.kind !== 'new_task' || current.projectId === projectId) return;
+    // Atomic route identity change invalidates old async owners and pending
+    // shortcut gestures. The same welcome visit keeps its existing draft lease.
+    set({ route: { kind: 'new_task', projectId } });
   },
 
   openSettings: (section) =>
@@ -176,14 +201,14 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
 
   setSidebarWidth: (width) =>
     set((s) => {
-      const clamped = Math.max(216, Math.min(340, Math.round(width)));
+      const clamped = boundedPaneSize(Math.round(width), sidebarSize);
       saveLayout({ ...s, sidebarWidth: clamped });
       return { sidebarWidth: clamped };
     }),
 
   adjustSidebarWidth: (delta) =>
     set((s) => {
-      const clamped = Math.max(216, Math.min(340, Math.round(s.sidebarWidth + delta)));
+      const clamped = boundedPaneSize(Math.round(s.sidebarWidth + delta), sidebarSize);
       saveLayout({ ...s, sidebarWidth: clamped });
       return { sidebarWidth: clamped };
     }),
@@ -226,15 +251,16 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     set((s) => {
       if (containerWidth <= 0) return s;
       const base = Number.isFinite(s.assistantDockedRatio) ? s.assistantDockedRatio : 0.5;
-      const next = Math.max(0.24, Math.min(0.76, base + deltaPx / containerWidth));
+      const next = boundedPaneSize((base + deltaPx / containerWidth) * 100, dockedChatPercent) / 100;
       saveLayout({ ...s, assistantDockedRatio: next });
       return { assistantDockedRatio: next };
     }),
 
-  resetAssistantDockedRatio: () =>
+  setAssistantDockedPercent: (value) =>
     set((s) => {
-      saveLayout({ ...s, assistantDockedRatio: 0.5 });
-      return { assistantDockedRatio: 0.5 };
+      const assistantDockedRatio = boundedPaneSize(value, dockedChatPercent) / 100;
+      saveLayout({ ...s, assistantDockedRatio });
+      return { assistantDockedRatio };
     }),
 
   setSearchEverywhereOpen: (searchEverywhereOpen) => set({ searchEverywhereOpen }),
@@ -243,8 +269,12 @@ export const useLayoutStore = create<LayoutState>((set, get) => ({
     if (open) registration.start({ returnFocus: trigger });
     else registration.dismiss();
   },
-  openProjectSettings: (projectSettingsId) => set({ projectSettingsId }),
+  openProjectSettings: (projectSettingsId) => set(state =>
+    state.projectSettingsId === projectSettingsId ? state : {
+      projectSettingsId, projectSettingsOpening: state.projectSettingsOpening + 1,
+    }),
   closeProjectSettings: () => set({ projectSettingsId: null }),
   setChangesDrawerOpen: (changesDrawerOpen) => set({ changesDrawerOpen }),
-  setFilePreview: (filePreview) => set({ filePreview }),
+  // A new opening owns its own read, even when the caller reuses the same selection object.
+  setFilePreview: (filePreview) => set({ filePreview: filePreview ? { ...filePreview } : null }),
 }));

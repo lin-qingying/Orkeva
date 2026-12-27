@@ -43,6 +43,8 @@ export interface InputEngineOptions {
 
 export interface InputEngine {
   handle(event: InputEvent, bindings: readonly InputBinding[]): InputResult;
+  observeModifiers(keys: ReadonlyMap<string, ShortcutEventKey>, state: ModifierState, releaseId?: string, owned?: boolean): InputResult;
+  ownsDeferredActivation(event: Extract<InputEvent, { kind: 'key' }>): boolean;
   advance(now: number, bindings: readonly InputBinding[]): InputResult;
   cancel(): void;
 }
@@ -66,8 +68,47 @@ const modifierFromCode = (code: string | undefined) => {
   return match ? { modifier: (match[1] === 'Control' ? 'Ctrl' : match[1]) as Modifier, side: match[2] } : null;
 };
 
-function withPlatformPrimary(aliases: Set<string>, modifier: Modifier | null, mac: boolean) {
-  if (modifier === (mac ? 'Meta' : 'Ctrl')) aliases.add('Mod');
+const platformPrimary = (mac: boolean): Modifier => mac ? 'Meta' : 'Ctrl';
+
+function withPlatformPrimary(aliases: Set<string>, modifier: Modifier, mac: boolean) {
+  if (modifier === platformPrimary(mac)) aliases.add('Mod');
+}
+
+function addModifierAliases(aliases: Set<string>, modifier: Modifier, side: string | null | undefined, mac: boolean) {
+  aliases.add(modifier);
+  if (side) aliases.add(side + modifier);
+  withPlatformPrimary(aliases, modifier, mac);
+}
+
+function codeIdentity(code: string, aliases: Set<string>, mac: boolean) {
+  const token = gestureToken(`Code:${code}`);
+  if (token) aliases.add(token);
+  const physical = modifierFromCode(code);
+  if (physical) addModifierAliases(aliases, physical.modifier, physical.side, mac);
+  // The named keypad position is stable even if NumLock/layout change the
+  // event's logical character. Other printable physical keys promise no such alias.
+  const numpad = code.startsWith('Numpad') ? gestureToken(code) : null;
+  if (numpad) aliases.add(numpad);
+  return { physical, family: physical?.modifier ?? numpad ?? token };
+}
+
+export interface ShortcutTokenCoverage {
+  /** Necessary shared bucket for comparing ranked candidates, not a match. */
+  readonly family: string;
+  /** Aliases guaranteed on each event satisfying this token. This is directional. */
+  readonly aliases: ReadonlySet<string>;
+}
+
+/** Project the stable key-event identity, without guessing the keyboard layout. */
+export function shortcutTokenCoverage(token: string, mac: boolean): ShortcutTokenCoverage {
+  const aliases = new Set([token]);
+  if (token.startsWith('Code:')) {
+    const { family } = codeIdentity(token.slice(5), aliases, mac);
+    return { family: family ?? token, aliases };
+  }
+  const family = token === 'Mod' ? platformPrimary(mac) : token.replace(/^(Left|Right)(Ctrl|Shift|Alt|Meta)$/, '$2');
+  if (logicalModifiers.has(family)) addModifierAliases(aliases, family as Modifier, undefined, mac);
+  return { family, aliases };
 }
 
 type KeyboardIdentity = Pick<Extract<InputEvent, { kind: 'key' }>, 'key' | 'code' | 'location'>;
@@ -81,25 +122,15 @@ export function shortcutKeyEventId(event: KeyboardIdentity): string {
 export function shortcutKeyFromEvent(event: KeyboardIdentity, mac: boolean): ShortcutEventKey {
   const aliases = new Set<string>();
   const key = gestureToken(event.key);
-  const physical = modifierFromCode(event.code);
-  const modifier = physical?.modifier ?? (key && logicalModifiers.has(key) ? key as Modifier : null);
   if (key) aliases.add(key);
-  if (event.code) {
-    const token = gestureToken(`Code:${event.code}`);
-    if (token) aliases.add(token);
-    // Numpad physical key remains distinct even if its logical character is shared.
-    if (event.code.startsWith('Numpad')) {
-      const numpad = gestureToken(event.code);
-      if (numpad) aliases.add(numpad);
-    }
-  } else if (event.location === 3 && key && /^(Enter|[0-9])$/.test(key)) {
+  const physical = event.code ? codeIdentity(event.code, aliases, mac).physical : null;
+  const modifier = physical?.modifier ?? (key && logicalModifiers.has(key) ? key as Modifier : null);
+  if (!event.code && event.location === 3 && key && /^(Enter|[0-9])$/.test(key)) {
     aliases.add(`Numpad${key}`);
   }
-  if (modifier) {
-    aliases.add(modifier);
-    const side = physical?.side ?? (event.location === 1 ? 'Left' : event.location === 2 ? 'Right' : null);
-    if (side) aliases.add(side + modifier);
-    withPlatformPrimary(aliases, modifier, mac);
+  if (modifier && !physical) {
+    const side = event.location === 1 ? 'Left' : event.location === 2 ? 'Right' : null;
+    addModifierAliases(aliases, modifier, side, mac);
   }
   return { aliases, modifier };
 }
@@ -141,8 +172,9 @@ function addEdge(node: Node, chord: GestureChord): Node {
   if (existing) return existing.node;
   const edge = { chord, node: makeNode() };
   node.byChord.set(chord.canonical, edge);
-  const baseKeys = chord.tokens.filter((token) => !isGestureModifier(token));
-  for (const token of baseKeys.length ? baseKeys : chord.tokens) {
+  // Any newly pressed member can complete a simultaneous chord. Indexing
+  // only ordinary keys made modifier-last recording impossible to execute.
+  for (const token of chord.tokens) {
     const edges = node.byAnchor.get(token) ?? [];
     edges.push(edge);
     node.byAnchor.set(token, edges);
@@ -252,6 +284,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   const sequenceMs = options.sequenceTimeoutMs ?? 1000;
   const tapMs = options.tapTimeoutMs ?? 400;
   const pressed = new Map<string, Key>();
+  let observedModifiers: ReadonlyMap<string, Key> = new Map();
   let modifierState: ModifierState = {};
   let program = compile([]);
   let sequence: SequencePending | null = null;
@@ -266,6 +299,7 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   function cancel() {
     clearGestures();
     pressed.clear();
+    observedModifiers = new Map();
     modifierState = {};
   }
   function ensureProgram(bindings: readonly InputBinding[]) {
@@ -275,6 +309,9 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   }
   function active(extra?: Key): Key[] {
     const keys = [...pressed.values()];
+    for (const [id, key] of observedModifiers) {
+      if (!pressed.has(id)) keys.push(key);
+    }
     for (const [flag, modifier] of flags) {
       if (modifierState[flag] && !keys.some((key) => key.modifier === modifier)) {
         const aliases = new Set<string>([modifier]);
@@ -295,6 +332,21 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
         }
       }
     }
+  }
+  // Native owners may prevent a modifier's default (or stop bubbling) while
+  // leaving the physical key held. Such an observation contributes to chord
+  // identity only: it never enters the dispatched press/tap/release history.
+  function observeModifiers(keys: ReadonlyMap<string, Key>, state: ModifierState, releaseId?: string, owned = false): InputResult {
+    observedModifiers = new Map(keys);
+    for (const [id, key] of pressed) {
+      if (key.modifier && id !== releaseId && !keys.has(id)) pressed.delete(id);
+    }
+    syncModifiers(state, releaseId);
+    if (owned) {
+      tap = null; // A native-owned modifier cannot complete or defer its own tap.
+      if (hold && !exactMatch(hold.chord, active())) hold = null;
+    }
+    return result(false, []);
   }
   function result(consumed: boolean, matched: string[]): InputResult {
     let pending: InputPending | null = null;
@@ -383,8 +435,28 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
     }
     if (event.kind === 'key' && event.phase === 'down' && gestureToken(event.key) === 'Escape'
         && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (sequence || (hold && !hold.fired))) {
-      cancel();
-      return result(true, []);
+      const id = shortcutKeyEventId(event);
+      if (sequence && pressed.has(id) && event.repeat) {
+        // A held Escape that was accepted as an earlier stroke is not a
+        // fresh cancellation. Continue through ordinary repeat/timeout handling.
+      } else {
+        // Escape is cancellation only when it cannot complete a configured,
+        // still-live continuation. Never resurrect a timed-out sequence or
+        // fall back to its short command when the user cancels it.
+        if (sequence && event.at < sequence.expiresAt && !event.repeat && !pressed.has(id)) {
+          syncModifiers(event);
+          const current = shortcutKeyFromEvent(event, mac);
+          const nodes = descend(sequence.nodes, current, active(current));
+          if (nodes.length) {
+            pressed.set(id, current);
+            const matched: string[] = [];
+            accept(nodes, event.at, matched);
+            return result(true, matched);
+          }
+        }
+        cancel();
+        return result(true, []);
+      }
     }
     const matched = flush(event.at);
     if (event.kind === 'mouse') {
@@ -456,6 +528,18 @@ export function createInputEngine(options: InputEngineOptions): InputEngine {
   }
   return {
     handle,
+    observeModifiers,
+    /** A locally fallback-activated control must not move focus away from an
+     * exact, currently eligible release/repeat candidate on its first press.
+     * Use the compiled active program and the real held-key set, not a scan
+     * of configured gestures or tokens from unrelated modifiers/scopes. */
+    ownsDeferredActivation(event: Extract<InputEvent, { kind: 'key' }>) {
+      if (event.phase !== 'down' || event.repeat || sequence || hold) return false;
+      const current = pressed.get(shortcutKeyEventId(event));
+      if (!current) return false;
+      const keys = active();
+      return Boolean(phaseCandidate('up', current, keys) || phaseCandidate('repeat', current, keys));
+    },
     advance(now, bindings) {
       ensureProgram(bindings);
       return result(false, flush(now));

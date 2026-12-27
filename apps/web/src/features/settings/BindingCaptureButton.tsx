@@ -49,7 +49,7 @@ export function BindingCaptureButton({ sequence, interval, onCapture, label, phy
 
   return <div className="inline-flex shrink-0 items-center gap-1">
     {compact ? <IconButton {...activationProps} label={label} icon={<Keyboard size={14} />} className={triggerClass} /> :
-      <ActionButton {...activationProps} label={label} variant="plain" className={triggerClass + ' px-2 text-[11px]'}>
+      <ActionButton {...activationProps} label={label} variant="plain" className={triggerClass + ' px-2 text-ui-11px'}>
         <Keyboard size={14} aria-hidden="true" /><span>{label}</span>
       </ActionButton>}
     {active && <ShortcutCaptureField label={label} activateOnMount physical={physical} tap={!sequence && !physical} interval={interval}

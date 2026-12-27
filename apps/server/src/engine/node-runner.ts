@@ -26,7 +26,7 @@ import type {
   TestResult,
   ReviewProofFailure,
 } from '@orkeva/shared';
-import { isContextEdge } from '@orkeva/shared';
+import { isContextEdge, parseUnifiedDiff } from '@orkeva/shared';
 import type { WorktreeManager } from '../infrastructure/git/worktree-manager.js';
 import type { LocalAssetStore } from '../infrastructure/assets/asset-store.js';
 import {
@@ -105,41 +105,6 @@ function mapNodeTypeToRoleKey(type: NodeType): keyof AppSettings['roleModels'] {
   if (type === 'verify' || type === 'shell') return 'verify';
   if (type === 'fix') return 'fix';
   return 'code';
-}
-
-function parseNumstatDiff(diff: string): {
-  files: ArtifactFile[];
-  insertions: number;
-  deletions: number;
-} {
-  const files: ArtifactFile[] = [];
-  let insertions = 0;
-  let deletions = 0;
-  let current: ArtifactFile | null = null;
-
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      const m = /^diff --git "?a\/.+?"? "?b\/(.+?)"?$/.exec(line.trim());
-      current = {
-        path: m?.[1] ?? line.replace('diff --git ', ''),
-        additions: 0,
-        deletions: 0,
-        role: 'modified',
-      };
-      files.push(current);
-    } else if (current) {
-      if (line.startsWith('new file mode')) current.role = 'created';
-      else if (line.startsWith('deleted file mode')) current.role = 'deleted';
-      else if (line.startsWith('+') && !line.startsWith('+++ ')) {
-        current.additions = (current.additions ?? 0) + 1;
-        insertions++;
-      } else if (line.startsWith('-') && !line.startsWith('--- ')) {
-        current.deletions = (current.deletions ?? 0) + 1;
-        deletions++;
-      }
-    }
-  }
-  return { files, insertions, deletions };
 }
 
 async function listGitPorcelainPaths(cwd: string): Promise<Set<string>> {
@@ -1357,10 +1322,11 @@ export class NodeRunner {
           });
           if (stdout.trim()) {
             patches.push(stdout.trimEnd());
-            const parsed = parseNumstatDiff(stdout);
-            files.push(...parsed.files);
-            insertions += parsed.insertions;
-            deletions += parsed.deletions;
+            for (const { path, role, additions, deletions: removed } of parseUnifiedDiff(stdout)) {
+              files.push({ path, role, additions, deletions: removed });
+              insertions += additions;
+              deletions += removed;
+            }
           } else {
             const after = await readTextOrNull(path.resolve(repoPath, rel));
             if (after !== null) {

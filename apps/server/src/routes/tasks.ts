@@ -1,10 +1,20 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
 import {
+  AbortChatMessageRequestSchema,
   AppendNodeRequestSchema,
   CreateEdgeRequestSchema,
   CreateNodeRequestSchema,
   CreateTaskRequestSchema,
   EditArtifactContentRequestSchema,
+  type GraphNode,
+  type Graph,
+  type ToolNodeConfig,
+  type DatabaseExecutionExpectation,
+  DatabaseExecutionExpectationSchema,
+  databaseTargetFingerprint,
+  databaseQueryFingerprint,
+  ownedDatabaseObservation,
   GuardResponseRequestSchema,
   LockedReviewEdgeUndoRequestSchema,
   ResolveDecisionRequestSchema,
@@ -29,9 +39,17 @@ import {
   type TerminalSessionManager,
 } from '../infrastructure/tools/live-tool-runtime.js';
 import { ChatHistoryChangeError, type ChatOrchestratorService } from '../services/chat-orchestrator.js';
-import type { GraphService } from '../services/graph-service.js';
+import { BrowserObservationChanged, type GraphService } from '../services/graph-service.js';
 import { WorkspaceBindingError } from '../services/workspace-binding.js';
 import type { TaskService } from '../services/task-service.js';
+
+const TerminalInputRequestSchema = z.object({
+  sessionId: z.string().min(1).max(256).refine(id => id.trim() === id),
+  data: z.string(),
+}).strict();
+
+const isTerminalTool = (node: GraphNode | undefined): node is GraphNode =>
+  node?.type === 'tool' && node.nodeKind === 'tool' && node.toolConfig?.toolKind === 'terminal';
 
 export function createTaskRoutes(
   taskService: TaskService,
@@ -45,7 +63,21 @@ export function createTaskRoutes(
   },
 ) {
   const router = new Hono();
+  const latestBrowserProbe = new WeakMap<GraphNode, symbol>();
+  const latestDatabaseRun = new WeakMap<GraphNode, symbol>();
+  const databaseTarget = (graph: Graph, node: GraphNode, cfg: ToolNodeConfig) =>
+    databaseTargetFingerprint(cfg.dbPath, graph.repoPath, node.meta?.worktreePath, node.meta?.forkRootId);
+  const currentDatabase = (graph: Graph, node: GraphNode) =>
+    graphService.getGraph(graph.taskId) === graph && graph.nodes.find(n => n.id === node.id) === node &&
+    node.toolConfig?.toolKind === 'database';
+  const matchesDatabaseExpectation = (graph: Graph, node: GraphNode, expected: DatabaseExecutionExpectation, target: string) => {
+    if (!currentDatabase(graph, node) || graph.id !== expected.graphId || graph.createdAt !== expected.graphCreatedAt || target !== expected.target) return false;
+    if (!expected.observationId) return true;
+    const observed = ownedDatabaseObservation(node.toolSnapshot, { taskId: graph.taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId: node.id });
+    return observed?.id === expected.observationId && observed.target === target && node.toolSnapshot?.status === 'ok';
+  };
   router.onError((err, c) => {
+    if (err instanceof BrowserObservationChanged) return c.json({ error: 'Browser capture changed. Review the current diagnostics.' }, 409);
     if (err instanceof ReviewDocumentInputError) {
       return c.json({ code: err.code, reason: err.reason, nodeId: err.nodeId, error: err.message }, 409);
     }
@@ -75,7 +107,8 @@ export function createTaskRoutes(
   router.get('/:taskId', async (c) => {
     const detail = await taskService.getTaskDetail(c.req.param('taskId'));
     if (!detail) return c.json({ error: 'Task not found' }, 404);
-    return c.json(detail);
+    const chatActivity = chatService.getChatActivity?.(c.req.param('taskId'));
+    return c.json({ ...detail, ...(chatActivity?.taskCreatedAt === detail.task.createdAt ? { chatActivity } : {}) });
   });
 
   router.patch('/:taskId', async (c) => {
@@ -101,6 +134,26 @@ export function createTaskRoutes(
     return history ? c.json(history) : c.json({ error: 'Task not found' }, 404);
   });
 
+  router.get('/:taskId/messages/:messageId/attachments/:index', async (c) => {
+    const index = c.req.param('index'), at = c.req.query('expectedTaskCreatedAt');
+    if (!/^(?:0|[1-9]\d*)$/.test(index) || !Number.isSafeInteger(Number(index)) ||
+        !at || !Number.isFinite(Number(at)) || String(Number(at)) !== at ||
+        Object.keys(c.req.query()).some(key => key !== 'expectedTaskCreatedAt'))
+      return c.json({ error: 'An attachment index and task identity are required.' }, 400);
+    try {
+      c.header('Cache-Control', 'no-store');
+      return c.json(await chatService.previewHistoryAttachment(c.req.param('taskId'), c.req.param('messageId'), Number(index), Number(at)));
+    } catch (err) {
+      if (err instanceof ChatHistoryChangeError || err instanceof WorkspaceBindingError) return c.json({ error: err.message }, err.status);
+      throw err;
+    }
+  });
+
+  router.get('/:taskId/messages/activity', (c) => {
+    const chatActivity = chatService.getChatActivity(c.req.param('taskId'));
+    return chatActivity ? c.json({ chatActivity }) : c.json({ error: 'Task not found' }, 404);
+  });
+
   router.post('/:taskId/messages', async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const parsed = SendChatMessageRequestSchema.safeParse(body);
@@ -112,16 +165,18 @@ export function createTaskRoutes(
       return c.json(result);
     } catch (err) {
       if (err instanceof WorkspaceBindingError) throw err;
-      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message }, err.status);
+      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message, ...(err.code && { code: err.code }) }, err.status);
       const msg = err instanceof Error ? err.message : 'Failed to send message';
       const status = msg === 'Task not found' ? 404 : 500;
       return c.json({ error: msg }, status);
     }
   });
 
-  router.post('/:taskId/messages/abort', (c) => {
-    const ok = chatService.abortChat(c.req.param('taskId'));
-    return c.json({ ok });
+  router.post('/:taskId/messages/abort', async (c) => {
+    const parsed = AbortChatMessageRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: 'A chat turn identity is required to request a stop.' }, 400);
+    const receipt = chatService.requestChatAbort(c.req.param('taskId'), parsed.data);
+    return receipt ? c.json(receipt) : c.json({ error: 'The requested chat turn is no longer active.' }, 409);
   });
 
   router.post('/:taskId/messages/:messageId/regenerate', async (c) => {
@@ -136,7 +191,7 @@ export function createTaskRoutes(
       return c.json(result);
     } catch (err) {
       if (err instanceof WorkspaceBindingError) throw err;
-      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message }, err.status);
+      if (err instanceof ChatHistoryChangeError) return c.json({ error: err.message, ...(err.code && { code: err.code }) }, err.status);
       return c.json({ error: err instanceof Error ? err.message : 'Failed to regenerate' }, 400);
     }
   });
@@ -202,8 +257,13 @@ export function createTaskRoutes(
       parsed.data.payloadMode,
       parsed.data.edgeKind,
       parsed.data.label,
+      parsed.data.enabled,
+      parsed.data.expectedGraph,
     );
-    if ('error' in res) return c.json({ error: res.error }, 400);
+    if ('error' in res) {
+      if (res.conflict) return c.json({ code: 'canvas-edge-graph-changed', error: res.error }, 409);
+      return c.json({ error: res.error }, 400);
+    }
     return c.json({ edge: res.edge }, 201);
   });
 
@@ -221,8 +281,12 @@ export function createTaskRoutes(
   router.delete('/:taskId/edges/:edgeId', (c) => {
     const history = c.req.query('history') === 'unlocked'
       ? { graphId: c.req.query('graphId'), graphCreatedAt: Number(c.req.query('graphCreatedAt')) } : undefined;
-    const cut = graphService.cutCanvasEdge(c.req.param('taskId'), c.req.param('edgeId'), history);
+    const explicitGraph = !history && (c.req.query('graphId') !== undefined || c.req.query('graphCreatedAt') !== undefined)
+      ? { graphId: c.req.query('graphId'), graphCreatedAt: Number(c.req.query('graphCreatedAt')) } : undefined;
+    const cut = graphService.cutCanvasEdge(c.req.param('taskId'), c.req.param('edgeId'), history, explicitGraph);
     if (cut.status === 'not-found') return c.json({ error: 'Edge not found' }, 404);
+    if (cut.status === 'graph-changed') return c.json({ code: 'canvas-edge-graph-changed',
+      error: 'The graph changed. No connection was removed.' }, 409);
     if (cut.status !== 'ok') return c.json({
       code: 'locked-review-edge-changed',
       error: 'The fixed Review edge changed. Nothing was cut. Refresh the canvas and try again.',
@@ -259,7 +323,21 @@ export function createTaskRoutes(
     if (!parsed.success) {
       return c.json({ error: 'Invalid node update', issues: parsed.error.issues }, 400);
     }
-    const { model, modelLockedByUser } = parsed.data;
+    const { model, modelLockedByUser, expectedDatabase } = parsed.data;
+    if (expectedDatabase) {
+      const graph = graphService.getGraph(c.req.param('taskId'));
+      const node = graph?.nodes.find(n => n.id === c.req.param('nodeId'));
+      const cfg = parsed.data.toolConfig, previous = node?.toolConfig;
+      if (!graph || !node || previous?.toolKind !== 'database' || cfg?.toolKind !== 'database') {
+        return c.json({ error: 'Database target changed' }, 409);
+      }
+      const workspace = [graph.repoPath, node.meta?.worktreePath, node.meta?.forkRootId];
+      const target = await databaseTarget(graph, node, cfg);
+      if (node.toolConfig !== previous || workspace[0] !== graph.repoPath || workspace[1] !== node.meta?.worktreePath ||
+          workspace[2] !== node.meta?.forkRootId || !matchesDatabaseExpectation(graph, node, expectedDatabase, target)) {
+        return c.json({ error: 'Database target changed' }, 409);
+      }
+    }
     const node = graphService.updateNode(c.req.param('taskId'), c.req.param('nodeId'), {
       ...parsed.data,
       modelLockedByUser: model === undefined ? modelLockedByUser : Boolean(model.trim()),
@@ -404,9 +482,16 @@ export function createTaskRoutes(
       return c.json({ error: 'Tool node not found' }, 404);
     }
 
-    let cfg = node.toolConfig;
+    const initialConfig = node.toolConfig;
+    let cfg = initialConfig;
     const rawBody = await c.req.json().catch(() => ({}));
     graphService.requireWorkspace(taskId);
+    let expectedDatabase: DatabaseExecutionExpectation | undefined;
+    if (rawBody && typeof rawBody === 'object' && 'expectedDatabase' in rawBody) {
+      const parsed = DatabaseExecutionExpectationSchema.safeParse(rawBody.expectedDatabase);
+      if (!parsed.success || cfg.toolKind !== 'database') return c.json({ error: 'Invalid database execution target' }, 400);
+      expectedDatabase = parsed.data;
+    }
     if (rawBody && typeof rawBody === 'object' && Object.keys(rawBody as object).length > 0) {
       const parsedCfg = ToolNodeConfigSchema.partial().safeParse(rawBody);
       if (!parsedCfg.success) {
@@ -414,7 +499,33 @@ export function createTaskRoutes(
       }
       cfg = { ...cfg, ...parsedCfg.data, toolKind: cfg.toolKind };
     }
+    const owner = { taskId, graphId: graph.id, graphCreatedAt: graph.createdAt, nodeId };
+    const token = Symbol();
+    const ownsProbe = () => latestBrowserProbe.get(node) === token && graphService.getGraph(taskId) === graph &&
+      graph.taskId === taskId && graph.id === owner.graphId && graph.createdAt === owner.graphCreatedAt &&
+      graph.nodes.find(n => n.id === nodeId) === node && node.toolConfig?.toolKind === 'browser';
+    if (cfg.toolKind === 'browser') latestBrowserProbe.set(node, token);
+    const originalWorkspace = [graph.repoPath, node.meta?.worktreePath, node.meta?.forkRootId];
+    const ownsDatabase = () => latestDatabaseRun.get(node) === token && currentDatabase(graph, node) &&
+      graph.id === owner.graphId && graph.createdAt === owner.graphCreatedAt &&
+      node.toolConfig === initialConfig && graph.repoPath === originalWorkspace[0] &&
+      node.meta?.worktreePath === originalWorkspace[1] && node.meta?.forkRootId === originalWorkspace[2];
+    if (cfg.toolKind === 'database') latestDatabaseRun.set(node, token);
     const repoPath = await graphService.getNodeWorkspace(graph, node);
+    if (cfg.toolKind === 'browser' && !ownsProbe()) return c.json({ error: 'Browser capture superseded' }, 409);
+    if (cfg.toolKind === 'database') {
+      // Web Crypto and workspace resolution can yield; the exact run owner
+      // must still be current immediately before synchronous SQLite execution.
+      const [target, query] = await Promise.all([databaseTarget(graph, node, cfg), databaseQueryFingerprint(cfg.sql)]);
+      if (!ownsDatabase() || (expectedDatabase && !matchesDatabaseExpectation(graph, node, expectedDatabase, target))) {
+        return c.json({ error: 'Database execution superseded' }, 409);
+      }
+      node.toolConfig = cfg;
+      const snap = { ...executeDatabaseToolNode(cfg, repoPath, deps.defaultDbPath),
+        databaseObservation: { ...owner, id: globalThis.crypto.randomUUID(), target, query } };
+      graphService.updateToolSnapshot(taskId, nodeId, snap);
+      return c.json({ snapshot: snap });
+    }
     node.toolConfig = cfg;
 
     if (cfg.toolKind === 'terminal') {
@@ -441,19 +552,14 @@ export function createTaskRoutes(
       return c.json({ snapshot: snap });
     }
 
-    if (cfg.toolKind === 'database') {
-      const snap = executeDatabaseToolNode(cfg, repoPath, deps.defaultDbPath);
-      graphService.updateToolSnapshot(taskId, nodeId, snap);
-      return c.json({ snapshot: snap });
-    }
-
     if (cfg.toolKind === 'browser') {
       const snap = await probeBrowserToolNode(
         cfg,
         deps.settingsStore.getSettings().network,
         deps.assetStore,
-        taskId,
+        owner,
       );
+      if (!ownsProbe()) return c.json({ error: 'Browser capture superseded' }, 409);
       graphService.updateToolSnapshot(taskId, nodeId, snap);
       return c.json({ snapshot: snap });
     }
@@ -474,21 +580,31 @@ export function createTaskRoutes(
   router.post('/:taskId/nodes/:nodeId/tool/input', async (c) => {
     const taskId = c.req.param('taskId');
     const nodeId = c.req.param('nodeId');
-    const body = (await c.req.json().catch(() => ({}))) as { data?: string };
-    const terminal = graphService.getGraph(taskId)?.nodes.find((n) => n.id === nodeId);
-    if (terminal?.type !== 'tool' || terminal.nodeKind !== 'tool' || terminal.toolConfig?.toolKind !== 'terminal') {
+    const input = TerminalInputRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!deps || !input.success) return c.json({ error: 'Invalid terminal input' }, 400);
+    const graph = graphService.getGraph(taskId);
+    const node = graph?.nodes.find(candidate => candidate.id === nodeId);
+    if (graph?.taskId !== taskId || !isTerminalTool(node)) {
       return c.json({ error: 'Terminal node not found' }, 404);
     }
-    if (!deps || typeof body.data !== 'string') return c.json({ error: 'Invalid input' }, 400);
-    const graph = graphService.getGraph(taskId);
-    const node = graph?.nodes.find((n) => n.id === nodeId);
-    if (graph && node) await graphService.getNodeWorkspace(graph, node);
-    if (!graph || !node) {
-      return c.json({ error: 'Tool node not found' }, 404);
+
+    const { id: graphId, createdAt, repoPath } = graph;
+    const { forkRootId, worktreePath, worktreeApplied } = node.meta ?? {};
+    await graphService.getNodeWorkspace(graph, node);
+    // Workspace resolution may wait for Git. Retain the opening task/graph
+    // and terminal node, then let the manager validate the exact session
+    // and write in one synchronous step.
+    const liveGraph = graphService.getGraph(taskId);
+    const liveNode = liveGraph?.nodes.find(candidate => candidate.id === nodeId);
+    if (liveGraph !== graph || liveGraph.taskId !== taskId || liveGraph.id !== graphId ||
+        liveGraph.createdAt !== createdAt || liveGraph.repoPath !== repoPath || liveNode !== node ||
+        !isTerminalTool(liveNode) || liveNode.meta?.forkRootId !== forkRootId ||
+        liveNode.meta?.worktreePath !== worktreePath || liveNode.meta?.worktreeApplied !== worktreeApplied) {
+      return c.json({ ok: false });
     }
     graphService.requireWorkspace(taskId);
-    const ok = deps.terminalManager.sendInput(taskId, nodeId, body.data);
-    return c.json({ ok });
+    const { sessionId, data } = input.data;
+    return c.json({ ok: deps.terminalManager.sendInput(taskId, nodeId, sessionId, data) });
   });
 
   router.post('/:taskId/nodes/:nodeId/tool/stop', (c) => {

@@ -44,6 +44,8 @@ interface StoredMessageMeta {
   toolSteps?: ChatToolStep[];
   durationMs?: number;
   usage?: ChatMessageUsage;
+  submissionFingerprint?: string;
+  completion?: ChatMessage['completion'];
 }
 
 export class SqliteTaskRepository implements TaskRepository {
@@ -143,6 +145,8 @@ export class SqliteTaskRepository implements TaskRepository {
         toolSteps: meta.toolSteps ?? [],
         durationMs: meta.durationMs,
         usage: meta.usage,
+        ...(meta.submissionFingerprint ? { submissionFingerprint: meta.submissionFingerprint } : {}),
+        ...(meta.completion === 'cancelled' ? { completion: meta.completion } : {}),
         eventKind: r.event_kind ?? undefined,
         attachments: safeJson<ChatAttachment[]>(r.attachments_json, []),
         actionCards: safeJson<ChatActionCard[]>(r.action_cards_json, []),
@@ -151,6 +155,21 @@ export class SqliteTaskRepository implements TaskRepository {
       };
     });
     return { revision, messages };
+  }
+
+  public getCurrentUserAttachment(taskId: string, taskCreatedAt: number, messageId: string, index: number): ChatAttachment | null {
+    if (!Number.isSafeInteger(index) || index < 0) return null;
+    // Read only this visible user-message attachment, not other history or retired edits.
+    const row = this.db.prepare(`SELECT json_extract(m.attachments_json, ?) AS attachment
+      FROM chat_messages m JOIN tasks t ON t.id = m.task_id
+      WHERE t.id = ? AND t.created_at = ? AND m.id = ? AND m.role = 'user'
+        AND m.introduced_revision <= t.chat_revision AND m.retired_revision IS NULL AND json_valid(m.attachments_json)`)
+      .get(`$[${index}]`, taskId, taskCreatedAt, messageId) as { attachment: string | null } | undefined;
+    return row?.attachment ? safeJson<ChatAttachment | null>(row.attachment, null) : null;
+  }
+
+  public hasMessageId(id: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM chat_messages WHERE id = ?').get(id);
   }
 
   public appendMessage(message: ChatMessage): number {
@@ -214,6 +233,8 @@ export class SqliteTaskRepository implements TaskRepository {
       ...(message.toolSteps?.length ? { toolSteps: message.toolSteps } : {}),
       ...(message.durationMs != null ? { durationMs: message.durationMs } : {}),
       ...(message.usage ? { usage: message.usage } : {}),
+      ...(message.submissionFingerprint ? { submissionFingerprint: message.submissionFingerprint } : {}),
+      ...(message.completion === 'cancelled' ? { completion: message.completion } : {}),
     };
     this.db
       .prepare(

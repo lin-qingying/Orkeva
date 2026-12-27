@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventBusPort } from '@orkeva/core';
+import { BROWSER_VIEWPORT_PRESETS, BrowserObservationSchema, type BrowserObservationOwner, type BrowserViewport } from '@orkeva/shared';
 import type { NetworkSettings, ToolNodeConfig, ToolNodeSnapshot } from '@orkeva/shared';
 import type { LocalAssetStore } from '../assets/asset-store.js';
 import { logger } from '../logging/logger.js';
@@ -15,7 +16,6 @@ import { resolveWorkspacePath } from './path-guard.js';
 import { isOrdinaryReadQuery, readBoundedPreview } from './sqlite-read-preview.js';
 
 interface TerminalSession {
-  key: string;
   sessionId: string;
   taskId: string;
   nodeId: string;
@@ -84,7 +84,7 @@ export class TerminalSessionManager {
   constructor(private readonly eventBus: EventBusPort) {}
 
   private sessionKey(taskId: string, nodeId: string): string {
-    return `${taskId}:${nodeId}`;
+    return JSON.stringify([taskId, nodeId]);
   }
 
   public start(params: {
@@ -121,9 +121,8 @@ export class TerminalSessionManager {
     // Prevent uncaught EPIPE crashes when writing to an exiting process
     child.stdin.on('error', () => {});
 
-    const sessionId = `term_${params.nodeId}_${crypto.randomUUID().slice(0, 8)}`;
+    const sessionId = `term_${crypto.randomUUID()}`;
     const session: TerminalSession = {
-      key,
       sessionId,
       taskId: params.taskId,
       nodeId: params.nodeId,
@@ -231,9 +230,12 @@ export class TerminalSessionManager {
     return snap;
   }
 
-  public sendInput(taskId: string, nodeId: string, data: string): boolean {
+  public sendInput(taskId: string, nodeId: string, sessionId: string, data: string): boolean {
     const s = this.sessions.get(this.sessionKey(taskId, nodeId));
-    if (!s || s.status !== 'running' || !s.child.stdin.writable) return false;
+    // Do not await or re-resolve the task/node between checking the live
+    // identity and writing. A restart must never inherit a stale input.
+    if (!sessionId || !s || s.sessionId !== sessionId || s.status !== 'running' ||
+        s.stoppedByUser || !s.child.stdin.writable) return false;
     const eol = process.platform === 'win32' ? '\r\n' : '\n';
     try {
       s.child.stdin.write(data.endsWith('\n') ? data : `${data}${eol}`);
@@ -261,9 +263,8 @@ export class TerminalSessionManager {
   }
 
   public stopByTask(taskId: string): void {
-    const prefix = `${taskId}:`;
-    for (const [key, s] of Array.from(this.sessions.entries())) {
-      if (key.startsWith(prefix)) {
+    for (const [key, s] of this.sessions) {
+      if (s.taskId === taskId) {
         this.stop(s.taskId, s.nodeId);
         this.sessions.delete(key);
       }
@@ -385,7 +386,7 @@ export function executeDatabaseToolNode(
         logTail: [],
         consoleErrors: [],
         networkErrors: [],
-        error: `数据库文件不存在：${absDb}`,
+        error: 'SQLite file does not exist',
         updatedAt: Date.now(),
       };
     }
@@ -529,11 +530,12 @@ function getFreeLocalPort(): Promise<number> {
 
 async function captureHeadlessBrowserProbe(params: {
   url: string;
-  viewport: 'desktop' | 'tablet' | 'mobile';
+  viewport: BrowserViewport;
   taskId: string;
   assetStore?: LocalAssetStore;
 }): Promise<{
   pageTitle: string;
+  documentOrigin?: string;
   httpStatus?: number;
   screenshotUrl?: string;
   consoleErrors: string[];
@@ -545,12 +547,7 @@ async function captureHeadlessBrowserProbe(params: {
   const port = await getFreeLocalPort().catch(() => 0);
   if (!port) return null;
 
-  const vp =
-    params.viewport === 'mobile'
-      ? { width: 390, height: 844, mobile: true }
-      : params.viewport === 'tablet'
-        ? { width: 768, height: 1024, mobile: false }
-        : { width: 1280, height: 800, mobile: false };
+  const vp = BROWSER_VIEWPORT_PRESETS[params.viewport];
 
   const tmpProfile = path.join(os.tmpdir(), `orkeva-browser-${crypto.randomUUID().slice(0, 8)}`);
   const proc = spawn(
@@ -602,7 +599,8 @@ async function captureHeadlessBrowserProbe(params: {
 
     const consoleErrors: string[] = [];
     const networkErrors: string[] = [];
-    let mainStatus: number | undefined;
+    // The first Document response can belong to a prior navigation or child frame.
+    const documentStatus = new Map<string, number>();
     let idSeq = 1;
     const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
@@ -626,8 +624,8 @@ async function captureHeadlessBrowserProbe(params: {
         } else if (msg.method === 'Network.responseReceived') {
           const resp = msg.params?.response as { url?: string; status?: number } | undefined;
           if (resp?.status) {
-            if (mainStatus === undefined && msg.params?.type === 'Document') {
-              mainStatus = resp.status;
+            if (msg.params?.type === 'Document' && typeof msg.params.frameId === 'string' && typeof msg.params.loaderId === 'string') {
+              documentStatus.set(JSON.stringify([msg.params.frameId, msg.params.loaderId]), resp.status);
             }
             if (resp.status >= 400) {
               networkErrors.push(`HTTP ${resp.status} ${networkDiagnosticOrigin(resp.url ?? '')}`.trim().slice(0, 240));
@@ -679,6 +677,10 @@ async function captureHeadlessBrowserProbe(params: {
     await send('Page.navigate', { url: params.url });
     await new Promise((r) => setTimeout(r, 1500));
 
+    const tree = await send('Page.getFrameTree').catch(() => null);
+    const frame = (tree?.frameTree as { frame?: { url?: string; id?: string; loaderId?: string } } | undefined)?.frame;
+    const mainStatus = frame ? documentStatus.get(JSON.stringify([frame.id, frame.loaderId])) : undefined;
+    const documentOrigin = frame?.url ? networkDiagnosticOrigin(frame.url) : undefined;
     const titleRes: Record<string, unknown> = await send('Runtime.evaluate', {
       expression: 'document.title',
       returnByValue: true,
@@ -702,6 +704,7 @@ async function captureHeadlessBrowserProbe(params: {
 
     return {
       pageTitle: evalTitle || networkDiagnosticOrigin(params.url),
+      documentOrigin,
       httpStatus: mainStatus,
       screenshotUrl,
       consoleErrors: consoleErrors.slice(0, 20),
@@ -729,8 +732,8 @@ async function captureHeadlessBrowserProbe(params: {
 export async function probeBrowserToolNode(
   config: ToolNodeConfig,
   network: NetworkSettings,
-  assetStore?: LocalAssetStore,
-  taskId = 'browser',
+  assetStore: LocalAssetStore | undefined,
+  owner: BrowserObservationOwner,
 ): Promise<ToolNodeSnapshot> {
   const url = config.url?.trim();
   if (!url) {
@@ -738,20 +741,30 @@ export async function probeBrowserToolNode(
   }
   const t0 = Date.now();
 
+  const observation = (documentOrigin?: string) => {
+    const requestedOrigin = networkDiagnosticOrigin(url);
+    const parsed = BrowserObservationSchema.safeParse({
+      ...owner, id: crypto.randomUUID(), requestedOrigin,
+      documentOrigin: documentOrigin?.startsWith('http') ? documentOrigin : undefined,
+      viewport: config.viewport ?? 'desktop', capturedAt: Date.now(),
+    });
+    return parsed.success ? parsed.data : undefined;
+  };
   // Attempt real headless Chromium/Edge visual capture + console/network diagnostics first
   const headless = await captureHeadlessBrowserProbe({
     url,
     viewport: config.viewport ?? 'desktop',
-    taskId,
+    taskId: owner.taskId,
     assetStore,
   });
   if (headless) {
     const ok =
       (headless.httpStatus === undefined || headless.httpStatus < 400) &&
-      headless.consoleErrors.length === 0;
+      headless.consoleErrors.length === 0 && headless.networkErrors.length === 0;
     return {
       status: ok ? 'ok' : 'error',
-      httpStatus: headless.httpStatus ?? 200,
+      browserObservation: observation(headless.documentOrigin),
+      httpStatus: headless.httpStatus,
       latencyMs: Date.now() - t0,
       pageTitle: headless.pageTitle,
       screenshotUrl: headless.screenshotUrl,
@@ -790,6 +803,7 @@ export async function probeBrowserToolNode(
       httpStatus: response.status,
       latencyMs: Date.now() - t0,
       pageTitle,
+      browserObservation: observation(networkDiagnosticOrigin(response.url)),
       ports: [],
       logTail: [],
       consoleErrors: [],
@@ -805,6 +819,7 @@ export async function probeBrowserToolNode(
       ports: [],
       logTail: [],
       consoleErrors: [],
+      browserObservation: observation(),
       networkErrors: [error],
       error,
       updatedAt: Date.now(),

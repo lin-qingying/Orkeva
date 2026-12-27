@@ -155,12 +155,12 @@ describe('task workspace ownership', () => {
     } as unknown as Parameters<typeof createTaskRoutes>[3]);
     routes.onError((err, c) => c.json({ error: err.message }, 'status' in err && err.status === 409 ? 409 : 500));
     const post = (action: string) => routes.request('/' + id + '/nodes/' + node.id + '/tool/' + action, {
-      method: 'POST', body: JSON.stringify({ data: 'sample' }),
+      method: 'POST', body: JSON.stringify({ sessionId: 'fixture-running-session', data: 'sample' }),
     });
     expect((await post('input')).status).toBe(200);
     legacyBinding(null);
     expect((await post('input')).status).toBe(409);
-    expect(sendInput).toHaveBeenCalledOnce();
+    expect(sendInput).toHaveBeenCalledExactlyOnceWith(id, node.id, 'fixture-running-session', 'sample');
     expect((await post('stop')).status).toBe(200);
     expect(stop).toHaveBeenCalledOnce();
   });

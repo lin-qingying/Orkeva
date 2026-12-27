@@ -1,5 +1,7 @@
+import { useRef, useState, type MouseEvent } from 'react';
 import { localToolExample } from '../../../services/tool-example';
-import type { GraphNode, ToolNodeKind } from '@orkeva/shared';
+import { databaseObservationState, type GraphNode, type ToolNodeKind } from '@orkeva/shared';
+import { useDatabaseFingerprints } from '../use-database-observation';
 import {
   AlertCircle,
   Database,
@@ -11,18 +13,22 @@ import {
   Square,
   Terminal,
 } from 'lucide-react';
-import { IconButton } from '../../../components/ui/ActionButton';
+import { ActionButton, IconButton } from '../../../components/ui/ActionButton';
 import { AssetImage } from '../../../components/ui/AssetImage';
 import { apiClient } from '../../../services/api-client';
 import { useGraphStore } from '../../../stores/graphStore';
 import { useI18n } from '../../../subsystems/i18n';
 import { useNotificationStore } from '../../../subsystems/notifications/notificationStore';
+import { httpResponseResult, httpResponseStateText, httpResponseMetaText, httpResultHasRecord } from '../http-response-state';
+import { namedCanvasAction, useCanvasNodeActionTarget } from '../node-action-target';
 import {
   getNodeFrameClasses,
   NodeHoverActions,
   OmniHandles,
   type NodeHighlightState,
 } from './NodePrimitives';
+import { canRunCanvasTool, useCanvasNodeAction } from './use-canvas-node-action';
+import { canvasTerminalPortKey, captureCanvasTerminalPort, isCanvasTerminalPortCurrent, openCanvasTerminalPort } from './canvas-terminal-port';
 
 interface Props {
   node: GraphNode;
@@ -50,59 +56,80 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
   const { locale } = useI18n();
   const isZh = locale === 'zh-CN';
   const workbenchLabel = isZh ? '打开交互工作台' : 'Open workbench';
+  const runLabel = isZh ? '运行工具' : 'Run tool';
+  const stopLabel = isZh ? '停止工具' : 'Stop tool';
+  const target = useCanvasNodeActionTarget(node, isZh);
+  const name = (action: string) => namedCanvasAction(action, target, isZh);
+  const workbenchTargetLabel = name(workbenchLabel);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const openToolWorkbench = useGraphStore((s) => s.openToolWorkbench);
+  const openWorkbench = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    openToolWorkbench(node.id);
+  };
   const notify = useNotificationStore((s) => s.notify);
+  const portLeases = useRef(new Set<string>());
+  const [busyPorts, setBusyPorts] = useState<ReadonlySet<string>>(new Set());
 
   const cfg = node.toolConfig;
   const snap = node.toolSnapshot;
   const kind: ToolNodeKind = cfg?.toolKind ?? 'terminal';
+  const dbGraphId = useGraphStore(s => kind === 'database' ? s.graph?.id : undefined);
+  const dbGraphCreatedAt = useGraphStore(s => kind === 'database' ? s.graph?.createdAt : undefined);
+  const dbRepo = useGraphStore(s => kind === 'database' ? s.graph?.repoPath ?? '' : '');
+  const dbHashes = useDatabaseFingerprints(cfg?.dbPath ?? '', cfg?.sql ?? '', dbRepo, node.meta?.worktreePath, node.meta?.forkRootId, kind === 'database');
+  const dbState = databaseObservationState(snap,
+    activeTaskId && dbGraphId && dbGraphCreatedAt !== undefined ? {
+      taskId: activeTaskId, graphId: dbGraphId, graphCreatedAt: dbGraphCreatedAt, nodeId: node.id,
+    } : undefined, dbHashes.target, dbHashes.query);
   const meta = TOOL_META[kind];
   const Icon = meta.icon;
-  const isRunning = snap?.status === 'running';
+  const stop = useCanvasNodeAction(node.id, 'stop', isZh);
+  const run = useCanvasNodeAction(node.id, 'run', isZh);
+  const showStop = stop.pending || (!run.pending && snap?.status === 'running');
+  const pending = run.pending || stop.pending;
+  const httpRecorded = kind === 'http_client' ? httpResponseResult(snap) : undefined;
+  const httpResult = run.pending && httpRecorded?.kind === 'idle' ? { kind: 'running' as const } : httpRecorded;
+  const httpMeta = httpResult && httpResponseMetaText(httpResult);
+  const unavailable = !activeTaskId || (!showStop && !canRunCanvasTool(node));
 
-  const handleRun = (e: React.MouseEvent) => {
+  const handleRunToggle = (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
-    void apiClient
-      .runToolNode(activeTaskId, node.id)
-      .catch((err) => notify(err instanceof Error ? err.message : 'Run failed', { kind: 'error' }));
+    if (pending || unavailable) return;
+    if (showStop) stop.run(target);
+    else run.run(target);
   };
 
-  const handleStop = (e: React.MouseEvent) => {
+  const handleOpenPortInBrowser = (e: MouseEvent<HTMLButtonElement>, port: number) => {
     e.stopPropagation();
-    if (!activeTaskId) return;
-    void apiClient.stopToolNode(activeTaskId, node.id);
-  };
-
-  const handleOpenPortInBrowser = (e: React.MouseEvent, port: number) => {
-    e.stopPropagation();
-    if (!activeTaskId) return;
-    const url = `http://localhost:${port}`;
-    void apiClient
-      .appendNode(activeTaskId, node.id, {
-        title: `Browser :${port}`,
-        prompt: url,
-        type: 'tool',
-        nodeKind: 'tool',
-        edgeKind: 'produces',
-        payloadMode: 'summary',
-        placementHint: 'flow',
-        toolConfig: { toolKind: 'browser', url, viewport: 'desktop' },
-        autoRun: false,
-      })
-      .then((res) => {
-        void apiClient.runToolNode(activeTaskId, res.node.id);
-        openToolWorkbench(res.node.id);
-      });
+    const state = useGraphStore.getState();
+    const opening = captureCanvasTerminalPort(state, node.id, port);
+    if (!opening) return;
+    const key = canvasTerminalPortKey(opening);
+    if (portLeases.current.has(key)) return;
+    const source = e.currentTarget;
+    const doc = source.ownerDocument;
+    const ownedFocus = doc.activeElement === source;
+    portLeases.current.add(key);
+    setBusyPorts(new Set(portLeases.current));
+    void openCanvasTerminalPort(opening, {
+      read: useGraphStore.getState,
+      ownsFocus: () => source.isConnected && doc.hasFocus() && (!ownedFocus || doc.activeElement === source),
+      api: apiClient,
+      reconcile: () => useGraphStore.getState().syncActiveTaskSilently(),
+      show: openToolWorkbench,
+    }).then(result => {
+      if (result === 'failed' && isCanvasTerminalPortCurrent(opening, useGraphStore.getState())) {
+        notify(name(isZh ? `无法查看端口 ${port}` : `Could not view port ${port}`), { kind: 'error', announce: true });
+      }
+    }).finally(() => {
+      portLeases.current.delete(key);
+      setBusyPorts(new Set(portLeases.current));
+    });
   };
 
   return (
     <div
-      onDoubleClick={(e) => {
-        e.stopPropagation();
-        openToolWorkbench(node.id);
-      }}
       className={`orkeva-node-grow group relative w-[348px] rounded-2xl border bg-[var(--bg-panel)] shadow-xs transition-all duration-180 ${getNodeFrameClasses(
         node,
         highlightState,
@@ -125,46 +152,45 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
             <Icon className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+            <div className="truncate text-ui-12-5px font-semibold text-[var(--text-primary)]">
               {node.title}
             </div>
-            <div className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+            <div className="flex items-center gap-1.5 font-mono text-ui-10px text-[var(--text-muted)]">
               <span>{isZh ? meta.zh : meta.en}</span>
-              {snap?.httpStatus != null && (
-                <span className={snap.httpStatus < 400 ? 'text-emerald-500' : 'text-rose-500'}>
-                  · HTTP {snap.httpStatus}
-                </span>
-              )}
-              {snap?.latencyMs != null && <span>· {snap.latencyMs}ms</span>}
+              {httpResult ? (httpMeta && <span className={httpResult.kind === 'failed' ? 'text-rose-500' :
+                httpResult.kind === 'empty' || httpResult.kind === 'body' ? 'text-emerald-500' : 'text-[var(--text-muted)]'}>
+                · {httpMeta}
+              </span>) : <>
+                {snap?.httpStatus != null && (
+                  <span className={snap.httpStatus < 400 ? 'text-emerald-500' : 'text-rose-500'}>
+                    · HTTP {snap.httpStatus}
+                  </span>
+                )}
+                {snap?.latencyMs != null && <span>· {snap.latencyMs}ms</span>}
+              </>}
             </div>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          {isRunning ? (
-            <IconButton
-              size="xs"
-              tone="danger"
-              disabled={!activeTaskId}
-              label={isZh ? '停止工具' : 'Stop tool'}
-              icon={<Square className="h-2.5 w-2.5 fill-current" />}
-              onClick={handleStop}
-            />
-          ) : (
-            <IconButton
-              size="xs"
-              tone="accent"
-              disabled={!activeTaskId}
-              label={isZh ? '运行工具' : 'Run tool'}
-              icon={<Play className="h-2.5 w-2.5 fill-current" />}
-              onClick={handleRun}
-            />
-          )}
+        <div role="group" aria-label={name(isZh ? '工具操作' : 'Tool actions')}
+          className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
+          {/* Keep the same native control focused while an action changes the tool state. */}
           <IconButton
             size="xs"
-            label={workbenchLabel}
+            tone={showStop ? 'danger' : 'accent'}
+            disabled={unavailable && !pending}
+            aria-busy={pending || undefined}
+            aria-disabled={pending || undefined}
+            label={showStop ? stopLabel : runLabel}
+            aria-label={name(showStop ? stopLabel : runLabel)}
+            icon={showStop ? <Square className="h-2.5 w-2.5 fill-current" /> : <Play className="h-2.5 w-2.5 fill-current" />}
+            onClick={handleRunToggle}
+          />
+          <IconButton
+            size="xs"
+            label={workbenchTargetLabel}
             icon={<Maximize2 className="h-3 w-3" />}
-            onClick={() => openToolWorkbench(node.id)}
+            onClick={openWorkbench}
           />
         </div>
       </div>
@@ -175,20 +201,21 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
           <>
             {snap?.ports && snap.ports.length > 0 && (
               <div className="flex flex-wrap gap-1">
-                {snap.ports.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={(e) => handleOpenPortInBrowser(e, p)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-[10px] text-sky-500 hover:bg-sky-500/20"
-                  >
-                    <Globe className="h-2.5 w-2.5" />
-                    <span>:{p}</span>
-                  </button>
-                ))}
+                {snap.ports.map((port) => {
+                  const opening = captureCanvasTerminalPort(useGraphStore.getState(), node.id, port);
+                  const busy = !!opening && busyPorts.has(canvasTerminalPortKey(opening));
+                  const label = isZh ? `在浏览器查看端口 ${port}` : `View port ${port} in browser`;
+                  return <ActionButton key={port} variant="plain" size="xs" label={label} aria-label={name(label)}
+                    aria-busy={busy || undefined} aria-disabled={busy || undefined}
+                    onClick={(event) => handleOpenPortInBrowser(event, port)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/12 px-2 py-0.5 font-mono text-ui-10px text-sky-500 hover:bg-sky-500/20">
+                    <Globe aria-hidden="true" className="h-2.5 w-2.5" />
+                    <span>:{port}</span>
+                  </ActionButton>;
+                })}
               </div>
             )}
-            <pre className="max-h-[96px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-[10px] leading-[1.45] text-[var(--text-secondary)]">
+            <pre className="max-h-[96px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-ui-10px leading-[1.45] text-[var(--text-secondary)]">
               {(snap?.logTail?.slice(-5).join('\n') ||
                 (cfg?.command ? `$ ${cfg.command}` : isZh ? '双击打开交互终端…' : 'Double-click to open terminal…'))}
             </pre>
@@ -197,7 +224,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
         {kind === 'browser' && (
           <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-[10px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 font-mono text-ui-10px text-[var(--text-muted)]">
               <span className="truncate">{cfg?.url || localToolExample()}</span>
               {(snap?.consoleErrors?.length ?? 0) > 0 && (
                 <span className="inline-flex shrink-0 items-center gap-1 text-rose-500">
@@ -210,10 +237,10 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
               <AssetImage src={snap.screenshotUrl} alt={node.title} className="max-h-[140px] w-full object-cover" />
             ) : (
               <div className="flex h-[84px] flex-col items-center justify-center gap-1 px-3 text-center">
-                <span className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                <span className="truncate text-ui-11-5px font-medium text-[var(--text-primary)]">
                   {snap?.pageTitle || cfg?.url || 'localhost'}
                 </span>
-                <span className="text-[10.5px] text-[var(--text-muted)]">
+                <span className="text-ui-10-5px text-[var(--text-muted)]">
                   {isZh ? '双击进入实时交互浏览器' : 'Double-click to open live browser'}
                 </span>
               </div>
@@ -223,30 +250,44 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
         {kind === 'http_client' && (
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-[10.5px]">
+            <div className="flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2 py-1 font-mono text-ui-10-5px">
               <span className="font-semibold text-violet-500">{cfg?.method ?? 'GET'}</span>
               <span className="truncate text-[var(--text-secondary)]">
                 {cfg?.url || localToolExample()}
               </span>
             </div>
-            {snap?.responsePreview && (
-              <pre className="max-h-[76px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-[10px] text-[var(--text-secondary)]">
-                {snap.responsePreview.slice(0, 320)}
-              </pre>
-            )}
+            {httpResult && <>
+              {httpResultHasRecord(httpResult) && <div className="text-ui-10px text-[var(--text-muted)]">
+                {httpResult.kind === 'failed' ? (isZh ? '上次请求结果' : 'Last request result') :
+                  (isZh ? '上次记录的响应' : 'Last recorded response')}
+              </div>}
+              {run.pending && httpResultHasRecord(httpResult) && <div className="text-ui-10px text-[var(--text-muted)]">
+                {isZh ? '请求处理中… 暂显示上次记录。' : 'Request in progress… Showing the previous record.'}
+              </div>}
+              {httpResponseStateText(httpResult, isZh) && <div className="text-ui-10px text-[var(--text-secondary)]">
+                {httpResponseStateText(httpResult, isZh)}
+              </div>}
+              {(httpResult.kind === 'body' || (httpResult.kind === 'unconfirmed' && httpResult.preview !== undefined)) && (
+                <pre className="max-h-[76px] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2 font-mono text-ui-10px text-[var(--text-secondary)]">
+                  {(httpResult.kind === 'body' ? httpResult.body : httpResult.preview ?? '').slice(0, 320)}
+                </pre>
+              )}
+            </>}
           </div>
         )}
 
         {kind === 'database' && (
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 font-mono text-[10.5px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1 font-mono text-ui-10-5px text-[var(--text-secondary)]">
               <span className="truncate">{cfg?.dbPath || 'orkeva.db'}</span>
-              {snap?.tables && (
-                <span className="shrink-0 text-[var(--text-muted)]">{snap.tables.length} tables</span>
+              {dbState.canPreviewTable && snap?.tables && (
+                <span className="shrink-0 text-[var(--text-muted)]">{isZh ? `${snap.tables.length} 张表` : `${snap.tables.length} tables`}</span>
               )}
             </div>
+            {(snap?.columns || snap?.tables || snap?.error) && !dbState.sameQuery &&
+              <div className="text-ui-10-5px text-[var(--text-muted)]">{isZh ? '先前结果，当前查询未确认' : 'Previous results, current query unconfirmed'}</div>}
             {snap?.columns && snap.rows ? (
-              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1.5 font-mono text-[9.5px] text-[var(--text-secondary)]">
+              <div className="overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-1.5 font-mono text-ui-9-5px text-[var(--text-secondary)]">
                 <div className="truncate font-semibold text-[var(--text-primary)]">
                   {snap.columns.slice(0, 4).join(' | ')}
                 </div>
@@ -257,7 +298,7 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
                 ))}
               </div>
             ) : (
-              <div className="text-[11px] text-[var(--text-muted)]">
+              <div className="text-ui-11px text-[var(--text-muted)]">
                 {isZh ? '双击浏览表结构与执行 SQL' : 'Double-click to inspect schema & query SQL'}
               </div>
             )}
@@ -265,14 +306,14 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
         )}
 
         {kind === 'live_preview' && (
-          <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 text-center text-[11px] text-[var(--text-secondary)]">
+          <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 text-center text-ui-11px text-[var(--text-secondary)]">
             {cfg?.previewFormat?.toUpperCase() ?? 'HTML'} ·{' '}
             {isZh ? '双击展开交互预览沙箱' : 'Double-click to open preview sandbox'}
           </div>
         )}
 
         {snap?.error && (
-          <div className="truncate rounded-md border border-rose-500/25 bg-rose-500/8 px-2 py-1 font-mono text-[10px] text-rose-500">
+          <div className="truncate rounded-md border border-rose-500/25 bg-rose-500/8 px-2 py-1 font-mono text-ui-10px text-rose-500">
             {snap.error}
           </div>
         )}
@@ -280,16 +321,16 @@ export function ToolShellNode({ node, highlightState, isShaking }: Props) {
 
       {/* Footer */}
       <div className="flex items-center justify-between rounded-b-2xl border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            openToolWorkbench(node.id);
-          }}
-          className="cursor-pointer font-mono text-[10.5px] font-medium text-[var(--accent)] hover:underline"
+        <ActionButton
+          variant="plain"
+          size="auto"
+          label={workbenchTargetLabel}
+          aria-label={workbenchTargetLabel}
+          onClick={openWorkbench}
+          className="cursor-pointer font-mono text-ui-10-5px font-medium text-[var(--accent)] hover:underline"
         >
           {workbenchLabel}
-        </button>
+        </ActionButton>
         <NodeHoverActions node={node} />
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Run } from '@orkeva/shared';
+import { ActionButton } from '../../components/ui/ActionButton';
 import { ARCHIVED_EXCERPT_LIMIT, archivedExcerptCandidates, captureArchivedExcerptReview, formatArchivedExcerpt } from './archived-input-excerpts';
 
 export function ArchivedInputExcerpts({ run, isZh }: { run: Run; isZh: boolean }) {
@@ -101,10 +102,9 @@ export function ArchivedInputExcerpts({ run, isZh }: { run: Run; isZh: boolean }
             <option value={option.edgeId} key={option.edgeId}>{option.label} · {option.edgeId}</option>
           ))}
         </select>
-        <button type="button" aria-disabled={!selectedAvailable} onClick={review}
-          className="rounded border border-[var(--border-default)] p-1 aria-disabled:opacity-50">
-          {local('审阅摘录', 'Review excerpt')}
-        </button>
+        <ActionButton label={local('审阅摘录', 'Review excerpt')} variant="plain" size="auto" tooltip={false}
+          aria-disabled={!selectedAvailable} onClick={review}
+          className="rounded border border-[var(--border-default)] p-1 aria-disabled:opacity-50" />
         {(retired || problem === 'retired') && <p role="status">{local(
           '当前摘录已不可用；先前复制不受影响。请重新审阅后再复制。',
           'This quotation is no longer available. Earlier copies are unchanged. Review the quotation again before copying.',
@@ -122,10 +122,9 @@ export function ArchivedInputExcerpts({ run, isZh }: { run: Run; isZh: boolean }
           <textarea ref={quoted} id={id + '-quote'} readOnly spellCheck={false} aria-disabled={!visible} rows={6} value={visible}
             className="w-full resize-y rounded border border-[var(--border-default)] bg-[var(--bg-input)] p-1 font-mono aria-disabled:opacity-50" />
           {/* Keep focus on a stable, inert control if this review is retired. */}
-          <button type="button" aria-disabled={!visible} onClick={() => void copy()}
-            className="rounded border border-[var(--border-default)] p-1 aria-disabled:opacity-50">
-            {local('复制这段引文', 'Copy this quotation')}
-          </button>
+          <ActionButton label={local('复制这段引文', 'Copy this quotation')} variant="plain" size="auto" tooltip={false}
+            aria-disabled={!visible} onClick={() => void copy()}
+            className="rounded border border-[var(--border-default)] p-1 aria-disabled:opacity-50" />
           {copyState !== 'idle' && <p role="status">{copyState === 'copied'
             ? local('已复制当前引文。', 'The displayed quotation was copied.')
             : copyState === 'select'

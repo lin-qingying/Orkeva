@@ -1,35 +1,37 @@
+import { ScrollableReadingRegion } from '../../components/ui/ScrollableReadingRegion';
 import { reviewDocumentEdgeLabels, reviewDocumentEdgePresentation } from '../canvas/review-document-edge-presentation';
-import { cutEdgeWithUndo } from '../canvas/cut-edge-with-undo';
-import { useId, useMemo } from 'react';
+import { EdgeCutButton } from '../canvas/EdgeCutButton';
+import { fitAnchoredInspector, FLOATING_ASSISTANT_RESERVE, viewportInspectorStyle, type InspectorViewportFrame } from '../canvas/canvas-inspector-placement';
+import { useId, useMemo, type Ref, type KeyboardEvent } from 'react';
 import { useViewport } from '@xyflow/react';
 import { extractEdgePayload } from '@orkeva/core';
-import { isContextEdge, type EdgePayloadMode } from '@orkeva/shared';
-import { ArrowRight, Trash2, X } from 'lucide-react';
+import { isContextEdge } from '@orkeva/shared';
+import { ArrowRight, X } from 'lucide-react';
 import { IconButton } from '../../components/ui/ActionButton';
-import { Button } from '../../components/ui/Button';
-import { Switch } from '../../components/ui/Switch';
-import { apiClient } from '../../services/api-client';
+import { EdgeEnabledSwitch, EdgeKindChoices, EdgePayloadModeChoices } from '../canvas/EdgeControls';
 import { useGraphStore } from '../../stores/graphStore';
 import { useLayoutStore } from '../../stores/layoutStore';
 import { useI18n } from '../../subsystems/i18n';
-import { useNotificationStore } from '../../subsystems/notifications/notificationStore';
 import { EdgeBindingPreview } from './EdgeBindingPreview';
 import { EdgeEndpointNavigation } from './EdgeEndpointNavigation';
 import { VerifyReviewShadow } from './VerifyReviewShadow';
 import { supportsVerifyReviewShadow } from './verify-review-shadow';
 import {
-  EDGE_KIND_META,
-  EDGE_KINDS,
-  EDGE_MODE_META,
-  EDGE_MODES,
   formatTokens,
   NODE_TYPE_META,
 } from '../canvas/theme';
 
-export function EdgePopover({ canvasSize }: { canvasSize: { width: number; height: number } }) {
+export function EdgePopover({ canvasSize, canvasTop = 0, viewportFrame, navigationHidden = false, focusTargetRef, onBeforeKeyboardClose, onEscapeKey }: {
+  canvasSize: { width: number; height: number };
+  canvasTop?: number;
+  viewportFrame?: InspectorViewportFrame;
+  navigationHidden?: boolean;
+  focusTargetRef?: Ref<HTMLDivElement>;
+  onBeforeKeyboardClose?: (target: EventTarget | null) => void;
+  onEscapeKey?: (event: KeyboardEvent<HTMLDivElement>) => void;
+}) {
   const { t, locale } = useI18n();
   const isZh = locale === 'zh-CN';
-  const notify = useNotificationStore((s) => s.notify);
   const viewport = useViewport();
   const enableLabelId = useId();
   const contextNoticeId = useId();
@@ -41,7 +43,6 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const selectedEdgeId = useGraphStore((s) => s.selectedEdgeId);
   const selectEdge = useGraphStore((s) => s.selectEdge);
   const selectNode = useGraphStore((s) => s.selectNode);
-  const pushUndoEntry = useGraphStore((s) => s.pushUndoEntry);
 
   const assistantOpen = useLayoutStore((s) => s.assistantOpen);
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
@@ -79,131 +80,62 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
   const midX = ((srcCx + dstCx) / 2) * viewport.zoom + viewport.x;
   const midY = ((srcCy + dstCy) / 2) * viewport.zoom + viewport.y;
 
-  const popW = 364;
-  const popH = 348;
-  const rightReserved = assistantOpen && !assistantDocked ? 376 : 0;
+  const preferred = { width: 364, height: 348 };
+  const rightReserved = assistantOpen && !assistantDocked ? FLOATING_ASSISTANT_RESERVE : 0;
+  const fit = fitAnchoredInspector(canvasSize, preferred, rightReserved);
+  const popW = fit.width, popH = fit.height;
   const left = Math.max(12, Math.min(midX - popW / 2, canvasSize.width - rightReserved - popW - 12));
   // Smart vertical flip: open above the edge midpoint when near the bottom canvas toolbar
   const openBelow = midY + 14 + popH <= canvasSize.height - 62;
   const rawTop = openBelow ? midY + 14 : midY - popH - 14;
   const top = Math.max(12, Math.min(rawTop, canvasSize.height - popH - 62));
 
-  const handleChangeMode = (nextMode: EdgePayloadMode) => {
-    if (edge.payloadMode === nextMode) return;
-    const prevMode = edge.payloadMode;
-    const edgeId = edge.id;
-    void apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: nextMode });
-    pushUndoEntry({
-      label: `${t('canvas.switchMode')} → ${nextMode}`,
-      undo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: prevMode });
-      },
-      redo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { payloadMode: nextMode });
-      },
-    });
-  };
-
-  const handleToggleEnabled = (nextEnabled: boolean) => {
-    const prevEnabled = edge.enabled !== false;
-    const edgeId = edge.id;
-    void apiClient.updateEdge(activeTaskId, edgeId, { enabled: nextEnabled });
-    pushUndoEntry({
-      label: nextEnabled ? (isZh ? '启用连线' : 'Enable edge') : isZh ? '停用连线' : 'Disable edge',
-      undo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { enabled: prevEnabled });
-      },
-      redo: async () => {
-        await apiClient.updateEdge(activeTaskId, edgeId, { enabled: nextEnabled });
-      },
-    });
-  };
-
-  const handleDelete = () => {
-    const snap = { ...edge };
-    selectEdge(null);
-    void cutEdgeWithUndo(activeTaskId, snap.id, snap, t('canvas.cutEdge'), isZh)
-      .catch((error) => notify(error instanceof Error ? error.message : 'Cut failed', { kind: 'error' }));
-  };
-
   return (
     <div
-      role="region"
-      aria-label={t('inspector.edgeDetails')}
-      style={{ left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
+      role="region" tabIndex={-1} ref={focusTargetRef}
+      aria-label={t('inspector.edgeDetails')} onKeyDown={onEscapeKey}
+      data-edge-inspector-region={edge.id} inert={navigationHidden || undefined} aria-hidden={navigationHidden || undefined}
+      style={fit.mode === 'viewport' ? { ...viewportInspectorStyle(preferred, false, canvasTop, viewportFrame), ...(navigationHidden ? { visibility: 'hidden' as const } : {}) }
+        : { left: Math.round(left), top: Math.round(top), width: popW, maxHeight: popH }}
       onClick={(e) => e.stopPropagation()}
-      className="orkeva-dialog-in absolute z-30 flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]"
+      className={`orkeva-dialog-in ${fit.mode === 'viewport' ? 'fixed z-[35]' : 'absolute z-30'} flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]`}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-ui-12px font-medium text-[var(--text-primary)]">
           <span className="truncate">{src?.title ?? edge.source}</span>
           <ArrowRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
           <span className="truncate">{dst?.title ?? edge.target}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <span aria-hidden="true" className="whitespace-nowrap text-[10.5px] text-[var(--text-secondary)]">
+          <span aria-hidden="true" className="whitespace-nowrap text-ui-10-5px text-[var(--text-secondary)]">
             {t(enabled ? 'inspector.edgeEnabled' : 'inspector.edgeDisabled')}
           </span>
           <span id={enableLabelId} className="sr-only">{t('inspector.edgeEnableSwitch')}</span>
-          <Switch
+          <EdgeEnabledSwitch edgeId={edge.id}
             checked={enabled}
-            onChange={handleToggleEnabled}
             aria-labelledby={enableLabelId}
             aria-describedby={contextNotice ? contextNoticeId : undefined}
           />
-          <IconButton size="auto" label={t('inspector.closeEdgeDetails')} icon={<X className="h-3.5 w-3.5" />}
-            onClick={() => selectEdge(null)}
+          <IconButton size="auto" touchTarget="comfortable" label={t('inspector.closeEdgeDetails')} icon={<X className="h-3.5 w-3.5" />}
+            onClick={event => {
+              if (event.detail === 0 && document.activeElement === event.currentTarget) onBeforeKeyboardClose?.(event.currentTarget);
+              selectEdge(null);
+            }}
             className="rounded p-1" />
         </div>
       </div>
 
-      <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
-        <div role="group" aria-label={t('inspector.edgeKind')} className="flex flex-wrap gap-1">
-          {EDGE_KINDS.map((k) => (
-            <button
-              key={k}
-              type="button"
-              aria-pressed={(edge.edgeKind ?? 'context') === k}
-              onClick={() => void apiClient.updateEdge(activeTaskId, edge.id, { edgeKind: k })}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] transition ${
-                (edge.edgeKind ?? 'context') === k
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <span>{isZh ? EDGE_KIND_META[k].labelZh : EDGE_KIND_META[k].labelEn}</span>
-            </button>
-          ))}
-        </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
+        <EdgeKindChoices edgeId={edge.id} kind={edge.edgeKind ?? 'context'} />
 
-        {reservedOrder && <p className="text-[11px] text-[var(--text-muted)]">
+        {reservedOrder && <p className="text-ui-11px text-[var(--text-muted)]">
           {isZh ? '以下是底层连线的配置，不是本次等待会传递的材料。更改配置会使计划需要重新确认。'
             : 'These settings describe the underlying edge, not input from the wait. Changing them requires fresh approval.'}
         </p>}
-        <div role="group" aria-label={t('inspector.edgePayloadMode')} className="flex flex-wrap gap-1.5">
-          {EDGE_MODES.map((m) => (
-            <button
-              key={m}
-              type="button"
-              aria-pressed={edge.payloadMode === m}
-              onClick={() => handleChangeMode(m)}
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 font-mono text-[11px] transition ${
-                edge.payloadMode === m
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)]'
-              }`}
-            >
-              <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: EDGE_MODE_META[m].stroke }}
-              />
-              <span>{m}</span>
-            </button>
-          ))}
-        </div>
+        <EdgePayloadModeChoices edgeId={edge.id} mode={edge.payloadMode} />
 
         {contextNotice && (
-          <p id={contextNoticeId} className="text-[11px] text-[var(--text-muted)]">{contextNotice}</p>
+          <p id={contextNoticeId} className="text-ui-11px text-[var(--text-muted)]">{contextNotice}</p>
         )}
 
         {src && dst && <EdgeBindingPreview key={JSON.stringify([activeTaskId, edge.id, src.id, dst.id])} source={src} target={dst} isZh={isZh} />}
@@ -213,41 +145,39 @@ export function EdgePopover({ canvasSize }: { canvasSize: { width: number; heigh
             graph={graph} edgeId={edge.id} isZh={isZh} />
         )}
 
-        {reviewDocument && <p className="text-[11px] text-[var(--text-secondary)]">
+        {reviewDocument && <p className="text-ui-11px text-[var(--text-secondary)]">
           {reviewDocumentEdgeLabels(reviewDocument, isZh).notice}
         </p>}
 
-        {reservedOrder && <p className="text-[11px] text-[var(--text-secondary)]">
+        {reservedOrder && <p className="text-ui-11px text-[var(--text-secondary)]">
           {isZh ? '已设为仅等本批验证成功，不传内容；运行前核对连线。' : 'Configured to wait for Verify success in this batch without content. The link is checked before running.'}
         </p>}
-        {reservedProof && <p className="text-[11px] text-[var(--text-secondary)]">
+        {reservedProof && <p className="text-ui-11px text-[var(--text-secondary)]">
           {isZh ? '本批验证结果 → 审查：运行时按已确认计划绑定。此处不预览上次结果。'
             : 'Verify result → Review: bound in the approved batch. No past result is previewed here.'}
         </p>}
         {extracted && (
           <div>
-            <div className="mb-1 flex justify-between text-[11px] text-[var(--text-muted)]">
+            <div className="mb-1 flex justify-between text-ui-11px text-[var(--text-muted)]">
               <span>{t('inspector.edgePayload')}</span>
               <span className="tabular-nums font-mono">{formatTokens(extracted.tokens)}</span>
             </div>
-            <pre className="max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 font-mono text-[10.5px] whitespace-pre-wrap text-[var(--text-secondary)]">
-              {extracted.content}
-            </pre>
+            <ScrollableReadingRegion label={t('inspector.edgePayload')} resetKey={JSON.stringify([graph.id, graph.createdAt, edge.id, edge.payloadMode])}
+              className="max-h-36 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-2.5 font-mono text-ui-10-5px text-[var(--text-secondary)]">
+              <pre className="whitespace-pre-wrap">{extracted.content}</pre>
+            </ScrollableReadingRegion>
           </div>
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
         <EdgeEndpointNavigation
           sourceId={src?.id}
           targetId={dst?.id}
           labels={{ group: t('inspector.edgeEndpoints'), source: t('inspector.viewSource'), target: t('inspector.viewTarget') }}
           selectNode={selectNode}
         />
-        <Button variant="danger" size="xs" onClick={handleDelete}>
-          <Trash2 className="h-3 w-3" />
-          <span>{t('canvas.cutEdge')}</span>
-        </Button>
+        <EdgeCutButton edgeId={edge.id} size="xs" />
       </div>
     </div>
   );

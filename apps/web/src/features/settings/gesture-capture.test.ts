@@ -207,6 +207,20 @@ describe('automatic isolated cycles', () => {
     stop();
   });
 
+  it('ignores a held key from an earlier action, then records independent physical press/release cycles', () => {
+    const { host, step, accept, stop } = setupCycles(true);
+    expect(key(host, 'keydown', 'Enter', { code: 'Enter', repeat: true, timeStamp: 0 }).defaultPrevented).toBe(true);
+    key(host, 'keyup', 'Enter', { code: 'Enter', timeStamp: 20 });
+    expect(key(host, 'keydown', 'q', { code: 'KeyA', repeat: true, timeStamp: 30 }).defaultPrevented).toBe(true);
+    key(host, 'keyup', 'q', { code: 'KeyA', timeStamp: 40 });
+    expect(step).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    press(host, 'q', 60, { code: 'KeyA' });
+    press(host, 'a', 110, { code: 'KeyA' });
+    expect(step.mock.calls).toEqual([['Code:KeyA'], ['Tap:2:Code:KeyA']]);
+    stop();
+  });
+
   it('does not replace the draft after one bare modifier and Enter can still confirm it', () => {
     const { host, step, accept, stop } = setupCycles();
     press(host, 'Shift', 0, { code: 'ShiftLeft', shiftKey: true });
@@ -234,15 +248,54 @@ describe('automatic isolated cycles', () => {
     stop();
   });
 
-  it('keeps isolated physical modifier bindings without treating overlaps as single or repeated presses', () => {
+  it('records two overlapping physical modifiers as one chord, then permits an independent press', () => {
     const { host, step, stop } = setupCycles(true);
     key(host, 'keydown', 'Shift', { timeStamp: 0, code: 'ShiftLeft', shiftKey: true });
     key(host, 'keydown', 'Shift', { timeStamp: 20, code: 'ShiftRight', shiftKey: true });
     key(host, 'keyup', 'Shift', { timeStamp: 30, code: 'ShiftRight', shiftKey: true });
     key(host, 'keyup', 'Shift', { timeStamp: 40, code: 'ShiftLeft' });
-    expect(step).not.toHaveBeenCalled();
+    expect(step.mock.calls).toEqual([['Code:ShiftLeft+Code:ShiftRight']]);
     press(host, 'Shift', 70, { code: 'ShiftLeft', shiftKey: true });
-    expect(step.mock.calls).toEqual([['Code:ShiftLeft']]);
+    expect(step.mock.calls).toEqual([['Code:ShiftLeft+Code:ShiftRight'], ['Code:ShiftLeft']]);
+    stop();
+  });
+
+  it.each(['modifier-first', 'modifier-last'] as const)('preserves side-specific physical identity in %s chords and subsequent strokes', order => {
+    const { host, step, preview, stop } = setupCycles(true);
+    const ctrl = { code: 'ControlRight', ctrlKey: true };
+    if (order === 'modifier-first') key(host, 'keydown', 'Control', { ...ctrl, timeStamp: 0 });
+    key(host, 'keydown', 'k', { code: 'KeyK', ctrlKey: order === 'modifier-first', timeStamp: 10 });
+    if (order === 'modifier-last') key(host, 'keydown', 'Control', { ...ctrl, timeStamp: 15 });
+    expect(preview).toHaveBeenLastCalledWith('Code:ControlRight+Code:KeyK');
+    key(host, 'keyup', 'k', { ...ctrl, code: 'KeyK', timeStamp: 20 });
+    key(host, 'keydown', 'c', { ...ctrl, code: 'KeyC', timeStamp: 30 });
+    key(host, 'keyup', 'c', { ...ctrl, code: 'KeyC', timeStamp: 40 });
+    key(host, 'keyup', 'Control', { code: 'ControlRight', timeStamp: 50 });
+    expect(step.mock.calls).toEqual([['Code:ControlRight+Code:KeyK'], ['Code:ControlRight+Code:KeyC']]);
+    stop();
+  });
+
+  it('captures a held physical modifier even outside the tap interval and never guesses an unseen modifier side', () => {
+    const { host, step, stop } = setupCycles(true);
+    key(host, 'keydown', 'Control', { code: 'ControlLeft', ctrlKey: true, timeStamp: 0 });
+    key(host, 'keyup', 'Control', { code: 'ControlLeft', timeStamp: 300 });
+    key(host, 'keydown', 'k', { code: 'KeyK', ctrlKey: true, timeStamp: 350 });
+    key(host, 'keyup', 'k', { code: 'KeyK', ctrlKey: true, timeStamp: 380 });
+    expect(step.mock.calls).toEqual([['Code:ControlLeft'], ['Mod+Code:KeyK']]);
+    stop();
+  });
+
+  it('captures a multi-modifier gesture once without turning constituent releases into taps', () => {
+    const { host, step, preview, stop } = setupCycles();
+    key(host, 'keydown', 'Alt', { code: 'AltLeft', altKey: true, timeStamp: 0 });
+    key(host, 'keydown', 'Shift', { code: 'ShiftRight', shiftKey: true, altKey: true, timeStamp: 10 });
+    key(host, 'keydown', 'Control', { code: 'ControlLeft', ctrlKey: true, shiftKey: true, altKey: true, timeStamp: 20 });
+    expect(preview).toHaveBeenLastCalledWith('Mod+Shift+Alt');
+    key(host, 'keyup', 'Shift', { code: 'ShiftRight', ctrlKey: true, altKey: true, timeStamp: 30 });
+    key(host, 'keyup', 'Control', { code: 'ControlLeft', altKey: true, timeStamp: 40 });
+    expect(step).not.toHaveBeenCalled();
+    key(host, 'keyup', 'Alt', { code: 'AltLeft', timeStamp: 50 });
+    expect(step.mock.calls).toEqual([['Mod+Shift+Alt']]);
     stop();
   });
 
@@ -275,7 +328,7 @@ describe('automatic isolated cycles', () => {
     key(host, 'keyup', 'Control', { timeStamp: 120, code: 'ControlLeft', shiftKey: true });
     key(host, 'keyup', 'Shift', { timeStamp: 130, code: 'ShiftLeft' });
     press(host, 'Shift', 160, { code: 'ShiftLeft', shiftKey: true });
-    expect(step.mock.calls).toEqual([['Shift+K']]);
+    expect(step.mock.calls).toEqual([['Shift+K'], ['Mod+Shift']]);
     stop();
   });
 

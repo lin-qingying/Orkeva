@@ -20,6 +20,19 @@ describe('composer file chooser calls', () => {
     }, { signal });
   });
 
+  it('constrains the system and internal picker to currently available slots', async () => {
+    const signal=new AbortController().signal;
+    chooser.choose.mockResolvedValueOnce({status:'cancelled'});
+    await chooseComposerAttachments(true,null,signal,{image:2,file:0,node:4});
+    expect(chooser.choose.mock.lastCall?.[0].maxFiles).toBe(2);
+    chooser.choose.mockResolvedValueOnce({status:'cancelled'});
+    await chooseComposerAttachments(false,null,signal,{image:1,file:1,node:4});
+    expect(chooser.choose.mock.lastCall?.[0].maxFiles).toBe(2);
+    const count=chooser.choose.mock.calls.length;
+    expect(await chooseComposerAttachments(true,null,signal,{image:0,file:5,node:4})).toEqual({status:'error',reason:'too-many'});
+    expect(chooser.choose.mock.calls.length).toBe(count);
+  });
+
   it('returns a count failure instead of silently attaching only some files', async () => {
     chooser.choose.mockResolvedValueOnce({ status: 'error', reason: 'too-many' });
     expect(await chooseComposerAttachments(true, null, new AbortController().signal)).toEqual({

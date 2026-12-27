@@ -1,29 +1,46 @@
+import { hasOwnedFilePickerScope } from './workbench-scope';
 import { compileWhen } from './context';
 import type { ShortcutCandidateTrace } from './diagnostics';
+import { filePickerNativeGesture } from './file-picker-native-input';
+import { nativeEditorGesture } from './native-editor-input';
+import { nativeReadingScrollGesture } from './native-reading-scroll';
 import { FILE_PICKER_SCOPE } from './file-picker-shortcut-definitions';
-import { gestureConflictKind, parseGestureExpression } from './gesture-expression';
+import { gestureConflictKind, gestureModifierFamily, isGestureModifier, isPrintableGestureToken, parseGestureExpression } from './gesture-expression';
 import type { EffectiveKeybinding } from './keymap';
 import type { WorkbenchShortcutContext } from './runtime';
 
-const protectedFields = new Set(['Space', 'Backspace', 'Delete', 'Enter', 'Tab', 'Plus']);
+const protectedFields = new Set(['Backspace', 'Delete', 'Enter', 'Tab', 'NumpadEnter']);
 const reservedCache = new Map<string, boolean>();
 
-function printableToken(token: string): boolean {
-  return Array.from(token).length === 1 || protectedFields.has(token) ||
-    /^Code:(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|Space|Equal|Minus|BracketLeft|BracketRight|Slash|Comma|Period|Quote|Backquote|Backslash|Semicolon)$/.test(token) ||
-    /^Numpad(?:[0-9]|Enter|Add|Subtract|Multiply|Divide|Decimal|Equal)$/.test(token);
+function textInputToken(token: string): boolean {
+  return isPrintableGestureToken(token) || protectedFields.has(token.replace(/^Code:/, ''));
 }
 
 /** Prevent capturing an ordinary edit/submit event even with allowWhileTyping.
  * Mod/Ctrl/Meta chords remain available when the binding explicitly allows it. */
-export function hasUnsafeTextPrefix(combo: string): boolean {
+export function hasUnsafeTextPrefix(combo: string, platform: 'mac' | 'other' = 'other'): boolean {
   const expression = parseGestureExpression(combo);
   if (!expression) return false;
-  if (expression.kind === 'tap') return printableToken(expression.token);
+  if (expression.kind === 'tap') return textInputToken(expression.token);
   const chord = expression.kind === 'sequence' ? expression.steps[0] : expression.chord;
   if (!chord) return false;
-  const explicitCommandModifier = chord.tokens.some(t => /^(?:Mod|(?:Left|Right)?(?:Ctrl|Meta))$/.test(t));
-  return !explicitCommandModifier && chord.tokens.some(printableToken);
+  const explicitCommandModifier = chord.tokens.some(token => {
+    const family = gestureModifierFamily(token, platform);
+    return family === 'Ctrl' || family === 'Meta';
+  });
+  return !explicitCommandModifier && chord.tokens.some(textInputToken);
+}
+
+/**
+ * A native dialog/popover closes on unmodified Escape before the workbench
+ * engine can receive it. Do not advertise a sequence whose stroke cannot
+ * reach the engine there. Modified Escape gestures remain distinct.
+ */
+function sequenceNeedsNativeEscape(combo: string): boolean {
+  const gesture = parseGestureExpression(combo);
+  return gesture?.kind === 'sequence' && gesture.steps.some(step =>
+    step.tokens.some(token => token === 'Escape' || token === 'Code:Escape') &&
+    !step.tokens.some(isGestureModifier));
 }
 
 export function compareShortcutBindings(a: EffectiveKeybinding, b: EffectiveKeybinding, scopes: readonly string[]): number {
@@ -55,11 +72,17 @@ export function selectShortcutBindings(
   const traces: ShortcutCandidateTrace[] = [];
   for (const binding of bindings) {
     let reason = 'eligible';
-    const pickerScope = binding.scope === FILE_PICKER_SCOPE && ctx.filePickerSessionId !== undefined;
+    const pickerScope = hasOwnedFilePickerScope(binding.scope, ctx.filePickerSessionId !== undefined);
+    const platform = ctx.values.platform === 'mac' ? 'mac' : 'other';
     if (!ctx.scopes.includes(binding.scope) || binding.scope === FILE_PICKER_SCOPE && !pickerScope) reason = 'inactive scope';
-    else if (isDefinitelySystemReserved(binding.combo, ctx.values.platform === 'mac' ? 'mac' : 'other')) reason = 'system-reserved';
+    else if (isDefinitelySystemReserved(binding.combo, platform)) reason = 'system-reserved';
     else if (ctx.protectedInput) reason = 'protected input';
-    else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo))) reason = 'text input owns this key';
+    else if (pickerScope && filePickerNativeGesture(binding.combo, {
+      typing: ctx.typing, activation: ctx.filePickerNativeActivation === true,
+    }, platform)) reason = 'native picker input';
+    else if (ctx.readingScrollAxes && nativeReadingScrollGesture(binding.combo, platform, ctx.readingScrollAxes)) reason = 'native reading scroll';
+    else if (ctx.typing && (!binding.allowWhileTyping || hasUnsafeTextPrefix(binding.combo, platform) || nativeEditorGesture(binding.combo, platform))) reason = 'text input owns this key';
+    else if (ctx.modal && sequenceNeedsNativeEscape(binding.combo)) reason = 'native dialog Escape';
     else if (ctx.modal && !binding.allowWithModal && !pickerScope && !['modal', 'settings'].includes(binding.scope)) reason = 'modal owns input';
     else if (!binding.combo) reason = 'unbound';
     else if (!isEnabled(binding)) reason = 'command unavailable';

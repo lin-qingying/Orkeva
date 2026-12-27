@@ -9,7 +9,8 @@ import { chooseSystemWorkspacePath, systemWorkspacePickerError } from './native-
 import { chooseSystemFiles } from './system-provider';
 import type { FileChoiceRequest, FileChoiceResult, OpenFilesChoiceRequest } from './types';
 
-type Phase = 'browser-owned' | 'grant' | 'browsing' | 'validating' | 'native-path';
+type Phase = 'browser-owned' | 'grant' | 'browsing' | 'validating' | 'native-path' |
+  'settings-loading' | 'settings-error' | 'system-activation';
 export type ChooserSession = {
   id: number;
   request: FileChoiceRequest;
@@ -95,7 +96,8 @@ export function validateChosenFiles(request: OpenFilesChoiceRequest, files: File
 }
 
 export function startSystemFiles(session: ChooserSession) {
-  if (!isActiveChooser(session) || session.request.kind !== 'open-files') return;
+  if (!isActiveChooser(session) || session.request.kind !== 'open-files' ||
+      useChooserSession.getState().active?.phase === 'browser-owned') return;
   const request = session.request;
   update(session, { phase: 'browser-owned' });
   // Avoid await/microtask before opening a true system chooser; it requires user activation.
@@ -115,6 +117,57 @@ function restoreFocus(anchor: HTMLElement | null) {
   });
 }
 
+function startProvider(session: ChooserSession, provider: 'system' | 'orkeva', afterRead = false) {
+  if (!isActiveChooser(session)) return;
+  const { request, controller } = session;
+  // Only an explicit system preference can open a system chooser. Older
+  // confirmed settings without that field retain the established default.
+  if (provider !== 'system') {
+    startOrkevaPicker(session);
+  } else if (request.kind === 'open-files') {
+    // An async cold settings read can outlive the browser's transient activation.
+    // When the preference is already known the original gesture must stay synchronous.
+    const active = typeof navigator !== 'undefined' ? navigator.userActivation?.isActive : undefined;
+    if (active === false || (afterRead && active !== true)) update(session, { phase: 'system-activation' });
+    else startSystemFiles(session);
+  } else {
+    update(session, { phase: 'native-path' });
+    void chooseSystemWorkspacePath(request, controller.signal).then(result => {
+      if (!isActiveChooser(session)) return;
+      if (result.status === 'error') {
+        const locale = resolveLocale(useSettingsStore.getState().settings?.locale);
+        useNotificationStore.getState().notify(translate(locale, systemWorkspacePickerError(result.reason)), {
+          kind: 'error', announce: true, durationMs: 6000,
+        });
+        session.settle({ ...result, reported: true });
+      } else session.settle(result);
+    });
+  }
+}
+
+function waitForProvider(session: ChooserSession) {
+  if (!isActiveChooser(session)) return;
+  const current = useSettingsStore.getState();
+  if (current.settings) {
+    startProvider(session, current.settings.filePickerProvider);
+    return;
+  }
+  update(session, { phase: 'settings-loading' });
+  // The shared store joins concurrent reads. Only this still-active session may
+  // interpret the receipt; cancellation does not abort another consumer's read.
+  void current.loadSettings().then(() => {
+    if (!isActiveChooser(session)) return;
+    const settings = useSettingsStore.getState().settings;
+    if (settings) startProvider(session, settings.filePickerProvider, true);
+    else update(session, { phase: 'settings-error' });
+  }, () => update(session, { phase: 'settings-error' }));
+}
+
+export function retryProviderSettings(session: ChooserSession) {
+  if (useChooserSession.getState().active?.phase !== 'settings-error') return;
+  waitForProvider(session);
+}
+
 /** The only file/folder chooser entry point for feature code. */
 export function chooseFile<T extends FileChoiceRequest>(request: T, options?: { signal?: AbortSignal }): Promise<FileChoiceResult<T>> {
   if (options?.signal?.aborted) return Promise.resolve({ status: 'cancelled' });
@@ -123,7 +176,6 @@ export function chooseFile<T extends FileChoiceRequest>(request: T, options?: { 
   return new Promise<FileChoiceResult<T>>(resolve => {
     const external = options?.signal;
     const controller = new AbortController();
-    const provider = useSettingsStore.getState().settings?.filePickerProvider ?? 'orkeva';
     const suggestion = request.kind === 'project-file' ? request.suggestedRelativePath : undefined;
     const anchor = request.returnFocus ??
       (typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -154,23 +206,11 @@ export function chooseFile<T extends FileChoiceRequest>(request: T, options?: { 
           session.settle({ status: 'error', reason: result.status === 'error' && result.reason === 'unavailable' ? 'unavailable' : 'invalid-selection' });
         }
       }, () => session.settle({ status: 'error', reason: 'unavailable' }));
-    } else if (request.kind === 'open-files' && provider === 'system') {
-      startSystemFiles(session);
-    } else if (request.kind !== 'open-files' && provider === 'system') {
-      // No preliminaries, fallback dialog, or browser DOM picker for native path selection.
-      update(session, { phase: 'native-path' });
-      void chooseSystemWorkspacePath(request, controller.signal).then(result => {
-        if (!isActiveChooser(session)) return;
-        if (result.status === 'error') {
-          const locale = resolveLocale(useSettingsStore.getState().settings?.locale);
-          useNotificationStore.getState().notify(translate(locale, systemWorkspacePickerError(result.reason)), {
-            kind: 'error', announce: true, durationMs: 6000,
-          });
-          session.settle({ ...result, reported: true });
-        } else session.settle(result);
-      });
     } else {
-      startOrkevaPicker(session);
+      const current = useSettingsStore.getState();
+      if (current.settings) startProvider(session, current.settings.filePickerProvider);
+      else if (current.readStatus === 'error') update(session, { phase: 'settings-error' });
+      else waitForProvider(session);
     }
   });
 }

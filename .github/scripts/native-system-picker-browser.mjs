@@ -261,6 +261,9 @@ try {
     && response.request().method() === 'POST' && response.ok());
   await form.getByRole('button', { name: 'Create', exact: true }).click();
   const created = await (await createdPromise).json();
+  assert.equal(created.disposition, 'created');
+  assert.equal(created.requestedPath, project);
+  assert.equal(created.resolvedPath, project);
   assert.equal(created.project.repoPath, project);
   await form.waitFor({ state: 'hidden' });
   await appButton('Select project').getByText('Native project fixture', { exact: true }).waitFor();

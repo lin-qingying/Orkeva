@@ -1,9 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { restoreVisibleFocus } from '../components/ui/focus-visibility';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { VerticalResizeHandle } from '../components/ui/SplitPane';
 import { LiveCanvas } from '../features/canvas/LiveCanvas';
+import { canConfirmNodeDelete, type PendingNodeDelete } from '../features/canvas/delete-selection';
+import { confirmNodeDelete } from '../features/canvas/node-delete-actions';
 import { ChangesDrawer } from '../features/changes/ChangesDrawer';
 import { AssistantDrawer } from '../features/chat/AssistantDrawer';
+import { clearAssistantViewHandoffs, settleAssistantFocus } from '../features/chat/assistant-view';
+import { TaskDetailFeedback } from '../features/tasks/TaskReadFeedback';
+import { TaskInstanceConflictNotice } from '../features/chat/TaskInstanceConflictNotice';
 import { ConversationFeed } from '../features/chat/ConversationFeed';
 import { NewTaskWelcome } from '../features/chat/NewTaskWelcome';
 import { FilePreviewModal } from '../features/projects/FilePreviewModal';
@@ -11,7 +17,6 @@ import { NewProjectModal } from '../features/projects/NewProjectModal';
 import { FileChooserHost } from '../subsystems/file-chooser/FileChooserHost';
 import { ProjectSettingsDialog } from '../features/projects/ProjectSettingsDialog';
 import { SettingsView } from '../features/settings/SettingsView';
-import { apiClient } from '../services/api-client';
 import { wsClient } from '../services/ws-client';
 import { useGraphStore } from '../stores/graphStore';
 import { useLayoutStore } from '../stores/layoutStore';
@@ -19,16 +24,21 @@ import { useProjectStore } from '../stores/projectStore';
 import { useProviderStore } from '../stores/providerStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useTaskStore } from '../stores/taskStore';
+import { lastVisitedTask, rememberTaskVisit } from '../stores/last-task-visit';
+import { sameTaskRecord } from '../stores/task-update-acknowledgement';
 import { useI18n } from '../subsystems/i18n';
 import { NotificationCenter } from '../subsystems/notifications/NotificationCenter';
-import { useNotificationStore } from '../subsystems/notifications/notificationStore';
 import { useThemeSynchronizer } from '../subsystems/theme';
 import { SearchEverywhere } from './SearchEverywhere';
 import { Sidebar } from './Sidebar';
+import { SidebarReveal } from './SidebarReveal';
 import { useWorkbenchShortcuts } from './workbench-shortcuts';
 import { useShortcutPending } from '../subsystems/keybindings/browser-host';
 import { ShortcutKeycap } from '../components/ui/ShortcutHint';
 import { TitleBar } from './TitleBar';
+import { isSidebarTaskActionsFocus, TaskActionsProvider } from './TaskActions';
+import { dockedChatPercent, sidebarSize } from '../stores/layout-sizing';
+import './workbench-width.css';
 
 export function DesktopShell() {
   useThemeSynchronizer();
@@ -40,14 +50,76 @@ export function DesktopShell() {
   const assistantDocked = useLayoutStore((s) => s.assistantDocked);
   const assistantDockedRatio = useLayoutStore((s) => s.assistantDockedRatio);
   const route = useLayoutStore((s) => s.route);
+  const welcomeVisit = useLayoutStore(s => s.welcomeVisit);
   const mainRef = useRef<HTMLElement>(null);
+  const sidebarFrameRef = useRef<HTMLDivElement>(null);
+  const lastSidebarFocus = useRef<EventTarget | null>(null);
+  const sidebarFocusHandoff = useRef<{ open: boolean; from: HTMLElement } | null>(null);
+  // Capture only focus that the reversible layout transition will remove.
+  // React's focus capture also observes Sidebar-owned portals; focus held by
+  // another surface (e.g. the composer when Ctrl+B is pressed) must stay put.
+  useLayoutEffect(() => useLayoutStore.subscribe((state, previous) => {
+    if (state.sidebarOpen === previous.sidebarOpen) return;
+    const frame = sidebarFrameRef.current;
+    const active = frame?.ownerDocument.activeElement;
+    const affected = active instanceof HTMLElement && (state.sidebarOpen
+      ? active.hasAttribute('data-sidebar-reveal')
+      : frame?.contains(active) || lastSidebarFocus.current === active || isSidebarTaskActionsFocus(active));
+    sidebarFocusHandoff.current = affected ? { open: state.sidebarOpen, from: active } : null;
+  }), []);
+  useLayoutEffect(() => {
+    const handoff = sidebarFocusHandoff.current;
+    sidebarFocusHandoff.current = null;
+    const frame = sidebarFrameRef.current, doc = frame?.ownerDocument;
+    if (!handoff || handoff.open !== sidebarOpen || !doc?.hasFocus()) return;
+    // Neither a late receipt nor a later unrelated focus move authorizes a
+    // focus jump. The removed control (or its native body fallback) is ours.
+    if (doc.activeElement !== doc.body && doc.activeElement !== handoff.from) return;
+    const destination = sidebarOpen ? frame?.querySelector<HTMLElement>('[data-sidebar-collapse]')
+      : doc.querySelector<HTMLElement>('[data-sidebar-reveal]');
+    restoreVisibleFocus(destination, mainRef.current);
+  }, [sidebarOpen]);
   const [startupReady, setStartupReady] = useState(false);
-  const [pendingDeleteNode, setPendingDeleteNode] = useState<{ taskId: string; id: string; title: string } | null>(null);
+  const [pendingDeleteNode, setPendingDeleteNode] = useState<PendingNodeDelete | null>(null);
+  // Two mutually exclusive interaction surfaces only while a viewport
+  // inspector actually overlaps the ordinary sidebar. No persisted layout
+  // preference or graph selection is changed by this temporary view switch.
+  const [overlapScope, setOverlapScope] = useState<string | null>(null);
+  const [shownNavigationScope, setShownNavigationScope] = useState<string | null>(null);
+  const navigationRevealed = overlapScope !== null && shownNavigationScope === overlapScope;
+  const priorSidebarOpen = useRef(sidebarOpen);
+  const revealOnOverlap = useRef(false);
+  useLayoutEffect(() => {
+    if (sidebarOpen !== priorSidebarOpen.current) {
+      priorSidebarOpen.current = sidebarOpen;
+      // The permanent Expand Sidebar action really opens navigation.
+      // With details selected, its first overlapping layout must honor
+      // that explicit choice instead of immediately masking the list.
+      const selection = useGraphStore.getState();
+      revealOnOverlap.current = sidebarOpen && (selection.selectedNodeId !== null || selection.selectedEdgeId !== null);
+    }
+    if (!overlapScope || !sidebarOpen) setShownNavigationScope(null);
+    else if (revealOnOverlap.current) {
+      revealOnOverlap.current = false;
+      setShownNavigationScope(overlapScope);
+    }
+  }, [overlapScope, sidebarOpen]);
+  useLayoutEffect(() => useGraphStore.subscribe((state, previous) => {
+    if (state.loadingTask || state.activeTaskId !== previous.activeTaskId ||
+        state.activeTask?.createdAt !== previous.activeTask?.createdAt ||
+        state.selectedNodeId !== previous.selectedNodeId || state.selectedEdgeId !== previous.selectedEdgeId ||
+        state.graph?.id !== previous.graph?.id || state.graph?.createdAt !== previous.graph?.createdAt) {
+      revealOnOverlap.current = false;
+      setShownNavigationScope(null);
+    }
+  }), []);
+
 
   const adjustSidebarWidth = useLayoutStore((s) => s.adjustSidebarWidth);
   const adjustAssistantDockedRatio = useLayoutStore((s) => s.adjustAssistantDockedRatio);
-  const resetAssistantDockedRatio = useLayoutStore((s) => s.resetAssistantDockedRatio);
-  const setRoute = useLayoutStore((s) => s.setRoute);
+  const setAssistantDockedPercent = useLayoutStore((s) => s.setAssistantDockedPercent);
+  const setSidebarWidth = useLayoutStore((s) => s.setSidebarWidth);
+  const chatPercent = Math.round(assistantDockedRatio * 1000) / 10;
 
   const loadProjects = useProjectStore((s) => s.loadProjects);
   const loadTasks = useTaskStore((s) => s.loadTasks);
@@ -56,16 +128,28 @@ export function DesktopShell() {
   const loadProviders = useProviderStore((s) => s.loadProviders);
 
   const applyEvent = useGraphStore((s) => s.applyEvent);
-  const openTask = useGraphStore((s) => s.openTask);
+  const resumeTask = useGraphStore((s) => s.resumeTask);
   const syncActiveTaskSilently = useGraphStore((s) => s.syncActiveTaskSilently);
   const setWsConnected = useGraphStore((s) => s.setWsConnected);
   const setFollowActive = useGraphStore((s) => s.setFollowActive);
   const activeTaskId = useGraphStore((s) => s.activeTaskId);
   const activeTask = useGraphStore((s) => s.activeTask);
+  const taskReadStatus = useGraphStore(s => s.taskReadStatus);
+  const activeSummary = useTaskStore(s => s.tasks.find(task => task.id === activeTaskId) ??
+    s.archivedTasks.find(task => task.id === activeTaskId));
   const graph = useGraphStore((s) => s.graph);
   const forceCanvasTaskId = useGraphStore((s) => s.forceCanvasTaskId);
-  const selectNode = useGraphStore((s) => s.selectNode);
-  const notify = useNotificationStore((s) => s.notify);
+  const liveDelete = useGraphStore(s => pendingDeleteNode && canConfirmNodeDelete(route, s, pendingDeleteNode) ? pendingDeleteNode : null);
+  useEffect(() => { if (pendingDeleteNode && !liveDelete) setPendingDeleteNode(null); }, [pendingDeleteNode, liveDelete]);
+
+  const viewedId = activeTask?.id, viewedCreatedAt = activeTask?.createdAt;
+  // All selection paths meet here, but loading, failed and off-route details
+  // are not visits. A rename, project move or background refresh isn't one either.
+  useLayoutEffect(() => {
+    if (route.kind === 'task' && route.taskId === viewedId && viewedCreatedAt !== undefined && taskReadStatus === 'ready') {
+      rememberTaskVisit({ id: viewedId, createdAt: viewedCreatedAt });
+    }
+  }, [route, viewedId, viewedCreatedAt, taskReadStatus]);
 
   // WS is scoped to the active task; periodic reads refresh the other summaries.
   useEffect(() => {
@@ -82,9 +166,26 @@ export function DesktopShell() {
     };
   }, [loadTasks]);
 
+  // List refreshes and WS receipts both enter the same incarnation transition
+  // before a later UI event can act on the superseded active record.
+  useLayoutEffect(() => useTaskStore.subscribe(state => {
+    const workspace = useGraphStore.getState();
+    const summary = state.tasks.find(task => task.id === workspace.activeTaskId) ??
+      state.archivedTasks.find(task => task.id === workspace.activeTaskId);
+    if (summary) {
+      workspace.applyEvent({ type: 'task.updated', timestamp: summary.updatedAt, task: summary });
+    }
+  }), []);
+
   useEffect(() => {
-    if (activeTask) upsertTaskFromEvent(activeTask);
-  }, [activeTask, upsertTaskFromEvent]);
+    if (!activeTask) return;
+    // The task list and the active graph have one metadata authority. HTTP
+    // receipts must update the active title even without a live socket.
+    if (activeSummary && (activeSummary.createdAt > activeTask.createdAt ||
+        sameTaskRecord(activeSummary, activeTask) && activeSummary.updatedAt >= activeTask.updatedAt)) {
+      if (activeSummary !== activeTask) applyEvent({ type: 'task.updated', timestamp: activeSummary.updatedAt, task: activeSummary });
+    } else upsertTaskFromEvent(activeTask);
+  }, [activeTask, activeSummary, applyEvent, upsertTaskFromEvent]);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,7 +193,7 @@ export function DesktopShell() {
     // The model catalog must not delay selecting the startup project or task.
     void loadProviders();
     void (async () => {
-      const [, tasks] = await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
+      await Promise.all([loadProjects(), loadTasks(), loadSettings()]);
 
       if (cancelled) return;
       const settings = useSettingsStore.getState().settings;
@@ -102,10 +203,11 @@ export function DesktopShell() {
 
       // Do not replace navigation the user made while these reads were pending.
       if (useLayoutStore.getState().route === startupRoute && startupRoute.kind === 'new_task') {
-        const initial = settings?.appearance.startupBehavior === 'last_task' ? tasks[0] : undefined;
-        if (initial) {
-          setRoute({ kind: 'task', taskId: initial.id });
-          void openTask(initial.id);
+        const list = useTaskStore.getState();
+        if (settings?.appearance.startupBehavior === 'last_task' && useSettingsStore.getState().readStatus === 'loaded' &&
+            list.loadStatus === 'ready') {
+          const initial = lastVisitedTask(list.tasks);
+          if (initial) void resumeTask(initial);
         }
       }
       // Only mount an editable new-task draft after any automatic navigation.
@@ -130,8 +232,10 @@ export function DesktopShell() {
       }
     });
     const offEvent = wsClient.onEvent((event) => {
-      if (event.type === 'task.updated') upsertTaskFromEvent(event.task);
-      applyEvent(event);
+      if (event.type === 'task.updated') {
+        const accepted = upsertTaskFromEvent(event.task);
+        if (accepted) applyEvent({ ...event, task: accepted });
+      } else applyEvent(event);
     });
 
     return () => {
@@ -146,31 +250,45 @@ export function DesktopShell() {
     loadProviders,
     loadSettings,
     loadTasks,
-    openTask,
+    resumeTask,
     setFollowActive,
-    setRoute,
     setWsConnected,
     syncActiveTaskSilently,
     upsertTaskFromEvent,
   ]);
 
   useWorkbenchShortcuts(t, locale, setPendingDeleteNode);
+  useLayoutEffect(() => { settleAssistantFocus(mainRef.current); }, [assistantOpen, assistantDocked, route, activeTaskId, forceCanvasTaskId]);
+  useLayoutEffect(() => clearAssistantViewHandoffs, []);
 
   return (
+    <TaskActionsProvider>
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      {sidebarOpen && (
-        <>
-          <Sidebar />
-          <VerticalResizeHandle onResize={(dx) => adjustSidebarWidth(dx)} />
-        </>
-      )}
+      <div id="workbench-sidebar" ref={sidebarFrameRef} hidden={!sidebarOpen} inert={!sidebarOpen || undefined}
+        aria-hidden={!sidebarOpen || undefined} className="orkeva-sidebar-frame shrink-0"
+        style={{ width: sidebarWidth, display: sidebarOpen ? undefined : 'none' }}
+        onFocusCapture={event => { lastSidebarFocus.current = event.target; }}>
+        {/* Collapse is a reversible layout change, not the lifetime of the
+            task/project editor, expansion tree, or pending action receipts. */}
+        <Sidebar visible={sidebarOpen} detailsNavigation={overlapScope ? { revealed: navigationRevealed, onToggle: () => setShownNavigationScope(scope => scope === overlapScope ? null : overlapScope) } : undefined} />
+      </div>
+      {sidebarOpen && <VerticalResizeHandle className="orkeva-sidebar-resize"
+        controls="workbench-sidebar" label={t('layout.sidebarWidth')} primarySide="left" range={sidebarSize}
+        value={sidebarWidth} valueText={`${sidebarWidth} px`} onValueChange={setSidebarWidth} onResize={adjustSidebarWidth} />}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {route.kind !== 'new_task' && <TitleBar />}
+        <TitleBar />
+        {route.kind === 'new_task' && !sidebarOpen && (
+          <div className="relative z-10 flex h-[44px] shrink-0 items-center px-3">
+            <SidebarReveal />
+          </div>
+        )}
 
-        <main ref={mainRef} className="relative flex min-h-0 flex-1 overflow-hidden">
+        {route.kind === 'task' && <TaskInstanceConflictNotice />}
+        {route.kind === 'task' && <TaskDetailFeedback taskId={route.taskId} background focusAfterRetry={() => mainRef.current?.focus({ preventScroll: true })} />}
+        <main ref={mainRef} tabIndex={-1} className="relative flex min-h-0 flex-1 overflow-hidden">
           {route.kind === 'new_task' && (startupReady ? (
-            <NewTaskWelcome key={route.projectId ?? 'none'} initialProjectId={route.projectId} />
+            <NewTaskWelcome key={welcomeVisit} />
           ) : (
             <div role="status" className="m-auto text-sm text-[var(--text-muted)]">
               {t('composer.loadingWorkspace')}
@@ -178,6 +296,8 @@ export function DesktopShell() {
           ))}
 
           {route.kind === 'task' && (
+            activeTaskId !== route.taskId || taskReadStatus !== 'ready' ?
+              <TaskDetailFeedback taskId={route.taskId} focusAfterRetry={() => mainRef.current?.focus({ preventScroll: true })} /> :
             !((graph && graph.nodes.length > 0) || (activeTaskId && forceCanvasTaskId === activeTaskId)) ? (
               <div data-shortcut-scope="assistant" className="h-full min-w-0 flex-1 overflow-hidden">
                 <ConversationFeed standalone />
@@ -185,7 +305,7 @@ export function DesktopShell() {
             ) : (
               <>
                 <div data-shortcut-scope="canvas" className="relative min-w-0 flex-1 overflow-hidden">
-                  <LiveCanvas floatingAssistant={assistantOpen && !assistantDocked ? (
+                  <LiveCanvas onNavigationOverlap={setOverlapScope} revealedNavigationScope={shownNavigationScope} floatingAssistant={assistantOpen && !assistantDocked ? (
                     <div data-shortcut-scope="assistant" className="orkeva-panel-in absolute top-3 right-0 bottom-[58px] z-30 w-[364px] max-w-[calc(100%-16px)] overflow-hidden rounded-l-2xl border-y border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-[var(--shadow-popover)]">
                       <AssistantDrawer />
                     </div>
@@ -199,18 +319,12 @@ export function DesktopShell() {
                         const totalW = mainRef.current?.clientWidth ?? window.innerWidth;
                         adjustAssistantDockedRatio(-dx, totalW);
                       }}
-                      onDoubleClick={resetAssistantDockedRatio}
+                      controls="workbench-docked-chat" label={t('layout.chatWidth')} primarySide="right" range={dockedChatPercent}
+                      value={chatPercent} valueText={`${chatPercent}%`} onValueChange={setAssistantDockedPercent}
                     />
                     <div
-                      data-shortcut-scope="assistant"
-                      style={{
-                        width: `${
-                          Math.round(
-                            (Number.isFinite(assistantDockedRatio) ? assistantDockedRatio : 0.5) *
-                              1000,
-                          ) / 10
-                        }%`,
-                      }}
+                      id="workbench-docked-chat" data-shortcut-scope="assistant"
+                      style={{ width: `${chatPercent}%` }}
                       className="h-full shrink-0 overflow-hidden"
                     >
                       <AssistantDrawer />
@@ -234,29 +348,22 @@ export function DesktopShell() {
       <ShortcutContinuationHint />
 
       <ConfirmDialog
-        open={Boolean(pendingDeleteNode)}
+        open={Boolean(liveDelete)}
         title={t('canvas.deleteNode')}
-        description={pendingDeleteNode?.title ?? ''}
+        description={liveDelete ? `“${liveDelete.title}” ${t('canvas.deleteNodeDesc')}` : ''}
         confirmLabel={t('common.delete')}
         cancelLabel={t('common.cancel')}
         danger
         onClose={() => setPendingDeleteNode(null)}
         onConfirm={() => {
-          if (!pendingDeleteNode) return;
-          const target = pendingDeleteNode;
+          if (!liveDelete) return;
+          const target = liveDelete;
           setPendingDeleteNode(null);
-          void apiClient
-            .deleteNode(target.taskId, target.id)
-            .then(() => {
-              selectNode(null);
-              notify(t('canvas.nodeDeleted', { title: target.title }));
-            })
-            .catch((err) =>
-              notify(err instanceof Error ? err.message : 'Failed to delete node', { kind: 'error' }),
-            );
+          void confirmNodeDelete(target, t('canvas.nodeDeleted', { title: target.title }), locale === 'zh-CN');
         }}
       />
     </div>
+    </TaskActionsProvider>
   );
 }
 

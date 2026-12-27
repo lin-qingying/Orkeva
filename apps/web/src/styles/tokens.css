@@ -135,7 +135,8 @@
   --card-pad: 0.72rem;
 }
 
-/* Scale root rem smoothly instead of non-standard `body { zoom }` which corrupts canvas/portal coordinates */
+/* Keep the existing root rem scale; shared workbench typography tokens are
+ * calibrated to this 14px default. Avoid body zoom, which breaks coordinates. */
 :root[data-font-scale='sm'] {
   font-size: 13px;
 }
@@ -144,12 +145,20 @@
   font-size: 15.5px;
 }
 
-[data-reduce-motion='true'] *,
-[data-reduce-motion='true'] *::before,
-[data-reduce-motion='true'] *::after {
-  animation-duration: 0.01ms !important;
-  animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+/* Apply the same effective policy before and after the app's initial render.
+   The media fallback covers OS preference even before JS reads settings. */
+:root[data-reduce-motion='true'], :root[data-reduce-motion='true'] *,
+:root[data-reduce-motion='true'] *::before, :root[data-reduce-motion='true'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root, :root *, :root *::before, :root *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 body {

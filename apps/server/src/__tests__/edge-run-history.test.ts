@@ -1294,6 +1294,39 @@ describe('fixed Review document route and execution', () => {
       },
     );
 
+    it('restores the exact ordinary label and disabled flag atomically, never adding enabled context or mutating a changed graph', async () => {
+      const conn = open();
+      const seeded = document(conn);
+      const app = appFor(conn);
+      const scope = { graphId: seeded.id, graphCreatedAt: seeded.createdAt };
+      const explicitCut = (createdAt: number) => app.request(
+        `edges/source-link?graphId=${seeded.id}&graphCreatedAt=${createdAt}`, 'DELETE');
+      const before = conn.graphs.getByTaskId(seeded.taskId);
+      const changed = await explicitCut(seeded.createdAt + 1);
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toMatchObject({ code: 'canvas-edge-graph-changed' });
+      expect(conn.graphs.getByTaskId(seeded.taskId)).toEqual(before);
+      expect(await (await explicitCut(seeded.createdAt)).json()).toEqual({ ok: true });
+      const recreate = { ...ordinary, label: 'Disabled custom connection', enabled: false, expectedGraph: scope };
+      const beforeRestore = conn.graphs.getByTaskId(seeded.taskId);
+      const eventCount = app.events.length;
+      const wrong = await app.request('edges', 'POST', { ...recreate, expectedGraph: { ...scope, graphCreatedAt: scope.graphCreatedAt + 1 } });
+      expect(wrong.status).toBe(409);
+      expect(await wrong.json()).toMatchObject({ code: 'canvas-edge-graph-changed' });
+      expect(conn.graphs.getByTaskId(seeded.taskId)).toEqual(beforeRestore);
+      expect(app.events).toHaveLength(eventCount);
+      const restored = await app.request('edges', 'POST', recreate);
+      expect(restored.status).toBe(201);
+      const { edge } = await restored.json() as { edge: Graph['edges'][number] };
+      expect(edge).toMatchObject({ ...ordinary, label: recreate.label, enabled: false, tokenEstimate: 0 });
+      expect(conn.graphs.getByTaskId(seeded.taskId)?.edges).toEqual([edge]);
+      const edgeEvents = app.events.slice(eventCount).filter(event => event.type === 'graph.patched');
+      expect(edgeEvents).toHaveLength(1);
+      expect(edgeEvents[0]).toMatchObject({ type: 'graph.patched', upsertEdges: [edge] });
+      expect(app.events.slice(eventCount).some(event => event.type === 'edge.pulse')).toBe(false);
+      expect(app.turns).not.toHaveBeenCalled();
+    });
+
     it('permits normal ordinary history only in its observed graph generation', async () => {
       const conn = open();
       const seeded = document(conn);

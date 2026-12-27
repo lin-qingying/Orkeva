@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import type { Node, NodeProps } from '@xyflow/react';
 import type { GraphNode } from '@orkeva/shared';
+import type { CanvasTaskVisit } from '../canvas-task-visit';
 import { getNodeDisplayRole } from '../node-display-role';
 import { ArtifactEntityNode } from './ArtifactEntityNode';
 import { CodeChangeNode } from './CodeChangeNode';
@@ -17,6 +18,7 @@ import { canShowNodeOverview } from './node-overview-state';
 
 export interface SemanticFlowNodeData extends Record<string, unknown> {
   node: GraphNode;
+  measurementVisit?: CanvasTaskVisit;
   highlightState: NodeHighlightState;
   isShaking: boolean;
 }

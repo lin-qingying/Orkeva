@@ -61,14 +61,19 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).toContain('in Editor Actions');
     const first = html.indexOf('aria-label="First stroke"');
     const second = html.indexOf('Second stroke', first);
-    const saveButton = /<button\b[^>]*data-tooltip-content="OK \(Enter\)"[^>]*>OK[\s\S]*?<\/button>/.exec(html);
+    const saveButton = /<button\b[^>]*data-tooltip-content="OK"[^>]*>OK[\s\S]*?<\/button>/.exec(html);
     const footer = saveButton?.index ?? -1;
     expect(first).toBeGreaterThan(0);
     expect(second).toBeGreaterThan(first);
     expect(footer).toBeGreaterThan(second);
-    expect(saveButton?.[0]).toMatch(/<kbd[^>]*>.*Enter.*<\/kbd>/);
+    expect(saveButton?.[0]).not.toContain('<kbd');
     expect(saveButton?.[0]).not.toContain('aria-keyshortcuts');
-    const firstStatus = /<button type="button" aria-label="First stroke" aria-describedby="([^"]+)" aria-keyshortcuts="Enter Space" data-shortcut-capture="idle" data-capture-state="idle"/.exec(html);
+    const firstButton = /<button\b[^>]*aria-label="First stroke"[^>]*>/.exec(html)?.[0];
+    const firstStatus = /aria-describedby="([^"]+)"/.exec(firstButton ?? '');
+    expect(firstButton).toContain('type="button"');
+    expect(firstButton).toContain('aria-keyshortcuts="Enter Space"');
+    expect(firstButton).toContain('data-shortcut-capture="idle"');
+    expect(firstButton).toContain('data-capture-state="idle"');
     expect(firstStatus?.[1]).toBeDefined();
     expect(html).toContain(`id="${firstStatus?.[1]}" role="status" class="sr-only">Click to record: Backspace`);
     expect(html).toContain('tabindex="-1" data-dialog-initial-focus="true"');
@@ -119,5 +124,22 @@ describe('desktop shortcut dialog presentation', () => {
     expect(html).not.toContain('aria-label="Stroke 3"');
     expect(html).not.toContain('F6</kbd>');
     expect(html).toContain('· +1');
+  });
+});
+
+describe('shortcut editor exclusive picker scope', () => {
+  it.each(['en-US', 'zh-CN'] as const)('does not label reused F8 as a conflict (%s)', locale => {
+    fixture.locale = locale;
+    const zh = locale === 'zh-CN';
+    const global: KeymapBinding = { id: 'toggleSidebar', commandId: 'toggleSidebar', combo: 'F8', scope: 'global' };
+    const refresh: KeymapBinding = { id: 'filePicker.refresh', commandId: 'filePicker.refresh', combo: 'F8', scope: 'file-picker' };
+    for (const [initial, other] of [[global, refresh], [refresh, global]] as const) {
+      const html = renderBindingEditor({ initial, siblings: [other] });
+      expect(html).not.toContain(zh ? '已分配给：' : 'Already assigned to:');
+      expect(html).not.toContain(zh ? '可能冲突：' : 'Potential conflicts:');
+      expect(html).not.toContain(zh ? '替换已有绑定' : 'Replace existing');
+      expect(html).not.toContain(zh ? '同时保留' : 'Keep both');
+      expect(html).toContain(`data-tooltip-content="${zh ? '确定' : 'OK'}"`);
+    }
   });
 });
